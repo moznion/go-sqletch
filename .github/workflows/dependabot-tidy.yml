@@ -1,0 +1,57 @@
+name: Dependabot contrib tidy
+
+# contrib/otel consumes the root module via `replace … => ../..`, so a
+# version the root module raises (often an INDIRECT one such as
+# golang.org/x/sys) must also land in contrib/otel/go.mod. Dependabot
+# does not bump indirect requirements, so the grouped update in
+# .github/dependabot.yml alone is not enough (PR #217 was "across 1
+# directory" and failed `go test -C contrib/otel ./...` with "updates to
+# go.mod needed"). This job runs `go mod tidy` there and pushes the result
+# back onto the Dependabot branch.
+#
+# A push made with GITHUB_TOKEN does not trigger new workflow runs, so the
+# job then dispatches CI for the branch explicitly (workflow_dispatch is
+# the documented exception); its check runs attach to the new head SHA.
+
+on:
+  pull_request:
+    paths:
+      - "go.mod"
+      - "go.sum"
+
+permissions:
+  contents: read
+
+jobs:
+  tidy:
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: "go.mod"
+      - name: go mod tidy (contrib/otel)
+        run: go mod tidy -C contrib/otel
+      - name: Commit, push, and re-dispatch CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          if git diff --quiet -- contrib/otel/go.mod contrib/otel/go.sum; then
+            echo "contrib/otel already tidy"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add contrib/otel/go.mod contrib/otel/go.sum
+          git commit -m "build(deps): tidy contrib/otel"
+          git push origin "HEAD:${HEAD_REF}"
+          gh workflow run ci.yml --ref "${HEAD_REF}"
