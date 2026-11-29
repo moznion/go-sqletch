@@ -6,7 +6,9 @@ updates:
   # must land in contrib/otel/go.mod in the SAME pull request, or
   # `go test -C contrib/otel ./...` fails with "updates to go.mod needed".
   # Both directories are therefore updated together as one group, which
-  # Dependabot opens as a single PR spanning both modules.
+  # Dependabot opens as a single PR spanning both modules. Dependabot does
+  # not bump INDIRECT requirements, though, so .github/workflows/
+  # dependabot-tidy.yml runs `go mod tidy -C contrib/otel` on its PRs.
   - package-ecosystem: "gomod"
     directories:
       - "/"
