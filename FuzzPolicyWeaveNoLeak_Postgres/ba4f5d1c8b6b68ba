@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("21`\x8d\x0fY")
