@@ -1,0 +1,2 @@
+go test fuzz v1
+string("-- name: achUA :many\nW#cAZE0x@if-present(sxtu)\nNDC@endif\n@if-present(a)Rl#*\xff\xffC")

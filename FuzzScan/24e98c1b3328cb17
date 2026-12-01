@@ -1,0 +1,2 @@
+go test fuzz v1
+string("-- name:A :many\n@if-present(A)@endif@if-present(A)@endif@if-present(A)@endif@if-present(A)@endif@if-present(\x96)@endif@if-present(A)@endif@if-presen- name:A :many\n@if-present(A)@endif@if-present(A)@endif@if-present(A)@endif@if-present(A)@endif@if-present(A)@endif@if-present(A)@endif@if-present(A)@endif@if-present(A)@endif@if-present(A)@endif@if-present(A)@endif@if-t(A)@endif@if-present(A)@endif@if-present(A)@endif@if-present(A)@endif@if-present(A)@endif@if-present(A)")
