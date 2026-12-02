@@ -1,0 +1,2 @@
+go test fuzz v1
+string("-- name:x :many\n+90)@if-present(Y,Z72)1")
