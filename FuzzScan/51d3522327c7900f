@@ -1,0 +1,2 @@
+go test fuzz v1
+string("-- name: SeazUsrs :many\nR0\n\n@if-present(s1at)ZNaC@endif\nZ@if-present(iZ_asc)u.ix9lt\n1RD&11")

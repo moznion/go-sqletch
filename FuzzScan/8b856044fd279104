@@ -1,0 +1,2 @@
+go test fuzz v1
+string("-- name:A :many\ny+x@if-present(w)8e$)@endif@d!f@if-present(A)ae-nt2")
