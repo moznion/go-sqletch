@@ -1,5 +1,9 @@
 # Changelog
 
+## [v0.0.11](https://github.com/moznion/go-sqletch/compare/v0.0.10...v0.0.11) - 2026-12-05
+
+- build(deps): bump the go-modules group across 1 directory with 2 updates by @dependabot[bot] in https://github.com/moznion/go-sqletch/pull/222
+
 ## [v0.0.10](https://github.com/moznion/go-sqletch/compare/v0.0.9...v0.0.10) - 2026-11-29
 
 - build(deps): bump Songmu/tagpr from 1.21.3 to 1.21.4 by @dependabot[bot] in https://github.com/moznion/go-sqletch/pull/195
