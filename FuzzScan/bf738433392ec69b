@@ -1,0 +1,2 @@
+go test fuzz v1
+string("-- name:YB :many\n0A9@if-present(ZA8,y,a0)#X!b8 ")
