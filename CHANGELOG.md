@@ -1,5 +1,11 @@
 # Changelog
 
+## [v0.0.12](https://github.com/moznion/go-sqletch/compare/v0.0.11...v0.0.12) - 2026-12-11
+
+- build(deps): bump actions/setup-node from 7.1.0 to 7.2.0 by @dependabot[bot] in https://github.com/moznion/go-sqletch/pull/224
+- build(deps): bump the go-modules group across 2 directories with 6 updates by @dependabot[bot] in https://github.com/moznion/go-sqletch/pull/225
+- feat(config): read server_version from a project file (server_version_file) by @moznion in https://github.com/moznion/go-sqletch/pull/226
+
 ## [v0.0.11](https://github.com/moznion/go-sqletch/compare/v0.0.10...v0.0.11) - 2026-12-05
 
 - build(deps): bump the go-modules group across 1 directory with 2 updates by @dependabot[bot] in https://github.com/moznion/go-sqletch/pull/222
