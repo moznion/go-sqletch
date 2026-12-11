@@ -10,6 +10,7 @@ paths resolve against the file's directory.
 version: 1                     # required, must be 1
 dialect: postgres              # required: postgres | mysql | sqlite
 server_version: "16"           # required: pins the oracle AND keys the cache
+# server_version_file: .postgres-version   # or: read it from a project file (exclusive)
 
 database:
   # dsn: postgres://…          # optional, LITERAL (see below); empty = disposable
@@ -73,7 +74,20 @@ policies:                      # cross-query policies (see the policies chapter)
   `mysql:<pin>`, so a major-only pin floats with the image tag and
   the next cache miss after an upstream patch release stops with
   SQLETCH203. Changing the pin re-keys the cache (one cold
-  `generate`).
+  `generate`). The value must be a plain image-tag word: ASCII
+  letters, digits, `.`, `_`, `-`, starting with a letter or digit,
+  at most 64 bytes (SQLETCH301 otherwise).
+- **`server_version_file`** gives the same value through a file, for
+  repositories where several configs (or other tooling: a compose
+  file, test containers) must pin one engine version. It is a
+  project-relative path; the file holds the version alone, and
+  surrounding whitespace (the trailing newline) is ignored. Exactly
+  one of `server_version` and `server_version_file` may be set
+  (SQLETCH301). The file must be inside the project directory —
+  an absolute path, a `..` climb, or a symlink leading out is
+  SQLETCH306 — and is capped at 256 bytes. The resolved version is
+  what keys the cache, so moving from the literal to a file holding
+  the same version re-keys nothing.
 - **`lint`** opts the run into the [performance lints](14-performance-lints.md)
   (SQLETCHL001–L006). Off by default. `generate --lint` / `check
   --lint` turn them on for one run and `--lint=false` turns them off,

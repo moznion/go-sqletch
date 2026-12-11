@@ -134,19 +134,25 @@ const maxStructuralTokens = 20000
 const maxConfigTabs = 100
 
 type Config struct {
-	Version       int          `yaml:"version"`
-	Dialect       string       `yaml:"dialect"`
-	ServerVersion string       `yaml:"server_version"`
-	Database      Database     `yaml:"database"`
-	Schema        Schema       `yaml:"schema"`
-	Targets       []Target     `yaml:"targets"`
-	Cache         Cache        `yaml:"cache"`
-	Overrides     []Override   `yaml:"overrides"`
-	Expansion     Expansion    `yaml:"static_expansion"`
-	Verification  Verification `yaml:"verification"`
-	TreeCaps      TreeCaps     `yaml:"filter_tree_caps"`
-	QueryTimeout  QueryTimeout `yaml:"query_timeout"`
-	Policies      []Policy     `yaml:"policies"`
+	Version       int    `yaml:"version"`
+	Dialect       string `yaml:"dialect"`
+	ServerVersion string `yaml:"server_version"`
+	// ServerVersionFile names a project-relative file whose content is
+	// the server version, for several configs that must pin the same
+	// engine (design 07 §1.1). Exactly one of it and ServerVersion is
+	// set in the YAML; after Load, ServerVersion holds the value either
+	// way and is the only field anything downstream reads.
+	ServerVersionFile string       `yaml:"server_version_file"`
+	Database          Database     `yaml:"database"`
+	Schema            Schema       `yaml:"schema"`
+	Targets           []Target     `yaml:"targets"`
+	Cache             Cache        `yaml:"cache"`
+	Overrides         []Override   `yaml:"overrides"`
+	Expansion         Expansion    `yaml:"static_expansion"`
+	Verification      Verification `yaml:"verification"`
+	TreeCaps          TreeCaps     `yaml:"filter_tree_caps"`
+	QueryTimeout      QueryTimeout `yaml:"query_timeout"`
+	Policies          []Policy     `yaml:"policies"`
 	// Lint opts the run into the SQLETCHLnnn performance lints (design
 	// 24). Off by default; `--lint` / `--lint=false` on generate and
 	// check override it per invocation. It changes only which warnings
@@ -421,9 +427,7 @@ func Load(path string) (Config, []diagnostics.Diagnostic) {
 	if cfg.Dialect != "postgres" && cfg.Dialect != "mysql" && cfg.Dialect != "sqlite" {
 		invalid("dialect must be \"postgres\", \"mysql\", or \"sqlite\" (got %q)", cfg.Dialect)
 	}
-	if cfg.ServerVersion == "" {
-		invalid("server_version is required (it pins the oracle and keys the cache)")
-	}
+	diags = append(diags, cfg.resolveServerVersion(span)...)
 	switch cfg.Database.Oracle {
 	case "":
 		cfg.Database.Oracle = OracleServer
