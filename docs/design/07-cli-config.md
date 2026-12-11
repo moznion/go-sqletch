@@ -12,6 +12,7 @@ Prerequisites: P1–P6.
 version: 1
 dialect: postgres            # required; v0.1: postgres only
 server_version: "16.4"       # required; cache-key + container tag + pin
+# server_version_file: .pg-version  # or the same, read from a file (§1.1)
 database:
   # dsn: postgres://…        # optional, LITERAL only (no ${VAR} expansion);
                              # PG: allow-listed keys, one host, ambient
@@ -62,6 +63,37 @@ environment-supplied settings writes a minimal DSN and lets the
 driver fill the keys it omits (on PostgreSQL `dsn: "dbname=dev"` takes
 PGHOST/PGPORT/PGUSER/… from the shell — subject to the DSN policy
 below), or templates the config file outside sqletch.
+
+### 1.1 `server_version_file` (owner decision 2026-12-11)
+
+Several configs in one repository (one per output component, sharing a
+schema) and the repository's other tooling (compose file, test
+containers) often must pin the SAME engine version; with only the
+literal key, that value is copied into every config. `server_version_file`
+names a file holding it instead. This is NOT a return of `${VAR}`
+expansion: the value still comes from the repository, never from the
+caller's environment, and the read is fenced so a cloned repository
+cannot point it elsewhere.
+
+- Exactly one of `server_version` / `server_version_file` (both or
+  neither: SQLETCH301). No precedence rule — one declaration per value.
+- Path: config-relative and INSIDE the project directory. Absolute,
+  `..`-escaping, or symlink-escaping paths are SQLETCH306 errors (the
+  write-path policy applied to this read; absolute is an error here,
+  not a warning, because no workflow needs it).
+- Content: at most 256 bytes; surrounding ASCII whitespace (space, tab,
+  CR, LF) is trimmed. Unreadable/oversized: SQLETCH301.
+- After `Load`, `Config.ServerVersion` holds the value whichever key
+  gave it, and it is the only field downstream code reads. The
+  fingerprint therefore sees the resolved version: a file holding
+  `16.4` keys the cache exactly like `server_version: "16.4"`.
+- Both sources are held to the image-tag alphabet: 1-64 ASCII
+  `[A-Za-z0-9._-]`, first byte alphanumeric (SQLETCH301). The value is
+  spliced into `postgres:<v>-alpine` / `mysql:<v>`, and a space, `:`,
+  `@` or `/` would select a different image, not a different tag.
+  This also tightened the literal key, which was unchecked before.
+- The LSP loads the config once at startup, like the literal key; a
+  changed version file is picked up by restarting the server.
 
 ### Dev-database DSN policy (PostgreSQL; security audit F4, owner decision 2026-10-21 "loopback only")
 

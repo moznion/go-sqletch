@@ -745,6 +745,22 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   TREE prints `<not executable by iterator executor>` for single-table
   UPDATE/DELETE; `EXPLAIN ANALYZE FORMAT=JSON` is ERROR 1235 by default.
 
+## Known decisions: server_version_file (design 07 §1.1)
+
+- Owner decision 2026-12-11: `server_version_file` reads the version
+  from a project file, exclusive with `server_version` (SQLETCH301).
+  Not `${VAR}` expansion: the value comes from the repository, never the
+  environment. The file must stay inside the project (absolute / `..` /
+  symlink escape = SQLETCH306 ERROR, absolute included); 256-byte cap;
+  surrounding ASCII whitespace trimmed.
+- `config.resolveServerVersion` is the one place both keys settle into
+  `Config.ServerVersion`; nothing downstream reads `ServerVersionFile`,
+  so the fingerprint, image tag and version pin see the resolved value
+  (`TestServerVersionFile_SameCacheAsLiteral` pins the cache identity).
+- Both sources are held to the image-tag alphabet (1-64 ASCII
+  `[A-Za-z0-9._-]`, alphanumeric first, SQLETCH301): the value is
+  spliced into the container image reference.
+
 ## Known decisions: PostgreSQL dev-database DSN policy (design 07, audit F4)
 
 - Owner decision 2026-10-21 ("loopback only"): a user-supplied PG
