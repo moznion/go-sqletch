@@ -1,0 +1,2 @@
+go test fuzz v1
+string("--name:B :many\nF7OZ@when(a=fAlse)@end@if-present(a)9$+Mdiz")
