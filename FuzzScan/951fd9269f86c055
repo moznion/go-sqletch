@@ -1,0 +1,2 @@
+go test fuzz v1
+string("-- name:z :many\n '7'BZBC2f\n@if-present(Bma,c0Z7B)10\xe0$bc")
