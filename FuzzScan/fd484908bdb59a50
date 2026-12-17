@@ -1,0 +1,2 @@
+go test fuzz v1
+string("-- name:A :many\n@if-present(Y)@endif%ie7c9a@if-present(X)@+7nX B\"#")
