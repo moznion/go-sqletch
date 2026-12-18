@@ -1,0 +1,2 @@
+go test fuzz v1
+string("-- name:x :many\n7,@if-present(ea,c9Z)c92.x")

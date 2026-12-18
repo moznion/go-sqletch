@@ -1,0 +1,2 @@
+go test fuzz v1
+string("-- @column x:ChAr(\r::::::\xa9:)\nSELECT('')x")
