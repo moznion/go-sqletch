@@ -1,0 +1,2 @@
+go test fuzz v1
+string("--name:A :many\nFRO1)@when(a=fAlse)@endXG @if-present(a)D@en1'+")

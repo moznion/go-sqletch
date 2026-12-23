@@ -1,0 +1,2 @@
+go test fuzz v1
+string("-- @column\rx:ChAr(A]A]A]AC\xd0\a\xd13,]A]A]A]A]A]A]A]A]A]A]]A A)\nSELECT('')x")
