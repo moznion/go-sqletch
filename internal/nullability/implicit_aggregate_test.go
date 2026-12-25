@@ -257,7 +257,7 @@ func TestAnalyzeVerdicts_ImplicitAggregateReasons(t *testing.T) {
 		{"SELECT x.id, count(*) AS k FROM ta AS x",
 			"narrowing disabled: an aggregate without GROUP BY returns a row even when no input row matches, and columns are NULL in it"},
 		{"SELECT d.id FROM (SELECT x.id, count(*) AS k FROM ta AS x) AS d",
-			"ta.id is exposed through a hazardous subquery (set operation, grouping sets, an aggregate without GROUP BY, a recursive or data-modifying CTE, a CTE read before its definition or redefined where it is read, or on SQLite a selected scalar subquery)"},
+			"ta.id is exposed through a hazardous subquery (set operation, grouping sets, an aggregate without GROUP BY, a recursive or data-modifying CTE, a CTE read before its definition or redefined where it is read, a null-extended LATERAL body that returns it, or on SQLite a selected scalar subquery)"},
 	} {
 		tree, err := sqlite.Frontend{}.Parse(tc.sql)
 		if err != nil {

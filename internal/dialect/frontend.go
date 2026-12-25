@@ -62,6 +62,11 @@ type RelRef struct {
 	// carry an alias (SQLite `(a JOIN b) AS j`, `(a) AS j`). Relations does
 	// not report that alias, and the relation's own name may not be visible.
 	JoinAliased bool
+	// Renamed reports that columns of the relation can have another name or
+	// qualifier than Alias, Table and the catalog say: the relation has a
+	// column list, or a join around it has an alias (`(a JOIN b) AS j`,
+	// `a JOIN b USING (k) AS j`). Only the PostgreSQL facade sets it.
+	Renamed bool
 }
 
 // TableRef is one base-table name referenced anywhere in the
@@ -84,8 +89,7 @@ type TableRef struct {
 type SubRel struct {
 	Alias        string
 	NullableSide bool // on a null-extended side of the ENCLOSING level
-	// Lateral: the body may read columns of the enclosing level. Only the
-	// MySQL facade sets it.
+	// Lateral: the body may read columns of the enclosing level.
 	Lateral bool
 	// Columns is the column list after the alias, which renames the body's
 	// output positionally; nil without one. Only the MySQL facade sets it.
@@ -134,8 +138,7 @@ type CTEDef struct {
 	Name      string
 	Recursive bool
 	// Columns is the column list after the name, which renames the body's
-	// output positionally; nil without one. Not set by the PostgreSQL
-	// facade.
+	// output positionally; nil without one.
 	Columns []string
 	// Tree is the facade over the body, nil when the body is not a
 	// plain query (a data-modifying CTE): such bodies expose only
@@ -212,10 +215,18 @@ type TargetItem struct {
 	// Column is the qualified path of the column when the item is a bare
 	// column reference, parenthesized or not; nil for every other item. The
 	// nullability analyzer uses it to follow an output name to its source
-	// where the engine reports only names (NamedProvenance), and to tell
-	// whether a query exposes columns of its FROM clause. Not set by the
-	// PostgreSQL facade.
+	// where the engine reports only names (NamedProvenance), to tell whether
+	// a query exposes columns of its FROM clause, and to name the outputs of a
+	// body.
 	Column []string
+	// Origin is the path of the column the engine may report as the item's
+	// source: a Column, also through a cast, the row of its relation
+	// (`(t).c`, `c(t)`), or, ending in "*", a qualified star. nil for an
+	// item that has no source or reads only the statement's own FROM. The
+	// nullability analyzer uses it to find the outer columns a LATERAL body
+	// returns. Only the PostgreSQL facade sets it: MySQL's reports need a
+	// confirmation that outer columns never get, and SQLite has no LATERAL.
+	Origin []string
 	// Sublink marks a projection item that IS a scalar subquery
 	// (`(SELECT …)`). Such a column can be NULL when the subquery matches
 	// no rows, regardless of the subquery column's catalog nullability.

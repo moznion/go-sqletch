@@ -448,7 +448,8 @@ func relFromRangeVar(rv *pgquery.RangeVar, join dialect.JoinType, nullable bool)
 		alias = rv.Alias.Aliasname
 	}
 	return dialect.RelRef{
-		Alias: alias, Table: rv.Relname, Schema: rv.Schemaname,
+		Alias: alias, Renamed: len(rv.GetAlias().GetColnames()) > 0,
+		Table: rv.Relname, Schema: rv.Schemaname,
 		Only: !rv.Inh, Loc: int(rv.Location),
 		Join: join, NullableSide: nullable,
 	}
@@ -495,13 +496,13 @@ func collectFromItem(node *pgquery.Node, join dialect.JoinType, nullable bool, o
 		first := len(*out)
 		collectFromItem(je.Larg, join, leftNullable, out)
 		collectFromItem(je.Rarg, mapJoinType(je.Jointype, je.IsNatural, je.Quals), rightNullable, out)
-		if je.Alias != nil {
+		for i := first; i < len(*out); i++ {
 			// `(a JOIN b) AS j`: outside the group only j is
 			// referenceable (a USING alias, JoinUsingAlias, hides
 			// nothing).
-			for i := first; i < len(*out); i++ {
-				(*out)[i].JoinAliasHidden = true
-			}
+			rel := &(*out)[i]
+			rel.JoinAliasHidden = rel.JoinAliasHidden || je.Alias != nil
+			rel.Renamed = rel.Renamed || je.Alias != nil || je.JoinUsingAlias != nil
 		}
 	case node.GetRangeSubselect() != nil:
 		rs := node.GetRangeSubselect()
@@ -509,7 +510,10 @@ func collectFromItem(node *pgquery.Node, join dialect.JoinType, nullable bool, o
 		if rs.Alias != nil {
 			alias = rs.Alias.Aliasname
 		}
-		*out = append(*out, dialect.RelRef{Alias: alias, Loc: -1, Join: join, NullableSide: nullable})
+		*out = append(*out, dialect.RelRef{
+			Alias: alias, Renamed: len(rs.GetAlias().GetColnames()) > 0,
+			Loc: -1, Join: join, NullableSide: nullable,
+		})
 	case node.GetRangeFunction() != nil:
 		rf := node.GetRangeFunction()
 		alias := ""
@@ -758,7 +762,7 @@ func collectDerived(node *pgquery.Node, nullable bool, out *[]dialect.SubRel) {
 			alias = rs.Alias.Aliasname
 		}
 		*out = append(*out, dialect.SubRel{
-			Alias: alias, NullableSide: nullable, Tree: subTree(rs.Subquery),
+			Alias: alias, NullableSide: nullable, Lateral: rs.Lateral, Tree: subTree(rs.Subquery),
 		})
 	case node.GetJoinExpr() != nil:
 		je := node.GetJoinExpr()
@@ -805,6 +809,9 @@ func (t *tree) CTEs() []dialect.CTEDef {
 			continue
 		}
 		def := dialect.CTEDef{Name: cte.Ctename, Recursive: wc.Recursive}
+		for _, c := range cte.Aliascolnames {
+			def.Columns = append(def.Columns, c.GetString_().GetSval())
+		}
 		switch {
 		case cte.Ctequery == nil:
 		case cte.Ctequery.GetSelectStmt() != nil:
@@ -1059,7 +1066,11 @@ func (t *tree) TargetItems() []dialect.TargetItem {
 			if item.Star && len(quals) > 0 {
 				item.Qualifier = quals[len(quals)-1]
 			}
+			if !item.Star {
+				item.Column = quals
+			}
 		}
+		item.Origin = originPath(rt.Val)
 		if fc := rt.Val.GetFuncCall(); fc != nil {
 			if name, ok := builtinFuncName(fc.Funcname); ok {
 				item.FuncName = name
@@ -1070,6 +1081,54 @@ func (t *tree) TargetItems() []dialect.TargetItem {
 		out = append(out, item)
 	}
 	return out
+}
+
+// originPath returns TargetItem.Origin. PostgreSQL attributes an item that its
+// parser turns into a plain column (markTargetListOrigin): a cast to the
+// column's own type adds nothing, and `(t).c` and `c(t)` read the column of the
+// relation t. The parse tree cannot tell a function from `c(t)`, so any call
+// with one argument has a path, which then names no relation.
+func originPath(node *pgquery.Node) []string {
+	field := func(row *pgquery.Node, name string) []string {
+		path := originPath(row)
+		if n := len(path); n > 0 && path[n-1] == "*" { // (t.*).c
+			path = path[:n-1]
+		}
+		if len(path) == 0 {
+			return nil
+		}
+		return append(path, name)
+	}
+	switch {
+	case node.GetColumnRef() != nil:
+		var path []string
+		for _, f := range node.GetColumnRef().Fields {
+			if f.GetAStar() == nil {
+				path = append(path, f.GetString_().GetSval())
+			} else if len(path) > 0 { // a bare star reads the own FROM only
+				path = append(path, "*")
+			}
+		}
+		return path
+	case node.GetTypeCast() != nil:
+		return originPath(node.GetTypeCast().Arg)
+	case node.GetAIndirection() != nil:
+		ind := node.GetAIndirection()
+		if len(ind.Indirection) != 1 {
+			return nil
+		}
+		if ind.Indirection[0].GetAStar() != nil {
+			return field(ind.Arg, "*")
+		}
+		if s := ind.Indirection[0].GetString_(); s != nil {
+			return field(ind.Arg, s.Sval)
+		}
+	case node.GetFuncCall() != nil:
+		if fc := node.GetFuncCall(); len(fc.Funcname) == 1 && len(fc.Args) == 1 {
+			return field(fc.Args[0], fc.Funcname[0].GetString_().GetSval())
+		}
+	}
+	return nil
 }
 
 // builtinFuncName returns the builtin name of a function
