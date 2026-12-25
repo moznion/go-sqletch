@@ -100,8 +100,10 @@ func FuzzNullabilitySound_Postgres(f *testing.F) {
 	for i := range 64 {
 		f.Add(nullInput(i))
 		f.Add(nullCTEInput(i))
+		f.Add(nullMergedInput(i))
 	}
-	f.Add(nullCTEInput(32011)) // a WITH RECURSIVE body reading another CTE, null-extended outside
+	f.Add(nullMergedInput(652)) // IS NOT NULL on a name USING merges with the null-extended column
+	f.Add(nullCTEInput(32011))  // a WITH RECURSIVE body reading another CTE, null-extended outside
 	eng := newPostgresNullEngine(f)
 	f.Fuzz(func(t *testing.T, raw []byte) {
 		checkVerdictSound(t, postgresNullDialect(), eng, raw)
@@ -150,6 +152,7 @@ func FuzzNullabilitySound_MySQL(f *testing.F) {
 		f.Add(nullCTEInput(i))
 		f.Add(nullNamedInput(i))
 		f.Add(nullImplicitInput(i))
+		f.Add(nullMergedInput(i))
 	}
 	// See FuzzNullabilitySound_SQLite; 0 is any place. 938 reads a column of the
 	// outer query under the alias of a subquery's star body, 2611 has
@@ -157,6 +160,7 @@ func FuzzNullabilitySound_MySQL(f *testing.F) {
 	for _, i := range []int{470, 626, 1598, 938, 2611} {
 		f.Add(nullImplicitInput(i))
 	}
+	f.Add(nullMergedInput(1597)) // IS NOT NULL on a name NATURAL merges with the null-extended column
 	f.Add(nullNamedInput(864))   // the reported table is only an alias, the column name is right
 	f.Add(nullNamedInput(28954)) // RIGHT JOIN USING lists its right side first
 	f.Add(nullNamedInput(67656)) // so does NATURAL RIGHT JOIN
@@ -183,4 +187,12 @@ func TestNullabilitySound_MySQLImplicitAggregatesAreLive(t *testing.T) {
 func TestNullabilitySound_MySQLNamesAreLive(t *testing.T) {
 	checkNullGeneratorLive(t, mysqlNullDialect(), newMySQLNullEngine(t), nullNamedInput, 1500,
 		"alias named like a table", "CTE column list", "LATERAL column list", "star over USING", "star over NATURAL")
+}
+
+func TestNullabilitySound_PostgresMergedColumnsAreLive(t *testing.T) {
+	checkNullGeneratorLive(t, postgresNullDialect(), newPostgresNullEngine(t), nullMergedInput, 1500, nullMergedKinds...)
+}
+
+func TestNullabilitySound_MySQLMergedColumnsAreLive(t *testing.T) {
+	checkNullGeneratorLive(t, mysqlNullDialect(), newMySQLNullEngine(t), nullMergedInput, 1500, nullMergedKinds...)
 }
