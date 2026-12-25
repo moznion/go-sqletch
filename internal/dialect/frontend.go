@@ -118,6 +118,17 @@ type StrayAggregator interface {
 	HasStrayAggregate() bool
 }
 
+// UnsettledQualifiers is an optional Tree capability: the qualifiers whose
+// meaning Relations does not settle. Only the SQLite facade has it: SQLite
+// accepts several FROM items of one name. On PostgreSQL
+// RelRef.JoinAliasHidden is enough.
+type UnsettledQualifiers interface {
+	// UnsettledQualifiers returns, for the statement's own FROM clause, the
+	// alias of every aliased join group, the names of the relations that the
+	// alias hides, and the name of every table function without an alias.
+	UnsettledQualifiers() []string
+}
+
 // CTEDef is one WITH-list definition.
 type CTEDef struct {
 	Name      string

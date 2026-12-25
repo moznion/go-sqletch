@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"cmp"
 	"errors"
 	"strings"
 
@@ -635,6 +636,42 @@ func (t *tree) MergedColumns() (using []string, natural bool) {
 		walk(s.Source)
 	}
 	return using, natural
+}
+
+func (t *tree) UnsettledQualifiers() []string {
+	var out []string
+	var walk func(rsql.Source)
+	walk = func(src rsql.Source) {
+		switch v := src.(type) {
+		case *rsql.JoinClause:
+			walk(v.X)
+			walk(v.Y)
+		case *rsql.QualifiedTableFunctionName:
+			if v.Alias == nil {
+				out = append(out, v.Name.Name)
+			}
+		case *rsql.ParenSource:
+			if _, subquery := v.X.(*rsql.SelectStatement); subquery {
+				return
+			}
+			if v.Alias != nil {
+				out = append(out, v.Alias.Name)
+				var rels []dialect.RelRef
+				collectSource(v.X, dialect.JoinBase, false, &rels)
+				for _, r := range rels {
+					out = append(out, cmp.Or(r.Alias, r.Table))
+				}
+			}
+			walk(v.X)
+		}
+	}
+	switch s := t.first().(type) {
+	case *rsql.SelectStatement:
+		walk(s.Source)
+	case *rsql.UpdateStatement:
+		walk(s.Source)
+	}
+	return out
 }
 
 func collectDerivedSource(src rsql.Source, nullable bool, r2b []int, out *[]dialect.SubRel) {

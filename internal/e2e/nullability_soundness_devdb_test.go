@@ -499,6 +499,30 @@ SELECT o.id FROM orgs AS o FULL JOIN (SELECT m.id FROM members AS m) AS d USING 
 		note: "the merged id is coalesce(o.id, d.id)",
 		null: "id",
 	},
+	{
+		name: "using_alias_named_like_a_hidden_relation",
+		src: `-- name: HiddenUsingAlias :many
+SELECT g.id FROM ((SELECT 1 AS k) AS e LEFT JOIN orgs AS j ON j.id = 99) AS g FULL JOIN (SELECT m.id FROM members AS m) AS c USING (id) AS j WHERE j.id IS NOT NULL;
+`,
+		note: "j is the USING alias: the alias g hides orgs AS j",
+		null: "id",
+	},
+	{
+		name: "derived_table_named_like_a_hidden_relation",
+		src: `-- name: HiddenDerived :many
+SELECT g.id FROM ((SELECT 1 AS k) AS e LEFT JOIN orgs AS j ON j.id = 99) AS g CROSS JOIN (SELECT m.id FROM members AS m) AS j WHERE j.id IS NOT NULL;
+`,
+		note: "j is the derived table: the alias g hides orgs AS j",
+		null: "id",
+	},
+	{
+		name: "aggregate_over_a_name_like_a_hidden_relation",
+		src: `-- name: HiddenAggregate :many
+SELECT max(j.id) AS m FROM (orgs AS j CROSS JOIN (SELECT 1 AS k) AS e) AS g LEFT JOIN (SELECT 99 AS id) AS j ON j.id = g.id GROUP BY g.k;
+`,
+		note: "max reads the null-extended derived table, not the hidden orgs AS j",
+		null: "m",
+	},
 }
 
 func TestNullabilitySoundnessAdversarial(t *testing.T) {
@@ -1952,6 +1976,38 @@ SELECT m.org_id FROM gens AS g LEFT JOIN members AS m USING (org_id) WHERE org_i
 `,
 		note: "PRAGMA table_info does not list the generated column, so the catalog shows org_id only in members",
 		null: "org_id",
+	},
+	{
+		name: "qualified_filter_merged_under_a_shared_alias",
+		src: `-- name: SharedAliasUsing :many
+SELECT o._rowid_ AS rid FROM (SELECT m.id FROM members AS m) AS o LEFT JOIN orgs AS o USING (id) WHERE o.id IS NOT NULL;
+`,
+		note: "both items are named o, so the merged o.id is the first one's",
+		null: "rid",
+	},
+	{
+		name: "qualified_filter_merged_under_a_shared_cte_name",
+		src: `-- name: SharedAliasNatural :many
+WITH o AS (SELECT m.id FROM members AS m) SELECT o.oid AS rid, o.name FROM o NATURAL LEFT JOIN orgs AS o WHERE o.id IS NOT NULL;
+`,
+		note: "the CTE o comes first, so o.id is its column",
+		null: "rid",
+	},
+	{
+		name: "qualified_filter_merged_under_a_join_group_alias",
+		src: `-- name: GroupAliasUsing :many
+SELECT o._rowid_ AS rid FROM ((SELECT m.id FROM members AS m) AS d CROSS JOIN (SELECT 1 AS k) AS e) AS o LEFT JOIN orgs AS o USING (id) WHERE o.id IS NOT NULL;
+`,
+		note: "the first o is the join group",
+		null: "rid",
+	},
+	{
+		name: "derived_table_named_like_a_hidden_relation",
+		src: `-- name: HiddenDerived :many
+SELECT g.id FROM (SELECT 1 AS k) AS e LEFT JOIN (orgs AS j) AS g ON g.id = 99 CROSS JOIN (SELECT m.id FROM members AS m) AS j WHERE j.id IS NOT NULL;
+`,
+		note: "j is the derived table: the alias g hides orgs AS j",
+		null: "id",
 	},
 }
 

@@ -163,6 +163,11 @@ func analyzeShape(profile dialect.LexerProfile, maxTree dialect.Tree, maxR ast.R
 		// descend / mergePresence for why the cache is result-preserving.
 		memo := map[memoKey]map[uint32]presence{}
 		collectPresence(maxTree, cteEnv{}, maxR, names, false, present, res, true, memo)
+		if u, ok := maxTree.(dialect.UnsettledQualifiers); ok {
+			for _, name := range u.UnsettledQualifiers() {
+				res.unsettled = append(res.unsettled, names.relMay(name))
+			}
+		}
 	}
 
 	// Skeleton `col IS NOT NULL` conjuncts narrow the filtered column
@@ -389,6 +394,9 @@ type instanceResolver struct {
 	rels   []instance
 	opaque bool
 	merged func(column string) bool // a join merges columns of this name
+	// items are the names of all FROM items, guarded and opaque ones
+	// included; unsettled is dialect.UnsettledQualifiers. Both on the may key.
+	items, unsettled []string
 }
 
 // mergedNames returns the predicate for the names that the statement's joins
@@ -398,6 +406,37 @@ func mergedNames(t dialect.Tree, names nameKeys) func(string) bool {
 	return func(column string) bool {
 		return natural || slices.ContainsFunc(using, func(u string) bool { return names.col(u) == names.col(column) })
 	}
+}
+
+// itemName is the name that qualifies a FROM item's columns.
+func itemName(rel dialect.RelRef) string {
+	if rel.Alias != "" {
+		return rel.Alias
+	}
+	return rel.Table
+}
+
+// elsewhere reports whether a column qualified with inst's name may be read
+// from something else. The alias of a join group hides the relations in it,
+// so their names can mean another item, a USING alias or the group. SQLite
+// also accepts several items of one name: a merged column is the first one's,
+// any other must be unambiguous. If inst is not null-extended, its column is
+// or equals the merged value.
+func (r *instanceResolver) elsewhere(inst instance, column string) bool {
+	name := r.names.relMay(itemName(inst.RelRef))
+	if inst.JoinAliasHidden || slices.Contains(r.unsettled, name) {
+		return true
+	}
+	if !inst.NullableSide || !r.merged(column) {
+		return false
+	}
+	n := 0
+	for _, item := range r.items {
+		if item == name {
+			n++
+		}
+	}
+	return n > 1
 }
 
 func (r *instanceResolver) add(rel dialect.RelRef, certain *cache.Table, may []*cache.Table) {
@@ -433,14 +472,10 @@ func (r *instanceResolver) resolve(fields []string) (instance, *cache.Column, bo
 		}
 	case 2:
 		for _, inst := range r.rels {
-			name := inst.Alias
-			if name == "" {
-				name = inst.Table
-			}
-			if r.names.relMust(name) != r.names.relMust(fields[0]) {
+			if r.names.relMust(itemName(inst.RelRef)) != r.names.relMust(fields[0]) {
 				continue
 			}
-			if inst.table != nil {
+			if inst.table != nil && !r.elsewhere(inst, fields[1]) {
 				if c := r.names.column(inst.table, fields[1]); c != nil {
 					return inst, c, true
 				}
@@ -755,6 +790,9 @@ func collectPresence(t dialect.Tree, env cteEnv,
 
 	env = names.scope(t, env)
 	for _, rel := range t.Relations() {
+		if top {
+			res.items = append(res.items, names.relMay(itemName(rel)))
+		}
 		if isGuarded(maxR, rel.Loc) {
 			continue
 		}
