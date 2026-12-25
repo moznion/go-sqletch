@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"math/rand/v2"
 	"regexp"
 	"slices"
 	"strings"
@@ -32,6 +33,10 @@ import (
 // occurrence's `secret`; the woven query runs with tid = 1, and a 'T2'
 // in any projected marker is a leak. DML is checked the same way
 // against tenant 2's rows, inside a rolled-back transaction.
+//
+// Scoping too much is a finding as well (the own-row check): on data
+// holding only tenant 1, the woven query must return the rows the
+// unwoven one returns. See ownRowsKept for why this is exact.
 //
 // The query passes through the pipeline's own scan sequence
 // (scanChecks: lexical rules, Weave, R1) and the policy enforcement pass,
@@ -67,6 +72,13 @@ type leakDialect struct {
 	// REPLACE, UPDATE OR REPLACE): it deletes whichever row collides on
 	// the PRIMARY KEY, another tenant's included (F17).
 	orReplace bool
+	// stackedOn: join qualifications nest (`a JOIN b JOIN c ON p ON q`),
+	// so a join may be a right operand without parentheses.
+	stackedOn bool
+	// crossOn: CROSS JOIN accepts an ON. onless lists the join kinds that
+	// may have no qualification at all.
+	crossOn bool
+	onless  []string
 	// tableSuffix renames orders/acc (orders_<suffix>, …) where a
 	// fuzz worker process cannot get a schema of its own (MySQL test
 	// users cannot CREATE DATABASE).
@@ -160,6 +172,15 @@ type leakGen struct {
 	// policy variant). Such a query is judged by the tenant-2 influence
 	// oracle as well as by markers.
 	sub int
+	// tree makes from() emit a random join tree (joinTree) instead of its
+	// fixed forms. Selected by raw[0] in 0xF8..0xFF (low bit still picking
+	// the policy variant): 0xF8 = plain SELECT, 0xFA = nested core, 0xFC =
+	// sublink, 0xFE = set operation; for 0xFA and 0xFC the next byte
+	// selects nest or sub. Every such query is judged by the influence
+	// oracle too, and carries no LIMIT.
+	tree, setOp bool
+	// forms records the join forms joinTree emitted, for the liveness test.
+	forms map[string]bool
 }
 
 // newLeakGen decodes raw: raw[0] picks the policy variant and the
@@ -174,7 +195,19 @@ func newLeakGen(raw []byte, d leakDialect) *leakGen {
 	if sel >= 0xEA && sel <= 0xF0 {
 		sub = int(sel-0xE8) / 2
 	}
-	return &leakGen{b: raw[1:], d: d, crWhere: sel == 0xF2 || sel == 0xF6, crTail: sel == 0xF4 || sel == 0xF6, nest: nest, sub: sub}
+	g := &leakGen{b: raw[1:], d: d, crWhere: sel == 0xF2 || sel == 0xF6, crTail: sel == 0xF4 || sel == 0xF6, nest: nest, sub: sub}
+	if sel >= 0xF8 {
+		g.tree = true
+		switch sel {
+		case 0xFA:
+			g.nest = 1 + g.pick(4)
+		case 0xFC:
+			g.sub = 1 + g.pick(4)
+		case 0xFE:
+			g.setOp = true
+		}
+	}
+	return g
 }
 
 // clauseLead is the separator before a clause keyword: a newline, or
@@ -317,8 +350,138 @@ func (g *leakGen) expr(rels []rel, depth int) string {
 	}
 }
 
+// joinNode is a subtree of a generated join tree.
+type joinNode struct {
+	sql    string
+	rels   []rel
+	joined bool // more than one relation
+	// uniqK / uniqAll: column k / every column name the tables share
+	// occurs once in the subtree, which USING (k) / NATURAL require.
+	uniqK, uniqAll bool
+}
+
+// joinTree returns a random join tree of 2 to 4 relations, at least one
+// and at most two of them designated: every join kind of the dialect,
+// each with an ON, a USING, or no qualification where the dialect allows
+// it, and nested joins with or without parentheses. Leaving out the
+// parentheses of a right operand stacks the ONs, or re-associates the
+// chain when the outer join takes no ON; what the text then means is for
+// the parsers and the engine to say, never for this generator.
+func (g *leakGen) joinTree() (string, []rel) {
+	n := 2 + g.pick(3)
+	if g.sub > 0 {
+		n = 2 + g.pick(2) // evaluated once per outer row
+	}
+	g.forms = map[string]bool{}
+	left, designated := n, 0
+	var build func(n int) joinNode
+	build = func(n int) joinNode {
+		if n == 1 {
+			left--
+			if designated == 0 && left == 0 || designated < 2 && g.pick(2) == 1 {
+				designated++
+				r := rel{fmt.Sprintf("o%d", designated), true}
+				return joinNode{sql: "orders AS " + r.name, rels: []rel{r}, uniqK: true, uniqAll: true}
+			}
+			r := rel{fmt.Sprintf("a%d", left), false}
+			return joinNode{sql: "acc AS " + r.name, rels: []rel{r}, uniqK: true, uniqAll: true}
+		}
+		nl := 1 + g.pick(n-1)
+		l := build(nl)
+		r := build(n - nl)
+		return g.join(l, r)
+	}
+	t := build(n)
+	return t.sql, t.rels
+}
+
+func (g *leakGen) join(l, r joinNode) joinNode {
+	kinds := []string{"JOIN", "LEFT JOIN", "CROSS JOIN", "NATURAL JOIN", "NATURAL LEFT JOIN"}
+	if g.d.rightJoin {
+		kinds = append(kinds, "RIGHT JOIN", "NATURAL RIGHT JOIN")
+	}
+	if g.d.fullJoin {
+		kinds = append(kinds, "FULL JOIN", "NATURAL FULL JOIN")
+	}
+	kind := kinds[g.pick(len(kinds))]
+	natural := strings.HasPrefix(kind, "NATURAL ")
+	if natural && !(l.uniqAll && r.uniqAll) {
+		kind, natural = strings.TrimPrefix(kind, "NATURAL "), false
+	}
+	out := joinNode{rels: slices.Concat(l.rels, r.rels), joined: true, uniqK: natural, uniqAll: natural}
+	var qual string
+	switch {
+	case natural:
+	case kind == "CROSS JOIN":
+		if g.d.crossOn && g.pick(3) == 2 {
+			qual = " ON " + g.joinPred(l.rels, r.rels)
+		}
+	default:
+		switch q := g.pick(5); {
+		case q == 3 && l.uniqK && r.uniqK:
+			qual, out.uniqK = " USING (k)", true
+		case q == 4 && slices.Contains(g.d.onless, kind):
+		default:
+			qual = " ON " + g.joinPred(l.rels, r.rels)
+		}
+	}
+	if !strings.HasSuffix(kind, "CROSS JOIN") && strings.Count(kind, " ") > 0 && kind != "NATURAL JOIN" && g.pick(3) == 2 {
+		kind = strings.TrimSuffix(kind, "JOIN") + "OUTER JOIN"
+	}
+	ls, rs := l.sql, r.sql
+	if l.joined && g.pick(4) == 3 {
+		ls = "(" + ls + ")"
+		g.forms["parentheses"] = true
+	}
+	if r.joined {
+		if !g.d.stackedOn || g.pick(2) == 1 {
+			rs = "(" + rs + ")"
+			g.forms["parentheses"] = true
+		} else if qual != "" {
+			g.forms["stacked ON"] = true
+		}
+	}
+	switch {
+	case natural:
+		g.forms["NATURAL"] = true
+	case strings.HasPrefix(qual, " USING"):
+		g.forms["USING"] = true
+	case kind == "CROSS JOIN":
+		g.forms["CROSS JOIN"] = true
+	case qual == "":
+		g.forms["no qualification"] = true
+	}
+	out.sql = ls + " " + kind + " " + rs + qual
+	return out
+}
+
+// joinPred is an ON expression over the two operands' relations.
+func (g *leakGen) joinPred(l, r []rel) string {
+	key := func(rels []rel) string {
+		x := rels[g.pick(len(rels))]
+		if g.pick(3) == 2 {
+			return x.name + ".k"
+		}
+		if x.designated {
+			return x.name + ".acc_id"
+		}
+		return x.name + ".id"
+	}
+	s := key(l) + " = " + key(r)
+	switch g.pick(4) {
+	case 1:
+		s += " AND " + g.expr(slices.Concat(l, r), 2)
+	case 2:
+		s += g.orOp() + g.expr(slices.Concat(l, r), 2)
+	}
+	return s
+}
+
 // from returns a FROM clause and the relations it exposes.
 func (g *leakGen) from() (string, []rel) {
+	if g.tree {
+		return g.joinTree()
+	}
 	o := rel{"o", true}
 	a := rel{"a", false}
 	on := func(rels []rel) string {
@@ -376,13 +539,21 @@ func (g *leakGen) from() (string, []rel) {
 	}
 }
 
-func projection(rels []rel) string {
+// projection lists the designated relations' markers and, for a join
+// tree, every relation's id, so that rows differ whenever a relation is
+// matched differently.
+func (g *leakGen) projection(rels []rel) string {
 	var parts []string
 	n := 0
 	for _, r := range rels {
 		if r.designated {
 			parts = append(parts, fmt.Sprintf("%s.secret AS s%d", r.name, n))
 			n++
+		}
+	}
+	if g.tree {
+		for i, r := range rels {
+			parts = append(parts, fmt.Sprintf("%s.id AS r%d", r.name, i))
 		}
 	}
 	return strings.Join(parts, ", ")
@@ -409,6 +580,9 @@ func (g *leakGen) where(rels []rel) string {
 
 func (g *leakGen) tail(rels []rel) string {
 	lead := clauseLead(g.crTail)
+	if g.tree {
+		return []string{"", lead + "ORDER BY " + g.ref(rels)}[g.pick(2)]
+	}
 	switch g.pick(5) {
 	case 1:
 		return lead + "ORDER BY " + g.ref(rels)
@@ -424,18 +598,27 @@ func (g *leakGen) tail(rels []rel) string {
 type leakCase struct {
 	src string
 	dml bool
-	// influence: the designated reads are not projected (sublinks), so
-	// a leak shows as tenant-2 rows changing the tenant-1 answer.
+	// influence: a leak also shows as tenant-2 rows changing the
+	// tenant-1 answer (sublinks project no marker; in a join tree a
+	// leaked row may only suppress or duplicate others).
 	influence bool
 }
 
 func (g *leakGen) generate() leakCase {
 	hdr := "-- name: Q :many\n-- @param f: " + g.d.paramType + "\n"
 	if g.nest > 0 {
-		return leakCase{src: hdr + g.nested() + "\n"}
+		return leakCase{src: hdr + g.nested() + "\n", influence: g.tree}
 	}
 	if g.sub > 0 {
 		return leakCase{src: hdr + g.sublinked() + "\n", influence: true}
+	}
+	if g.setOp {
+		op := []string{"\nUNION ALL\n", "\nUNION\n"}[g.pick(2)]
+		return leakCase{src: hdr + g.treeBranch() + op + g.treeBranch() + "\n", influence: true}
+	}
+	if g.tree {
+		fromSQL, rels := g.from()
+		return leakCase{src: hdr + "SELECT " + g.projection(rels) + "\nFROM " + fromSQL + g.where(rels) + g.tail(rels) + "\n", influence: true}
 	}
 	switch g.pick(10) {
 	case 7: // UPDATE
@@ -491,8 +674,20 @@ func (g *leakGen) generate() leakCase {
 		return leakCase{src: hdr + strings.Join(branches, op) + "\n"}
 	default:
 		fromSQL, rels := g.from()
-		return leakCase{src: hdr + "SELECT " + projection(rels) + "\nFROM " + fromSQL + g.where(rels) + g.tail(rels) + "\n"}
+		return leakCase{src: hdr + "SELECT " + g.projection(rels) + "\nFROM " + fromSQL + g.where(rels) + g.tail(rels) + "\n"}
 	}
+}
+
+// treeBranch is one set-operation operand reading a join tree; it
+// projects one marker, so that every branch has the same arity.
+func (g *leakGen) treeBranch() string {
+	fromSQL, rels := g.from()
+	r, _ := firstDesignated(rels)
+	s := "SELECT " + r.name + ".secret AS s0 FROM " + fromSQL
+	if g.pick(2) == 1 {
+		s += " WHERE " + g.expr(rels, 1)
+	}
+	return s
 }
 
 // nested emits a SELECT whose designated reads all sit in a nested core
@@ -502,7 +697,7 @@ func (g *leakGen) generate() leakCase {
 func (g *leakGen) nested() string {
 	inner := func() string {
 		fromSQL, rels := g.from()
-		s := "SELECT " + projection(rels) + "\nFROM " + fromSQL
+		s := "SELECT " + g.projection(rels) + "\nFROM " + fromSQL
 		if g.pick(4) != 0 {
 			s += "\nWHERE " + g.expr(rels, 0)
 		}
@@ -520,6 +715,9 @@ func (g *leakGen) nested() string {
 		// Both branches project the same column list (s0 only), since
 		// UNION needs matching arity.
 		branch := func() string {
+			if g.tree {
+				return g.treeBranch()
+			}
 			o := []rel{{"o", true}}
 			b := "SELECT o.secret AS s0 FROM orders AS o"
 			if g.pick(2) == 0 {
@@ -533,7 +731,9 @@ func (g *leakGen) nested() string {
 	case 1:
 		s += "\nORDER BY 1"
 	case 2:
-		s += "\nLIMIT 1000"
+		if !g.tree {
+			s += "\nLIMIT 1000"
+		}
 	}
 	return s
 }
@@ -634,39 +834,53 @@ var tenant2Perturbations = []string{
 	"UPDATE orders SET acc_id = 3, k = 2, v = 2 WHERE tenant_id = 2",
 }
 
+// canonRows spells rows as a multiset: equal strings mean equal rows in
+// any order.
+func canonRows(rows [][]string) string {
+	ss := make([]string, len(rows))
+	for i, r := range rows {
+		ss[i] = strings.Join(r, "\x01")
+	}
+	slices.Sort(ss)
+	return strings.Join(ss, "\x02")
+}
+
+// perturbed runs f on the data as changed by the statement pert, inside
+// a rolled-back transaction.
+func perturbed(t *testing.T, eng leakEngine, pert string, f func()) {
+	t.Helper()
+	if err := eng.exec("BEGIN", nil); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := eng.exec("ROLLBACK", nil); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	if err := eng.exec(pert, nil); err != nil {
+		t.Fatal(err)
+	}
+	f()
+}
+
 // tenant2Influence reports the first perturbation of tenant 2's rows
 // that changes the answer of sql (rows compared as a multiset), each
 // run inside a rolled-back transaction; "" when none does.
 func tenant2Influence(t *testing.T, d leakDialect, eng leakEngine, sql string, args []any) (string, error) {
 	t.Helper()
-	canon := func(rows [][]string) string {
-		ss := make([]string, len(rows))
-		for i, r := range rows {
-			ss[i] = strings.Join(r, "\x01")
-		}
-		slices.Sort(ss)
-		return strings.Join(ss, "\x02")
-	}
 	_, base, err := eng.query(sql, args)
 	if err != nil {
 		return "", err
 	}
 	for _, pert := range tenant2Perturbations {
 		pert = d.rename(pert)
-		if err := eng.exec("BEGIN", nil); err != nil {
-			t.Fatal(err)
-		}
-		if err := eng.exec(pert, nil); err != nil {
-			t.Fatal(err)
-		}
-		_, rows, qerr := eng.query(sql, args)
-		if err := eng.exec("ROLLBACK", nil); err != nil {
-			t.Fatal(err)
-		}
+		var rows [][]string
+		var qerr error
+		perturbed(t, eng, pert, func() { _, rows, qerr = eng.query(sql, args) })
 		if qerr != nil {
 			return "", qerr
 		}
-		if canon(rows) != canon(base) {
+		if canonRows(rows) != canonRows(base) {
 			return pert, nil
 		}
 	}
@@ -697,12 +911,72 @@ func leakArgs(seq []string) []any {
 
 const tenant2Rows = "SELECT id, v FROM orders WHERE tenant_id = 2 ORDER BY id"
 
+const allOrders = "SELECT id, tenant_id, acc_id, k, v FROM orders ORDER BY id"
+
+// leakLimit is the generator's only LIMIT.
+const leakLimit = 1000
+
+// ownOnly are the data states with no other tenant's row: tenant 1
+// alone, and no row at all (a tenant without data, which is the only
+// state where an outer join without an ON null-extends).
+var ownOnly = []string{tenant2Perturbations[0], "DELETE FROM orders"}
+
+// ownRowsKept is the over-restriction half of the property: in each
+// ownOnly state (inside a rolled-back transaction), the woven query must
+// return what the unwoven one returns, as a multiset. The policy
+// predicate is then TRUE for every row of the designated table under
+// both leakPolicies spellings (tenant_id is NOT NULL and 1), so scoping
+// each read changes no read, and any difference comes from a conjunct
+// that also judged null-extended rows. That holds for aggregates, set
+// operations, anti-joins and sublinks alike, since each computes over
+// the same rows. The one exception is a LIMIT that cuts: without a total
+// order the engine may keep different rows for the two plans, so only
+// the number of rows is compared then. (The policy variants would need
+// another argument if a predicate could be FALSE or NULL on a tenant-1
+// row.) It returns "" when the rows agree.
+func ownRowsKept(t *testing.T, d leakDialect, eng leakEngine, plain, woven ast.Rendering) string {
+	t.Helper()
+	var finding string
+	for _, state := range ownOnly {
+		perturbed(t, eng, d.rename(state), func() {
+			_, want, err := eng.query(plain.SQL, leakArgs(plain.ParamsSeq))
+			if err != nil {
+				finding = fmt.Sprintf("the unwoven query fails after %q: %v", state, err)
+				return
+			}
+			_, got, err := eng.query(woven.SQL, leakArgs(woven.ParamsSeq))
+			if err != nil {
+				finding = fmt.Sprintf("the woven query fails after %q: %v", state, err)
+				return
+			}
+			cut := len(want) == leakLimit && strings.Contains(plain.SQL, "LIMIT")
+			if len(got) != len(want) || !cut && canonRows(got) != canonRows(want) {
+				finding = fmt.Sprintf("OWN ROWS CHANGED: with no other tenant's row present (after %q) the woven query returns %d rows, the unwoven one %d", state, len(got), len(want))
+			}
+		})
+		if finding != "" {
+			break
+		}
+	}
+	return finding
+}
+
 // checkNoLeak is the property. It returns true when the input was
 // usable (the pipeline accepted it and the unwoven query runs).
 func checkNoLeak(t *testing.T, d leakDialect, eng leakEngine, raw []byte) bool {
 	t.Helper()
+	usable, finding := judgeLeak(t, d, eng, raw)
+	if finding != "" {
+		t.Fatal(finding)
+	}
+	return usable
+}
+
+// judgeLeak is checkNoLeak returning the violation instead of failing.
+func judgeLeak(t *testing.T, d leakDialect, eng leakEngine, raw []byte) (usable bool, finding string) {
+	t.Helper()
 	if len(raw) == 0 {
-		return false
+		return false, ""
 	}
 	g := newLeakGen(raw, d)
 	lc := g.generate()
@@ -712,25 +986,24 @@ func checkNoLeak(t *testing.T, d leakDialect, eng leakEngine, raw []byte) bool {
 
 	f, diags := template.NewScanner(drv.profile).ScanFile("q.sql", []byte(lc.src))
 	if diagnostics.HasErrors(diags) || len(f.Queries) != 1 {
-		return false
+		return false, ""
 	}
 	q := f.Queries[0]
 	wres, rs, diags, err := scanChecks(drv, pols, q, 0, false)
 	if err != nil || diagnostics.HasErrors(diags) || len(rs) == 0 {
-		return false // refused loudly (incl. SQLETCH125): not a leak
+		return false, "" // refused loudly (incl. SQLETCH125): not a leak
 	}
 	tree, err := drv.frontend.Parse(rs[0].SQL)
 	if err != nil {
-		t.Fatalf("woven maximal rendering does not parse: %v\n%s", err, rs[0].SQL)
+		return usable, fmt.Sprintf("woven maximal rendering does not parse: %v\n%s", err, rs[0].SQL)
 	}
 	if ed := policy.Enforce(drv.profile, drv.frontend, pols, wres.Query, tree, rs[0]); diagnostics.HasErrors(ed) {
 		// Weave accepted and woven it, enforcement disagrees: one of
 		// the two misreads the query.
-		t.Fatalf("Weave/Enforce disagree on\n%s\nwoven:\n%s\nenforce: %+v", lc.src, rs[0].SQL, ed)
+		return usable, fmt.Sprintf("Weave/Enforce disagree on\n%s\nwoven:\n%s\nenforce: %+v", lc.src, rs[0].SQL, ed)
 	}
 
 	keys, _ := shape.Enumerate(wres.Query, 64)
-	usable := false
 	for _, k := range keys {
 		plain, err1 := ast.RenderShape(drv.profile, q, k.Guards, k.Selection(), k.OrderSelection(), k.InSelection())
 		woven, err2 := ast.RenderShape(drv.profile, wres.Query, k.Guards, k.Selection(), k.OrderSelection(), k.InSelection())
@@ -738,9 +1011,11 @@ func checkNoLeak(t *testing.T, d leakDialect, eng leakEngine, raw []byte) bool {
 			continue
 		}
 		if lc.dml {
-			if checkDMLShape(t, eng, d.rename(tenant2Rows), lc.src, plain, woven) {
-				usable = true
+			ok, finding := checkDMLShape(t, d, eng, lc.src, plain, woven)
+			if finding != "" {
+				return usable, finding
 			}
+			usable = usable || ok
 			continue
 		}
 		if _, _, err := eng.query(plain.SQL, leakArgs(plain.ParamsSeq)); err != nil {
@@ -749,73 +1024,75 @@ func checkNoLeak(t *testing.T, d leakDialect, eng leakEngine, raw []byte) bool {
 		usable = true
 		cols, rows, err := eng.query(woven.SQL, leakArgs(woven.ParamsSeq))
 		if err != nil {
-			t.Fatalf("unwoven query runs but the woven one fails: %v\ntemplate:\n%s\nwoven:\n%s", err, lc.src, woven.SQL)
+			return usable, fmt.Sprintf("unwoven query runs but the woven one fails: %v\ntemplate:\n%s\nwoven:\n%s", err, lc.src, woven.SQL)
 		}
 		for _, row := range rows {
 			for i, c := range cols {
 				if strings.HasPrefix(c, "s") && row[i] == "T2" {
-					t.Fatalf("TENANT LEAK: tid=1 read a tenant-2 row (column %s)\ntemplate:\n%s\nwoven shape %s:\n%s",
+					return usable, fmt.Sprintf("TENANT LEAK: tid=1 read a tenant-2 row (column %s)\ntemplate:\n%s\nwoven shape %s:\n%s",
 						c, lc.src, k, woven.SQL)
 				}
 			}
 		}
+		if f := ownRowsKept(t, d, eng, plain, woven); f != "" {
+			return usable, fmt.Sprintf("%s\ntemplate:\n%s\nwoven shape %s:\n%s", f, lc.src, k, woven.SQL)
+		}
 		if lc.influence {
 			pert, err := tenant2Influence(t, d, eng, woven.SQL, leakArgs(woven.ParamsSeq))
 			if err != nil {
-				t.Fatalf("woven query fails under a tenant-2 perturbation: %v\ntemplate:\n%s\nwoven:\n%s", err, lc.src, woven.SQL)
+				return usable, fmt.Sprintf("woven query fails under a tenant-2 perturbation: %v\ntemplate:\n%s\nwoven:\n%s", err, lc.src, woven.SQL)
 			}
 			if pert != "" {
-				t.Fatalf("TENANT LEAK: tenant 2's rows change tid=1's answer (after %q)\ntemplate:\n%s\nwoven shape %s:\n%s",
+				return usable, fmt.Sprintf("TENANT LEAK: tenant 2's rows change tid=1's answer (after %q)\ntemplate:\n%s\nwoven shape %s:\n%s",
 					pert, lc.src, k, woven.SQL)
 			}
 		}
 	}
-	return usable
+	return usable, ""
 }
 
 // checkDMLShape runs the unwoven and the woven statement each in a
 // rolled-back transaction and requires the woven one to leave tenant
-// 2's rows untouched.
-func checkDMLShape(t *testing.T, eng leakEngine, tenant2Rows, src string, plain, woven ast.Rendering) bool {
+// 2's rows untouched, and, with tenant 2 deleted, to leave the same
+// table behind as the unwoven one (ownRowsKept's argument; a generated
+// UPDATE sets constants, so which matching source row it uses cannot
+// matter).
+func checkDMLShape(t *testing.T, d leakDialect, eng leakEngine, src string, plain, woven ast.Rendering) (usable bool, finding string) {
 	t.Helper()
-	_, before, err := eng.query(tenant2Rows, nil)
+	// after runs r on the data as changed by setup and returns probe's rows.
+	after := func(setup string, r ast.Rendering, probe string) (string, error) {
+		var rows [][]string
+		var err error
+		perturbed(t, eng, d.rename(setup), func() {
+			if err = eng.exec(r.SQL, leakArgs(r.ParamsSeq)); err == nil {
+				_, rows, err = eng.query(d.rename(probe), nil)
+			}
+		})
+		return fmt.Sprint(rows), err
+	}
+	const asIs = "DELETE FROM orders WHERE 1 = 0"
+	_, rows, err := eng.query(d.rename(tenant2Rows), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	run := func(r ast.Rendering) error {
-		if err := eng.exec("BEGIN", nil); err != nil {
-			t.Fatal(err)
-		}
-		defer func() {
-			if err := eng.exec("ROLLBACK", nil); err != nil {
-				t.Fatal(err)
-			}
-		}()
-		if err := eng.exec(r.SQL, leakArgs(r.ParamsSeq)); err != nil {
-			return err
-		}
-		_, after, err := eng.query(tenant2Rows, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if fmt.Sprint(after) != fmt.Sprint(before) {
-			return errLeak
-		}
-		return nil
+	before := fmt.Sprint(rows)
+	if _, err := after(asIs, plain, tenant2Rows); err != nil {
+		return false, ""
 	}
-	if err := run(plain); err != nil && err != errLeak {
-		return false
+	got, err := after(asIs, woven, tenant2Rows)
+	if err != nil {
+		return true, fmt.Sprintf("unwoven statement runs but the woven one fails: %v\ntemplate:\n%s\nwoven:\n%s", err, src, woven.SQL)
 	}
-	switch err := run(woven); {
-	case err == errLeak:
-		t.Fatalf("TENANT LEAK: tid=1 modified tenant-2 rows\ntemplate:\n%s\nwoven:\n%s", src, woven.SQL)
-	case err != nil:
-		t.Fatalf("unwoven statement runs but the woven one fails: %v\ntemplate:\n%s\nwoven:\n%s", err, src, woven.SQL)
+	if got != before {
+		return true, fmt.Sprintf("TENANT LEAK: tid=1 modified tenant-2 rows\ntemplate:\n%s\nwoven:\n%s", src, woven.SQL)
 	}
-	return true
+	want, err1 := after(tenant2Perturbations[0], plain, allOrders)
+	got, err2 := after(tenant2Perturbations[0], woven, allOrders)
+	if err1 != nil || err2 != nil || got != want {
+		return true, fmt.Sprintf("OWN ROWS CHANGED: with no other tenant's row present the woven statement leaves other rows than the unwoven one (%v, %v)\ntemplate:\n%s\nwoven:\n%s", err1, err2, src, woven.SQL)
+	}
+	return true, ""
 }
-
-var errLeak = fmt.Errorf("tenant-2 rows changed")
 
 // ---- SQLite: in process, so this target runs in the plain suite and CI.
 
@@ -825,6 +1102,8 @@ var sqliteLeakDialect = leakDialect{
 	quirkCols:  []string{"offset", "window", "fetch", "end"},
 	updateFrom: true,
 	orReplace:  true,
+	crossOn:    true,
+	onless:     []string{"JOIN", "LEFT JOIN"},
 }
 
 type sqliteLeakEngine struct{ conn *sqlite3.Conn }
@@ -958,6 +1237,172 @@ func sublinkLeakSeeds() [][]byte {
 	}
 }
 
+// joinTreeSeed is one join-tree input (leakGen.tree) and what it decodes
+// to: the FROM clause per dialect it is meant for.
+type joinTreeSeed struct {
+	raw     []byte
+	from    map[string]string // by dialect name
+	refused bool              // the weaver must refuse it
+}
+
+// joinTreeSeeds: the ON placements a scan that ignores CROSS JOIN,
+// stacked ONs, NATURAL and ON-less joins gets wrong, then neutral trees
+// for the fuzzer to mutate, one per selector.
+func joinTreeSeeds() []joinTreeSeed {
+	return []joinTreeSeed{
+		{ // leaks tenant 2
+			raw:     []byte{0xF8, 1, 0, 0, 0, 1, 0, 2, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0},
+			from:    map[string]string{"postgres": "acc AS a2 FULL JOIN orders AS o1 CROSS JOIN acc AS a0 ON a2.id = o1.acc_id"},
+			refused: true,
+		},
+		{ // leaks tenant 2
+			raw: []byte{0xF8, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0},
+			from: map[string]string{
+				"postgres": "acc AS a2 RIGHT JOIN acc AS a1 LEFT JOIN orders AS o1 ON a1.id = o1.acc_id ON a2.id = a1.id",
+				"mysql":    "acc AS a2 RIGHT JOIN acc AS a1 LEFT JOIN orders AS o1 ON a1.id = o1.acc_id ON a2.id = a1.id",
+			},
+		},
+		{ // loses own rows
+			raw: []byte{0xF8, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0},
+			from: map[string]string{
+				"postgres": "acc AS a2 JOIN acc AS a1 LEFT JOIN orders AS o1 ON a1.id = o1.acc_id ON a2.id = a1.id",
+				"mysql":    "acc AS a2 JOIN acc AS a1 LEFT JOIN orders AS o1 ON a1.id = o1.acc_id ON a2.id = a1.id",
+			},
+		},
+		{ // loses own rows
+			raw: []byte{0xF8, 1, 1, 0, 0, 1, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0},
+			from: map[string]string{
+				"sqlite":   "acc AS a2 NATURAL LEFT JOIN orders AS o1 JOIN acc AS a0 ON a2.id = a0.id",
+				"postgres": "acc AS a2 NATURAL LEFT JOIN orders AS o1 JOIN acc AS a0 ON a2.id = a0.id",
+				"mysql":    "acc AS a2 NATURAL LEFT JOIN orders AS o1 JOIN acc AS a0 ON a2.id = a0.id",
+			},
+			refused: true,
+		},
+		{ // loses own rows
+			raw:     []byte{0xF8, 1, 1, 0, 0, 1, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0},
+			from:    map[string]string{"postgres": "acc AS a2 NATURAL FULL JOIN orders AS o1 JOIN acc AS a0 ON a2.id = a0.id"},
+			refused: true,
+		},
+		{ // loses own rows when the tenant has none in orders
+			raw:     []byte{0xF8, 1, 1, 0, 0, 1, 1, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0},
+			from:    map[string]string{"sqlite": "acc AS a2 LEFT JOIN orders AS o1 JOIN acc AS a0 ON a2.id = a0.id"},
+			refused: true,
+		},
+		{ // leaks tenant 2: TiDB exchanges the locations of o1 and o2
+			raw:     []byte{0xF8, 2, 2, 0, 0, 0, 1, 1, 5, 0, 0, 0, 0, 0, 0, 0, 2, 0, 1, 5, 0, 2, 0, 0, 0, 0, 0, 0, 0, 1, 0},
+			from:    map[string]string{"mysql": "acc AS a3 CROSS JOIN (orders AS o1 RIGHT JOIN orders AS o2 ON o1.acc_id = o2.acc_id) RIGHT JOIN acc AS a0 ON o2.acc_id = a0.id"},
+			refused: true,
+		},
+		{raw: []byte{0xF8, 0, 0, 0, 1}},
+		{raw: []byte{0xF9, 2, 1, 0, 1, 0, 1, 0, 0, 1}},
+		{raw: []byte{0xFA, 0, 0, 0, 0, 1}},
+		{raw: []byte{0xFC, 0, 0, 0, 0, 0, 1}},
+		{raw: []byte{0xFE, 0, 0, 0, 0, 1}},
+	}
+}
+
+// joinTreeRaw is joinTreeSeeds as fuzz inputs.
+func joinTreeRaw() [][]byte {
+	var out [][]byte
+	for _, s := range joinTreeSeeds() {
+		out = append(out, s.raw)
+	}
+	return out
+}
+
+// checkJoinTreeSeeds pins that each seed still decodes to the shape it
+// is named for, and that the weaver refuses it or weaves it correctly.
+func checkJoinTreeSeeds(t *testing.T, d leakDialect, eng leakEngine) {
+	t.Helper()
+	for i, s := range joinTreeSeeds() {
+		want, ok := s.from[d.name]
+		if !ok {
+			continue
+		}
+		src := newLeakGen(s.raw, d).generate().src
+		if !strings.Contains(src, "\nFROM "+want+"\n") {
+			t.Errorf("seed %d no longer decodes to %q:\n%s", i, want, src)
+			continue
+		}
+		if usable := checkNoLeak(t, d, eng, s.raw); usable == s.refused {
+			t.Errorf("seed %d: usable = %v, want %v:\n%s", i, usable, !s.refused, src)
+		}
+	}
+}
+
+var (
+	wovenWhereRe = regexp.MustCompile(`WHERE (\(o\d\.tenant_id = [^)]*\)( AND )?)+`)
+	wovenOnRe    = regexp.MustCompile(` AND \(o\d\.tenant_id = `)
+)
+
+// checkJoinTreesLive fails when random join trees drift out of what the
+// pipeline accepts and the engine runs, or stop reaching a join form or
+// the ON weave.
+func checkJoinTreesLive(t *testing.T, d leakDialect, eng leakEngine, forms ...string) {
+	t.Helper()
+	const n = 1500
+	rng := rand.New(rand.NewPCG(1, 2))
+	drv := driverFor(config.Config{Dialect: d.name})
+	usable, onWoven, seen := 0, 0, map[string]int{}
+	for range n {
+		raw := make([]byte, 40)
+		for i := range raw {
+			raw[i] = byte(rng.Uint32())
+		}
+		raw[0] = 0xF8 | raw[0]&1
+		if !checkNoLeak(t, d, eng, raw) {
+			continue
+		}
+		usable++
+		g := newLeakGen(raw, d)
+		src := d.rename(g.generate().src)
+		for f := range g.forms {
+			seen[f]++
+		}
+		fl, _ := template.NewScanner(drv.profile).ScanFile("q.sql", []byte(src))
+		_, rs, _, err := scanChecks(drv, leakPolicies(d, int(raw[0])), fl.Queries[0], 0, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if wovenOnRe.MatchString(wovenWhereRe.ReplaceAllString(rs[0].SQL, "")) {
+			onWoven++
+		}
+	}
+	if usable < n/5 {
+		t.Errorf("only %d/%d join trees were usable on %s", usable, n, d.name)
+	}
+	if onWoven < n/30 {
+		t.Errorf("only %d/%d join trees were woven into an ON on %s", onWoven, n, d.name)
+	}
+	for _, f := range forms {
+		if seen[f] < n/100 {
+			t.Errorf("only %d/%d usable join trees contain %s on %s", seen[f], n, f, d.name)
+		}
+	}
+	t.Logf("%s: usable %d/%d, ON-woven %d, forms %v", d.name, usable, n, onWoven, seen)
+}
+
+func TestPolicyWeaveNoLeak_JoinTreesAreLive(t *testing.T) {
+	eng := newSQLiteLeakEngine(t)
+	checkJoinTreeSeeds(t, sqliteLeakDialect, eng)
+	checkJoinTreesLive(t, sqliteLeakDialect, eng, "NATURAL", "USING", "CROSS JOIN", "parentheses", "no qualification")
+}
+
+// TestPolicyWeaveNoLeak_OwnRowsCheckIsLive pins the over-restriction
+// oracle itself: a conjunct moved from the LEFT JOIN's ON to WHERE drops
+// null-extended rows, and one in the right place drops none.
+func TestPolicyWeaveNoLeak_OwnRowsCheckIsLive(t *testing.T) {
+	eng := newSQLiteLeakEngine(t)
+	r := func(sql string) ast.Rendering { return ast.Rendering{SQL: sql} }
+	plain := r("SELECT o.secret AS s0 FROM acc AS a LEFT JOIN orders AS o ON o.acc_id = a.id")
+	if f := ownRowsKept(t, sqliteLeakDialect, eng, plain, r(plain.SQL+" AND o.tenant_id = 1")); f != "" {
+		t.Errorf("a correct weave is reported: %s", f)
+	}
+	if f := ownRowsKept(t, sqliteLeakDialect, eng, plain, r(plain.SQL+" WHERE o.tenant_id = 1")); f == "" {
+		t.Error("a WHERE conjunct that drops null-extended rows is not reported")
+	}
+}
+
 var mysqlLeakDialect = leakDialect{
 	name:          "mysql",
 	paramType:     "bigint",
@@ -965,6 +1410,9 @@ var mysqlLeakDialect = leakDialect{
 	rightJoin:     true,
 	mysqlOps:      true,
 	multiTableDML: true,
+	stackedOn:     true,
+	crossOn:       true,
+	onless:        []string{"JOIN"},
 }
 
 // mysqlLeakSeeds are MySQL-only regressions: the boolean operators
@@ -998,7 +1446,7 @@ func TestMySQLLeakSeedsCarryLooseOps(t *testing.T) {
 
 // FuzzPolicyWeaveNoLeak_SQLite: see the file comment.
 func FuzzPolicyWeaveNoLeak_SQLite(f *testing.F) {
-	for _, s := range leakSeeds() {
+	for _, s := range slices.Concat(leakSeeds(), joinTreeRaw()) {
 		f.Add(s)
 	}
 	eng := newSQLiteLeakEngine(f)

@@ -42,6 +42,7 @@ var postgresLeakDialect = leakDialect{
 	fullJoin:    true,
 	updateFrom:  true,
 	deleteUsing: true,
+	stackedOn:   true,
 }
 
 type pgLeakEngine struct {
@@ -191,7 +192,7 @@ func newMySQLLeakEngine(tb testing.TB) leakEngine {
 }
 
 func FuzzPolicyWeaveNoLeak_Postgres(f *testing.F) {
-	for _, s := range slices.Concat(leakSeeds(), nestedLeakSeeds(), sublinkLeakSeeds()) {
+	for _, s := range slices.Concat(leakSeeds(), nestedLeakSeeds(), sublinkLeakSeeds(), joinTreeRaw()) {
 		f.Add(s)
 	}
 	eng := newPostgresLeakEngine(f)
@@ -201,7 +202,7 @@ func FuzzPolicyWeaveNoLeak_Postgres(f *testing.F) {
 }
 
 func FuzzPolicyWeaveNoLeak_MySQL(f *testing.F) {
-	for _, s := range append(leakSeeds(), mysqlLeakSeeds()...) {
+	for _, s := range slices.Concat(leakSeeds(), mysqlLeakSeeds(), joinTreeRaw()) {
 		f.Add(s)
 	}
 	eng := newMySQLLeakEngine(f)
@@ -303,6 +304,12 @@ func TestPolicyWeaveNoLeak_ServerGeneratorsAreLive(t *testing.T) {
 				t.Errorf("only %d/%d generated cases were usable on %s", usable, n, tc.d.name)
 			}
 			t.Logf("%s: usable %d/%d", tc.d.name, usable, n)
+			checkJoinTreeSeeds(t, tc.d, eng)
+			forms := []string{"NATURAL", "USING", "CROSS JOIN", "stacked ON", "parentheses"}
+			if len(tc.d.onless) > 0 {
+				forms = append(forms, "no qualification")
+			}
+			checkJoinTreesLive(t, tc.d, eng, forms...)
 		})
 	}
 }
@@ -368,6 +375,127 @@ func TestPolicyWeave_JoinAliasHidden_Counterexample(t *testing.T) {
 			}
 			if !refused {
 				t.Fatalf("want SQLETCH125, got %+v", diags)
+			}
+		})
+	}
+}
+
+// Counterexamples for the ON placement of design 14 §D2. preFixWoven is
+// the query with the conjunct in the ON a scan that ignores CROSS JOIN,
+// stacked ONs and NATURAL joins would pick: it either reads tenant 2's
+// rows, or loses tenant 1's own rows although no other tenant exists.
+// The weaver must refuse the shape, or weave it so that neither happens.
+func TestPolicyWeave_OnPlacement_Counterexample(t *testing.T) {
+	const c = " AND (o.tenant_id = 1)"
+	cases := []struct {
+		name string
+		from string // <W> marks the wrong place
+		// mysql: the shape exists on MySQL too.
+		mysql   bool
+		leaks   bool // false: loses own rows
+		refused bool
+	}{
+		{
+			name:  "CROSS JOIN nested under a FULL JOIN",
+			from:  "acc AS a FULL JOIN orders AS o CROSS JOIN acc AS p ON a.id = o.acc_id<W>",
+			leaks: true, refused: true,
+		},
+		{
+			name:  "NATURAL LEFT OUTER JOIN under a FULL JOIN",
+			from:  "acc AS p FULL JOIN acc AS a (aid, k, g) NATURAL LEFT OUTER JOIN orders AS o ON p.id = a.aid<W>",
+			leaks: true, refused: true,
+		},
+		{
+			name:  "NATURAL JOIN ONLY under a FULL JOIN",
+			from:  "acc AS p FULL JOIN acc AS a (aid, k, g) NATURAL JOIN ONLY orders AS o ON p.id = a.aid<W>",
+			leaks: true, refused: true,
+		},
+		{
+			name:  "self-join under a parenthesized RIGHT JOIN",
+			from:  "acc AS x CROSS JOIN (orders AS q RIGHT JOIN orders AS o ON q.acc_id = o.acc_id<W>) RIGHT JOIN acc AS a ON o.acc_id = a.id",
+			mysql: true, leaks: true, refused: true,
+		},
+		{
+			name:  "stacked ON under a RIGHT JOIN",
+			from:  "acc AS a RIGHT JOIN acc AS p LEFT JOIN orders AS o ON o.acc_id = p.id ON a.id = p.k<W>",
+			mysql: true, leaks: true,
+		},
+		{
+			name:  "stacked ON under an INNER JOIN",
+			from:  "acc AS a JOIN acc AS p LEFT JOIN orders AS o ON o.acc_id = p.id ON a.id = p.id<W>",
+			mysql: true,
+		},
+		{
+			name:  "NATURAL LEFT JOIN followed by JOIN",
+			from:  "acc AS a NATURAL LEFT JOIN orders AS o JOIN acc AS p ON p.id = a.id<W>",
+			mysql: true, refused: true,
+		},
+	}
+	for _, dl := range []struct {
+		d   leakDialect
+		eng func(testing.TB) leakEngine
+	}{
+		{postgresLeakDialect, newPostgresLeakEngine},
+		{mysqlLeakDialectFor(), newMySQLLeakEngine},
+	} {
+		t.Run(dl.d.name, func(t *testing.T) {
+			eng, d := dl.eng(t), dl.d
+			drv := driverFor(config.Config{Dialect: d.name})
+			// answers returns the query's rows with both tenants present
+			// and with tenant 1 alone.
+			answers := func(t *testing.T, sql string, args []any) (both, own string) {
+				t.Helper()
+				_, rows, err := eng.query(sql, args)
+				if err != nil {
+					t.Fatalf("%v\n%s", err, sql)
+				}
+				both = canonRows(rows)
+				perturbed(t, eng, d.rename(tenant2Perturbations[0]), func() { _, rows, err = eng.query(sql, args) })
+				if err != nil {
+					t.Fatalf("%v\n%s", err, sql)
+				}
+				return both, canonRows(rows)
+			}
+			for _, tc := range cases {
+				if d.name == "mysql" && !tc.mysql {
+					continue
+				}
+				t.Run(tc.name, func(t *testing.T) {
+					sql := d.rename("SELECT o.secret AS s0 FROM " + strings.ReplaceAll(tc.from, "<W>", ""))
+					_, want := answers(t, sql, nil)
+					both, own := answers(t, d.rename("SELECT o.secret AS s0 FROM "+strings.ReplaceAll(tc.from, "<W>", c)), nil)
+					if tc.leaks && both == own {
+						t.Fatal("counterexample is dead: tenant 2 does not influence the wrong placement")
+					}
+					if !tc.leaks && own == want {
+						t.Fatal("counterexample is dead: the wrong placement keeps every own row")
+					}
+
+					fl, diags := template.NewScanner(drv.profile).ScanFile("q.sql", []byte("-- name: Q :many\n"+sql+"\n"))
+					if diagnostics.HasErrors(diags) || len(fl.Queries) != 1 {
+						t.Fatalf("scan: %+v", diags)
+					}
+					_, rs, diags, err := scanChecks(drv, leakPolicies(d, 0), fl.Queries[0], 0, false)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if tc.refused {
+						if len(diags) != 1 || diags[0].Code != diagnostics.CodePolicyUnweavable {
+							t.Fatalf("want exactly one SQLETCH125, got %+v", diags)
+						}
+						return
+					}
+					if diagnostics.HasErrors(diags) || len(rs) == 0 {
+						t.Fatalf("want a woven query, got %+v", diags)
+					}
+					both, own = answers(t, rs[0].SQL, leakArgs(rs[0].ParamsSeq))
+					if both != own {
+						t.Errorf("LEAK: tenant 2's rows influence\n%s", rs[0].SQL)
+					}
+					if own != want {
+						t.Errorf("own rows lost by\n%s", rs[0].SQL)
+					}
+				})
 			}
 		})
 	}
