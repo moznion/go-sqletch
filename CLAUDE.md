@@ -72,8 +72,8 @@ regression test.
   refuse the target. The rc-era build-from-source workaround
   (`GOTOOLCHAIN=… go install`, CI `install-mode: goinstall`) was
   dropped at 1.27.0. Separately, staticcheck+unused stay disabled in
-  .golangci.yml and run via the standalone staticcheck 2026.2rc1
-  (`go install honnef.co/go/tools/cmd/staticcheck@v0.8.0-rc.1`),
+  .golangci.yml and run via the standalone staticcheck 2026.2.2
+  (`go install honnef.co/go/tools/cmd/staticcheck@v0.8.2`),
   skipping generated `/gen` packages (no generated-file exclusion in
   the standalone binary): golangci builds bundling honnef.co/go/tools
   v0.7.0 panic in buildir on the go1.27 LINUX stdlib (macOS happens
