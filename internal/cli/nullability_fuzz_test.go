@@ -137,6 +137,10 @@ type nullGen struct {
 	// base table, stars over merging joins), below more nested bodies. Off, no byte is decoded for it.
 	named   bool
 	aliases []string // the FROM aliases of the current query, with named
+	// implicit makes most queries aggregate without GROUP BY, beside columns
+	// and in every position, over inputs that are often empty. Off, no byte
+	// is decoded for it.
+	implicit bool
 	// spell holds the spelling choices of a marked input (nullSpellMark).
 	spell []byte
 }
@@ -196,6 +200,87 @@ var cteReadsPrefix = []byte{0xC7, 0xE5}
 // namedPrefix opens an input decoded with nullGen.named; cteReadsPrefix may
 // follow it.
 var namedPrefix = []byte("name")
+
+// implicitPrefix opens an input decoded with nullGen.implicit; namedPrefix
+// and cteReadsPrefix may follow it.
+var implicitPrefix = []byte("aggr")
+
+// implicitAgg emits an integer expression with an aggregate that belongs to
+// the query over rels, or to a subquery if that has the column it reads.
+func (g *nullGen) implicitAgg(rels []nullRel) string {
+	sub := func(sel string) string { // a FROM clause the aggregate may belong to instead
+		a := g.fresh("t")
+		if r := rels[g.pick(len(rels))].name; r != "" && g.pick(4) == 3 {
+			a = r
+		}
+		return "(SELECT " + sel + " FROM " + g.baseTable() + " AS " + a + " LIMIT 1)"
+	}
+	fn := func(arg string) string { return []string{"count", "max", "sum"}[g.pick(3)] + "(" + arg + ")" }
+	c := g.intCol(rels)
+	switch g.pick(9) {
+	case 1:
+		return "coalesce(" + g.agg(rels) + ", 0)"
+	case 2:
+		g.reads["aggregate in a window"] = true
+		return "sum(count(" + c + ")) OVER ()"
+	case 3:
+		g.reads["aggregate in a window"] = true
+		return "row_number() OVER (ORDER BY " + g.agg(rels) + ")"
+	case 4, 5:
+		g.reads["aggregate in a subquery"] = true
+		return sub(fn(c))
+	case 6:
+		g.reads["aggregate two subqueries down"] = true
+		return sub(sub(fn(c)))
+	case 7:
+		g.reads["aggregate over a subquery"] = true
+		if g.pick(2) == 1 {
+			return sub(fn(sub(c)))
+		}
+		return sub(fn(sub("1") + " + " + c))
+	default:
+		return g.agg(rels)
+	}
+}
+
+// implicitCore emits a query that aggregates without GROUP BY; ok is false
+// when no output can hold the aggregate.
+func (g *nullGen) implicitCore(depth int, kinds []nullCol, extend bool, vis []nullRel, from, where string) (string, []nullCol, bool) {
+	having := g.d.name == "mysql" && g.pick(3) == 2 // SQLite wants an aggregate elsewhere, too
+	at := slices.IndexFunc(kinds, func(c nullCol) bool { return !c.blob })
+	if !having && extend {
+		at, kinds = len(kinds), append(slices.Clone(kinds), nullCol{"k", false})
+	}
+	if !having && at < 0 {
+		return "", nil, false
+	}
+	items := make([]string, len(kinds))
+	for i, k := range kinds {
+		if i == at && !having {
+			items[i] = g.implicitAgg(vis)
+		} else {
+			items[i] = g.expr(vis, k.blob, depth)
+		}
+		if depth == 0 && !k.blob && g.pick(5) == 4 {
+			g.reads["@choose of an aggregate or a column"] = true
+			items[i] = fmt.Sprintf("\n@choose(o%d)\n@case(one)\n1\n@default\n%s\n@end", i, items[i])
+		}
+		items[i] += " AS " + k.name
+	}
+	tail := ""
+	if depth == 0 && g.pick(5) == 4 {
+		g.reads["@choose of a GROUP BY"] = true
+		tail = "\n@choose(g)\n@case(grouped)\nGROUP BY " + g.intCol(vis) + "\n@default\n@end"
+	}
+	if having {
+		g.reads["aggregate in HAVING"] = true
+		tail += "\nHAVING count(*) >= 0"
+	}
+	if depth > 0 {
+		g.reads["aggregate below the statement"] = true
+	}
+	return "SELECT " + strings.Join(items, ", ") + "\nFROM " + from + where + tail, kinds, true
+}
 
 // fromAlias names a FROM item.
 func (g *nullGen) fromAlias() string {
@@ -473,6 +558,9 @@ func (g *nullGen) pred(rels []nullRel, depth int) string {
 }
 
 func (g *nullGen) where(rels []nullRel, top bool) string {
+	if g.implicit && g.pick(2) == 1 {
+		return "\nWHERE 1 = 0"
+	}
 	if g.named && g.pick(4) != 0 {
 		return ""
 	}
@@ -760,6 +848,11 @@ func (g *nullGen) core(depth int, want []nullCol, outer []nullRel) (string, []nu
 			kinds = append(kinds, c)
 		}
 	}
+	if g.implicit && g.pick(3) != 2 {
+		if sql, cols, ok := g.implicitCore(depth, kinds, want == nil, vis, from, where); ok {
+			return sql, cols
+		}
+	}
 	items := make([]string, len(kinds))
 	tail := ""
 	mode := g.pick(6) // 4 = aggregate, 5 = GROUP BY
@@ -830,8 +923,12 @@ func (g *nullGen) dml() string {
 
 // generate returns a one-query template and whether it writes.
 func (g *nullGen) generate() (string, bool) {
-	if bytes.HasPrefix(g.b, namedPrefix) {
-		g.i, g.named, g.reads = len(namedPrefix), true, map[string]bool{}
+	if bytes.HasPrefix(g.b, implicitPrefix) {
+		g.i, g.implicit, g.reads = len(implicitPrefix), true, map[string]bool{}
+	}
+	if bytes.HasPrefix(g.b[g.i:], namedPrefix) {
+		g.i += len(namedPrefix)
+		g.named, g.reads = true, map[string]bool{}
 	}
 	if bytes.HasPrefix(g.b[g.i:], cteReadsPrefix) {
 		g.i += len(cteReadsPrefix)
@@ -868,6 +965,16 @@ func checkVerdictSound(t *testing.T, d nullDialect, eng nullEngine, raw []byte) 
 	t.Helper()
 	g := newNullGen(raw, d)
 	src, writes := g.generate()
+	if d.name == "mysql" {
+		// ONLY_FULL_GROUP_BY rejects most columns beside an aggregate.
+		mode := "DEFAULT"
+		if g.implicit {
+			mode = "''"
+		}
+		if err := eng.exec("SET SESSION sql_mode = "+mode, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
 	c := checkVerdictSoundSrc(t, d, eng, src, writes)
 	c.src, c.reads = src, g.reads
 	return c
@@ -1046,6 +1153,21 @@ func nullNamedInput(i int) []byte {
 	return append(b, nullInput(i)...)
 }
 
+// nullImplicitInput is nullInput(i) with nullGen.implicit, and sublinks
+// reading CTEs in every second one.
+func nullImplicitInput(i int) []byte {
+	b := slices.Clone(implicitPrefix)
+	if i%2 == 1 {
+		b = append(b, cteReadsPrefix...)
+	}
+	return append(b, nullInput(i)...)
+}
+
+var nullImplicitKinds = []string{
+	"aggregate in a window", "aggregate in a subquery", "aggregate two subqueries down", "aggregate over a subquery",
+	"aggregate below the statement", "@choose of an aggregate or a column", "@choose of a GROUP BY",
+}
+
 var nullCTEReadKinds = []string{
 	"sublink reads a CTE", "sublink in a nested body reads a CTE",
 	"sublink reads a chained CTE", "sublink reads a CTE shadowing a table",
@@ -1111,6 +1233,13 @@ func FuzzNullabilitySound_SQLite(f *testing.F) {
 		f.Add(nullSpellInput(i))
 		f.Add(nullCTEInput(i))
 		f.Add(nullSpellCTEInput(i))
+		f.Add(nullImplicitInput(i))
+	}
+	// Inputs that catch an analyzer blind to an aggregate without GROUP BY: in
+	// any place (30), in a derived table or CTE (5113), beside a column of
+	// another @choose block (396), with a subquery as argument (4548).
+	for _, i := range []int{30, 5113, 396, 4548} {
+		f.Add(nullImplicitInput(i))
 	}
 	// Inputs that catch an analyzer comparing names exactly: any of them
 	// (81), the view lookup (1227), poisoning (19636), CTE lookup (28972).
@@ -1171,6 +1300,10 @@ func TestNullabilitySound_SQLiteSpellingsAreLive(t *testing.T) {
 
 func TestNullabilitySound_SQLiteCTEReadsAreLive(t *testing.T) {
 	checkNullGeneratorLive(t, sqliteNullDialect, newSQLiteNullEngine(t), nullCTEInput, 2000, nullCTEReadKinds...)
+}
+
+func TestNullabilitySound_SQLiteImplicitAggregatesAreLive(t *testing.T) {
+	checkNullGeneratorLive(t, sqliteNullDialect, newSQLiteNullEngine(t), nullImplicitInput, 2000, nullImplicitKinds...)
 }
 
 // The spellings must vary the CTE names, in every kind of CTE read.
