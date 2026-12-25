@@ -27,9 +27,6 @@ composition of pre-verified constant fragments.
 go test ./...                              # unit suites (no DB)
 go test -tags devdb ./internal/e2e/        # real-DB E2E (needs Docker or SQLETCH_TEST_DSN)
 golangci-lint run --build-tags devdb ./... # must be 0 issues before "done"
-staticcheck -tags devdb -checks all $(go list ./... | grep -v '/gen$')
-                                           # ALSO required 0 issues: staticcheck+unused
-                                           # are disabled in .golangci.yml (see policy)
 goimports -w .                             # run after every change
 go run ./cmd/sqletch generate --config examples/postgres/sqletch.yaml
 go test ./internal/template -run '^$' -fuzz=FuzzScan -fuzztime=15s
@@ -67,19 +64,12 @@ regression test.
   on 1.26) was considered and rejected 2026-08, during the rc period:
   it would need a build-tagged v1 fallback for the LSP's json/v2
   decode path plus a 1.26 CI leg to test it — not worth it.
-  golangci-lint must be a go1.27-built binary: v2.13.0+ works
-  (released 2026-08-19, built with Go 1.27.0); older release binaries
-  refuse the target. The rc-era build-from-source workaround
-  (`GOTOOLCHAIN=… go install`, CI `install-mode: goinstall`) was
-  dropped at 1.27.0. Separately, staticcheck+unused stay disabled in
-  .golangci.yml and run via the standalone staticcheck 2026.2.2
-  (`go install honnef.co/go/tools/cmd/staticcheck@v0.8.2`),
-  skipping generated `/gen` packages (no generated-file exclusion in
-  the standalone binary): golangci builds bundling honnef.co/go/tools
-  v0.7.0 panic in buildir on the go1.27 LINUX stdlib (macOS happens
-  not to trip it), and v2.13.0 still bundles only the rc
-  (v0.8.0-rc.1). Fold back into golangci-lint once it bundles
-  honnef.co/go/tools >= v0.8.0 final. CI's setup-go reads
+  golangci-lint must be v2.15.0 or later: it runs staticcheck and
+  unused, and v2.15.0 is the first release that bundles
+  honnef.co/go/tools v0.8.2, the version checked against Go 1.27
+  (v0.7.0 panics on the go1.27 LINUX stdlib). Do not add a separate staticcheck install.
+  staticcheck's `QF*` checks (refactoring suggestions) are off. CI's
+  setup-go reads
   `go-version-file: go.mod` again (the rc-era explicit `1.27.0-rc.3`
   pin — `go-version-file` cannot parse an rc directive — is gone).
 - **JSON v1/v2 split**: byte-pinned outputs (cache JSON, `--json`
