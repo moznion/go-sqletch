@@ -61,7 +61,28 @@ statement and the executed statement differ.
   (e.g. the right side of a `LEFT JOIN`) is woven into **that join's
   `ON` clause** instead: a `WHERE` conjunct would silently turn the
   outer join into an inner join, while the `ON` conjunct preserves
-  the outer row set and scopes only the joined rows.
+  the outer row set and scopes only the joined rows. With stacked
+  qualifications (`a JOIN b LEFT JOIN orders o ON p ON q`) it goes
+  after `p`, the `LEFT JOIN`'s own condition.
+
+  When sqletch cannot be certain which `ON` belongs to that join, it
+  rejects the query (`SQLETCH125`), because a conjunct in the wrong
+  `ON` returns other tenants' rows or drops null-extended ones. This
+  affects a designated table on a null-extended side that is:
+
+  - the left operand of a `CROSS JOIN`
+    (`a LEFT JOIN orders o CROSS JOIN b ON …`);
+  - the right operand of a `NATURAL` join, also when another join with
+    an `ON` follows (`a NATURAL LEFT JOIN orders o JOIN b ON …`);
+  - on SQLite, the right operand of a `LEFT JOIN` without `ON` that is
+    followed by another join;
+  - on a side its own join preserves (either side of a `FULL JOIN`, the
+    left side of a `LEFT JOIN` that is itself null-extended).
+
+  For the first three, give every join its own `ON`: write `JOIN b ON
+  TRUE` for `CROSS JOIN b`, and spell out the columns of a `NATURAL`
+  join. A side its own join preserves needs another query shape, such as
+  a CTE that reads the table first (PostgreSQL).
 
 - A `UNION`/`INTERSECT`/`EXCEPT` is woven **branch by branch**: each
   `SELECT` operand is scoped like a statement of its own — its own
@@ -150,7 +171,8 @@ than silently skipped: a designated table inside a subquery outside a
 SQLite — any CTE body or subquery; read by a `TABLE t`/`VALUES` operand, which has no
 `WHERE` to extend; joined with `USING`/`NATURAL` on a
 null-extended side (no `ON` expression to extend — rewrite as an
-explicit `ON`); introduced by a guarded `@if-present` join; inside a join group
+explicit `ON`), or there with an `ON` that is not certainly its own
+(above); introduced by a guarded `@if-present` join; inside a join group
 that has its own alias (`(orders o JOIN users u ON …) AS j` — the
 alias hides `o`, so drop it); or bound to a name that is not a bare
 identifier. Restructure the query, or

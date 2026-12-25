@@ -253,6 +253,17 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   them. USING/NATURAL joins on a nullable side stay SQLETCH125 (no ON
   expression to extend); enforcement checks the ON clause for those
   occurrences.
+- ON placement (doc 14 §D2): `policy.joinOn` is the one seam Weave and
+  Enforce share, and it credits an ON only when that ON is PROVABLY the
+  occurrence's own join's. The ON text ends at a further depth-0
+  ON/USING (stacked ONs). Uncertain ⇒ SQLETCH125/124, on every dialect:
+  left operand of a CROSS JOIN, right operand of a NATURAL join (read
+  from the text by `introducingJoin`; facades fold NATURAL away),
+  SQLite outer join without an ON followed by a join
+  (`dialect.TrailingJoinQual`), text and facade naming different outer
+  joins (TiDB swaps a parenthesized RIGHT JOIN's operands). The leak
+  fuzzers judge both directions: no tenant-2 influence, AND no own row
+  lost on tenant-1-only / empty data (`ownRowsKept`).
 - `Tree.DeepTables()` exists because `Relations()` never descends into
   subqueries; the weaver compares the two by per-name counts. CTE
   names shadowing designated tables are conservatively "touching".

@@ -305,6 +305,42 @@ text. Enforcement (§6.1) is extended in kind: for a nullable-side
 occurrence the matching conjunct must be unconditional skeleton text
 of *that join's* `ON` clause.
 
+**Which `ON` that is.** The conjunct has the policy's meaning only in
+the `ON` of the join the occurrence is a direct operand of, and only
+when that join does not preserve the occurrence's side. In any other
+`ON` it leaks out-of-scope rows or drops null-extended ones.
+`policy.joinOn`, shared by Weave and Enforce, scans forward from the
+relation reference to the first `ON` at its paren depth:
+
+- The `ON` text ends at the next join, tail or `WHERE` keyword, comma or
+  closing parenthesis, and at a further `ON` or `USING`. In
+  `a RIGHT JOIN b LEFT JOIN o ON p ON q` the conjunct goes after `p`,
+  the `ON` of the `LEFT JOIN`.
+- The owning join must not preserve the occurrence: it is an inner join,
+  a `LEFT JOIN` with the occurrence on the right, or a `RIGHT JOIN` with
+  it on the left.
+
+When the owner of the located `ON` is not certain, the weaver refuses
+(`SQLETCH125`) and Enforce does not credit a conjunct written there
+(`SQLETCH124`):
+
+| Shape | Why the `ON` is not provably the occurrence's |
+|---|---|
+| a second join keyword precedes the `ON`: `(o JOIN b LEFT JOIN c ON p …)` | the `ON` is the later join's |
+| the occurrence is the left operand of a `CROSS JOIN`: `a FULL JOIN o CROSS JOIN b ON p` | on PostgreSQL `CROSS JOIN` has no `ON`, so `p` belongs to the earlier join. MySQL and SQLite accept `CROSS JOIN … ON`; one rule covers every dialect |
+| the occurrence is the right operand of a `NATURAL` join: `a NATURAL LEFT JOIN o JOIN b ON p` | the `NATURAL` join is complete and is the left operand of the join that owns `p` |
+| SQLite: the occurrence is the right operand of an outer join without an `ON`: `a LEFT JOIN o JOIN b ON p` | SQLite's join chain is left-associative and every qualification is optional (`dialect.TrailingJoinQual`), so `p` belongs to the `JOIN` |
+| the text and the frontend report different outer joins for the occurrence | the location is not this occurrence's: TiDB rewrites `x JOIN (o RIGHT JOIN o2 ON p) JOIN …` to a `LEFT JOIN` with swapped operands |
+| the end of the `ON` text cannot be read: `ON o.x = match LEFT JOIN …` | a bare column spelled like an operator hides the next join keyword |
+
+`NATURAL` is read from the text (`introducingJoin`), because the
+frontends report a `NATURAL` join by its inner or outer kind; `OUTER`,
+`ONLY` and a schema qualifier may stand between the keyword and the
+relation. The compliant rewrite gives every join its own `ON`
+(`JOIN b ON TRUE` for `CROSS JOIN b`). Pinned by
+`onweave_placement_test.go` and, on real servers, by
+`TestPolicyWeave_OnPlacement_Counterexample`.
+
 **Placeholder-free carve-out.** The `ON`-clause rule exists because a
 WHERE conjunct that references the null-extended relation's columns
 turns the outer join inner (its NULL-extended rows fail the
@@ -672,7 +708,7 @@ otherwise.
 | Code | Meaning |
 | --- | --- |
 | `SQLETCH124` | A query touches a policy-designated table without the scoping conjunct in every shape, and has no opt-out. |
-| `SQLETCH125` | A policy applies to this query but cannot be woven: the designated table is in a position sqletch cannot scope (subquery/CTE per D6, nullable outer-join side per D2, guarded-join relation per D5, a set-operation operand with no WHERE slot or a branch split the parser and the weaver do not agree on per §13), its bound name is not a bare identifier (§11.3), or the query already declares the policy's parameter name with a conflicting *type* (§11.4) or a conflicting *kind* — an optional `@if-present`/`@when` control parameter or a `@filter-tree` `@predicate` argument (§11.4). Opt out explicitly or restructure. |
+| `SQLETCH125` | A policy applies to this query but cannot be woven: the designated table is in a position sqletch cannot scope (subquery/CTE per D6, nullable outer-join side whose own `ON` is missing or not certain per D2, guarded-join relation per D5, a set-operation operand with no WHERE slot or a branch split the parser and the weaver do not agree on per §13), its bound name is not a bare identifier (§11.3), or the query already declares the policy's parameter name with a conflicting *type* (§11.4) or a conflicting *kind* — an optional `@if-present`/`@when` control parameter or a `@filter-tree` `@predicate` argument (§11.4). Opt out explicitly or restructure. |
 | `SQLETCH126` | `-- @policy-optout` names an unknown policy, or one that does not apply to this query. |
 | `SQLETCH303` | A policy declaration in `sqletch.yaml` is malformed, or its predicate does not parse as one complete boolean node. |
 
@@ -732,6 +768,15 @@ rejected inputs asserted down to their `SQLETCHnnn` code.
   engine, never a re-reading of the text: a tenant-2 marker in a
   projected `secret` (or a changed tenant-2 row after rolled-back DML) is
   a leak, and Weave accepting what Enforce rejects is a failure too.
+  Scoping too much is a failure as well: with only tenant 1's rows, and
+  with none, the woven statement must do exactly what the unwoven one
+  does. The predicate is TRUE for every row present, so scoping changes
+  no read, and only a conjunct that also judges null-extended rows can
+  make a difference; where a `LIMIT` cuts, only the row count is
+  compared. `leakGen.joinTree` generates join trees of up to 4 relations
+  (every join kind of the dialect, `NATURAL`, `USING`, `CROSS`, stacked
+  `ON`s, with and without parentheses) at the top level, in nested cores,
+  sublinks and set-operation branches.
   Re-injecting the historic bugs (dropped OR flag, the audit-16 bare
   keyword column, a skipped ON conjunct, the removed wrong-join refusal)
   is caught within seconds; `TestPolicyWeaveNoLeak_*Live` keeps the
