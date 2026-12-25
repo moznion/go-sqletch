@@ -134,7 +134,7 @@ type nullGen struct {
 	level    int             // query nesting; 1 is the statement
 	// named makes outputs and aliases collide with base table and column
 	// names more often and in more ways (column lists, aliases named like a
-	// base table), below more nested bodies. Off, no byte is decoded for it.
+	// base table, stars over merging joins), below more nested bodies. Off, no byte is decoded for it.
 	named   bool
 	aliases []string // the FROM aliases of the current query, with named
 	// spell holds the spelling choices of a marked input (nullSpellMark).
@@ -676,7 +676,36 @@ func (g *nullGen) query(depth int, want []nullCol, outer []nullRel) (string, []n
 	return with + core, cols
 }
 
+// joinStar emits a star over a join that may merge or reorder its columns.
+// The columns are listed as written, so a column list over them, or a report
+// matched by position, meets the order the server uses instead.
+func (g *nullGen) joinStar(depth int) (string, []nullCol) {
+	left, l := g.item(depth+1, nil)
+	if g.pick(3) == 2 { // no column in common
+		l = nullRel{g.fresh("t"), []nullCol{{"k", false}}}
+		left = "(SELECT DISTINCT s.id AS k FROM " + g.baseTable() + " AS s) AS " + l.name
+	}
+	right, r := g.item(depth+1, nil)
+	kind := []string{"JOIN ", "LEFT JOIN ", "RIGHT JOIN "}[g.pick(3)]
+	cols := slices.Clone(l.cols)
+	using := hasCol(l, "id") && hasCol(r, "id") && g.pick(2) == 1
+	for _, c := range r.cols {
+		if merged := hasCol(l, c.name) && (!using || c.name == "id"); !merged {
+			cols = append(cols, c)
+		}
+	}
+	if using {
+		g.reads["star over USING"] = true
+		return "SELECT DISTINCT *\nFROM " + left + " " + kind + right + " USING (id)", cols
+	}
+	g.reads["star over NATURAL"] = true
+	return "SELECT DISTINCT *\nFROM " + left + " NATURAL " + kind + right, cols
+}
+
 func (g *nullGen) core(depth int, want []nullCol, outer []nullRel) (string, []nullCol) {
+	if g.named && want == nil && depth < 3 && g.pick(6) == 5 {
+		return g.joinStar(depth)
+	}
 	top := depth == 0
 	from, rels := g.from(depth, nil)
 	if top && g.pick(5) == 4 {

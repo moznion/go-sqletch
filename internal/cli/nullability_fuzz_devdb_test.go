@@ -126,7 +126,9 @@ func FuzzNullabilitySound_MySQL(f *testing.F) {
 		f.Add(nullCTEInput(i))
 		f.Add(nullNamedInput(i))
 	}
-	f.Add(nullNamedInput(8168)) // the reported table is only an alias, the column name is right
+	f.Add(nullNamedInput(864))   // the reported table is only an alias, the column name is right
+	f.Add(nullNamedInput(28954)) // RIGHT JOIN USING lists its right side first
+	f.Add(nullNamedInput(67656)) // so does NATURAL RIGHT JOIN
 	eng := newMySQLNullEngine(f)
 	f.Fuzz(func(t *testing.T, raw []byte) {
 		checkVerdictSound(t, mysqlNullDialect(), eng, raw)
@@ -144,5 +146,5 @@ func TestNullabilitySound_MySQLCTEReadsAreLive(t *testing.T) {
 
 func TestNullabilitySound_MySQLNamesAreLive(t *testing.T) {
 	checkNullGeneratorLive(t, mysqlNullDialect(), newMySQLNullEngine(t), nullNamedInput, 1500,
-		"alias named like a table", "CTE column list", "LATERAL column list")
+		"alias named like a table", "CTE column list", "LATERAL column list", "star over USING", "star over NATURAL")
 }
