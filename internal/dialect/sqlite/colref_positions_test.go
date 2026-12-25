@@ -36,6 +36,9 @@ func TestColumnRefs_EveryExpressionPosition(t *testing.T) {
 		{"collate", "SELECT 1 FROM g ORDER BY g.secret COLLATE NOCASE", false},
 		{"between low", "SELECT 1 FROM g WHERE 1 BETWEEN g.secret AND 3", false},
 		{"between high", "SELECT 1 FROM g WHERE 1 BETWEEN 0 AND g.secret", false},
+		{"like escape", "SELECT 1 FROM g WHERE 'a' LIKE 'a' ESCAPE g.secret", false},
+		{"not like escape", "SELECT 1 FROM g WHERE 'a' NOT LIKE 'a' ESCAPE g.secret", false},
+		{"is distinct from", "SELECT 1 FROM g WHERE 1 IS DISTINCT FROM g.secret", false},
 		{"isnull", "SELECT 1 FROM g WHERE g.secret ISNULL", false},
 		{"cast", "SELECT CAST(g.secret AS TEXT) FROM g", false},
 		{"group by", "SELECT 1 FROM g GROUP BY g.secret", false},
@@ -51,6 +54,7 @@ func TestColumnRefs_EveryExpressionPosition(t *testing.T) {
 		{"upsert set", "INSERT INTO g (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET id = g.secret", false},
 		{"upsert update where", "INSERT INTO g (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET id = 2 WHERE g.secret > 0", false},
 		{"upsert target where", "INSERT INTO g (id) VALUES (1) ON CONFLICT (id) WHERE g.secret > 0 DO NOTHING", false},
+		{"second upsert set", "INSERT INTO g (id) VALUES (1) ON CONFLICT (id) DO NOTHING ON CONFLICT (k) DO UPDATE SET id = g.secret", false},
 		{"insert select", "INSERT INTO t (a) SELECT g.secret FROM g", true},
 		{"values row subquery", "VALUES ((SELECT g.secret FROM g))", true},
 

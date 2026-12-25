@@ -37,6 +37,16 @@ func TestFrontend_DeepTables_HiddenReadPositions(t *testing.T) {
 			"INSERT INTO orders (id, v) VALUES (1, 2) ON CONFLICT (id) WHERE id > (SELECT max(id) FROM tenants) DO NOTHING",
 			[]string{"orders", "tenants"},
 		},
+		{
+			"second-upsert-clause-subquery",
+			"INSERT INTO orders (id, v) VALUES (1, 2) ON CONFLICT (id) DO NOTHING ON CONFLICT (v) DO UPDATE SET v = (SELECT secret FROM tenants)",
+			[]string{"orders", "tenants"},
+		},
+		{
+			"like-escape-subquery",
+			"SELECT 1 FROM orders WHERE v LIKE 'a' ESCAPE (SELECT secret FROM tenants)",
+			[]string{"orders", "tenants"},
+		},
 		// Finding 2: DELETE ... RETURNING subquery (Update/Insert
 		// already walked RETURNING; Delete did not).
 		{
