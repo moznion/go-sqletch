@@ -1238,10 +1238,15 @@ Rules, settled deliberately (D1–D6 in the design record):
   conjunct preserves the outer row set and scopes only the joined
   rows. `USING`/`NATURAL` joins have no `ON` expression to extend and
   are rejected (`SQLETCH125`): rewrite as an explicit `ON`, or opt
-  out. The `ON` must be provably that of the join the occurrence is a
-  direct operand of, and that join must not preserve the occurrence's
-  side; an occurrence for which this is not certain is rejected the
-  same way, and the enforcement check does not credit a conjunct
+  out. The `ON` must provably remove the occurrence's own out-of-scope
+  rows and nothing else. That is the case for the `ON` of the join the
+  occurrence is a direct operand of, unless that join preserves the
+  occurrence's side. Where the occurrence is the right operand of an
+  inner or cross join without an `ON`, it is also the case for the
+  `ON` of an `INNER` or `RIGHT JOIN` that directly follows and takes
+  that join as its left operand. An occurrence for which this is not
+  certain, or whose `ON` expression has no certain end, is rejected
+  the same way, and the enforcement check does not credit a conjunct
   written there.
 - **A statement-level set operation is woven branch by branch**
   (settled 2026-09-29, design 14 §13): for `UNION`/`INTERSECT`/`EXCEPT`

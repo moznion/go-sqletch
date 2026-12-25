@@ -305,20 +305,34 @@ text. Enforcement (§6.1) is extended in kind: for a nullable-side
 occurrence the matching conjunct must be unconditional skeleton text
 of *that join's* `ON` clause.
 
-**Which `ON` that is.** The conjunct has the policy's meaning only in
-the `ON` of the join the occurrence is a direct operand of, and only
-when that join does not preserve the occurrence's side. In any other
-`ON` it leaks out-of-scope rows or drops null-extended ones.
+**Which `ON` that is.** The conjunct has the policy's meaning in two
+places:
+
+- the `ON` of the join the occurrence is a direct operand of, when that
+  join does not preserve the occurrence's side;
+- when the occurrence is the right operand of an inner or cross join
+  without an `ON`, the `ON` of an `INNER` or `RIGHT JOIN` that directly
+  follows: `a CROSS JOIN o RIGHT JOIN b ON p`. That join takes the whole
+  earlier one as its left operand and does not preserve it, so its `ON`
+  removes the same rows.
+
+In any other `ON` it leaks out-of-scope rows or drops null-extended ones.
 `policy.joinOn`, shared by Weave and Enforce, scans forward from the
 relation reference to the first `ON` at its paren depth:
 
-- The `ON` text ends at the next join, tail or `WHERE` keyword, comma or
-  closing parenthesis, and at a further `ON` or `USING`. In
-  `a RIGHT JOIN b LEFT JOIN o ON p ON q` the conjunct goes after `p`,
-  the `ON` of the `LEFT JOIN`.
-- The owning join must not preserve the occurrence: it is an inner join,
-  a `LEFT JOIN` with the occurrence on the right, or a `RIGHT JOIN` with
-  it on the left.
+- The `ON` text ends at the next join, tail, `SET` or `WHERE` keyword,
+  comma or closing parenthesis, and at a further `ON` or `USING`. A tail
+  keyword that is a legal bare column in the dialect (`OFFSET` on MySQL)
+  ends it only in operator position; a reserved one
+  (`dialect.ReservedClauseKeywords`) always does, so that a column
+  spelled like an operator cannot hide it:
+  `ON o.k = mod ORDER BY a.id` ends after `mod`. The WHERE scan has the
+  same rule.
+- With stacked `ON`s, as in `a RIGHT JOIN b LEFT JOIN o ON p ON q`, the
+  conjunct goes after `p`, the `ON` of the `LEFT JOIN`.
+- The join that owns the `ON` must not preserve the occurrence: it is an
+  inner join, a `LEFT JOIN` with the occurrence on the right, or a
+  `RIGHT JOIN` with it on the left.
 
 When the owner of the located `ON` is not certain, the weaver refuses
 (`SQLETCH125`) and Enforce does not credit a conjunct written there
@@ -332,14 +346,16 @@ When the owner of the located `ON` is not certain, the weaver refuses
 | SQLite: the occurrence is the right operand of an outer join without an `ON`: `a LEFT JOIN o JOIN b ON p` | SQLite's join chain is left-associative and every qualification is optional (`dialect.TrailingJoinQual`), so `p` belongs to the `JOIN` |
 | the text and the frontend report different outer joins for the occurrence | the location is not this occurrence's: TiDB rewrites `x JOIN (o RIGHT JOIN o2 ON p) JOIN …` to a `LEFT JOIN` with swapped operands |
 | the end of the `ON` text cannot be read: `ON o.x = match LEFT JOIN …` | a bare column spelled like an operator hides the next join keyword |
+| the `ON` text goes on after a construct: `ON p @if-present(f) JOIN … @endif OR q` | with the guard off, `q` belongs to the same `ON`, and the `OR` would escape the conjunct |
 
 `NATURAL` is read from the text (`introducingJoin`), because the
 frontends report a `NATURAL` join by its inner or outer kind; `OUTER`,
 `ONLY` and a schema qualifier may stand between the keyword and the
 relation. The compliant rewrite gives every join its own `ON`
 (`JOIN b ON TRUE` for `CROSS JOIN b`). Pinned by
-`onweave_placement_test.go` and, on real servers, by
-`TestPolicyWeave_OnPlacement_Counterexample`.
+`onweave_placement_test.go` and, on real engines, by
+`TestPolicyWeave_OnPlacement_Counterexample` and `onEndCases` of the
+leak fuzzers.
 
 **Placeholder-free carve-out.** The `ON`-clause rule exists because a
 WHERE conjunct that references the null-extended relation's columns
@@ -776,7 +792,8 @@ rejected inputs asserted down to their `SQLETCHnnn` code.
   compared. `leakGen.joinTree` generates join trees of up to 4 relations
   (every join kind of the dialect, `NATURAL`, `USING`, `CROSS`, stacked
   `ON`s, with and without parentheses) at the top level, in nested cores,
-  sublinks and set-operation branches.
+  sublinks and set-operation branches. Their `ON`s may end in a bare
+  column spelled like an operator, and a guarded join may interrupt one.
   Re-injecting the historic bugs (dropped OR flag, the audit-16 bare
   keyword column, a skipped ON conjunct, the removed wrong-join refusal)
   is caught within seconds; `TestPolicyWeaveNoLeak_*Live` keeps the
@@ -960,7 +977,7 @@ of splicing it bare:
   the enforcement pass's depth-0-OR poison (with a misleading
   "missing conjunct" message).
 - A predicate carrying a depth-0 `AND` of its own (`{}.a = :x AND
-  {}.b`, or `BETWEEN :lo AND :hi`) AND-splits into several segments in
+  {}.b`) AND-splits into several segments in
   the woven clause, while the enforcement matcher's wanted token
   sequence keeps its `and` — a guaranteed `SQLETCH124` on the weaver's
   own output.
@@ -1042,6 +1059,10 @@ rows.
   (WHERE and ON alike); Enforce credits nothing (`SQLETCH124`).
 - An OR inside a CASE arm no longer triggers the wrap — correct, since
   the CASE binds as one operand; an OR after the CASE still does.
+- The `AND` that belongs to a `BETWEEN` splits nothing either. MySQL and
+  SQLite read `1 BETWEEN 1 AND o.tenant_id = :t` as
+  `(1 BETWEEN 1 AND o.tenant_id) = :t`, so `o.tenant_id = :t` is not a
+  conjunct there and is not credited.
 - Pinned by `internal/policy/case_arm_conjunct_test.go` and the
   `FuzzPolicyWeaveNoLeak_*` CASE-arm seed (the generator now emits a
   hand-written scoping conjunct between two ANDs of one CASE arm, and

@@ -77,9 +77,14 @@ statement and the executed statement differ.
   - on SQLite, the right operand of a `LEFT JOIN` without `ON` that is
     followed by another join;
   - on a side its own join preserves (either side of a `FULL JOIN`, the
-    left side of a `LEFT JOIN` that is itself null-extended).
+    left side of a `LEFT JOIN` that is itself null-extended);
+  - joined with an `ON` whose end is not certain: its last column is
+    unqualified and spelled like an operator before another join
+    (`ON o.x = match JOIN b ON …`), or the expression goes on after an
+    `@if-present` join (`ON p @if-present(f) JOIN … @endif OR q`).
 
-  For the first three, give every join its own `ON`: write `JOIN b ON
+  Qualify such a column (`a.match`), and write the whole `ON` before the
+  conditional join. For the first three, give every join its own `ON`: write `JOIN b ON
   TRUE` for `CROSS JOIN b`, and spell out the columns of a `NATURAL`
   join. A side its own join preserves needs another query shape, such as
   a CTE that reads the table first (PostgreSQL).

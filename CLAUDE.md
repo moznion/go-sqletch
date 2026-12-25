@@ -254,9 +254,14 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   expression to extend); enforcement checks the ON clause for those
   occurrences.
 - ON placement (doc 14 §D2): `policy.joinOn` is the one seam Weave and
-  Enforce share, and it credits an ON only when that ON is PROVABLY the
-  occurrence's own join's. The ON text ends at a further depth-0
-  ON/USING (stacked ONs). Uncertain ⇒ SQLETCH125/124, on every dialect:
+  Enforce share, and it credits an ON only when that ON PROVABLY gates
+  the occurrence: its own join's, or that of an INNER/RIGHT join directly
+  over its ON-less inner/cross join. The ON text ends at a further
+  depth-0 ON/USING (stacked ONs) and at every tail keyword that is
+  RESERVED in the dialect, whatever the operand position
+  (`dialect.ReservedClauseKeywords`; `ON o.k = mod ORDER BY`; the WHERE
+  scan shares `endsClause`). ON text that goes on after a construct is
+  refused. BETWEEN's AND never splits conjuncts (`andSplits`). Uncertain ⇒ SQLETCH125/124, on every dialect:
   left operand of a CROSS JOIN, right operand of a NATURAL join (read
   from the text by `introducingJoin`; facades fold NATURAL away),
   SQLite outer join without an ON followed by a join
