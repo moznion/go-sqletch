@@ -173,7 +173,10 @@ What this means in practice:
   (`SELECT DISTINCT id FROM members`) keeps its verdict. The same holds for
   names given by a column list (`WITH d(id) AS …`). To get a non-null
   column, select it under its own name inside, and rename it in the
-  outermost select list.
+  outermost select list. Do not alias the table inside a plain subquery
+  either: MySQL then reports the alias (`x` in
+  `SELECT d.id FROM (SELECT x.id FROM members AS x) AS d`), and the column is
+  nullable.
 - **List the columns instead of `SELECT *` over a `NATURAL` join with a
   derived table or CTE on MySQL**, and over a `USING` join when the `FROM`
   clause also has a `RIGHT JOIN` or a parenthesized join. sqletch does not
