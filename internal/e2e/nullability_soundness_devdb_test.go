@@ -516,6 +516,14 @@ SELECT g.id FROM ((SELECT 1 AS k) AS e LEFT JOIN orgs AS j ON j.id = 99) AS g CR
 		null: "id",
 	},
 	{
+		name: "join_group_named_like_a_hidden_relation",
+		src: `-- name: HiddenByOwnName :many
+SELECT o.id2 FROM ((SELECT m.id FROM members AS m) AS d LEFT JOIN orgs AS o ON o.id = d.id) AS o(id, id2, name) WHERE o.id IS NOT NULL;
+`,
+		note: "o is the join group, whose column list renames d.id to id and orgs.id to id2",
+		null: "id2",
+	},
+	{
 		name: "aggregate_over_a_name_like_a_hidden_relation",
 		src: `-- name: HiddenAggregate :many
 SELECT max(j.id) AS m FROM (orgs AS j CROSS JOIN (SELECT 1 AS k) AS e) AS g LEFT JOIN (SELECT 99 AS id) AS j ON j.id = g.id GROUP BY g.k;
