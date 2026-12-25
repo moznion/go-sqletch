@@ -1145,6 +1145,11 @@ func (t *tree) HasGroupBy() bool {
 	return sel != nil && len(sel.GroupClause) > 0
 }
 
+// Aggregates returns nil: PostgreSQL rejects a column that is neither
+// grouped nor aggregated (42803), so no output column can be null because
+// an aggregate found no rows.
+func (t *tree) Aggregates() []dialect.AggregateCall { return nil }
+
 // NotNullConjuncts finds depth-0 WHERE conjuncts of the exact form
 // `col IS NOT NULL`.
 func (t *tree) NotNullConjuncts() []dialect.ColRef {

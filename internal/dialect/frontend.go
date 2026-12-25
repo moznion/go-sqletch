@@ -106,7 +106,8 @@ type CTEDef struct {
 	Name      string
 	Recursive bool
 	// Columns is the column list after the name, which renames the body's
-	// output positionally; nil without one. Only the MySQL facade sets it.
+	// output positionally; nil without one. Not set by the PostgreSQL
+	// facade.
 	Columns []string
 	// Tree is the facade over the body, nil when the body is not a
 	// plain query (a data-modifying CTE): such bodies expose only
@@ -183,8 +184,9 @@ type TargetItem struct {
 	// Column is the qualified path of the column when the item is a bare
 	// column reference, parenthesized or not; nil for every other item. The
 	// nullability analyzer uses it to follow an output name to its source
-	// where the engine reports only names (NamedProvenance), so only the
-	// MySQL facade sets it.
+	// where the engine reports only names (NamedProvenance), and to tell
+	// whether a query exposes columns of its FROM clause. Not set by the
+	// PostgreSQL facade.
 	Column []string
 	// Sublink marks a projection item that IS a scalar subquery
 	// (`(SELECT …)`). Such a column can be NULL when the subquery matches
@@ -195,6 +197,21 @@ type TargetItem struct {
 	// for a Sublink item (audit-19).
 	Sublink bool
 	Loc     int
+}
+
+// AggregateCall is one aggregate call (see Tree.Aggregates).
+type AggregateCall struct {
+	// Columns are the column references in the call's arguments, FILTER and
+	// ORDER BY, without those inside a subquery there; Subquery reports that
+	// there is one.
+	Columns  [][]string
+	Subquery bool
+	// Scopes are the queries between the statement and the call, outermost
+	// first; empty when the call stands in the statement itself. Each is a
+	// facade of only what the call sees of that query: its WITH list and its
+	// FROM clause are separate entries, and a call inside the FROM clause or
+	// a CTE body sees no FROM clause at that level.
+	Scopes []Tree
 }
 
 // Tree is the narrow dialect-AST facade the rules engine consumes.
@@ -282,6 +299,15 @@ type Tree interface {
 	// row aggregates a NON-EMPTY group, which is what lets strict
 	// aggregates over non-nullable columns narrow (design 05 §3a).
 	HasGroupBy() bool
+	// Aggregates returns the aggregate calls that may belong to a SELECT:
+	// those in its select list, HAVING, ORDER BY and window definitions, at
+	// any depth, subqueries included. One in a subquery belongs to the
+	// innermost query whose columns its arguments read, which only the
+	// catalog can tell (design 05 §2b). Window functions are not aggregates,
+	// but their arguments and windows may contain some. nil for any other
+	// statement and for a set operation, and always on PostgreSQL, which
+	// rejects a bare column beside an aggregate.
+	Aggregates() []AggregateCall
 	// NotNullConjuncts returns the bare column reference of every
 	// depth-0 statement-level WHERE conjunct of the exact form
 	// `col IS NOT NULL`. Loc is the conjunct's byte offset in the
