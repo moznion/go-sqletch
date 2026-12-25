@@ -182,7 +182,11 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   and CTEs are analyzed recursively with hazards merged across ALL
   exposing paths; set ops, grouping sets, and recursive CTEs POISON
   every table their subquery mentions (SQLite attributes compound
-  output to a branch's table even one level down); statement-level
+  output to a branch's table even one level down), and so do SQLite
+  bodies projecting a sublink and data-modifying CTEs. Every poisoning
+  goes through `nullability.poison`, which follows CTE names to the
+  tables behind them (all same-named definitions in scope, later ones
+  included); never poison from a bare `DeepTables()` list. Statement-level
   set ops/grouping sets (plus db-qualified names on MySQL/SQLite)
   still disable narrowing wholesale. Proven counterexamples live in
   the devdb adversarial suite (nullability_soundness_devdb_test.go);

@@ -126,10 +126,22 @@ distrusting the whole statement. Mechanics:
   union_in_derived_with_direct_instance), grouping sets, or a WITH
   RECURSIVE definition marks every table its body mentions
   (schema-aware, via `DeepTables`) as poisoned; a poisoned OID never
-  narrows, even when another path exposes it cleanly.
-- A data-modifying CTE (nil sub-tree) grants nothing and poisons
-  nothing: it exposes only RETURNING rows of its target table, whose
-  constraints were enforced at write time.
+  narrows, even when another path exposes it cleanly. On SQLite a body
+  that projects a scalar subquery is hazardous too: the engine attributes
+  the column through the subquery, which yields NULL when no row matches.
+- A data-modifying CTE (nil sub-tree) grants nothing and poisons every
+  table its body mentions (`CTEDef.PoisonTables`): PostgreSQL attributes
+  RETURNING columns to base tables that a join inside the DML can
+  null-extend.
+- Poisoning follows CTE names, because engines attribute columns through
+  CTEs. An unqualified name in a hazardous body that is the name of a CTE
+  poisons everything that CTE's body mentions, transitively. The mentioned
+  names carry no scope, so `poison` takes every reading: all definitions
+  of the name in the enclosing WITH lists, later ones included
+  (`WITH RECURSIVE`, and any WITH list on SQLite, make them visible), and
+  the base table of the same name (a DML target is the table even when a
+  CTE has its name). A CTE that a hazardous body does not reach keeps its
+  verdicts.
 - Hazard merging over ALL paths resolves the dual-instance case: the
   same table joined directly and wrapped in a null-extended derived
   table is null-extended, period.
