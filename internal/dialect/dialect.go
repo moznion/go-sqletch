@@ -198,6 +198,25 @@ func PipesAreOr(profile LexerProfile) bool {
 	return ok && p.PipesOr()
 }
 
+// TrailingJoinQual is implemented by lexer profiles whose dialect allows
+// a join qualification (ON/USING) only directly after the join's right
+// operand, and allows EVERY join to have none — an outer join included
+// (SQLite). A join there is complete at the next join keyword, so an ON
+// that follows belongs to the later join. On PostgreSQL and MySQL an
+// outer join without a qualification so far is still open and takes a
+// later one (`a LEFT JOIN b JOIN c ON p ON q`), so they leave it
+// unimplemented.
+type TrailingJoinQual interface {
+	TrailingJoinQual() bool
+}
+
+// JoinQualIsTrailing reports whether profile's dialect has the
+// TrailingJoinQual property.
+func JoinQualIsTrailing(profile LexerProfile) bool {
+	p, ok := profile.(TrailingJoinQual)
+	return ok && p.TrailingJoinQual()
+}
+
 // LexError is returned for unterminated strings/comments; the scanner
 // converts it into a diagnostic at Pos.
 type LexError struct {

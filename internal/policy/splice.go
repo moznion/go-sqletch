@@ -423,15 +423,17 @@ type joinOnResult struct {
 	// the join that null-extends this occurrence — gating it would not
 	// remove the designated table's own rows (a FULL join preserves both
 	// sides; a table on the preserved side of its own join is
-	// null-extended farther out; or the reference's own join is an
-	// ON-less CROSS join and the located ON belongs to a later enclosing
-	// join). Weaving there is a silent tenant leak, so the weaver refuses
-	// (SQLETCH125) and the enforcer treats the conjunct as absent
-	// (SQLETCH124). The proven-equivalent inner-join crossings (scoping
-	// the inner ON removes the rows before the group is null-extended) do
-	// NOT set it.
+	// null-extended farther out), or cannot be proved to belong to it
+	// (unprovable says why). Weaving there leaks other tenants' rows or
+	// drops null-extended ones, so the weaver refuses (SQLETCH125) and the
+	// enforcer treats the conjunct as absent (SQLETCH124). The
+	// proven-equivalent inner-join crossings (scoping the inner ON removes
+	// the rows before the group is null-extended) do NOT set it.
 	wrongJoin bool
-	cs        clauseScan
+	// unprovable names the join form that makes the located ON's owner
+	// uncertain; empty when wrongJoin has the plain reason above.
+	unprovable string
+	cs         clauseScan
 }
 
 // joinOn scans forward from the relation reference at template offset
@@ -452,20 +454,34 @@ type joinOnResult struct {
 // there filters the designated rows before the group is null-extended,
 // which is equivalent. USING and NATURAL quals terminate the search
 // (nothing to extend). The expression ends at a depth-0
-// join/tail/WHERE keyword, a depth-0 comma, a closing parenthesis
-// beyond the reference's depth, a semicolon, any construct item, or
-// the end of the statement.
+// join/tail/WHERE keyword, a further ON or USING (stacked
+// qualifications: in `a JOIN b LEFT JOIN c ON p ON q` the first ON is
+// the inner join's and q belongs to the outer one), a depth-0 comma, a
+// closing parenthesis beyond the reference's depth, a semicolon, any
+// construct item, or the end of the statement.
 //
-// Soundness (D2a): weaving into the located ON removes the designated
-// table's own rows ONLY when that ON belongs to the join that
-// null-extends this occurrence. The scan records the introducing join
-// so finish() can flag wrongJoin (a FULL join preserves both sides; a
-// table on the preserved side of its own outer join is null-extended
-// farther out) — for those the weaver refuses rather than weave a
-// leaking conjunct. It also flags wrongJoin when the reference's own
-// introducing join is an ON-less CROSS join: the forward scan then
-// reaches a LATER enclosing join's ON (a SECOND join-introducing keyword
-// is crossed before the ON), which does not gate the reference's rows.
+// Soundness (D2a): weaving into the located ON has the policy's meaning
+// ONLY when that ON belongs to the join the reference is a direct
+// operand of, and that join does not preserve the reference's side. The
+// scan records the introducing join so finish() can flag wrongJoin for
+// everything else, and the weaver refuses rather than guess:
+//
+//   - the owning join preserves this side (onGates);
+//   - a SECOND join was crossed before the ON: the ON is the later one's;
+//   - the first join crossed is a CROSS JOIN. On PostgreSQL it owns no
+//     ON, so the located one is an EARLIER join's
+//     (`a FULL JOIN b CROSS JOIN c ON p` is `a FULL JOIN (b × c) ON p`);
+//   - the reference is the right operand of a NATURAL join, which owns no
+//     ON either: a following join takes the whole NATURAL join as its
+//     left operand, and an ON reached directly is an earlier join's;
+//   - the reference is the right operand of an outer join that is
+//     complete without an ON (dialect.TrailingJoinQual) and another join
+//     follows: same as NATURAL;
+//   - the text introduces the reference with another kind of outer join
+//     than the frontend reports: the two are not talking about the same
+//     occurrence (TiDB rewrites a parenthesized RIGHT JOIN to a LEFT JOIN
+//     with swapped operands, which can exchange the locations of two
+//     occurrences of one table).
 func joinOn(profile dialect.LexerProfile, q *template.QueryTemplate, relOff int, ownJoin dialect.JoinType) joinOnResult {
 	res := joinOnResult{cs: clauseScan{lexOK: true, start: -1, end: -1}}
 	startItem := -1
@@ -501,14 +517,12 @@ func joinOn(profile dialect.LexerProfile, q *template.QueryTemplate, relOff int,
 	// leaks the designated table's own rows, so it is a wrongJoin.
 	firstJoinAnchored := false
 	secondJoin := false
-	// naturalRight reports that the reference is the RIGHT operand of a
-	// NATURAL join. Such a join owns no ON expression, but the PG frontend
-	// folds NATURAL to JoinInner (mapJoinType), erasing that fact from
-	// ownJoin — so an ON reached without crossing a join keyword would be
-	// mis-attributed to the reference's ON-less NATURAL join and gate
-	// nothing (audit-12 H4). The introducing NATURAL keyword precedes the
-	// reference, so it is detected by a backward-aware lexical scan.
-	naturalRight := naturalIntroducesRight(profile, q, relOff)
+	// crossedCross: the first join crossed is a CROSS JOIN.
+	crossedCross := false
+	// intro holds the join keywords that introduce the reference as a
+	// RIGHT operand. The frontends do not report NATURAL, and ownJoin is
+	// unreliable once a join keyword was crossed.
+	intro := introducingJoin(profile, q, relOff)
 	// prevDot: was the previous non-trivia token a `.`? An identifier in
 	// indirection position (the column of `table.column`) is never a
 	// clause keyword — used before the ON is entered (a dotted `t.on`).
@@ -519,6 +533,9 @@ func joinOn(profile dialect.LexerProfile, q *template.QueryTemplate, relOff int,
 	prevDot := false
 	expectOperand := false
 	pipesOr := dialect.PipesAreOr(profile)
+	// prevModifier: the previous token of the ON expression is an undotted
+	// join modifier (LEFT, OUTER, …) that was read as expression content.
+	prevModifier := false
 	// cases: CASE … END nesting inside the ON expression, as in exprScan
 	// (F14) — inside a CASE nothing splits, flags OR, or ends the ON.
 	var cases caseNest
@@ -531,15 +548,18 @@ func joinOn(profile dialect.LexerProfile, q *template.QueryTemplate, relOff int,
 		res.found = inOn
 		res.noOn = !inOn
 		if inOn {
-			// A located ON belongs to the reference's own introducing join
-			// only when that join can own one. For a RIGHT operand
-			// (!crossedJoinKw) whose own join is an ON-less CROSS (onGates
-			// refuses JoinCross) or NATURAL (naturalRight) join, the ON was
-			// reached from a later/enclosing join and cannot be proven to
-			// gate this occurrence's rows — a wrongJoin (audit-12 H4).
-			res.wrongJoin = secondJoin ||
-				!onGates(ownJoin, crossedJoinKw, crossedJoin) ||
-				(!crossedJoinKw && naturalRight)
+			switch {
+			case intro.natural:
+				res.unprovable = "it is the right operand of a NATURAL join, which has no ON expression of its own"
+			case crossedCross:
+				res.unprovable = "it is the left operand of a CROSS JOIN, and an ON expression after a CROSS JOIN can belong to another join"
+			case crossedJoinKw && intro.outer() && dialect.JoinQualIsTrailing(profile):
+				res.unprovable = "it is the right operand of an outer join that has no ON expression of its own"
+			case !crossedJoinKw && !intro.agrees(ownJoin):
+				res.unprovable = "the parser and the query text disagree about the join that introduces it"
+			}
+			res.wrongJoin = res.unprovable != "" || secondJoin ||
+				!onGates(ownJoin, crossedJoinKw, crossedJoin)
 		}
 		return res
 	}
@@ -615,15 +635,22 @@ func joinOn(profile dialect.LexerProfile, q *template.QueryTemplate, relOff int,
 						case !crossedJoinKw:
 							crossedJoinKw = true
 							crossedJoin = joinKindOf(up)
+							crossedCross = up == "CROSS"
 							if up == "JOIN" || up == "STRAIGHT_JOIN" {
 								firstJoinAnchored = true
 							}
 						case !firstJoinAnchored:
 							// Still inside the first join's keyword group
 							// (e.g. the JOIN of a `CROSS JOIN`, or a `LEFT
-							// OUTER JOIN`): the anchor completes it.
+							// OUTER JOIN`): the anchor completes it. No
+							// join has two modifiers, so another one means
+							// the first was an alias (SQLite: `o AS inner
+							// LEFT JOIN p`) and the introducing join is
+							// unknown.
 							if up == "JOIN" || up == "STRAIGHT_JOIN" {
 								firstJoinAnchored = true
+							} else {
+								secondJoin = true
 							}
 						default:
 							// The first join was already complete and its
@@ -637,6 +664,24 @@ func joinOn(profile dialect.LexerProfile, q *template.QueryTemplate, relOff int,
 					}
 				}
 				if depth == 0 && inOn && !dotted {
+					// ON, USING, WHERE and JOIN are reserved in every
+					// dialect, so they are recognized whatever the operand
+					// position says (as AND/OR are). The first three end the
+					// ON; a CASE still open there reads as unbalanced. A
+					// JOIN that ends the ON stands in operator position with
+					// no modifier before it (a modifier ends the ON itself,
+					// below). Any other JOIN means that end was missed — a
+					// bare column spelled like an operator, `ON o.x = match
+					// LEFT JOIN …` — so the ON's extent is unknown.
+					switch up {
+					case "ON", "USING", "WHERE":
+						return finish()
+					case "JOIN", "STRAIGHT_JOIN":
+						if expectOperand || cases.inCase() || prevModifier {
+							col.cs.lexOK = false
+							return finish()
+						}
+					}
 					cases.ident(up, expectOperand)
 				}
 				if depth == 0 && inOn && !dotted && !cases.inCase() {
@@ -670,6 +715,10 @@ func joinOn(profile dialect.LexerProfile, q *template.QueryTemplate, relOff int,
 					col.cs.hasOR = true // XOR / MySQL `||` (security F2/F3)
 				}
 				expectOperand = afterOperand(tok, up, expectOperand)
+				if dotted && tok.Kind == dialect.KindIdent {
+					expectOperand = false // a column, however it is spelled
+				}
+				prevModifier = !dotted && (joinKeywords[up] || up == "OUTER")
 				col.content(tok, abs)
 			}
 		}
@@ -738,29 +787,49 @@ func onGates(ownJoin dialect.JoinType, crossedJoinKw bool, crossedJoin dialect.J
 	}
 }
 
-// naturalIntroducesRight reports whether the relation at template offset
-// relOff is the RIGHT operand of a NATURAL join — i.e. the contiguous
-// run of join keywords that introduces the relation at its own paren
-// depth contains NATURAL. A NATURAL join owns no ON expression, so any
-// ON located after such a reference belongs to an enclosing join; the PG
-// frontend folds NATURAL to JoinInner, so this lexical check is the only
-// signal (audit-12 H4). The scan walks the item stream from the start,
-// resetting the run on paren boundaries and on any non-join content
-// token, and answers as soon as it reaches relOff.
-func naturalIntroducesRight(profile dialect.LexerProfile, q *template.QueryTemplate, relOff int) bool {
-	runHasNatural := false
-	// prevDot: a dotted `a.natural` is a column, not the NATURAL keyword —
-	// without this guard it would spuriously flag the run and refuse a
-	// perfectly gate-able join (a loud false refusal; consistency with the
-	// audit-15 whereClause/joinOn guard).
+// introJoin describes the join keywords that introduce a relation as the
+// right operand of a join; the zero value means none do.
+type introJoin struct {
+	natural           bool
+	left, right, full bool
+}
+
+// outer reports whether the join is an outer one.
+func (j introJoin) outer() bool { return j.left || j.right || j.full }
+
+// agrees reports whether the frontend's join type names the same kind of
+// outer join as the text, or none where the text has none.
+func (j introJoin) agrees(t dialect.JoinType) bool {
+	return j.left == (t == dialect.JoinLeft) &&
+		j.right == (t == dialect.JoinRight) &&
+		j.full == (t == dialect.JoinFull)
+}
+
+// operandStarters are the keywords after which a relation is NOT the
+// right operand of a previously read join.
+var operandStarters = map[string]bool{
+	"FROM": true, "UPDATE": true, "INTO": true, "USING": true,
+	"ON": true, "SELECT": true, "WHERE": true, "SET": true,
+}
+
+// introducingJoin reads the run of join keywords that introduces the
+// relation at template offset relOff at its own paren depth. NATURAL is
+// visible only here: the frontends report a NATURAL join by its INNER or
+// outer kind. The scan walks the item stream from the start. A comma, a
+// parenthesis or an operandStarters keyword discards the last run; any
+// other token keeps it, because words may stand between the keywords and
+// the relation's name (`NATURAL JOIN ONLY t`, `NATURAL JOIN s.t`). A
+// relation always follows one of these, so a run that is kept too long
+// can only cause a refusal, never a wrong credit.
+func introducingJoin(profile dialect.LexerProfile, q *template.QueryTemplate, relOff int) introJoin {
+	var run introJoin
+	inRun := false
+	// prevDot: a dotted `a.natural` is a column, not a keyword.
 	prevDot := false
 	for _, it := range q.Items {
 		s, isSkel := it.(*template.Skeleton)
 		if !isSkel {
-			// A construct item is a content boundary: it cannot be part of a
-			// join-keyword run, so reset.
-			prevDot = false
-			runHasNatural = false
+			prevDot, inRun = false, false
 			continue
 		}
 		src := []byte(s.Text)
@@ -768,46 +837,52 @@ func naturalIntroducesRight(profile dialect.LexerProfile, q *template.QueryTempl
 		for {
 			tok, err := profile.NextToken(src, pos)
 			if err != nil {
-				return false
+				return run
 			}
 			if tok.Kind == dialect.KindEOF {
 				break
 			}
 			pos = tok.End
-			abs := s.Span.Start + tok.Start
 			switch tok.Kind {
 			case dialect.KindWhitespace, dialect.KindLineComment, dialect.KindBlockComment:
 				continue
 			}
-			if abs >= relOff {
-				return runHasNatural
+			// Woven items have zero-width spans, so only a scanned item's
+			// tokens have offsets of their own.
+			if s.Span.Start < s.Span.End && s.Span.Start+tok.Start >= relOff {
+				return run
 			}
 			dotted := prevDot
 			prevDot = tok.Kind == dialect.KindOther && tok.Text == "."
 			switch tok.Kind {
-			case dialect.KindLParen, dialect.KindRParen:
-				// A paren boundary changes depth; the introducing run of the
-				// operand at the new depth starts fresh.
-				runHasNatural = false
+			case dialect.KindLParen, dialect.KindRParen, dialect.KindComma:
+				run, inRun = introJoin{}, false
 			case dialect.KindIdent:
 				up := dialect.ASCIIUpper(tok.Text)
-				if !dotted && joinKeywords[up] {
-					if up == "NATURAL" {
-						runHasNatural = true
+				switch {
+				case dotted:
+					inRun = false
+				case operandStarters[up]:
+					run, inRun = introJoin{}, false
+				case joinKeywords[up]:
+					if !inRun {
+						run, inRun = introJoin{}, true
 					}
-				} else {
-					// Any other identifier (a relation name, a dotted
-					// keyword-column like `a.natural`, FROM, SELECT, …)
-					// ends the current join-keyword run.
-					runHasNatural = false
+					run.natural = run.natural || up == "NATURAL"
+					run.left = run.left || up == "LEFT"
+					run.right = run.right || up == "RIGHT"
+					run.full = run.full || up == "FULL"
+				case up == "OUTER":
+					// `NATURAL LEFT OUTER JOIN`: still the same run.
+				default:
+					inRun = false
 				}
 			default:
-				// Operators, commas, dots, params: not join keywords.
-				runHasNatural = false
+				inRun = false
 			}
 		}
 	}
-	return runHasNatural
+	return run
 }
 
 // normalizedTokens lexes text into the same token form the clause

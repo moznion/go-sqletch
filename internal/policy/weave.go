@@ -918,6 +918,11 @@ func (w *weaver) applyActive(p *Policy, a applicability, over []string) (*WovenP
 				return fail(w.unweavable(p, w.relSpan(r),
 					fmt.Sprintf("table %q sits on the null-extended side of a join with no ON expression to extend (USING/NATURAL/comma join); rewrite it with an explicit ON", r.Table)))
 			}
+			if res.unprovable != "" {
+				return fail(w.unweavable(p, w.relSpan(r),
+					fmt.Sprintf("table %q sits on the null-extended side of an outer join, but the ON expression that scopes it cannot be determined: %s; a conjunct in the wrong ON would leak other rows or drop null-extended ones", r.Table, res.unprovable)).
+					WithHint("write every join with its own explicit ON (`JOIN … ON TRUE` in place of `CROSS JOIN`, `LEFT JOIN` in place of `RIGHT JOIN`), or opt out explicitly with `-- @policy-optout: %s (reason)`", p.Name))
+			}
 			if res.wrongJoin {
 				// The located ON does not belong to the join that
 				// null-extends this occurrence (a FULL join preserves both
