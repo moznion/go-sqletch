@@ -102,8 +102,9 @@ func FuzzNullabilitySound_Postgres(f *testing.F) {
 		f.Add(nullCTEInput(i))
 		f.Add(nullMergedInput(i))
 	}
-	f.Add(nullMergedInput(652)) // IS NOT NULL on a name USING merges with the null-extended column
-	f.Add(nullCTEInput(32011))  // a WITH RECURSIVE body reading another CTE, null-extended outside
+	f.Add(nullMergedInput(652))  // IS NOT NULL on a name USING merges with the null-extended column
+	f.Add(nullSharedInput(6084)) // IS NOT NULL on an item named like a relation that a join group's alias hides
+	f.Add(nullCTEInput(32011))   // a WITH RECURSIVE body reading another CTE, null-extended outside
 	eng := newPostgresNullEngine(f)
 	f.Fuzz(func(t *testing.T, raw []byte) {
 		checkVerdictSound(t, postgresNullDialect(), eng, raw)
@@ -191,6 +192,10 @@ func TestNullabilitySound_MySQLNamesAreLive(t *testing.T) {
 
 func TestNullabilitySound_PostgresMergedColumnsAreLive(t *testing.T) {
 	checkNullGeneratorLive(t, postgresNullDialect(), newPostgresNullEngine(t), nullMergedInput, 1500, nullMergedKinds...)
+}
+
+func TestNullabilitySound_PostgresSharedNamesAreLive(t *testing.T) {
+	checkNullGeneratorLive(t, postgresNullDialect(), newPostgresNullEngine(t), nullSharedInput, 1500, "item named like a hidden relation")
 }
 
 func TestNullabilitySound_MySQLMergedColumnsAreLive(t *testing.T) {
