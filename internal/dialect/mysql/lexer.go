@@ -20,6 +20,7 @@ var (
 	_ dialect.CaseInsensitiveIdents = Profile{}
 	_ dialect.PipesOr               = Profile{}
 	_ dialect.CTEReferenceScope     = Profile{}
+	_ dialect.NamedProvenance       = Profile{}
 )
 
 // PlaceholderStyle declares MySQL's '?' per-occurrence binding.
@@ -38,6 +39,13 @@ func (Profile) PipesOr() bool { return true }
 // CTEReferenceScope reports that MySQL resolves a CTE's body in the scope
 // of each reference (TestNullabilityNameFold_MySQL*).
 func (Profile) CTEReferenceScope() bool { return true }
+
+// NamedProvenance reports that MySQL's result metadata names the source of
+// a column read through a derived table or CTE (design 05 §2a):
+// org_name is the subquery's output name, and org_table the table's name, a
+// CTE's name or an alias inside the subquery
+// (TestMySQLNullabilitySoundnessAdversarial).
+func (Profile) NamedProvenance() bool { return true }
 
 // InEmptySQL is the arity-0 @in emission (FALSE even for NULL
 // operands; MySQL needs FROM DUAL to attach a WHERE).

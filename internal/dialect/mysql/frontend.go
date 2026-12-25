@@ -586,7 +586,7 @@ func collectDerived(node ast.ResultSetNode, nullable bool, out *[]dialect.SubRel
 			collectDerived(s, nullable, out)
 		case ast.StmtNode: // derived table (SELECT …/set op) AS alias
 			*out = append(*out, dialect.SubRel{
-				Alias: v.AsName.O, NullableSide: nullable, Tree: subTree(s),
+				Alias: v.AsName.O, NullableSide: nullable, Columns: identNames(v.ColumnNames), Tree: subTree(s),
 			})
 		}
 	}
@@ -611,13 +611,22 @@ func (t *tree) CTEs() []dialect.CTEDef {
 	}
 	var out []dialect.CTEDef
 	for _, c := range wc.CTEs {
-		def := dialect.CTEDef{Name: c.Name.O, Recursive: wc.IsRecursive || c.IsRecursive}
+		def := dialect.CTEDef{Name: c.Name.O, Recursive: wc.IsRecursive || c.IsRecursive,
+			Columns: identNames(c.ColNameList)}
 		if c.Query != nil {
 			if body, ok := c.Query.Query.(ast.StmtNode); ok {
 				def.Tree = subTree(body)
 			}
 		}
 		out = append(out, def)
+	}
+	return out
+}
+
+func identNames(ids []ast.CIStr) []string {
+	var out []string
+	for _, id := range ids {
+		out = append(out, id.O)
 	}
 	return out
 }
@@ -1139,10 +1148,26 @@ func (t *tree) TargetItems() []dialect.TargetItem {
 				}
 			}
 		}
+		item.Column = bareColumn(f.Expr)
 		item.Total = totalExpr(f.Expr)
 		out = append(out, item)
 	}
 	return out
+}
+
+// bareColumn returns the column path of a column reference, looking through
+// parentheses only: MySQL reports `(x.n)` like `x.n`.
+func bareColumn(e ast.ExprNode) []string {
+	for {
+		switch v := e.(type) {
+		case *ast.ParenthesesExpr:
+			e = v.Expr
+		case *ast.ColumnNameExpr:
+			return columnPath(v.Name)
+		default:
+			return nil
+		}
+	}
 }
 
 func columnPath(n *ast.ColumnName) []string {

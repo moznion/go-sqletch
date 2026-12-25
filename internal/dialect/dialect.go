@@ -214,6 +214,23 @@ func CTEBodiesUseReferenceScope(profile LexerProfile) bool {
 	return ok && p.CTEReferenceScope()
 }
 
+// NamedProvenance is implemented by lexer profiles whose engine reports the
+// source of a column read through a derived table or CTE by names the query
+// chose, not by the column that supplies the value. MySQL does: the column
+// is the subquery's output name, and the table can be the name of a CTE or
+// an alias inside the subquery. PostgreSQL and SQLite report the column
+// itself, so they leave it unimplemented.
+type NamedProvenance interface {
+	NamedProvenance() bool
+}
+
+// ProvenanceIsNamed reports whether profile's engine reports such sources
+// by names the query chose.
+func ProvenanceIsNamed(profile LexerProfile) bool {
+	p, ok := profile.(NamedProvenance)
+	return ok && p.NamedProvenance()
+}
+
 // LexError is returned for unterminated strings/comments; the scanner
 // converts it into a diagnostic at Pos.
 type LexError struct {
