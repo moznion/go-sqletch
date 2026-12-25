@@ -4,6 +4,7 @@ package e2e_test
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -51,6 +52,15 @@ var nameFoldRelationCases = []nameFoldCase{
 	{"view", "SELECT v.n AS o FROM VW AS v JOIN tb AS z ON 1 = 1"},
 }
 
+// Resolved by SQLite and by MySQL under every setting: the bare `r` is the
+// column USING merged, not the null-extended tu.R.
+var nameFoldUsingCases = []nameFoldCase{
+	{"bare column merged with a derived table",
+		"SELECT y.R AS o FROM (SELECT x.id AS r FROM ta AS x) AS d LEFT JOIN tu AS y USING (r) WHERE r IS NOT NULL"},
+	{"bare column merged with a cte",
+		"WITH c AS (SELECT x.id AS r FROM ta AS x) SELECT y.R AS o FROM c LEFT JOIN tu AS y USING (r) WHERE r IS NOT NULL"},
+}
+
 // runNameFoldCase describes, judges and executes one query. exec reports,
 // for the first column, whether any row was NULL.
 func runNameFoldCase(t *testing.T, tc nameFoldCase, p dialect.LexerProfile, fe dialect.Frontend, o dialect.Oracle,
@@ -90,7 +100,7 @@ func TestNullabilityNameFold_SQLite(t *testing.T) {
 	if err := conn.Exec(strings.Join(nameFoldSeed, ";")); err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range nameFoldRelationCases {
+	for _, tc := range slices.Concat(nameFoldRelationCases, nameFoldUsingCases) {
 		t.Run(tc.name, func(t *testing.T) {
 			runNameFoldCase(t, tc, sqlite.Profile{}, sqlite.Frontend{}, sqlite.NewOracle(conn), compileSQLite,
 				func(t *testing.T, sql string) bool {
@@ -144,14 +154,14 @@ func TestNullabilityNameFold_MySQL(t *testing.T) {
 	conn, _ := acquireMySQLWithSchema(t, "DROP VIEW IF EXISTS vw;"+nameFoldSchemaSQL+
 		"CREATE TABLE C (id INTEGER NOT NULL PRIMARY KEY, n INTEGER NOT NULL); INSERT INTO C VALUES (1, 1);")
 	t.Cleanup(func() { _, _ = conn.Execute("DROP VIEW IF EXISTS vw") })
-	runMySQLNameFold(t, conn, []nameFoldCase{
+	runMySQLNameFold(t, conn, slices.Concat(nameFoldUsingCases, []nameFoldCase{
 		{"cte does not hide a table spelled apart",
 			"WITH a AS (SELECT C.n AS n FROM C), c AS (SELECT 1 AS n) SELECT q.n AS o, a.n AS p FROM a JOIN ta AS x ON 1 = 1 LEFT JOIN C AS q ON q.id = x.r"},
 		{"outer cte behind a variant",
 			"WITH c AS (SELECT tb.n AS n FROM ta AS x LEFT JOIN tb ON tb.id = x.r) SELECT d.n AS o FROM (WITH C AS (SELECT tb.n AS n FROM tb) SELECT c.n FROM c) AS d JOIN tb AS z ON 1 = 1"},
 		{"bare column merged by using",
 			"SELECT x.r AS o FROM ta AS x RIGHT JOIN tu AS y USING (r) WHERE r IS NOT NULL"},
-	})
+	}))
 }
 
 // lower_case_table_names is fixed when the data directory is initialized,
@@ -178,10 +188,10 @@ func TestNullabilityNameFold_MySQLLowerCaseTableNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(cleanup)
-	runMySQLNameFold(t, conn, append(nameFoldRelationCases,
-		nameFoldCase{"inner cte spelled apart",
+	runMySQLNameFold(t, conn, slices.Concat(nameFoldRelationCases, nameFoldUsingCases, []nameFoldCase{
+		{"inner cte spelled apart",
 			"WITH c AS (SELECT tb.n AS n FROM tb) SELECT d.n AS o FROM (WITH C AS (SELECT tb.n AS n FROM ta AS x LEFT JOIN tb ON tb.id = x.r) SELECT c.n FROM c) AS d JOIN tb AS z ON 1 = 1"},
-		nameFoldCase{"bare column merged by using",
+		{"bare column merged by using",
 			"SELECT x.r AS o FROM ta AS x RIGHT JOIN TB AS y USING (r) WHERE r IS NOT NULL"},
-	))
+	}))
 }

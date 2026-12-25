@@ -12,9 +12,9 @@ Catalog).
 
 ```go
 // internal/nullability
-func Analyze(t *template.QueryTemplate, max ast.Rendering,
-    tree dialect.Tree, desc dialect.Desc, cat *cache.Catalog,
-    overrides config.NullOverrides) []bool // per result column: nullable?
+func Analyze(profile dialect.LexerProfile, maxTree dialect.Tree,
+    maxR ast.Rendering, desc dialect.Desc, cat *cache.Catalog,
+    overrides map[string]Verdict) []bool // per result column: nullable?
 ```
 
 Correctness invariant (enforced by the property test, §5): if
@@ -162,12 +162,16 @@ relation, CTE, view, qualifier and column name up through its keys
 - A reference that only may denote a CTE contributes the CTE body's
   hazards and the catalog table's, and grants nothing. An inner CTE
   replaces an outer one only when both have the same "must" key.
-- Column names have one key, used for hazards and grants alike.
+- Column names have one key, used for hazards and grants alike. The
+  exception is a bare column name beside a relation whose columns the
+  analyzer does not know (derived table, CTE, table-valued function):
+  `USING` may have merged that relation's column into the name, so it
+  grants only in the catalog's exact spelling.
 
 On SQLite both relation keys are the ASCII fold, so a case variant
-behaves exactly like the declared spelling. On MySQL a variant spelling
-(`FROM Users` for `users`) is always nullable: it names the table only
-under some `lower_case_table_names` settings. On PostgreSQL every key is
+behaves like the declared spelling, apart from that exception. On MySQL a variant spelling
+(`FROM Users` for `users`) grants nothing by itself: it names the table
+only under some `lower_case_table_names` settings. On PostgreSQL every key is
 the name the facade reports. `overrides` and `-- @nullable` match the
 result column's name exactly.
 

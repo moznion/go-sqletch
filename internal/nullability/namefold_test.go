@@ -119,8 +119,34 @@ func caseVariantHazards() []foldCase {
 	}
 }
 
+// mergedBareColumn: USING merges the null-extended tu.R with a column of a
+// relation the catalog does not describe, so the bare `r` filters the
+// merged value, not tu.R.
+func mergedBareColumn() []foldCase {
+	tu := foldTable("tu", oidUpper)
+	tu.Cols[2].Name = "R"
+	r := []dialect.ColumnDesc{col("R", oidUpper, 3)}
+	return []foldCase{
+		{name: "bare column merged with a derived table", cat: foldCatalog(tu),
+			sql:  "SELECT y.R FROM (SELECT x.id AS r FROM ta AS x) AS d LEFT JOIN tu AS y USING (r) WHERE r IS NOT NULL",
+			cols: r, want: []bool{true}},
+		{name: "bare column merged with a CTE", cat: foldCatalog(tu),
+			sql:  "WITH c AS (SELECT x.id AS r FROM ta AS x) SELECT y.R FROM c LEFT JOIN tu AS y USING (r) WHERE r IS NOT NULL",
+			cols: r, want: []bool{true}},
+		{name: "bare column merged with a case variant of a CTE", cat: foldCatalog(tu),
+			sql:  "WITH c AS (SELECT x.id AS r FROM ta AS x) SELECT y.R FROM C LEFT JOIN tu AS y USING (r) WHERE r IS NOT NULL",
+			cols: r, want: []bool{true}},
+		{name: "bare column merged with a relation unknown to the catalog", cat: foldCatalog(tu),
+			sql:  "SELECT y.R FROM zz LEFT JOIN tu AS y USING (r) WHERE r IS NOT NULL",
+			cols: r, want: []bool{true}},
+		{name: "qualified column beside a derived table", cat: foldCatalog(tu),
+			sql:  "SELECT y.R FROM (SELECT x.id AS r FROM ta AS x) AS d LEFT JOIN tu AS y USING (r) WHERE y.r IS NOT NULL",
+			cols: r, want: []bool{false}},
+	}
+}
+
 func TestAnalyze_SQLiteNameFold(t *testing.T) {
-	runFoldCases(t, sqlite.Profile{}, sqlite.Frontend{}, append(caseVariantHazards(), []foldCase{
+	runFoldCases(t, sqlite.Profile{}, sqlite.Frontend{}, slices.Concat(caseVariantHazards(), mergedBareColumn(), []foldCase{
 		// SQLite names one relation in every spelling, so grants fold too.
 		{name: "table grants",
 			sql:  "SELECT x.n FROM TA AS x",
@@ -141,6 +167,10 @@ func TestAnalyze_SQLiteNameFold(t *testing.T) {
 		{name: "bare IS NOT NULL",
 			sql:  "SELECT x.r FROM ta AS x WHERE R IS NOT NULL",
 			cols: []dialect.ColumnDesc{col("r", oidTA, 3)}, want: []bool{false}},
+		{name: "bare column merged with a table-valued function",
+			cat:  foldCatalog(cache.Table{Name: "tk", OID: oidUpper, Cols: []cache.Column{{Name: "VALUE", Att: 1}}}),
+			sql:  "SELECT y.VALUE FROM json_each('[1]') AS j LEFT JOIN tk AS y USING (value) WHERE value IS NOT NULL",
+			cols: []dialect.ColumnDesc{col("VALUE", oidUpper, 1)}, want: []bool{true}},
 		{name: "strict aggregate",
 			sql:  "SELECT sum(X.N) AS s FROM TA AS x GROUP BY x.id",
 			cols: []dialect.ColumnDesc{{Name: "s"}}, want: []bool{false}},
@@ -149,14 +179,16 @@ func TestAnalyze_SQLiteNameFold(t *testing.T) {
 			cat:  &cache.Catalog{Tables: []cache.Table{foldTable("é", oidTA), foldTable("É", oidUpper)}},
 			sql:  "SELECT x.n, y.n AS m FROM é AS x LEFT JOIN É AS y ON y.id = x.r",
 			cols: []dialect.ColumnDesc{col("n", oidTA, 2), col("m", oidUpper, 2)}, want: []bool{false, true}},
-	}...))
+	}))
 }
 
 func TestAnalyze_MySQLNameFold(t *testing.T) {
 	upper := func(name string) *cache.Catalog { return foldCatalog(foldTable(name, oidUpper)) }
+	view := foldTable("vw", oidView)
+	view.IsView = true
 	upperCol := foldTable("tu", oidUpper)
 	upperCol.Cols[2].Name = "R"
-	runFoldCases(t, mysql.Profile{}, mysql.Frontend{}, append(caseVariantHazards(), []foldCase{
+	runFoldCases(t, mysql.Profile{}, mysql.Frontend{}, slices.Concat(caseVariantHazards(), mergedBareColumn(), []foldCase{
 		{name: "exact spelling grants",
 			sql:  "SELECT x.n FROM ta AS x",
 			cols: []dialect.ColumnDesc{col("n", oidTA, 2)}, want: []bool{false}},
@@ -201,6 +233,25 @@ func TestAnalyze_MySQLNameFold(t *testing.T) {
 		{name: "inner CTE of the same spelling replaces the outer",
 			sql:  "WITH c AS " + extendedBody + " SELECT d.n FROM (WITH c AS (SELECT t.n AS n FROM tb AS t) SELECT q.n FROM c AS q) AS d",
 			cols: []dialect.ColumnDesc{col("n", oidTB, 2)}, want: []bool{false}},
+		// A hazard reaches every table and CTE the name may denote, never
+		// only the first or only the certain one.
+		{name: "poison reaches both spellings", cat: upper("TA"),
+			sql:  "SELECT z.n FROM ta AS z JOIN (SELECT a.n AS n FROM ta AS a UNION SELECT b.r FROM tb AS b) AS d ON 1 = 1",
+			cols: []dialect.ColumnDesc{col("n", oidTA, 2)}, want: []bool{true}},
+		{name: "view beside a table of the other spelling", cat: foldCatalog(view, foldTable("VW", oidUpper)),
+			sql:  "SELECT v.n FROM vw AS v JOIN tb AS z ON 1 = 1",
+			cols: []dialect.ColumnDesc{col("n", oidTB, 2)}, want: []bool{true}},
+		{name: "second instance behind a case variant of a CTE",
+			sql:  "WITH c AS (SELECT y.r AS r FROM ta AS y) SELECT q.r FROM C AS q JOIN ta AS x ON 1 = 1 WHERE x.r IS NOT NULL",
+			cols: []dialect.ColumnDesc{col("r", oidTA, 3)}, want: []bool{true}},
+		{name: "poison behind a case variant of a CTE",
+			sql:  "WITH c AS (SELECT y.n AS n FROM ta AS y UNION SELECT b.r FROM tb AS b) SELECT q.n FROM C AS q JOIN ta AS x ON 1 = 1",
+			cols: []dialect.ColumnDesc{col("n", oidTA, 2)}, want: []bool{true}},
+		// Under lower_case_table_names=1 `C` is the CTE, whose r is merged.
+		{name: "bare column merged with a CTE or the table spelled apart",
+			cat:  foldCatalog(upperCol, cache.Table{Name: "C", OID: oidView, Cols: []cache.Column{{Name: "id", Att: 1}}}),
+			sql:  "WITH c AS (SELECT x.id AS r FROM ta AS x) SELECT y.R FROM C LEFT JOIN tu AS y USING (r) WHERE r IS NOT NULL",
+			cols: []dialect.ColumnDesc{col("R", oidUpper, 3)}, want: []bool{true}},
 		// Column names fold under every configuration.
 		{name: "IS NOT NULL column fold",
 			sql:  "SELECT x.r FROM ta AS x WHERE x.R IS NOT NULL",
@@ -215,7 +266,7 @@ func TestAnalyze_MySQLNameFold(t *testing.T) {
 			cat:  &cache.Catalog{Tables: []cache.Table{foldTable("é", oidTA)}},
 			sql:  "SELECT y.n FROM é AS x LEFT JOIN É AS y ON y.id = x.r",
 			cols: []dialect.ColumnDesc{col("n", oidTA, 2)}, want: []bool{true}},
-	}...))
+	}))
 }
 
 // A qualified name disables narrowing on MySQL and SQLite before any

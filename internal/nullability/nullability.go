@@ -337,10 +337,13 @@ type instance struct {
 //
 // A resolution is a grant: it succeeds only for a relation whose table is
 // certain. A bare name still counts every relation that may have the
-// column, so an uncertain one makes it ambiguous.
+// column, so an uncertain one makes it ambiguous. opaque records a
+// relation whose columns are not known (a derived table, a CTE, a
+// table-valued function): USING may merge its column into the bare name.
 type instanceResolver struct {
-	names nameKeys
-	rels  []instance
+	names  nameKeys
+	rels   []instance
+	opaque bool
 }
 
 func (r *instanceResolver) add(rel dialect.RelRef, certain *cache.Table, may []*cache.Table) {
@@ -358,8 +361,10 @@ func (r *instanceResolver) resolve(fields []string) (instance, *cache.Column, bo
 				n++
 			}
 		}
+		// Beside an opaque relation the fold must not credit more names
+		// than the exact comparison does.
 		if n == 1 && found.table != nil {
-			if c := r.names.column(found.table, fields[0]); c != nil {
+			if c := r.names.column(found.table, fields[0]); c != nil && (!r.opaque || c.Name == fields[0]) {
 				return found, c, true
 			}
 		}
@@ -426,7 +431,7 @@ func srcVerdict(col dialect.ColumnDesc, cat *cache.Catalog,
 	}
 	if !p.granted {
 		return Verdict{Nullable: true,
-			Reason: qual + "'s table is named only in a spelling whose meaning depends on the server's identifier case sensitivity"}
+			Reason: qual + "'s table, or a CTE it is read through, is named only in a spelling whose meaning depends on the server's identifier case sensitivity"}
 	}
 	if !c.NotNull {
 		return Verdict{Nullable: true, Reason: qual + " is nullable in the catalog"}
@@ -594,10 +599,17 @@ func collectPresence(t dialect.Tree, env cteEnv,
 	env = stmtEnv
 
 	for _, rel := range t.Relations() {
-		if isGuarded(maxR, rel.Loc) || rel.Table == "" {
+		if isGuarded(maxR, rel.Loc) {
+			continue
+		}
+		if rel.Table == "" {
+			res.opaque = res.opaque || top
 			continue
 		}
 		ctes, hidden := names.ctes(env, rel)
+		if top && len(ctes) > 0 {
+			res.opaque = true
+		}
 		for _, b := range ctes {
 			if b.def.Tree == nil {
 				// A data-modifying CTE (DELETE/UPDATE/INSERT … RETURNING).
@@ -651,6 +663,7 @@ func collectPresence(t dialect.Tree, env cteEnv,
 		}
 		if top {
 			res.add(rel, certain, may)
+			res.opaque = res.opaque || len(may) == 0
 		}
 	}
 
