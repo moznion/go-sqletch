@@ -66,8 +66,9 @@ SrcRel narrowing is therefore gated on **provenance trust**:
   also covers FROM constructs the frontend does not model
   (e.g. an unrecognized range item simply never becomes present).
 - **Kill-switches** (`Tree.HasSetOperation`, `Tree.HasGroupingSets`,
-  `Tree.HasUnresolvableProvenance`, plus a SQLite view referenced
-  anywhere in the statement): a statement-level set operation
+  `Tree.HasUnresolvableProvenance`, an aggregate without GROUP BY (§2c),
+  plus a SQLite view referenced anywhere in the statement): a
+  statement-level set operation
   or grouping set disables SrcRel narrowing for the whole statement,
   as does any database-qualified table reference on MySQL/SQLite
   (their wire attribution is name-based and database-blind — deep,
@@ -191,6 +192,8 @@ distrusting the whole statement. Mechanics:
   narrows, even when another path exposes it cleanly. On SQLite a body
   that projects a scalar subquery is hazardous too: the engine attributes
   the column through the subquery, which yields NULL when no row matches.
+  So is a body that selects columns beside an aggregate without GROUP BY
+  (§2c).
 - A data-modifying CTE (nil sub-tree) grants nothing and poisons every
   table its body mentions (`CTEDef.PoisonTables`): PostgreSQL attributes
   RETURNING columns to base tables that a join inside the DML can
@@ -316,6 +319,58 @@ and `mİn` impersonate count/min on PostgreSQL — NULL results narrowed,
 pinned in `nullability_soundness_devdb_test.go`
 (`quoted_uppercase_function_is_not_count`, `non_ascii_function_is_not_min`).
 
+## 2c. Aggregates without GROUP BY
+
+A SELECT that aggregates without GROUP BY returns one row even when no input
+row matches. A column outside the aggregates is NULL in that row, whatever its
+declaration or a WHERE filter says:
+`SELECT count(*), x.id FROM ta AS x WHERE x.id > 99` returns `(0, NULL)`.
+
+| Engine | A column beside such an aggregate |
+|---|---|
+| SQLite | accepted |
+| MySQL | accepted without `ONLY_FULL_GROUP_BY`; with it, only a column that the WHERE clause fixes (`x.id = 5`) or that depends on one |
+| PostgreSQL | rejected (42803), so `Tree.Aggregates` returns nothing |
+
+At the statement, narrowing is off for every column with a source. In a
+derived table or CTE, the body is hazardous (§2b), unless its select list has
+no column of its own FROM clause: `(SELECT count(*) AS n FROM ta)` leaves
+another instance of `ta` alone. `count` and other total expressions (§3) stay
+non-null. Any GROUP BY, also by a constant, gives no row without input, so it
+lifts the rule. DISTINCT, LIMIT and a HAVING without an aggregate do not
+trigger it.
+
+**Where the aggregate stands.** `Tree.Aggregates` returns the calls in the
+select list, HAVING, ORDER BY and window definitions, at any depth of an
+expression. A window function is not an aggregate, but its arguments and
+window may contain one (`sum(count(*)) OVER ()`).
+
+**Whose aggregate it is.** An aggregate in a subquery belongs to the innermost
+query whose columns its arguments read. `(SELECT count(x.n) FROM tb AS y)`
+over an outer `ta AS x` therefore makes the outer query aggregate, while
+`(SELECT max(n) FROM tb)` does not. The facade reports the columns read and
+the queries between the statement and the call; the analyzer
+(`internal/nullability/aggregate.go`) looks the columns up there. An
+aggregate without a column belongs to the subquery it stands in. Assigning
+one to a subquery is a grant (§2b, names): the subquery must certainly have
+the column. A column that only a star lists does not count, nor does one of a
+relation whose columns are unknown or whose name may denote a later CTE.
+Columns of a subquery inside the argument decide nothing.
+
+**Which calls are aggregates.** On SQLite, a list that a test compares with the
+bundled engine; `min` and `max` only with one argument. On MySQL, the calls
+that TiDB parses as aggregates, and `ST_COLLECT`. A loadable aggregate function
+(`CREATE AGGREGATE FUNCTION`) is not recognized: the statement does not tell it
+from a stored function, and treating every such call as an aggregate would make
+ordinary queries nullable. A column selected beside one, without GROUP BY,
+needs `-- @nullable`.
+
+**`@choose`.** Renderings vary one block at a time, so the aggregate, the
+column and an empty GROUP BY case can come from three blocks that no rendering
+combines. `AnalyzeAll` therefore takes the rule over all renderings: it applies
+if any of them may aggregate and any has no GROUP BY. The strict aggregates of
+§3a need a GROUP BY in every rendering, on every engine.
+
 ## 3. Column decision
 
 Per result column, in order:
@@ -367,7 +422,7 @@ escape hatches pinned by the adversarial suite:
    below plus argument-position analysis for marginal gain).
 2. **Strict aggregates under GROUP BY**: `sum`/`min`/`max`/`avg` over
    a single bare-column argument are non-null when (a) the statement
-   has a GROUP BY (every output row's group is non-empty) with no
+   has a GROUP BY in every shape (every output row's group is non-empty) with no
    grouping sets (the `()` set aggregates a possibly-empty input),
    (b) there is no FILTER clause (empties a group's aggregated input)
    and no OVER clause, and (c) the argument resolves — alias-first,
