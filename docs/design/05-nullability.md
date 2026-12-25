@@ -78,6 +78,46 @@ SrcRel narrowing is therefore gated on **provenance trust**:
   columns are attributed to the target relation only); sublinks are
   not FROM-reachable and stay transparent.
 
+**Sources reported by name (MySQL).** PostgreSQL and SQLite report the
+column that supplies a value. MySQL does so only for a column of a table in
+the statement's own FROM; for one read through a derived table or CTE it
+reports names (observed on 8.4 with `COM_STMT_PREPARE`):
+
+| How the value is read | `org_name` | `org_table` |
+|---|---|---|
+| a column, through a body MySQL materializes (`DISTINCT`, `LIMIT`, `GROUP BY`, a window function, a scalar subquery in the select list) | the body's output name, or the column list's | the table that supplies the value |
+| through a body MySQL merges into the outer query | the body's output name | the alias, inside the body, of the table, materialized derived table or materialized CTE it reads |
+| an expression of a materialized CTE, through another materialized body | that body's output name | the CTE's name |
+| any other expression | the output name | empty |
+
+So `SELECT d.n FROM (SELECT DISTINCT x.r AS n FROM ta AS x) AS d` is
+reported as `ta.n`, whatever `ta.n` is, and a CTE or alias named `tb` is
+reported as the table `tb`. Parentheses, a unary plus and
+`(SELECT d.n)` keep the report of their operand.
+
+Where the profile declares this (`dialect.NamedProvenance`), a column is
+non-null only when the parse tree **confirms** the report
+(`internal/nullability/named.go`), in addition to every other rule here:
+
+- The analyzer follows the column's name through the derived tables and CTEs
+  to a table column, resolving aliases, column lists and stars. The report is
+  confirmed when that column is the reported one. A column that keeps its
+  name through every level therefore keeps its verdict; a renamed one does
+  not, nor does a name that leads to an expression, to the outer column of a
+  `LATERAL` body, or to a name whose meaning depends on the server's
+  identifier case sensitivity.
+- A column read from a table in the statement's own FROM needs no
+  confirmation.
+- A bare name that several relations have is a column `USING` or `NATURAL`
+  merges. The merged value is non-null if any of the merged columns is NOT
+  NULL and not null-extended, so one of them suffices, provided it certainly
+  exists in every shape: a column that only a star lists does not count
+  (the catalog lists `INVISIBLE` columns, a star omits them), nor does one
+  from a guarded join.
+- The columns of a star are matched by position. When they cannot be counted
+  off (a merged column, or a relation whose columns are unknown), every
+  relation that has the column's name must confirm the report.
+
 **Plain inheritance** (2026-08): a PostgreSQL inheritance child can
 DROP an inherited NOT NULL (proven on PG 16), so a parent scan can
 return NULL where `attnotnull` says otherwise. The catalog records
