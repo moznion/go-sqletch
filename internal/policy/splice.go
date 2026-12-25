@@ -25,6 +25,17 @@ var joinKeywords = map[string]bool{
 	"FULL": true, "CROSS": true, "NATURAL": true, "STRAIGHT_JOIN": true,
 }
 
+// endsClause reports whether an undotted depth-0 keyword from the tail
+// vocabulary (or SET) ends a WHERE or ON expression. In operator
+// position it does. In operand position it is a column if the dialect
+// lets it be one (`name LIKE offset`); a reserved word cannot be, so it
+// ends the clause there too: the word before it was a complete operand
+// that reads like an operator (`ON o.k = mod ORDER BY …`).
+func endsClause(profile dialect.LexerProfile, up string, expectOperand bool) bool {
+	return (tailKeywords[up] || up == "SET") &&
+		(!expectOperand || dialect.ClauseKeywordIsReserved(profile, up))
+}
+
 // infixOperandKeywords are word-form binary/prefix operators after which
 // an OPERAND (not a clause keyword) is expected. They keep the
 // operand-position tracker correct across `col LIKE x`, `col IS NULL`,
@@ -204,6 +215,22 @@ type clauseScan struct {
 type segCollector struct {
 	cs  clauseScan
 	cur []conjTok
+	// between counts the BETWEENs whose own AND has not been read yet.
+	between int
+}
+
+// andSplits reports whether a depth-0 AND separates two conjuncts. The
+// one that belongs to a BETWEEN does not: MySQL and SQLite read
+// `1 BETWEEN 1 AND o.t = :t` as `(1 BETWEEN 1 AND o.t) = :t`, so a
+// segment split off there would be credited as a conjunct it is not. A
+// count that is too high (a PostgreSQL column named between) only joins
+// segments, which credits less.
+func (c *segCollector) andSplits() bool {
+	if c.between > 0 {
+		c.between--
+		return false
+	}
+	return true
 }
 
 func (c *segCollector) flush() {
@@ -252,6 +279,7 @@ type exprScan struct {
 	expectOperand bool
 	// pipesOr: the dialect parses `||` as logical OR (dialect.PipesOr).
 	pipesOr bool
+	profile dialect.LexerProfile
 	// cases tracks CASE … END nesting: inside a CASE nothing splits,
 	// flags OR, or ends the clause (F14).
 	cases caseNest
@@ -264,6 +292,7 @@ func newExprScan(profile dialect.LexerProfile) *exprScan {
 		col:           &segCollector{cs: clauseScan{lexOK: true, start: -1, end: -1}},
 		expectOperand: true,
 		pipesOr:       dialect.PipesAreOr(profile),
+		profile:       profile,
 	}
 }
 
@@ -283,7 +312,7 @@ func (e *exprScan) step(tok dialect.Token, up string, abs int, depth0, dotted bo
 		// mis-classification (a bare `binary`/`glob`/… wrongly
 		// left in operand position) unable to hide a following
 		// depth-0 OR — the wrap always fires (audit-19).
-		if up == "AND" {
+		if up == "AND" && e.col.andSplits() {
 			e.col.flush()
 			e.expectOperand = true
 			return false
@@ -294,13 +323,12 @@ func (e *exprScan) step(tok dialect.Token, up string, abs int, depth0, dotted bo
 			e.expectOperand = true
 			return false
 		}
-		// A tailKeyword ends the clause only in OPERATOR
-		// position; in operand position it is a column (a
-		// non-reserved word like `offset`/`window` bare, or any
-		// reserved word after `.`).
-		if !e.expectOperand && tailKeywords[up] {
+		if tailKeywords[up] && endsClause(e.profile, up, e.expectOperand) {
 			e.col.flush()
 			return true
+		}
+		if up == "BETWEEN" {
+			e.col.between++
 		}
 	}
 	if depth0 && !e.cases.inCase() && looseOrOperator(tok, up, dotted, e.pipesOr) {
@@ -433,6 +461,9 @@ type joinOnResult struct {
 	// unprovable names the join form that makes the located ON's owner
 	// uncertain; empty when wrongJoin has the plain reason above.
 	unprovable string
+	// unreadable says why the ON expression's end could not be found
+	// (cs.lexOK is then false); empty for a lexing or CASE problem.
+	unreadable string
 	cs         clauseScan
 }
 
@@ -458,13 +489,19 @@ type joinOnResult struct {
 // qualifications: in `a JOIN b LEFT JOIN c ON p ON q` the first ON is
 // the inner join's and q belongs to the outer one), a depth-0 comma, a
 // closing parenthesis beyond the reference's depth, a semicolon, any
-// construct item, or the end of the statement.
+// construct item, or the end of the statement. A construct is not ON
+// text, but the text after it may be: with the guard off, the OR in
+// `ON p @if-present(f) JOIN … @endif OR q` belongs to this ON. Unless
+// something that ends an ON follows the construct, the ON is unreadable.
 //
 // Soundness (D2a): weaving into the located ON has the policy's meaning
 // ONLY when that ON belongs to the join the reference is a direct
-// operand of, and that join does not preserve the reference's side. The
-// scan records the introducing join so finish() can flag wrongJoin for
-// everything else, and the weaver refuses rather than guess:
+// operand of, or to a later join that gates it just the same (the
+// reference's own join is an inner or cross join without an ON, and the
+// join over it is an INNER or a RIGHT one), and when that join does not
+// preserve the reference's side. The scan records the introducing join
+// so finish() can flag wrongJoin for everything else, and the weaver
+// refuses rather than guess:
 //
 //   - the owning join preserves this side (onGates);
 //   - a SECOND join was crossed before the ON: the ON is the later one's;
@@ -566,6 +603,13 @@ func joinOn(profile dialect.LexerProfile, q *template.QueryTemplate, relOff int,
 	for i := startItem; i < len(q.Items); i++ {
 		s, isSkel := q.Items[i].(*template.Skeleton)
 		if !isSkel {
+			// An open CASE is reported as such by balanced(). A
+			// construct inside parentheses is refused by the scanner;
+			// the depth check only keeps this scan from relying on it.
+			if inOn && !cases.inCase() && (depth > 0 || !onEndsBefore(profile, q.Items[i+1:])) {
+				res.unreadable = "it goes on after a conditional construct"
+				col.cs.lexOK = false
+			}
 			return finish()
 		}
 		src := []byte(s.Text)
@@ -666,21 +710,22 @@ func joinOn(profile dialect.LexerProfile, q *template.QueryTemplate, relOff int,
 				if depth == 0 && inOn && !dotted {
 					// ON, USING, WHERE and JOIN are reserved in every
 					// dialect, so they are recognized whatever the operand
-					// position says (as AND/OR are). The first three end the
-					// ON; a CASE still open there reads as unbalanced. A
-					// JOIN that ends the ON stands in operator position with
-					// no modifier before it (a modifier ends the ON itself,
-					// below). Any other JOIN means that end was missed — a
-					// bare column spelled like an operator, `ON o.x = match
-					// LEFT JOIN …` — so the ON's extent is unknown.
+					// position says (as AND/OR are). They end the ON; a CASE
+					// still open there reads as unbalanced. A JOIN that ends
+					// the ON stands in operator position with no modifier
+					// before it (a modifier ends the ON itself, below). Any
+					// other JOIN means that end was missed — a bare column
+					// spelled like an operator, `ON o.x = match LEFT JOIN …`
+					// — so the ON's extent is unknown.
 					switch up {
 					case "ON", "USING", "WHERE":
 						return finish()
 					case "JOIN", "STRAIGHT_JOIN":
-						if expectOperand || cases.inCase() || prevModifier {
+						if expectOperand || prevModifier {
+							res.unreadable = "its last column is spelled like an operator, which hides the join after it; qualify the column with its table name"
 							col.cs.lexOK = false
-							return finish()
 						}
+						return finish()
 					}
 					cases.ident(up, expectOperand)
 				}
@@ -689,7 +734,7 @@ func joinOn(profile dialect.LexerProfile, q *template.QueryTemplate, relOff int,
 					// column, so recognize them regardless of operand
 					// position — a keyword-column mis-classification can't
 					// hide a depth-0 OR inside the ON (audit-19).
-					if up == "AND" {
+					if up == "AND" && col.andSplits() {
 						col.flush()
 						expectOperand = true
 						continue
@@ -700,13 +745,16 @@ func joinOn(profile dialect.LexerProfile, q *template.QueryTemplate, relOff int,
 						expectOperand = true
 						continue
 					}
-					// A join/tail/WHERE/SET keyword ends the ON only in
-					// OPERATOR position; in operand position it is a column
-					// (`group`/`window`/… — see afterOperand, audit-15/16).
-					// SET ends a MySQL multi-table UPDATE's join list, the ON
-					// being followed by SET not WHERE (audit-14).
-					if !expectOperand && (joinKeywords[up] || tailKeywords[up] || up == "WHERE" || up == "SET") {
+					// A join modifier ends the ON only in OPERATOR position;
+					// in operand position it is a column (see afterOperand,
+					// audit-15/16). SET ends a MySQL multi-table UPDATE's
+					// join list, the ON being followed by SET not WHERE
+					// (audit-14).
+					if !expectOperand && joinKeywords[up] || endsClause(profile, up, expectOperand) {
 						return finish()
+					}
+					if up == "BETWEEN" {
+						col.between++
 					}
 				}
 			}
@@ -724,6 +772,41 @@ func joinOn(profile dialect.LexerProfile, q *template.QueryTemplate, relOff int,
 		}
 	}
 	return finish()
+}
+
+// onEndsBefore reports whether an ON expression that a construct item
+// interrupts has ended, given the items after that construct: the next
+// significant token, constructs skipped, must be one that ends an ON.
+func onEndsBefore(profile dialect.LexerProfile, rest []template.Item) bool {
+	for _, it := range rest {
+		s, isSkel := it.(*template.Skeleton)
+		if !isSkel {
+			continue
+		}
+		src := []byte(s.Text)
+		for pos := 0; ; {
+			tok, err := profile.NextToken(src, pos)
+			if err != nil {
+				return false
+			}
+			if tok.Kind == dialect.KindEOF {
+				break
+			}
+			pos = tok.End
+			switch tok.Kind {
+			case dialect.KindWhitespace, dialect.KindLineComment, dialect.KindBlockComment:
+				continue
+			case dialect.KindComma, dialect.KindRParen, dialect.KindSemicolon:
+				return true
+			case dialect.KindIdent:
+				up := dialect.ASCIIUpper(tok.Text)
+				return joinKeywords[up] || up == "ON" || up == "USING" || up == "WHERE" ||
+					endsClause(profile, up, false)
+			}
+			return false
+		}
+	}
+	return true
 }
 
 // joinKindOf maps a crossed join keyword to its dialect.JoinType. Only
@@ -805,22 +888,15 @@ func (j introJoin) agrees(t dialect.JoinType) bool {
 		j.full == (t == dialect.JoinFull)
 }
 
-// operandStarters are the keywords after which a relation is NOT the
-// right operand of a previously read join.
-var operandStarters = map[string]bool{
-	"FROM": true, "UPDATE": true, "INTO": true, "USING": true,
-	"ON": true, "SELECT": true, "WHERE": true, "SET": true,
-}
-
 // introducingJoin reads the run of join keywords that introduces the
 // relation at template offset relOff at its own paren depth. NATURAL is
 // visible only here: the frontends report a NATURAL join by its INNER or
-// outer kind. The scan walks the item stream from the start. A comma, a
-// parenthesis or an operandStarters keyword discards the last run; any
-// other token keeps it, because words may stand between the keywords and
-// the relation's name (`NATURAL JOIN ONLY t`, `NATURAL JOIN s.t`). A
-// relation always follows one of these, so a run that is kept too long
-// can only cause a refusal, never a wrong credit.
+// outer kind. The scan walks the item stream from the start. A comma, an
+// opening parenthesis or FROM starts a new operand and discards the last
+// run; any other token keeps it, because words may stand between the
+// keywords and the relation's name (`NATURAL JOIN ONLY t`, `NATURAL JOIN
+// s.t`). A run that is kept too long can only cause a refusal, never a
+// wrong credit.
 func introducingJoin(profile dialect.LexerProfile, q *template.QueryTemplate, relOff int) introJoin {
 	var run introJoin
 	inRun := false
@@ -855,14 +931,14 @@ func introducingJoin(profile dialect.LexerProfile, q *template.QueryTemplate, re
 			dotted := prevDot
 			prevDot = tok.Kind == dialect.KindOther && tok.Text == "."
 			switch tok.Kind {
-			case dialect.KindLParen, dialect.KindRParen, dialect.KindComma:
+			case dialect.KindLParen, dialect.KindComma:
 				run, inRun = introJoin{}, false
 			case dialect.KindIdent:
 				up := dialect.ASCIIUpper(tok.Text)
 				switch {
 				case dotted:
 					inRun = false
-				case operandStarters[up]:
+				case up == "FROM":
 					run, inRun = introJoin{}, false
 				case joinKeywords[up]:
 					if !inRun {

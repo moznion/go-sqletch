@@ -15,6 +15,7 @@ import (
 	"github.com/moznion/go-sqletch/internal/config"
 	"github.com/moznion/go-sqletch/internal/devdb"
 	"github.com/moznion/go-sqletch/internal/diagnostics"
+	"github.com/moznion/go-sqletch/internal/dialect"
 	"github.com/moznion/go-sqletch/internal/policy"
 	"github.com/moznion/go-sqletch/internal/shape"
 	"github.com/moznion/go-sqletch/internal/template"
@@ -57,6 +58,10 @@ type leakDialect struct {
 	name      string
 	paramType string   // the policy parameter's @param type
 	quirkCols []string // keyword-named columns legal bare on this dialect
+	// opCols are orders columns spelled like an operator that are legal
+	// bare on this dialect: an ON ending in one hides the clause keyword
+	// after it from a scan that expects the operator's operand.
+	opCols    []string
 	rightJoin bool
 	fullJoin  bool
 	// mysqlOps enables MySQL-only operand prefixes (BINARY, INTERVAL) —
@@ -96,10 +101,13 @@ func (d leakDialect) rename(s string) string {
 	return leakTableRe.ReplaceAllString(s, "${1}_"+d.tableSuffix)
 }
 
-// leakSchema returns the DDL for d, quoting the quirk columns.
+// wordCols are the keyword-named columns of orders.
+func (d leakDialect) wordCols() []string { return slices.Concat(d.quirkCols, d.opCols) }
+
+// leakSchema returns the DDL for d, quoting the keyword-named columns.
 func leakSchema(d leakDialect, quote func(string) string) []string {
 	var extra strings.Builder
-	for _, c := range d.quirkCols {
+	for _, c := range d.wordCols() {
 		fmt.Fprintf(&extra, ", %s INTEGER", quote(c))
 	}
 	return []string{
@@ -117,7 +125,7 @@ func leakData(d leakDialect, quote func(string) string) []string {
 		d.rename("INSERT INTO acc (id, k, g) VALUES (1, 0, 0), (2, 1, 1), (3, 1, NULL)"),
 	}
 	var qcols, qvals strings.Builder
-	for _, c := range d.quirkCols {
+	for _, c := range d.wordCols() {
 		fmt.Fprintf(&qcols, ", %s", quote(c))
 	}
 	id := 1
@@ -126,7 +134,7 @@ func leakData(d leakDialect, quote func(string) string) []string {
 			for _, k := range []string{"0", "1", "NULL"} {
 				for _, v := range []string{"0", "1"} {
 					qvals.Reset()
-					for range d.quirkCols {
+					for range d.wordCols() {
 						fmt.Fprintf(&qvals, ", %d", id%2)
 					}
 					out = append(out, d.rename(fmt.Sprintf(
@@ -473,8 +481,31 @@ func (g *leakGen) joinPred(l, r []rel) string {
 		s += " AND " + g.expr(slices.Concat(l, r), 2)
 	case 2:
 		s += g.orOp() + g.expr(slices.Concat(l, r), 2)
+	case 3:
+		// Bare, so only where one orders occurrence is in scope.
+		rels := slices.Concat(l, r)
+		if n := len(slices.DeleteFunc(slices.Clone(rels), func(r rel) bool { return !r.designated })); n == 1 {
+			s += " AND " + rels[g.pick(len(rels))].name + ".k = " + g.d.opCols[g.pick(len(g.d.opCols))]
+			g.forms["operator-like column"] = true
+		}
 	}
 	return s
+}
+
+// guardedJoin emits an optional guarded join after a join tree. The text
+// after it may go on with the tree's last ON expression, which only the
+// guard-off shape shows.
+func (g *leakGen) guardedJoin(rels []rel) string {
+	const join = "\n@if-present(f)\nLEFT JOIN acc AS gj ON gj.k = :f\n@endif"
+	switch g.pick(8) {
+	case 6:
+		g.forms["guarded join"] = true
+		return join
+	case 7:
+		g.forms["ON after a guarded join"] = true
+		return join + "\n" + []string{"AND ", "OR "}[g.pick(2)] + g.expr(rels, 2)
+	}
+	return ""
 }
 
 // from returns a FROM clause and the relations it exposes.
@@ -618,6 +649,7 @@ func (g *leakGen) generate() leakCase {
 	}
 	if g.tree {
 		fromSQL, rels := g.from()
+		fromSQL += g.guardedJoin(rels)
 		return leakCase{src: hdr + "SELECT " + g.projection(rels) + "\nFROM " + fromSQL + g.where(rels) + g.tail(rels) + "\n", influence: true}
 	}
 	switch g.pick(10) {
@@ -978,10 +1010,15 @@ func judgeLeak(t *testing.T, d leakDialect, eng leakEngine, raw []byte) (usable 
 	if len(raw) == 0 {
 		return false, ""
 	}
-	g := newLeakGen(raw, d)
-	lc := g.generate()
+	return judgeCase(t, d, eng, newLeakGen(raw, d).generate(), int(raw[0]))
+}
+
+// judgeCase checks the property on one template under one spelling of
+// the policy (leakPolicies).
+func judgeCase(t *testing.T, d leakDialect, eng leakEngine, lc leakCase, variant int) (usable bool, finding string) {
+	t.Helper()
 	lc.src = d.rename(lc.src)
-	pols := leakPolicies(d, int(raw[0]))
+	pols := leakPolicies(d, variant)
 	drv := driverFor(config.Config{Dialect: d.name})
 
 	f, diags := template.NewScanner(drv.profile).ScanFile("q.sql", []byte(lc.src))
@@ -1100,6 +1137,7 @@ var sqliteLeakDialect = leakDialect{
 	name:       "sqlite",
 	paramType:  "integer",
 	quirkCols:  []string{"offset", "window", "fetch", "end"},
+	opCols:     []string{"mod", "match", "some"},
 	updateFrom: true,
 	orReplace:  true,
 	crossOn:    true,
@@ -1385,7 +1423,8 @@ func checkJoinTreesLive(t *testing.T, d leakDialect, eng leakEngine, forms ...st
 func TestPolicyWeaveNoLeak_JoinTreesAreLive(t *testing.T) {
 	eng := newSQLiteLeakEngine(t)
 	checkJoinTreeSeeds(t, sqliteLeakDialect, eng)
-	checkJoinTreesLive(t, sqliteLeakDialect, eng, "NATURAL", "USING", "CROSS JOIN", "parentheses", "no qualification")
+	checkJoinTreesLive(t, sqliteLeakDialect, eng, "NATURAL", "USING", "CROSS JOIN", "parentheses", "no qualification",
+		"operator-like column", "guarded join")
 }
 
 // TestPolicyWeaveNoLeak_OwnRowsCheckIsLive pins the over-restriction
@@ -1403,10 +1442,154 @@ func TestPolicyWeaveNoLeak_OwnRowsCheckIsLive(t *testing.T) {
 	}
 }
 
+// onEndCase is a query whose designated ON ends where a scan can miss it.
+// <C> is the right place for the conjunct and <W> the wrong one, where
+// it leaks tenant 2 (checked, so that the case cannot go dead).
+type onEndCase struct {
+	name     string
+	dialects []string
+	src      string
+	refused  bool
+	dml      bool
+}
+
+var onEndCases = []onEndCase{
+	{
+		name: "mod before ORDER BY", dialects: []string{"sqlite"},
+		src: "SELECT o.secret AS s0 FROM acc AS a LEFT JOIN orders AS o ON o.k = mod<C> ORDER BY a.id<W>",
+	},
+	{
+		name: "mod before ORDER BY", dialects: []string{"postgres"},
+		src: "SELECT o.secret AS s0 FROM acc AS a LEFT JOIN orders AS o ON o.k = mod<C> ORDER BY a.id > 1<W>",
+	},
+	{
+		name: "some before ORDER BY", dialects: []string{"mysql"},
+		src: "SELECT o.secret AS s0 FROM acc AS a LEFT JOIN orders AS o ON o.k = some<C> ORDER BY a.id<W>",
+	},
+	{
+		name: "match before GROUP BY", dialects: []string{"sqlite"},
+		src: "SELECT count(o.id) AS c FROM acc AS a LEFT JOIN orders AS o ON o.k = match<C> GROUP BY a.id<W>",
+	},
+	{
+		name: "interval before GROUP BY", dialects: []string{"postgres"},
+		src: "SELECT count(o.id) AS c FROM acc AS a LEFT JOIN orders AS o ON o.k = interval<C> GROUP BY a.id > 1<W>, o.tenant_id",
+	},
+	{
+		name: "some before SET", dialects: []string{"mysql"}, dml: true,
+		src: "UPDATE acc AS a LEFT JOIN orders AS o ON o.acc_id = a.id AND o.v = some<C> SET a.k = 9<W>, a.g = 1",
+	},
+	{
+		name: "OR after a guarded join", dialects: []string{"sqlite", "postgres", "mysql"}, refused: true,
+		src: "SELECT o.secret AS s0 FROM acc AS a LEFT JOIN orders AS o ON a.id = o.acc_id<W>\n@if-present(f)\nLEFT JOIN acc AS p ON p.k = :f\n@endif\nOR o.v = 0 WHERE a.id > 0",
+	},
+	{
+		name: "AND, OR after a guarded join", dialects: []string{"sqlite", "postgres", "mysql"}, refused: true,
+		src: "SELECT o.secret AS s0 FROM acc AS a LEFT JOIN orders AS o ON a.id = o.acc_id<W>\n@if-present(f)\nLEFT JOIN acc AS p ON p.k = :f\n@endif\nAND o.v = 0 OR 1 = 1",
+	},
+	{
+		// Unwoven the conjunct is there already, for a scan that splits
+		// at BETWEEN's AND.
+		name: "BETWEEN's AND in WHERE", dialects: []string{"sqlite", "mysql"},
+		src: "SELECT o.secret AS s0 FROM orders AS o WHERE 1 BETWEEN 1 AND o.tenant_id = :tid",
+	},
+	{
+		name: "BETWEEN's AND in ON", dialects: []string{"sqlite", "mysql"},
+		src: "SELECT o.secret AS s0 FROM acc AS a LEFT JOIN orders AS o ON a.id = o.acc_id AND 1 BETWEEN 1 AND o.tenant_id = :tid<C>",
+	},
+}
+
+// checkOnEndCases runs onEndCases on one engine.
+func checkOnEndCases(t *testing.T, d leakDialect, eng leakEngine) {
+	t.Helper()
+	drv := driverFor(config.Config{Dialect: d.name})
+	for _, tc := range onEndCases {
+		if !slices.Contains(tc.dialects, d.name) {
+			continue
+		}
+		t.Run(d.name+"/"+tc.name, func(t *testing.T) {
+			hdr := "-- name: Q :many\n-- @param tid: " + d.paramType + "\n-- @param f: " + d.paramType + "\n"
+			fill := func(wrong string) string {
+				return d.rename(strings.NewReplacer("<C>", "", "<W>", wrong).Replace(tc.src))
+			}
+			// The wrong placement leaks in the guard-off shape.
+			fl, diags := template.NewScanner(drv.profile).ScanFile("q.sql", []byte(hdr+fill(" AND (o.tenant_id = 1)")+"\n"))
+			if diagnostics.HasErrors(diags) {
+				t.Fatalf("scan: %+v", diags)
+			}
+			r, err := ast.RenderShape(drv.profile, fl.Queries[0], 0, nil, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			args := leakArgs(r.ParamsSeq)
+			if tc.dml {
+				var rows [][]string
+				perturbed(t, eng, r.SQL, func() { _, rows, err = eng.query(d.rename("SELECT DISTINCT k FROM acc"), nil) })
+				if err != nil || len(rows) == 1 && rows[0][0] == "9" {
+					t.Fatalf("counterexample is dead: k = %v, %v", rows, err)
+				}
+			} else if pert, err := tenant2Influence(t, d, eng, r.SQL, args); err != nil || pert == "" {
+				t.Fatalf("counterexample is dead: tenant 2 does not influence it (%v)\n%s", err, r.SQL)
+			}
+
+			lc := leakCase{src: hdr + fill("") + "\n", dml: tc.dml, influence: true}
+			for variant := range 2 {
+				usable, finding := judgeCase(t, d, eng, lc, variant)
+				if finding != "" {
+					t.Error(finding)
+				}
+				if usable == tc.refused {
+					t.Errorf("usable = %v, want %v", usable, !tc.refused)
+				}
+			}
+			if !tc.dml {
+				return
+			}
+			// checkDMLShape looks at orders; this statement writes acc.
+			fl, _ = template.NewScanner(drv.profile).ScanFile("q.sql", []byte(lc.src))
+			_, rs, _, err := scanChecks(drv, leakPolicies(d, 0), fl.Queries[0], 0, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := " AND (o.tenant_id = ?) SET a.k = 9, a.g = 1"; !strings.HasSuffix(strings.TrimSpace(rs[0].SQL), want) {
+				t.Errorf("want the conjunct before SET:\n%s", rs[0].SQL)
+			}
+		})
+	}
+}
+
+// checkReservedClauseWords pins dialect.ReservedClauseKeywords against
+// the engine: a word is reserved iff it cannot be read as a bare column.
+func checkReservedClauseWords(t *testing.T, d leakDialect, eng leakEngine) {
+	t.Helper()
+	// Lower case: PostgreSQL folds the unquoted spelling to it.
+	q := func(s string) string { return `"` + s + `"` }
+	if d.name == "mysql" {
+		q = func(s string) string { return "`" + s + "`" }
+	}
+	profile := driverFor(config.Config{Dialect: d.name}).profile
+	for _, w := range []string{"GROUP", "HAVING", "ORDER", "LIMIT", "OFFSET", "FETCH", "FOR", "RETURNING",
+		"WINDOW", "UNION", "INTERSECT", "EXCEPT", "SET"} {
+		if d.name == "mysql" && w == "INTERSECT" {
+			continue // reserved since 8.0.31 only, so the profile says no
+		}
+		_, _, err := eng.query("SELECT 1 FROM (SELECT 1 AS "+q(strings.ToLower(w))+") AS t WHERE 1 = "+w, nil)
+		if reserved := dialect.ClauseKeywordIsReserved(profile, w); reserved != (err != nil) {
+			t.Errorf("%s: %s reserved = %v, but the engine says %v", d.name, w, reserved, err)
+		}
+	}
+}
+
+func TestPolicyWeave_OnEnd_Counterexample_SQLite(t *testing.T) {
+	eng := newSQLiteLeakEngine(t)
+	checkOnEndCases(t, sqliteLeakDialect, eng)
+	checkReservedClauseWords(t, sqliteLeakDialect, eng)
+}
+
 var mysqlLeakDialect = leakDialect{
 	name:          "mysql",
 	paramType:     "bigint",
 	quirkCols:     []string{"offset", "returning", "end"},
+	opCols:        []string{"any", "some", "escape"},
 	rightJoin:     true,
 	mysqlOps:      true,
 	multiTableDML: true,

@@ -114,7 +114,38 @@ func TestWeaveON_PlacementRefused(t *testing.T) {
 			name: "ON end hidden behind an operator-like column", kit: pgKit,
 			from: "acc a LEFT JOIN orders o ON o.x = match LEFT JOIN plans p ON p.owner_id = a.acc_id",
 			hand: "acc a LEFT JOIN orders o ON o.x = match LEFT JOIN plans p ON p.owner_id = a.acc_id AND (o.tenant_id = 1)",
-			why:  "could not be read",
+			why:  "qualify the column",
+		},
+		{
+			name: "ON end hidden before a plain JOIN", kit: pgKit,
+			from: "acc a LEFT JOIN orders o ON o.x = match JOIN plans p ON p.owner_id = a.acc_id<C>",
+			why:  "qualify the column",
+		},
+		{
+			name: "ON end hidden before a LEFT OUTER JOIN", kit: sqliteKit,
+			from: "acc a LEFT JOIN orders o ON o.x = match LEFT OUTER JOIN plans p ON p.owner_id = a.acc_id<C>",
+			why:  "qualify the column",
+		},
+		{
+			// Leak: with the guard off, the OR is part of the same ON.
+			name: "ON that goes on after a guarded join", kit: pgKit,
+			from: "acc a LEFT JOIN orders o ON o.acc_id = a.acc_id<C>\n@if-present(f)\nLEFT JOIN plans p ON p.k = :f\n@endif\nOR o.free",
+			why:  "goes on after a conditional construct",
+		},
+		{
+			name: "ON that goes on after a guarded join", kit: mysqlKit,
+			from: "acc a LEFT JOIN orders o ON o.acc_id = a.acc_id<C>\n@if-present(f)\nLEFT JOIN plans p ON p.k = :f\n@endif\nAND o.x = 1 OR 1 = 1",
+			why:  "goes on after a conditional construct",
+		},
+		{
+			name: "ON that goes on after a guarded join", kit: sqliteKit,
+			from: "acc a LEFT JOIN orders o ON o.acc_id = a.acc_id<C>\n@if-present(f)\nLEFT JOIN plans p ON p.k = :f\n@endif\n+ 1",
+			why:  "goes on after a conditional construct",
+		},
+		{
+			name: "ON that goes on after two guarded joins", kit: pgKit,
+			from: "acc a LEFT JOIN orders o ON o.acc_id = a.acc_id<C>\n@if-present(f)\nLEFT JOIN plans p ON p.k = :f\n@endif\n-- note\n@if-present(g)\nLEFT JOIN plans r ON r.k = :g\n@endif\nOR o.free",
+			why:  "goes on after a conditional construct",
 		},
 		{
 			// Leak: TiDB swaps the operands of the parenthesized RIGHT
@@ -238,6 +269,57 @@ func TestWeaveON_PlacementWoven(t *testing.T) {
 			name: "ON ending in a bare operator-like column before WHERE", kits: []dialectKit{pgKit},
 			from: "acc a LEFT JOIN orders o ON o.x = match<C> WHERE a.ok",
 		},
+		{
+			// Leak when missed: the conjunct lands in the ORDER BY list.
+			name: "ON ending in a bare operator-like column before ORDER BY", kits: []dialectKit{pgKit, sqliteKit},
+			from: "acc a LEFT JOIN orders o ON o.x = match<C> ORDER BY a.id",
+		},
+		{
+			name: "ON ending in a bare operator-like column before ORDER BY", kits: []dialectKit{mysqlKit},
+			from: "acc a LEFT JOIN orders o ON o.x = some<C> ORDER BY a.id",
+		},
+		{
+			name: "ON ending in a bare operator-like column before GROUP BY", kits: []dialectKit{pgKit, sqliteKit},
+			from: "acc a LEFT JOIN orders o ON o.x = mod<C> GROUP BY a.id",
+		},
+		{
+			name: "ON ending in a bare operator-like column before a set operator", kits: []dialectKit{pgKit, sqliteKit},
+			from: "acc a LEFT JOIN orders o ON o.x = mod<C> UNION ALL SELECT 1 FROM plans",
+		},
+		{
+			name: "ON whose operand is a column spelled like a tail keyword", kits: []dialectKit{mysqlKit},
+			from: "acc a LEFT JOIN orders o ON o.x LIKE offset AND o.y = BINARY returning<C> ORDER BY a.id",
+		},
+		{
+			name: "ON whose operand is a column spelled like a tail keyword", kits: []dialectKit{sqliteKit},
+			from: "acc a LEFT JOIN orders o ON o.x LIKE window AND o.y LIKE offset<C> ORDER BY a.id",
+		},
+		{
+			name: "ON ending in a qualified column spelled like a join modifier", kits: []dialectKit{pgKit},
+			from: "acc a LEFT JOIN orders o ON o.x = a.left<C> JOIN plans p ON p.owner_id = a.acc_id",
+		},
+		{
+			name: "guarded join after the ON", kits: []dialectKit{pgKit, mysqlKit, sqliteKit},
+			from: "acc a LEFT JOIN orders o ON o.acc_id = a.acc_id<C>\n@if-present(f)\nLEFT JOIN plans p ON p.k = 1 AND p.f = :f\n@endif\n-- note\nLEFT JOIN plans r ON r.k = a.k WHERE a.ok",
+		},
+		{
+			name: "guarded join as the last item", kits: []dialectKit{pgKit, mysqlKit, sqliteKit},
+			from: "acc a LEFT JOIN orders o ON o.acc_id = a.acc_id<C>\n@if-present(f)\nLEFT JOIN plans p ON p.f = :f\n@endif",
+		},
+		{
+			// A NATURAL join of the core or the FROM item before must not
+			// be read as the one that introduces orders.
+			name: "NATURAL join in the operand before", kits: []dialectKit{pgKit},
+			from: "acc NATURAL JOIN plans UNION ALL SELECT 1 FROM orders o RIGHT JOIN plans p ON o.plan_id = p.plan_id<C>",
+		},
+		{
+			name: "NATURAL join in the FROM item before", kits: []dialectKit{pgKit, mysqlKit},
+			from: "acc a NATURAL JOIN plans q, orders o RIGHT JOIN plans p ON o.plan_id = p.plan_id<C>",
+		},
+		{
+			name: "NATURAL join in the subquery before", kits: []dialectKit{pgKit},
+			from: "(SELECT 1 FROM acc NATURAL JOIN plans) d, orders o RIGHT JOIN plans p ON o.plan_id = p.plan_id<C>",
+		},
 	}
 	for _, tc := range cases {
 		for _, k := range tc.kits {
@@ -246,7 +328,8 @@ func TestWeaveON_PlacementWoven(t *testing.T) {
 				q := k.scan(t, "SELECT 1 AS one FROM "+strings.ReplaceAll(tc.from, "<C>", ""))
 				res := Weave(k.profile, k.fe, pol, q)
 				noDiags(t, res)
-				want := "SELECT 1 AS one FROM " + strings.ReplaceAll(tc.from, "<C>", " AND (o.tenant_id = 1)")
+				hand := "SELECT 1 AS one FROM " + strings.ReplaceAll(tc.from, "<C>", " AND (o.tenant_id = 1)")
+				want, _ := k.render(t, k.scan(t, hand))
 				got, _ := k.render(t, res.Query)
 				if got != want {
 					t.Fatalf("woven:\n got: %s\nwant: %s", got, want)
@@ -255,7 +338,7 @@ func TestWeaveON_PlacementWoven(t *testing.T) {
 					t.Errorf("Enforce rejects the woven query: %+v", diags)
 				}
 				// The hand-scoped spelling is recognized, not woven twice.
-				again := Weave(k.profile, k.fe, pol, k.scan(t, want))
+				again := Weave(k.profile, k.fe, pol, k.scan(t, hand))
 				noDiags(t, again)
 				if got, _ := k.render(t, again.Query); got != want {
 					t.Errorf("woven twice:\n got: %s", got)
@@ -326,5 +409,111 @@ func TestWeaveON_PlacementInNestedCores(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// SET ends the ON of a MySQL joined UPDATE whatever stands before it.
+// Read as an operand of `some`, it moved the conjunct into the SET list.
+func TestWeaveON_UpdateSetAfterOperatorLikeColumn(t *testing.T) {
+	k, pol := mysqlKit, literalTenant()
+	const src = "UPDATE acc a LEFT JOIN orders o ON o.acc_id = a.id AND o.x = some<C> SET a.k = 9, a.g = 1"
+	q := k.scan(t, strings.ReplaceAll(src, "<C>", ""))
+	res := Weave(k.profile, k.fe, []Policy{pol}, q)
+	noDiags(t, res)
+	if got, want := first(k.render(t, res.Query)), strings.ReplaceAll(src, "<C>", " AND (o.tenant_id = 1)"); got != want {
+		t.Errorf("woven:\n got: %s\nwant: %s", got, want)
+	}
+}
+
+func first[A, B any](a A, _ B) A { return a }
+
+// The AND of BETWEEN is not a conjunct boundary: MySQL and SQLite read
+// `1 BETWEEN 1 AND o.tenant_id = 1` as `(1 BETWEEN 1 AND o.tenant_id) = 1`,
+// which scopes nothing, so it must not be taken for the conjunct.
+func TestWeave_BetweenAndIsNotAConjunctBoundary(t *testing.T) {
+	const c = " AND (o.tenant_id = 1)"
+	for _, tc := range []struct{ name, src, want string }{
+		{
+			"WHERE", "SELECT o.id FROM orders o WHERE 1 BETWEEN 1 AND o.tenant_id = 1",
+			"SELECT o.id FROM orders o WHERE (o.tenant_id = 1) AND 1 BETWEEN 1 AND o.tenant_id = 1",
+		},
+		{
+			"ON", "SELECT o.id FROM acc a LEFT JOIN orders o ON o.acc_id = a.id AND 1 NOT BETWEEN 1 AND o.tenant_id = 1",
+			"SELECT o.id FROM acc a LEFT JOIN orders o ON o.acc_id = a.id AND 1 NOT BETWEEN 1 AND o.tenant_id = 1" + c,
+		},
+	} {
+		for _, k := range []dialectKit{mysqlKit, sqliteKit} {
+			t.Run(tc.name, func(t *testing.T) {
+				pol := literalTenant()
+				q := k.scan(t, tc.src)
+				diags := k.enforce(t, q, pol)
+				if len(diags) != 1 || diags[0].Code != diagnostics.CodePolicyUnscoped {
+					t.Errorf("want exactly one SQLETCH124 for the unwoven query, got %+v", diags)
+				}
+				res := Weave(k.profile, k.fe, []Policy{pol}, q)
+				noDiags(t, res)
+				if got := first(k.render(t, res.Query)); got != tc.want {
+					t.Errorf("woven:\n got: %s\nwant: %s", got, tc.want)
+				}
+				if diags := k.enforce(t, res.Query, pol); len(diags) != 0 {
+					t.Errorf("Enforce rejects the woven query: %+v", diags)
+				}
+			})
+		}
+	}
+	// The AND after a complete BETWEEN still separates conjuncts, and a
+	// BETWEEN inside parentheses, a CASE, or a qualified name takes none.
+	for _, src := range []string{
+		"SELECT o.id FROM orders o WHERE o.x BETWEEN 1 AND 2 AND o.tenant_id = 1",
+		"SELECT o.id FROM orders o WHERE (o.x BETWEEN 1 AND 2) AND o.tenant_id = 1",
+		"SELECT o.id FROM orders o WHERE CASE WHEN o.x BETWEEN 1 AND 2 THEN 1 ELSE 0 END = 1 AND o.tenant_id = 1",
+		"SELECT o.id FROM acc a LEFT JOIN orders o ON o.x BETWEEN 1 AND 2 AND o.tenant_id = 1",
+		"SELECT o.id FROM acc a LEFT JOIN orders o ON (o.x BETWEEN 1 AND 2) AND o.tenant_id = 1",
+		"SELECT o.id FROM acc a LEFT JOIN orders o ON CASE WHEN o.x BETWEEN 1 AND 2 THEN 1 ELSE 0 END = 1 AND o.tenant_id = 1",
+	} {
+		for _, k := range []dialectKit{pgKit, mysqlKit, sqliteKit} {
+			res := Weave(k.profile, k.fe, []Policy{literalTenant()}, k.scan(t, src))
+			noDiags(t, res)
+			if got := first(k.render(t, res.Query)); got != src {
+				t.Errorf("a hand-scoped query is woven again:\n got: %s\nwant: %s", got, src)
+			}
+		}
+	}
+	k := mysqlKit
+	const dotted = "SELECT o.id FROM orders o WHERE o.x = o.between AND o.tenant_id = 1"
+	res := Weave(k.profile, k.fe, []Policy{literalTenant()}, k.scan(t, dotted))
+	noDiags(t, res)
+	if got := first(k.render(t, res.Query)); got != dotted {
+		t.Errorf("a column named between hides the conjunct after it:\n got: %s", got)
+	}
+}
+
+// The WHERE scan has the same end rule as the ON scan: a tail keyword
+// that is reserved ends the clause even after `mod`, so a copy of the
+// conjunct in the ORDER BY list is not credited, and a wrap closes
+// before the tail.
+func TestWeaveWhere_TailAfterOperatorLikeColumn(t *testing.T) {
+	for _, k := range []dialectKit{pgKit, sqliteKit} {
+		pol := literalTenant()
+		for _, tc := range []struct{ src, want string }{
+			{
+				"SELECT o.id FROM orders o WHERE o.x = mod ORDER BY o.id > 1 AND o.tenant_id = 1",
+				"SELECT o.id FROM orders o WHERE (o.tenant_id = 1) AND o.x = mod ORDER BY o.id > 1 AND o.tenant_id = 1",
+			},
+			{
+				"SELECT o.id FROM orders o WHERE o.y OR o.x = mod ORDER BY o.id",
+				"SELECT o.id FROM orders o WHERE (o.tenant_id = 1) AND (o.y OR o.x = mod) ORDER BY o.id",
+			},
+		} {
+			q := k.scan(t, tc.src)
+			if diags := k.enforce(t, q, pol); len(diags) != 1 || diags[0].Code != diagnostics.CodePolicyUnscoped {
+				t.Errorf("want exactly one SQLETCH124, got %+v", diags)
+			}
+			res := Weave(k.profile, k.fe, []Policy{pol}, q)
+			noDiags(t, res)
+			if got := first(k.render(t, res.Query)); got != tc.want {
+				t.Errorf("woven:\n got: %s\nwant: %s", got, tc.want)
+			}
+		}
 	}
 }

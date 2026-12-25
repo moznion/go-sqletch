@@ -38,6 +38,7 @@ import (
 var postgresLeakDialect = leakDialect{
 	name:        "postgres",
 	paramType:   "bigint",
+	opCols:      []string{"mod", "interval", "escape"},
 	rightJoin:   true,
 	fullJoin:    true,
 	updateFrom:  true,
@@ -305,7 +306,10 @@ func TestPolicyWeaveNoLeak_ServerGeneratorsAreLive(t *testing.T) {
 			}
 			t.Logf("%s: usable %d/%d", tc.d.name, usable, n)
 			checkJoinTreeSeeds(t, tc.d, eng)
-			forms := []string{"NATURAL", "USING", "CROSS JOIN", "stacked ON", "parentheses"}
+			checkOnEndCases(t, tc.d, eng)
+			checkReservedClauseWords(t, tc.d, eng)
+			forms := []string{"NATURAL", "USING", "CROSS JOIN", "stacked ON", "parentheses",
+				"operator-like column", "guarded join"}
 			if len(tc.d.onless) > 0 {
 				forms = append(forms, "no qualification")
 			}

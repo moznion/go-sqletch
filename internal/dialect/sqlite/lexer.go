@@ -10,13 +10,25 @@ import (
 type Profile struct{}
 
 var (
-	_ dialect.LexerProfile          = Profile{}
-	_ dialect.Placeholders          = Profile{}
-	_ dialect.InEmpty               = Profile{}
-	_ dialect.CaseInsensitiveIdents = Profile{}
-	_ dialect.IdentFolds            = Profile{}
-	_ dialect.TrailingJoinQual      = Profile{}
+	_ dialect.LexerProfile           = Profile{}
+	_ dialect.Placeholders           = Profile{}
+	_ dialect.InEmpty                = Profile{}
+	_ dialect.CaseInsensitiveIdents  = Profile{}
+	_ dialect.IdentFolds             = Profile{}
+	_ dialect.TrailingJoinQual       = Profile{}
+	_ dialect.ReservedClauseKeywords = Profile{}
 )
+
+// ReservedClauseKeyword leaves out OFFSET, FETCH, FOR and WINDOW, which
+// are legal bare columns in SQLite.
+func (Profile) ReservedClauseKeyword(up string) bool {
+	switch up {
+	case "GROUP", "HAVING", "ORDER", "LIMIT", "RETURNING", "UNION", "INTERSECT",
+		"EXCEPT", "SET":
+		return true
+	}
+	return false
+}
 
 // PlaceholderStyle declares SQLite's '?' per-occurrence binding.
 func (Profile) PlaceholderStyle() dialect.PlaceholderStyle { return dialect.PlaceholderQuestion }
