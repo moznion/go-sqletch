@@ -356,6 +356,12 @@ type Tree interface {
 	// §D6, owner decision 2026-10-21). MySQL and SQLite admit only
 	// SELECT bodies in WITH, so their facades report nothing.
 	NestedDML() []NestedDML
+	// MergedColumns returns the column names that the joins of the
+	// statement's own FROM clause merge with USING, and whether a NATURAL
+	// join, whose names the tree does not say, merges others. A bare
+	// reference to a merged column reads the value of the join, not a
+	// column of one relation (design 05 §3a).
+	MergedColumns() (using []string, natural bool)
 	// ValueTargets reports every direct value position (design 20 §3.1)
 	// of the statement: a placeholder that is the whole value of an
 	// INSERT VALUES item paired with an explicit column list, or of a

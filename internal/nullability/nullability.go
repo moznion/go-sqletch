@@ -155,7 +155,7 @@ func analyzeShape(profile dialect.LexerProfile, maxTree dialect.Tree, maxR ast.R
 	// instance of the same table must not inherit a guarded instance's
 	// properties.
 	present := map[uint32]*presence{}
-	res := &instanceResolver{names: names}
+	res := &instanceResolver{names: names, merged: mergedNames(maxTree, names)}
 	if trustSrc && cat != nil {
 		// memo caches each descended sub-level's presence contribution so a
 		// CTE body referenced N times is analyzed once, not re-descended per
@@ -388,6 +388,16 @@ type instanceResolver struct {
 	names  nameKeys
 	rels   []instance
 	opaque bool
+	merged func(column string) bool // a join merges columns of this name
+}
+
+// mergedNames returns the predicate for the names that the statement's joins
+// merge; every name may be one under a NATURAL join.
+func mergedNames(t dialect.Tree, names nameKeys) func(string) bool {
+	using, natural := t.MergedColumns()
+	return func(column string) bool {
+		return natural || slices.ContainsFunc(using, func(u string) bool { return names.col(u) == names.col(column) })
+	}
 }
 
 func (r *instanceResolver) add(rel dialect.RelRef, certain *cache.Table, may []*cache.Table) {
@@ -404,6 +414,14 @@ func (r *instanceResolver) resolve(fields []string) (instance, *cache.Column, bo
 				found = inst
 				n++
 			}
+		}
+		// A merged name reads the preserved side of the join, or either side
+		// of a FULL JOIN. The other relation may be opaque, or its column
+		// missing from the catalog (generated columns on SQLite), so one
+		// candidate does not prove that the value is its column's. For a
+		// relation nothing null-extends it is, or equals it (INNER JOIN).
+		if found.NullableSide && r.merged(fields[0]) {
+			return instance{}, nil, false
 		}
 		// Beside an opaque relation the folds must not credit more names
 		// than the exact comparison of table and column does.

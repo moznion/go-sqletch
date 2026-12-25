@@ -611,6 +611,32 @@ func (t *tree) DerivedRels() []dialect.SubRel {
 	return out
 }
 
+func (t *tree) MergedColumns() (using []string, natural bool) {
+	var walk func(rsql.Source)
+	walk = func(src rsql.Source) {
+		switch v := src.(type) {
+		case *rsql.JoinClause:
+			natural = natural || v.Operator != nil && v.Operator.Natural.IsValid()
+			if u, ok := v.Constraint.(*rsql.UsingConstraint); ok {
+				for _, c := range u.Columns {
+					using = append(using, c.Name)
+				}
+			}
+			walk(v.X)
+			walk(v.Y)
+		case *rsql.ParenSource: // a parenthesized join; a subquery is no join
+			walk(v.X)
+		}
+	}
+	switch s := t.first().(type) {
+	case *rsql.SelectStatement:
+		walk(s.Source)
+	case *rsql.UpdateStatement:
+		walk(s.Source)
+	}
+	return using, natural
+}
+
 func collectDerivedSource(src rsql.Source, nullable bool, r2b []int, out *[]dialect.SubRel) {
 	switch v := src.(type) {
 	case *rsql.JoinClause:
