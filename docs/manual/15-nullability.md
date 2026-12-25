@@ -174,6 +174,15 @@ What this means in practice:
   narrowing for the tables it mentions. On MySQL, so does a nested `WITH`
   that redefines a name read by a CTE it uses. On SQLite and MySQL a CTE name
   spelled in another case counts as the same name here.
+- **An outer column returned by a `LATERAL` subquery** is NULL when the
+  subquery is on the null-extended side of a join, or when its
+  `GROUP BY ROLLUP`/`CUBE`/`GROUPING SETS` nulls it. On PostgreSQL this
+  disables narrowing for the table the column comes from: in
+  `SELECT u.id, l.id AS lid FROM users AS u LEFT JOIN LATERAL (SELECT u.id FROM orders AS o WHERE o.user_id = u.id) AS l ON true`
+  both columns are nullable. Select `u.id` from `users` only, and it stays
+  non-null; using it in the subquery's `WHERE` or in an expression has no
+  effect on it. On MySQL an outer column returned by a `LATERAL` subquery
+  is always nullable, and the table keeps its verdicts.
 - **A column renamed inside a derived table or CTE is nullable on MySQL.**
   MySQL reports such a column under its new name, so sqletch cannot rely on
   the report: in

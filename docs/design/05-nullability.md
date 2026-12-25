@@ -194,6 +194,25 @@ distrusting the whole statement. Mechanics:
   the column through the subquery, which yields NULL when no row matches.
   So is a body that selects columns beside an aggregate without GROUP BY
   (§2c).
+- A LATERAL body can return a column of an OUTER relation, and PostgreSQL
+  attributes it to that relation's table, which the body does not mention.
+  If such a body is null-extended or hazardous, the tables behind the outer
+  relations it returns columns of are poisoned
+  (`internal/nullability/lateral.go`). This covers every body inside a
+  LATERAL one (derived tables, CTEs, nested LATERAL items) and outer
+  relations that are themselves derived tables, CTEs or LATERAL items. Only
+  select items that PostgreSQL attributes to a column count
+  (`TargetItem.Origin`): `t.c`, `t.*`, `(t).c`, `c(t)` and casts of
+  these; an outer column in a filter or an expression poisons nothing.
+  - A name is resolved from the inside out and stops at the first relation
+    that must have it. A relation that only may have it (its columns are not
+    known, or `RelRef.Renamed`: a column list, a join alias or a `USING`
+    alias gives it other names) is poisoned as well, and the search goes on.
+  - An outer column that a clean, inner-joined LATERAL body returns keeps
+    its verdict, also under an `IS NOT NULL` filter on the outer relation.
+  - On MySQL an outer column never confirms the reported name (§2a), so it
+    is nullable and the outer relation keeps its verdicts. SQLite has no
+    LATERAL.
 - A data-modifying CTE (nil sub-tree) grants nothing and poisons every
   table its body mentions (`CTEDef.PoisonTables`): PostgreSQL attributes
   RETURNING columns to base tables that a join inside the DML can

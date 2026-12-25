@@ -218,7 +218,13 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   something else (`instanceResolver.elsewhere`): SQLite accepts FROM items
   of one name (a merged column is the FIRST one's, also for `max(g.id)`),
   and a join group's alias frees the names it hides. Refuse
-  there, never skip to the next relation: that would grant. Statement-level
+  there, never skip to the next relation: that would grant.
+  A LATERAL body can return an outer
+  relation's column, which PostgreSQL attributes to a table the body does
+  not mention: when the body is null-extended or hazardous, `lateral.go`
+  poisons the tables behind the outer relations its select items name
+  (`TargetItem.Origin`; candidates by "may", the search stops at "must").
+  Statement-level
   set ops/grouping sets (plus db-qualified names on MySQL/SQLite)
   still disable narrowing wholesale. Proven counterexamples live in
   the devdb adversarial suite (nullability_soundness_devdb_test.go);
