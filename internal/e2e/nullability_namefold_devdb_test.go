@@ -61,6 +61,30 @@ var nameFoldUsingCases = []nameFoldCase{
 		"WITH c AS (SELECT x.id AS r FROM ta AS x) SELECT y.R AS o FROM c LEFT JOIN tu AS y USING (r) WHERE r IS NOT NULL"},
 }
 
+// A hazardous body, or a clean one that reads a later CTE, names the CTE in
+// another case. SQLite attributes the column through both names to tl.b; it
+// sees through a scalar subquery only for some types, BLOB among them.
+const nameFoldBlobSQL = "CREATE TABLE tl (id INTEGER NOT NULL PRIMARY KEY, b BLOB NOT NULL); INSERT INTO tl VALUES (1, x'aa');"
+
+var nameFoldCTEBodyCases = []nameFoldCase{
+	{"hazardous body reads a cte",
+		"WITH c AS (SELECT t.id AS id, t.b AS b FROM tl AS t), d AS (SELECT (SELECT q.b FROM C AS q WHERE q.id = x.id + 99) AS b FROM ta AS x) SELECT d.b AS o FROM d JOIN tl AS z ON 1 = 1"},
+	{"hazardous body reads chained ctes",
+		"WITH a AS (SELECT t.id AS id, t.b AS b FROM tl AS t), c AS (SELECT q.id AS id, q.b AS b FROM A AS q), d AS (SELECT (SELECT q.b FROM C AS q WHERE q.id = x.id + 99) AS b FROM ta AS x) SELECT d.b AS o FROM d JOIN tl AS z ON 1 = 1"},
+	{"hazardous body reads a cte shadowing a table",
+		"WITH TB AS (SELECT t.id AS id, t.b AS b FROM tl AS t), d AS (SELECT (SELECT q.b FROM tb AS q WHERE q.id = x.id + 99) AS b FROM ta AS x) SELECT d.b AS o FROM d JOIN tl AS z ON 1 = 1"},
+	{"hazardous body reads a later cte",
+		"WITH d AS (SELECT (SELECT q.b FROM C AS q WHERE q.id = x.id + 99) AS b FROM ta AS x), c AS (SELECT t.id AS id, t.b AS b FROM tl AS t) SELECT d.b AS o FROM d JOIN tl AS z ON 1 = 1"},
+	{"clean body null-extends a later cte",
+		"WITH a AS (SELECT q.b AS b FROM ta AS x LEFT JOIN C AS q ON q.id = x.r), c AS (SELECT t.id AS id, t.b AS b FROM tl AS t) SELECT a.b AS o FROM a JOIN tl AS z ON 1 = 1"},
+	{"clean body reads a later hazardous cte",
+		"WITH a AS (SELECT q.b AS b FROM C AS q), c AS (SELECT (SELECT t.b FROM tl AS t WHERE t.id = 99) AS b FROM ta AS x) SELECT a.b AS o FROM a JOIN tl AS z ON 1 = 1"},
+	{"later cte shadowing a table",
+		"WITH a AS (SELECT q.b AS b FROM tu AS x LEFT JOIN TA AS q ON q.id = x.id + 1), ta AS (SELECT t.id AS id, t.b AS b FROM tl AS t) SELECT a.b AS o FROM a JOIN tl AS z ON 1 = 1"},
+	{"later cte behind is not null",
+		"WITH a AS (SELECT q.b AS b FROM C AS q), c AS (SELECT t.b AS b FROM ta AS x LEFT JOIN tl AS t ON t.id = x.r) SELECT a.b AS o FROM a JOIN tl AS z ON 1 = 1 WHERE z.b IS NOT NULL"},
+}
+
 // runNameFoldCase describes, judges and executes one query. exec reports,
 // for the first column, whether any row was NULL.
 func runNameFoldCase(t *testing.T, tc nameFoldCase, p dialect.LexerProfile, fe dialect.Frontend, o dialect.Oracle,
@@ -97,10 +121,10 @@ func runNameFoldCase(t *testing.T, tc nameFoldCase, p dialect.LexerProfile, fe d
 
 func TestNullabilityNameFold_SQLite(t *testing.T) {
 	conn, _ := acquireSQLiteWithSchema(t, nameFoldSchemaSQL)
-	if err := conn.Exec(strings.Join(nameFoldSeed, ";")); err != nil {
+	if err := conn.Exec(nameFoldBlobSQL + strings.Join(nameFoldSeed, ";")); err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range slices.Concat(nameFoldRelationCases, nameFoldUsingCases, []nameFoldCase{
+	for _, tc := range slices.Concat(nameFoldRelationCases, nameFoldUsingCases, nameFoldCTEBodyCases, []nameFoldCase{
 		{"bare column merged with a derived table, table spelled apart",
 			"SELECT y.r AS o FROM (SELECT x.id AS r FROM ta AS x) AS d LEFT JOIN TB AS y USING (r) WHERE r IS NOT NULL"},
 	}) {
@@ -164,6 +188,8 @@ func TestNullabilityNameFold_MySQL(t *testing.T) {
 			"WITH c AS (SELECT tb.n AS n FROM ta AS x LEFT JOIN tb ON tb.id = x.r) SELECT d.n AS o FROM (WITH C AS (SELECT tb.n AS n FROM tb) SELECT c.n FROM c) AS d JOIN tb AS z ON 1 = 1"},
 		{"bare column merged by using",
 			"SELECT x.r AS o FROM ta AS x RIGHT JOIN tu AS y USING (r) WHERE r IS NOT NULL"},
+		{"recursive list reads one of two ctes spelled apart",
+			"WITH RECURSIVE c AS (SELECT t.id AS id, t.n AS n FROM tb AS t), C AS (SELECT 1 AS id, 1 AS n), d AS (SELECT DISTINCT q.n AS n FROM ta AS x LEFT JOIN c AS q ON q.id = x.r) SELECT d.n AS o FROM d JOIN tb AS z ON 1 = 1"},
 	}))
 }
 
@@ -196,5 +222,8 @@ func TestNullabilityNameFold_MySQLLowerCaseTableNames(t *testing.T) {
 			"WITH c AS (SELECT tb.n AS n FROM tb) SELECT d.n AS o FROM (WITH C AS (SELECT tb.n AS n FROM ta AS x LEFT JOIN tb ON tb.id = x.r) SELECT c.n FROM c) AS d JOIN tb AS z ON 1 = 1"},
 		{"bare column merged by using",
 			"SELECT x.r AS o FROM ta AS x RIGHT JOIN TB AS y USING (r) WHERE r IS NOT NULL"},
+		// DISTINCT materializes d, and MySQL attributes its column to tb.n.
+		{"recursive list reads a cte spelled apart",
+			"WITH RECURSIVE c AS (SELECT t.id AS id, t.n AS n FROM tb AS t), d AS (SELECT DISTINCT q.n AS n FROM ta AS x LEFT JOIN C AS q ON q.id = x.r) SELECT d.n AS o FROM d JOIN tb AS z ON 1 = 1"},
 	}))
 }

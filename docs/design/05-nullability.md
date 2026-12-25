@@ -116,8 +116,9 @@ distrusting the whole statement. Mechanics:
   visible within each body, so there the same name means the LATER CTE.
   The analyzer does not know the engine and takes both readings: the name
   is resolved positionally, and every table the later definition's body
-  mentions is poisoned (`later_cte_*`). A name read inside its own body is
-  not a later one, so `WITH orgs AS (SELECT … FROM orgs)` keeps its
+  mentions is poisoned (`later_cte_*`). A visible definition of the name
+  between the reference and the later one hides it. A name read inside its
+  own body is not a later one, so `WITH orgs AS (SELECT … FROM orgs)` keeps its
   verdicts.
 - Null-extension compounds: a table inside a derived body is
   null-extended if ITS side is, or if ANY enclosing derived/CTE
@@ -136,12 +137,12 @@ distrusting the whole statement. Mechanics:
   RETURNING columns to base tables that a join inside the DML can
   null-extend.
 - Poisoning follows CTE names, because engines attribute columns through
-  CTEs. An unqualified name in a hazardous body that is the name of a CTE
+  CTEs. An unqualified name in a hazardous body that may denote a CTE
   poisons everything that CTE's body mentions, transitively. The mentioned
   names carry no scope, so `poison` takes every reading: all definitions
   of the name in the enclosing WITH lists, later ones included
   (`WITH RECURSIVE`, and any WITH list on SQLite, make them visible), and
-  the base table of the same name (a DML target is the table even when a
+  every base table it may denote (a DML target is the table even when a
   CTE has its name). A CTE that a hazardous body does not reach keeps its
   verdicts.
 - Hazard merging over ALL paths resolves the dual-instance case: the
@@ -168,11 +169,16 @@ relation, CTE, view, qualifier and column name up through its keys
 
 - A **hazard** lands on everything the name MAY denote ("may" key):
   null extension, inheritance, poisoning, the view kill-switch, the
-  instance count and the ambiguity of a bare column. Two catalog tables
-  can share a "may" key (MySQL `ta` and `TA`); each receives the hazard.
+  instance count and the ambiguity of a bare column. Two catalog tables or
+  two CTEs can share a "may" key (MySQL `ta` and `TA`); each receives the
+  hazard. So does each CTE that poisoning follows and each later CTE that a
+  body may read.
 - A **grant** needs the one thing the name MUST denote ("must" key):
   presence, an `IS NOT NULL` filter and a strict aggregate's argument.
-  Hiding the catalog behind a CTE needs it too.
+  Hiding needs it too: a CTE hides the catalog, and a visible CTE hides a
+  later one, only when the reference must denote it. A visible CTE that the
+  reference only may denote hides just the farther CTEs of its own "must"
+  key.
 - A reference that only may denote a CTE contributes the CTE body's
   hazards and the catalog table's, and grants nothing. An inner CTE
   replaces an outer one only when both have the same "must" key.

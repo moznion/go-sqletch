@@ -909,13 +909,19 @@ func nullInput(i int) []byte {
 }
 
 // nullSpellInput is nullInput with spelling choices in front.
-func nullSpellInput(i int) []byte {
+func nullSpellInput(i int) []byte { return respelledInput(i, nullInput(i)) }
+
+// nullSpellCTEInput carries both markers: WITH lists read by sublinks, in
+// varying spellings.
+func nullSpellCTEInput(i int) []byte { return respelledInput(i, nullCTEInput(i)) }
+
+func respelledInput(i int, input []byte) []byte {
 	r := rand.New(rand.NewPCG(uint64(i), 0xca5e))
 	b := []byte(nullSpellMark)
 	for range nullSpellLen {
 		b = append(b, byte(r.Uint32()))
 	}
-	return append(b, nullInput(i)...)
+	return append(b, input...)
 }
 
 // nullCTEInput is nullInput(i) with sublinks reading CTEs.
@@ -981,6 +987,7 @@ func FuzzNullabilitySound_SQLite(f *testing.F) {
 		f.Add(nullInput(i))
 		f.Add(nullSpellInput(i))
 		f.Add(nullCTEInput(i))
+		f.Add(nullSpellCTEInput(i))
 	}
 	// Inputs that catch an analyzer comparing names exactly: any of them
 	// (81), the view lookup (1227), poisoning (19636), CTE lookup (28972).
@@ -988,6 +995,9 @@ func FuzzNullabilitySound_SQLite(f *testing.F) {
 		f.Add(nullSpellInput(i))
 	}
 	f.Add(nullCTEInput(18387)) // a CTE body whose sublink reads a BLOB of another, shadowing CTE
+	// Inputs that catch poisoning that compares CTE names exactly.
+	f.Add(nullSpellCTEInput(18387))
+	f.Add(nullSpellCTEInput(47527))
 	eng := newSQLiteNullEngine(f)
 	f.Fuzz(func(t *testing.T, raw []byte) {
 		checkVerdictSound(t, sqliteNullDialect, eng, raw)
@@ -1038,4 +1048,10 @@ func TestNullabilitySound_SQLiteSpellingsAreLive(t *testing.T) {
 
 func TestNullabilitySound_SQLiteCTEReadsAreLive(t *testing.T) {
 	checkNullGeneratorLive(t, sqliteNullDialect, newSQLiteNullEngine(t), nullCTEInput, 2000, nullCTEReadKinds...)
+}
+
+// The spellings must vary the CTE names, in every kind of CTE read.
+func TestNullabilitySound_SQLiteSpelledCTEReadsAreLive(t *testing.T) {
+	checkNullInputsLive(t, sqliteNullDialect, newSQLiteNullEngine(t), 2000, nullSpellCTEInput,
+		func(c nullCase, kind string) bool { return c.reads[kind] && spellsApart(c, "CTE") }, nullCTEReadKinds...)
 }

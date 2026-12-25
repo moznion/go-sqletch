@@ -185,8 +185,8 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   output to a branch's table even one level down), and so do SQLite
   bodies projecting a sublink and data-modifying CTEs. Every poisoning
   goes through `nullability.poison`, which follows CTE names to the
-  tables behind them (all same-named definitions in scope, later ones
-  included); never poison from a bare `DeepTables()` list. A clean body
+  tables behind them (all definitions sharing the "may" key in scope,
+  later ones included); never poison from a bare `DeepTables()` list. A clean body
   naming a LATER CTE poisons through it too (`nameKeys.later`: SQLite binds
   the name to it, PG/MySQL do not). Statement-level
   set ops/grouping sets (plus db-qualified names on MySQL/SQLite)
@@ -838,7 +838,8 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   views, instance count, bare-name ambiguity) apply to EVERY table and
   CTE sharing the "may" key — never collapse them to one; grants
   (`presence.granted`, `instance.table`) and hiding a table behind a CTE
-  need "must". Engine side: `TestNullabilityNameFold_*` (devdb; the
+  need "must", and so does a visible CTE hiding a LATER one
+  (`nameKeys.later`). Engine side: `TestNullabilityNameFold_*` (devdb; the
   lower_case_table_names=1 server always runs in its own container).
 - Builtin function names (`TargetItem.FuncName`, the nullability
   whitelist key, 2026-11-19): PostgreSQL EXACT as parsed (quoted
