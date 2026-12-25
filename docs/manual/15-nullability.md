@@ -223,6 +223,11 @@ a column of the outer query, as in `(SELECT count(m.id) FROM orgs)`. With a
 `GROUP BY` the row does not appear, and the columns keep their verdicts:
 `GROUP BY m.id, m.email` returns no row for an unknown member.
 
+On MySQL, an aggregate that reads no column, in the WHERE, ON or VALUES of a
+subquery, belongs to a query around the subquery, as in
+`(SELECT 1 FROM orgs WHERE count(*) > 0)`. sqletch does not determine which
+one, and makes every plain column of the statement nullable.
+
 sqletch does not recognize a loadable aggregate function on MySQL
 (`CREATE AGGREGATE FUNCTION`). Mark a column beside one with
 `-- @nullable <column>: true`. PostgreSQL rejects plain columns beside such an

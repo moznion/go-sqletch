@@ -351,11 +351,24 @@ over an outer `ta AS x` therefore makes the outer query aggregate, while
 `(SELECT max(n) FROM tb)` does not. The facade reports the columns read and
 the queries between the statement and the call; the analyzer
 (`internal/nullability/aggregate.go`) looks the columns up there. An
-aggregate without a column belongs to the subquery it stands in. Assigning
-one to a subquery is a grant (§2b, names): the subquery must certainly have
-the column. A column that only a star lists does not count, nor does one of a
-relation whose columns are unknown or whose name may denote a later CTE.
+aggregate without a column belongs to the subquery it stands in, with the
+exception below. Assigning one to a subquery is a grant (§2b, names): the
+subquery must certainly have the column. A bare column that only a star lists
+does not count, nor does one of a relation whose columns are unknown or whose
+name may denote a later CTE. A qualified column (`d.n`, `j.value`) needs no
+known column list if the subquery certainly has a relation of that name and
+the outer FROM clause cannot have one; this does not hold in a LATERAL body,
+nor where an outer relation has a name that `Tree.Relations` does not report
+(SQLite: an alias on a parenthesized join, a table function without an alias).
 Columns of a subquery inside the argument decide nothing.
+
+**Stray aggregates (MySQL).** WHERE, ON and VALUES cannot aggregate. MySQL
+moves an aggregate that stands there and reads no column to a query further
+out that can: `SELECT x.id, (SELECT 1 FROM tb WHERE count(*) >= 0 LIMIT 1) FROM
+ta AS x` aggregates over `ta`. For one in a CTE body, that query depends on
+where the CTE is read. `StrayAggregator.HasStrayAggregate` reports such a call
+anywhere in the statement, and narrowing is then off for the whole statement.
+SQLite and PostgreSQL reject these calls.
 
 **Which calls are aggregates.** On SQLite, a list that a test compares with the
 bundled engine; `min` and `max` only with one argument. On MySQL, the calls
@@ -368,7 +381,8 @@ needs `-- @nullable`.
 **`@choose`.** Renderings vary one block at a time, so the aggregate, the
 column and an empty GROUP BY case can come from three blocks that no rendering
 combines. `AnalyzeAll` therefore takes the rule over all renderings: it applies
-if any of them may aggregate and any has no GROUP BY. The strict aggregates of
+if any of them may aggregate and any has no GROUP BY, or if any has a stray
+aggregate. The strict aggregates of
 §3a need a GROUP BY in every rendering, on every engine.
 
 ## 3. Column decision
