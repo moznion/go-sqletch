@@ -166,7 +166,8 @@ relation, CTE, view, qualifier and column name up through its keys
   exception is a bare column name beside a relation whose columns the
   analyzer does not know (derived table, CTE, table-valued function):
   `USING` may have merged that relation's column into the name, so it
-  grants only in the catalog's exact spelling.
+  grants only when it and its table are both written in the catalog's
+  exact spelling.
 
 On SQLite both relation keys are the ASCII fold, so a case variant
 behaves like the declared spelling, apart from that exception. On MySQL a variant spelling

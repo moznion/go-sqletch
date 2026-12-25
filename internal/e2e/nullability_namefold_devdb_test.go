@@ -100,7 +100,10 @@ func TestNullabilityNameFold_SQLite(t *testing.T) {
 	if err := conn.Exec(strings.Join(nameFoldSeed, ";")); err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range slices.Concat(nameFoldRelationCases, nameFoldUsingCases) {
+	for _, tc := range slices.Concat(nameFoldRelationCases, nameFoldUsingCases, []nameFoldCase{
+		{"bare column merged with a derived table, table spelled apart",
+			"SELECT y.r AS o FROM (SELECT x.id AS r FROM ta AS x) AS d LEFT JOIN TB AS y USING (r) WHERE r IS NOT NULL"},
+	}) {
 		t.Run(tc.name, func(t *testing.T) {
 			runNameFoldCase(t, tc, sqlite.Profile{}, sqlite.Frontend{}, sqlite.NewOracle(conn), compileSQLite,
 				func(t *testing.T, sql string) bool {

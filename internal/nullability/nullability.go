@@ -361,10 +361,11 @@ func (r *instanceResolver) resolve(fields []string) (instance, *cache.Column, bo
 				n++
 			}
 		}
-		// Beside an opaque relation the fold must not credit more names
-		// than the exact comparison does.
+		// Beside an opaque relation the folds must not credit more names
+		// than the exact comparison of table and column does.
 		if n == 1 && found.table != nil {
-			if c := r.names.column(found.table, fields[0]); c != nil && (!r.opaque || c.Name == fields[0]) {
+			if c := r.names.column(found.table, fields[0]); c != nil &&
+				(!r.opaque || c.Name == fields[0] && found.Table == found.table.Name) {
 				return found, c, true
 			}
 		}
