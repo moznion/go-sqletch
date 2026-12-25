@@ -93,7 +93,11 @@ reports names (observed on 8.4 with `COM_STMT_PREPARE`):
 So `SELECT d.n FROM (SELECT DISTINCT x.r AS n FROM ta AS x) AS d` is
 reported as `ta.n`, whatever `ta.n` is, and a CTE or alias named `tb` is
 reported as the table `tb`. Parentheses, a unary plus and
-`(SELECT d.n)` keep the report of their operand.
+`(SELECT d.n)` keep the report of their operand. A scalar subquery can also
+have a source of its own: in a grouped query, `(SELECT tb.n)` over
+`ta AS tb` is reported as the table `tb`, and with
+`optimizer_switch='subquery_to_derived=on'`, which a query can set in a
+hint, a subquery is reported as the column it selects.
 
 Where the profile declares this (`dialect.NamedProvenance`), a column is
 non-null only when the parse tree **confirms** the report
@@ -105,18 +109,26 @@ non-null only when the parse tree **confirms** the report
   name through every level therefore keeps its verdict; a renamed one does
   not, nor does a name that leads to an expression, to the outer column of a
   `LATERAL` body, or to a name whose meaning depends on the server's
-  identifier case sensitivity.
-- A column read from a table in the statement's own FROM needs no
-  confirmation.
+  identifier case sensitivity. Inside a `LATERAL` body, a name that only a
+  star lists does not count: the column may be `INVISIBLE`, and the name then
+  is the outer column.
+- A bare column, or a star's column, of a table in the statement's own FROM
+  needs no confirmation. An expression in the statement's select list is
+  never confirmed.
 - A bare name that several relations have is a column `USING` or `NATURAL`
   merges. The merged value is non-null if any of the merged columns is NOT
   NULL and not null-extended, so one of them suffices, provided it certainly
   exists in every shape: a column that only a star lists does not count
   (the catalog lists `INVISIBLE` columns, a star omits them), nor does one
   from a guarded join.
-- The columns of a star are matched by position. When they cannot be counted
-  off (a merged column, or a relation whose columns are unknown), every
-  relation that has the column's name must confirm the report.
+- The columns of a star, at the statement or under a column list, are matched
+  by position. `USING` puts the merged columns first
+  (`dialect.StarMerger`). The order is not modelled for a `NATURAL` join
+  (whether it merges an `INVISIBLE` column is unknown), for a `USING` join
+  combined with any `RIGHT JOIN` (MySQL moves the right side first), or for
+  a `USING` join beside a parenthesized join on the right. For these, and for
+  a relation whose columns are unknown, a column list has no sources, and
+  every relation that has a statement column's name must confirm the report.
 
 **Plain inheritance** (2026-08): a PostgreSQL inheritance child can
 DROP an inherited NOT NULL (proven on PG 16), so a parent scan can

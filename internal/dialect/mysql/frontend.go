@@ -586,10 +586,57 @@ func collectDerived(node ast.ResultSetNode, nullable bool, out *[]dialect.SubRel
 			collectDerived(s, nullable, out)
 		case ast.StmtNode: // derived table (SELECT …/set op) AS alias
 			*out = append(*out, dialect.SubRel{
-				Alias: v.AsName.O, NullableSide: nullable, Columns: identNames(v.ColumnNames), Tree: subTree(s),
+				Alias: v.AsName.O, NullableSide: nullable, Lateral: v.Lateral,
+				Columns: identNames(v.ColumnNames), Tree: subTree(s),
 			})
 		}
 	}
+}
+
+// StarMerges reports how the FROM joins merge a star's columns. MySQL puts
+// the right side of a merging RIGHT JOIN first and moves the relations of
+// any RIGHT JOIN below a merging one, so ok is false when both are present.
+// It is false for a NATURAL join too: which columns that merges depends on
+// INVISIBLE ones, which the catalog does not tell apart.
+func (t *tree) StarMerges() (using [][]string, ok bool) {
+	s := t.sel()
+	if s == nil || s.From == nil {
+		return nil, false
+	}
+	var merges, natural, reorders bool
+	var walk func(ast.ResultSetNode)
+	walk = func(node ast.ResultSetNode) {
+		switch v := node.(type) {
+		case *ast.Join:
+			walk(v.Left)
+			if v.Right == nil {
+				return
+			}
+			right := len(using)
+			walk(v.Right)
+			natural = natural || v.NaturalJoin
+			reorders = reorders || v.Tp == ast.RightJoin || len(using) != right+1
+			if len(v.Using) > 0 {
+				merges = true
+				for _, c := range v.Using {
+					using[right] = append(using[right], c.Name.O)
+				}
+			}
+		case *ast.TableSource:
+			if j, isJoin := v.Source.(*ast.Join); isJoin { // parenthesized join
+				walk(j)
+				return
+			}
+			using = append(using, nil)
+		case *ast.TableName:
+			using = append(using, nil)
+		}
+	}
+	walk(s.From.TableRefs)
+	if natural || merges && reorders {
+		return nil, false
+	}
+	return using, true
 }
 
 // CTEs returns the statement's WITH-list definitions. MySQL CTE

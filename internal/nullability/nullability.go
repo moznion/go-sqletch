@@ -236,7 +236,7 @@ func AnalyzeVerdicts(profile dialect.LexerProfile, maxTree dialect.Tree, maxR as
 				t := cat.LookupOID(col.SrcRel)
 				out[i] = Verdict{Nullable: true,
 					Reason: t.Name + "." + t.ColByAtt(col.SrcAtt).Name +
-						" is only the name MySQL reports: a derived table or CTE in between may supply another value under it"}
+						" is only the name MySQL reports: an expression, a derived table or a CTE may supply another value under it"}
 			}
 			continue
 		}
@@ -556,6 +556,9 @@ type cteEnv struct {
 	named map[string][]*cteBinding
 	// within holds the definitions whose bodies enclose this point.
 	within []*cteBinding
+	// lateral: inside a LATERAL body, where a name may denote a column of
+	// an enclosing level (tracer).
+	lateral bool
 }
 
 // bind makes b visible in env. Slices are never appended in place: cloned
@@ -650,6 +653,7 @@ func (e cteEnv) clone() cteEnv {
 		visible: make(map[string][]*cteBinding, len(e.visible)),
 		named:   make(map[string][]*cteBinding, len(e.named)),
 		within:  e.within,
+		lateral: e.lateral,
 	}
 	maps.Copy(out.visible, e.visible)
 	maps.Copy(out.named, e.named)
@@ -680,7 +684,7 @@ func (k nameKeys) scope(t dialect.Tree, env cteEnv) cteEnv {
 			// time, and carried with the binding so a reference from any
 			// depth resolves the body against the same scope. named is
 			// shared, and complete before any body is entered.
-			b := &cteBinding{def: def, bodyEnv: cteEnv{visible: maps.Clone(env.visible), named: env.named}}
+			b := &cteBinding{def: def, bodyEnv: cteEnv{visible: maps.Clone(env.visible), named: env.named, lateral: env.lateral}}
 			// Clip: sibling scopes must not append into one backing array.
 			b.bodyEnv.within = append(slices.Clip(env.within), b)
 			k.bind(env, b)

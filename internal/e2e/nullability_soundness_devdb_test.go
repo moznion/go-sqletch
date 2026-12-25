@@ -5,6 +5,7 @@ package e2e_test
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -535,6 +536,8 @@ CREATE TABLE secrets (
     note  VARCHAR(64),
     label VARCHAR(64) NOT NULL INVISIBLE
 );
+CREATE TABLE badges (badge BIGINT NOT NULL);
+CREATE TABLE teams (org_id BIGINT NOT NULL);
 CREATE VIEW members_orgs AS
   SELECT m.id AS member_id, m.email, o.name AS org_name
   FROM members AS m LEFT JOIN orgs AS o ON o.id = m.org_id;
@@ -797,6 +800,83 @@ SELECT * FROM d JOIN (SELECT DISTINCT o.name FROM orgs AS o) AS e ON 1 = 1;
 		null: "name",
 	},
 	{
+		name: "cte_list_over_natural_right_join",
+		src: `-- name: CteListOverNaturalRightJoin :many
+WITH d(a, b, email, c) AS (SELECT * FROM badges NATURAL RIGHT JOIN members) SELECT d.email FROM d;
+`,
+		note: "the star lists the right side first, so the list names org_id email; the written order has members.email there",
+		null: "email",
+	},
+	{
+		name: "cte_list_over_right_join_below_using",
+		src: `-- name: CteListOverRightJoinBelowUsing :many
+WITH d(a, b, email, c, e) AS (SELECT * FROM badges RIGHT JOIN members ON 1 = 1 LEFT JOIN orgs USING (id)) SELECT d.email FROM d;
+`,
+		note: "a RIGHT JOIN below USING changes the order too",
+		null: "email",
+	},
+	{
+		name: "star_over_natural_right_join",
+		src: `-- name: StarOverNaturalRightJoin :many
+SELECT * FROM badges NATURAL RIGHT JOIN (SELECT DISTINCT m.org_id AS id FROM members AS m) AS d;
+`,
+		note: "the renamed column comes first, where the written order has badges.badge",
+		null: "id",
+	},
+	{
+		name: "swapped_lateral_column_list",
+		src: `-- name: SwappedLateralColumnList :many
+SELECT l.email FROM orgs AS o JOIN LATERAL (SELECT DISTINCT m.org_id, m.email FROM members AS m) AS l(email, org_id) ON 1 = 1;
+`,
+		note: "the list swaps the names, so the body alone would confirm members.email",
+		null: "email",
+	},
+	{
+		name: "cte_list_over_invisible_column",
+		src: `-- name: CteListOverInvisibleColumn :many
+WITH d(id, label) AS (SELECT DISTINCT * FROM secrets) SELECT d.id, d.label FROM d;
+`,
+		note: "the catalog lists note, label and the star only note, so the list names note label",
+		null: "label",
+	},
+	{
+		name: "lateral_reads_outer_column_past_a_star",
+		src: `-- name: LateralReadsOuterColumnPastAStar :many
+SELECT l.label FROM (SELECT DISTINCT s.note AS label FROM secrets AS s) AS d
+JOIN LATERAL (SELECT DISTINCT label FROM (SELECT * FROM secrets LIMIT 5) AS e) AS l ON 1 = 1;
+`,
+		note: "e has no label, so the name is d.label",
+		null: "label",
+	},
+	{
+		name: "grouped_subquery_reports_an_alias",
+		src: `-- name: GroupedSubqueryReportsAnAlias :many
+SELECT (SELECT teams.org_id) AS v FROM members AS teams JOIN teams AS t ON 1 = 1
+GROUP BY (SELECT teams.org_id);
+`,
+		note: "MySQL reports the alias teams of members as the table",
+		null: "v",
+	},
+	{
+		name: "subquery_to_derived",
+		src: `-- name: SubqueryToDerived :many
+SELECT /*+ SET_VAR(optimizer_switch='subquery_to_derived=on') */ m.id, (SELECT o.id FROM orgs AS o WHERE o.id = m.org_id) AS org_id
+FROM members AS m JOIN orgs AS z ON 1 = 1;
+`,
+		note:    "with this switch MySQL reports the source of a scalar subquery",
+		null:    "org_id",
+		notNull: "id",
+	},
+	{
+		name: "star_with_a_merged_column",
+		src: `-- name: StarWithAMergedColumn :many
+SELECT * FROM members AS m LEFT JOIN (SELECT o.id, count(*) AS c FROM orgs AS o GROUP BY o.id) AS x USING (id);
+`,
+		note:    "positive: the merged column comes first, and is counted once",
+		null:    "c",
+		notNull: "id",
+	},
+	{
 		name: "passed_through_beside_renamed",
 		src: `-- name: PassedThroughBesideRenamed :many
 SELECT d.id, d.email FROM (SELECT DISTINCT m.org_id AS id, m.email FROM members AS m) AS d;
@@ -823,6 +903,8 @@ func TestMySQLNullabilitySoundnessAdversarial(t *testing.T) {
 		"INSERT INTO orgs VALUES (1, 'acme')",
 		"INSERT INTO members VALUES (1, 'a@example.com', 1), (2, 'b@example.com', NULL)",
 		"INSERT INTO secrets (id, note, label) VALUES (1, NULL, 'x')",
+		"INSERT INTO badges VALUES (7)",
+		"INSERT INTO teams VALUES (1)",
 	} {
 		if _, err := conn.Execute(stmt); err != nil {
 			t.Fatalf("seed: %v", err)
@@ -880,6 +962,47 @@ func TestMySQLNullabilitySoundnessAdversarial(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The order in which MySQL lists a star's columns, which column lists rename
+// by position (dialect.StarMerger).
+func TestMySQLStarOrder(t *testing.T) {
+	conn, _ := acquireMySQLWithSchema(t, `
+CREATE TABLE a (p INT, k INT, q INT, m INT);
+CREATE TABLE b (r INT, k INT, s INT, m INT);
+CREATE TABLE c (t INT, k INT, r INT);
+CREATE TABLE e (e INT);
+CREATE TABLE h (i INT, v INT INVISIBLE, z INT);
+CREATE TABLE w (x INT, v INT);
+`)
+	for _, tc := range []struct{ from, want string }{
+		// Counted: written order, a merged column first.
+		{"a RIGHT JOIN b ON 1 = 1", "p k q m r k s m"},
+		{"a JOIN b USING (k)", "k p q m r s m"},
+		{"a LEFT JOIN b USING (m, k)", "k m p q r s"},
+		{"a JOIN b USING (k) LEFT JOIN c USING (r)", "r k p q m s m t k"},
+		{"a JOIN b USING (k) JOIN e ON 1 = 1 JOIN c USING (k)", "k p q m r s m e t r"},
+		{"h JOIN w USING (v)", "v i z x"},
+		// Not counted: the right side first, moved relations, and a natural
+		// join that does not merge an INVISIBLE column.
+		{"a RIGHT JOIN b USING (k)", "k r s m p q m"},
+		{"a NATURAL RIGHT JOIN e", "e p k q m"},
+		{"e RIGHT JOIN a ON 1 = 1 JOIN b USING (k)", "k p q m e r s m"},
+		{"h NATURAL JOIN w", "i z x v"},
+	} {
+		res, err := conn.Execute("SELECT * FROM " + tc.from)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.from, err)
+		}
+		var got []string
+		for _, f := range res.Fields {
+			got = append(got, string(f.Name))
+		}
+		res.Close()
+		if g := strings.Join(got, " "); g != tc.want {
+			t.Errorf("%s: columns %q, want %q", tc.from, g, tc.want)
+		}
 	}
 }
 

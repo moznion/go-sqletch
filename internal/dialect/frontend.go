@@ -79,10 +79,26 @@ type TableRef struct {
 type SubRel struct {
 	Alias        string
 	NullableSide bool // on a null-extended side of the ENCLOSING level
+	// Lateral: the body may read columns of the enclosing level. Only the
+	// MySQL facade sets it.
+	Lateral bool
 	// Columns is the column list after the alias, which renames the body's
 	// output positionally; nil without one. Only the MySQL facade sets it.
 	Columns []string
 	Tree    Tree
+}
+
+// StarMerger is an optional Tree capability: how the FROM joins merge the
+// columns of an unqualified star. The nullability analyzer uses it to match a
+// star's columns by position where the engine reports only names
+// (NamedProvenance), so only the MySQL facade has it.
+type StarMerger interface {
+	// StarMerges returns, per relation of Relations(), the columns its join
+	// merges with the relations before it (USING). A star lists the merged
+	// columns first, then the other columns of the relations before, then
+	// the relation's own. ok is false when the FROM clause merges columns in
+	// any other way: the star then has another order.
+	StarMerges() (using [][]string, ok bool)
 }
 
 // CTEDef is one WITH-list definition.

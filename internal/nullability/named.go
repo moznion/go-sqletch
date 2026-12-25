@@ -43,18 +43,30 @@ func (o outputs) lookup(name string) (output, bool) {
 	return output{name: name}, !o.complete
 }
 
-// source is one FROM relation; nested is false only for a base table.
+// source is one FROM relation; nested is false only for a base table. using
+// holds the columns its join merges (dialect.StarMerger).
 type source struct {
 	outputs
-	name   string
-	loc    int
-	nested bool
+	name            string
+	using           []string
+	nested, guarded bool
+}
+
+// fromClause is the FROM clause of one level. counted: the order of an
+// unqualified star's columns is known.
+type fromClause struct {
+	srcs    []source
+	counted bool
 }
 
 // candidate is a column that a reference may read.
 type candidate struct {
 	output
 	nested, guarded bool
+}
+
+func (s source) candidate(c output) candidate {
+	return candidate{output: c, nested: s.nested, guarded: s.guarded}
 }
 
 // tracer computes outputs. A CTE's are computed once: following each
@@ -68,27 +80,20 @@ type tracer struct {
 // the engine's report.
 func namedSources(t dialect.Tree, maxR ast.Rendering, desc dialect.Desc, names nameKeys) []bool {
 	tr := &tracer{names: names, ctes: map[*cteBinding]outputs{}}
-	confirmed := make([]bool, len(desc.Columns))
-	srcs := tr.sources(t, names.scope(t, cteEnv{}))
-	if !slices.ContainsFunc(srcs, func(s source) bool { return s.nested }) {
-		// A column of a base table is reported as itself.
-		for i := range confirmed {
-			confirmed[i] = true
-		}
-		return confirmed
-	}
+	f := tr.from(t, maxR, names.scope(t, cteEnv{}))
 	items := t.TargetItems()
-	slots, positional := tr.slots(items, srcs, maxR)
+	slots, positional := tr.slots(items, f)
 	positional = positional && len(slots) == len(desc.Columns)
+	confirmed := make([]bool, len(desc.Columns))
 	for i, col := range desc.Columns {
 		var possible []slot
 		if positional {
 			possible = slots[i : i+1]
 		} else {
-			// Columns cannot be counted off (USING merges a star's columns,
+			// Columns cannot be counted off (a join reorders a star's columns,
 			// or names are missing), so every item that may have this
 			// column's name must confirm the report.
-			possible = tr.slotsNamed(names.col(col.Name), items, srcs, maxR)
+			possible = tr.slotsNamed(names.col(col.Name), items, f)
 		}
 		reported := srcKey{rel: col.SrcRel, att: col.SrcAtt}
 		confirmed[i] = len(possible) > 0 &&
@@ -97,20 +102,22 @@ func namedSources(t dialect.Tree, maxR ast.Rendering, desc dialect.Desc, names n
 	return confirmed
 }
 
-// slot is one column of the statement's select list.
+// slot is one column of a select list.
 type slot struct {
 	name string
 	from []candidate // empty for an expression
-	bare bool        // written without a qualifier
+	// merged: a join merges the columns in from. Otherwise the name may
+	// denote any one of them.
+	merged bool
 }
 
 // confirms reports whether the slot's value is non-null whenever reported
 // is a NOT NULL column that nothing null-extends. A base table's column is
-// reported as itself, so only nested candidates must trace to it. For a
-// bare name several relations have, see merged.
+// reported as itself, so only nested candidates must trace to it. For
+// merged columns, see mergedSources.
 func (s slot) confirms(reported srcKey) bool {
 	traced := func(c candidate) bool { return slices.Contains(c.from, reported) }
-	if s.bare && slices.ContainsFunc(s.from, func(c candidate) bool { return !c.star && !c.guarded && traced(c) }) {
+	if s.merged && slices.ContainsFunc(s.from, func(c candidate) bool { return !c.star && !c.guarded && traced(c) }) {
 		return true
 	}
 	return len(s.from) > 0 && !slices.ContainsFunc(s.from, func(c candidate) bool { return c.nested && !traced(c) })
@@ -118,45 +125,66 @@ func (s slot) confirms(reported srcKey) bool {
 
 // slots expands the select list. positional is false when a star's columns
 // are not known one by one.
-func (tr *tracer) slots(items []dialect.TargetItem, srcs []source, maxR ast.Rendering) (out []slot, positional bool) {
+func (tr *tracer) slots(items []dialect.TargetItem, f fromClause) (out []slot, positional bool) {
 	positional = true
 	for _, it := range items {
 		if !it.Star {
-			out = append(out, tr.itemSlot(it, srcs, maxR))
+			out = append(out, tr.itemSlot(it, f))
 			continue
 		}
-		for _, s := range tr.qualified(srcs, it.Qualifier, tr.names.relMay) {
-			positional = positional && s.ordered
-			for _, c := range s.cols {
-				out = append(out, slot{name: c.name, from: []candidate{{output: c, nested: s.nested}}})
-			}
-		}
+		cols, ordered := tr.star(f, it.Qualifier)
+		out, positional = append(out, cols...), positional && ordered
 	}
 	return out, positional
 }
 
+// star expands * or, with a qualifier, q.*. If ordered, these are the star's
+// columns in order, INVISIBLE ones included: a caller that relies on the
+// order must check that the number of columns is right, too. The value of a
+// merged column is that of the relation before.
+func (tr *tracer) star(f fromClause, qualifier string) (out []slot, ordered bool) {
+	ordered = qualifier != "" || f.counted
+	for _, s := range tr.qualified(f.srcs, qualifier, tr.names.relMay) {
+		ordered = ordered && s.ordered
+		merges := func(name string) bool { return qualifier == "" && slices.Contains(s.using, name) }
+		var merged, before, own []slot
+		for _, o := range out {
+			if merges(o.name) {
+				merged = append(merged, o)
+			} else {
+				before = append(before, o)
+			}
+		}
+		for _, c := range s.cols {
+			if !merges(c.name) {
+				own = append(own, slot{name: c.name, from: []candidate{s.candidate(c)}})
+			}
+		}
+		out = slices.Concat(merged, before, own)
+	}
+	return out, ordered
+}
+
 // slotsNamed returns every slot that may have the name.
-func (tr *tracer) slotsNamed(name string, items []dialect.TargetItem, srcs []source, maxR ast.Rendering) []slot {
+func (tr *tracer) slotsNamed(name string, items []dialect.TargetItem, f fromClause) []slot {
 	var out []slot
 	for _, it := range items {
 		if !it.Star {
-			if s := tr.itemSlot(it, srcs, maxR); s.name == name {
+			if s := tr.itemSlot(it, f); s.name == name {
 				out = append(out, s)
 			}
 			continue
 		}
-		for _, s := range tr.qualified(srcs, it.Qualifier, tr.names.relMay) {
-			if c, ok := s.lookup(name); ok {
-				out = append(out, slot{name: name, from: []candidate{{output: c, nested: s.nested}}})
-			}
+		if c := tr.candidates([]string{it.Qualifier, name}, f, tr.names.relMay); len(c) > 0 {
+			out = append(out, slot{name: name, from: c})
 		}
 	}
 	return out
 }
 
-func (tr *tracer) itemSlot(it dialect.TargetItem, srcs []source, maxR ast.Rendering) slot {
-	return slot{name: tr.itemName(it), bare: len(it.Column) == 1,
-		from: tr.candidates(it.Column, srcs, tr.names.relMay, maxR)}
+func (tr *tracer) itemSlot(it dialect.TargetItem, f fromClause) slot {
+	return slot{name: tr.itemName(it), merged: len(it.Column) == 1,
+		from: tr.candidates(it.Column, f, tr.names.relMay)}
 }
 
 func (tr *tracer) itemName(it dialect.TargetItem) string {
@@ -183,7 +211,7 @@ func (tr *tracer) qualified(srcs []source, qualifier string, key func(string) st
 }
 
 // candidates returns the columns a reference may read.
-func (tr *tracer) candidates(path []string, srcs []source, key func(string) string, maxR ast.Rendering) []candidate {
+func (tr *tracer) candidates(path []string, f fromClause, key func(string) string) []candidate {
 	if len(path) == 0 {
 		return nil
 	}
@@ -193,27 +221,26 @@ func (tr *tracer) candidates(path []string, srcs []source, key func(string) stri
 	}
 	name := tr.names.col(path[len(path)-1])
 	var out []candidate
-	for _, s := range tr.qualified(srcs, qualifier, key) {
+	for _, s := range tr.qualified(f.srcs, qualifier, key) {
 		if c, ok := s.lookup(name); ok {
-			// The MySQL facade does not locate derived tables.
-			guarded := isGuarded(maxR, s.loc) || s.loc < 0 && len(maxR.Frags) > 0
-			out = append(out, candidate{output: c, nested: s.nested, guarded: guarded})
+			out = append(out, s.candidate(c))
 		}
 	}
 	return out
 }
 
-// merged returns the sources of a name that several relations have. That is
-// legal only for a column USING or NATURAL merges, whose value is the one
-// of the join's preserved side, and in an inner join equals the other. So if
-// any of the merged columns is NOT NULL and not null-extended, the value is
-// non-null: a source of any of them is a source of the name. Names known
-// from a star alone may not exist, so those must agree.
-func merged(cands []candidate) []srcKey {
+// mergedSources returns the sources of a name that several relations have.
+// That is legal only for a column USING or NATURAL merges, whose value is the
+// one of the join's preserved side, and in an inner join equals the other. So
+// if any of the merged columns is NOT NULL and not null-extended, the value
+// is non-null: a source of any of them is a source of the name. Names known
+// from a star alone may not exist, so those must agree. In a LATERAL body
+// they do not count at all: the name may then be an outer column.
+func mergedSources(cands []candidate, lateral bool) []srcKey {
 	var out []srcKey
 	for _, c := range cands {
 		for _, k := range c.from {
-			certain := !c.star ||
+			certain := !c.star || !lateral &&
 				!slices.ContainsFunc(cands, func(o candidate) bool { return !slices.Contains(o.from, k) })
 			if certain && !slices.Contains(out, k) {
 				out = append(out, k)
@@ -223,25 +250,38 @@ func merged(cands []candidate) []srcKey {
 	return out
 }
 
-// sources lists the FROM relations of one statement level. env includes the
-// level's own WITH list.
-func (tr *tracer) sources(t dialect.Tree, env cteEnv) []source {
+// from resolves the FROM clause of one level. env includes the level's own
+// WITH list; maxR is empty below the statement.
+func (tr *tracer) from(t dialect.Tree, maxR ast.Rendering, env cteEnv) fromClause {
 	derived := t.DerivedRels()
-	var out []source
-	for _, rel := range t.Relations() {
-		s := source{name: cmp.Or(rel.Alias, rel.Table), loc: rel.Loc, nested: true}
+	var using [][]string
+	var out fromClause
+	if m, ok := t.(dialect.StarMerger); ok {
+		using, out.counted = m.StarMerges()
+	}
+	for i, rel := range t.Relations() {
+		// The MySQL facade does not locate derived tables.
+		s := source{name: cmp.Or(rel.Alias, rel.Table), nested: true,
+			guarded: isGuarded(maxR, rel.Loc) || rel.Loc < 0 && len(maxR.Frags) > 0}
+		if i < len(using) {
+			for _, c := range using[i] {
+				s.using = append(s.using, tr.names.col(c))
+			}
+		}
 		ctes, hidden := tr.names.ctes(env, rel)
 		switch {
 		case rel.Table == "":
-			if i := slices.IndexFunc(derived, func(d dialect.SubRel) bool { return d.Alias == rel.Alias }); i >= 0 {
-				s.outputs = tr.body(derived[i].Tree, derived[i].Columns, env)
+			if d := slices.IndexFunc(derived, func(d dialect.SubRel) bool { return d.Alias == rel.Alias }); d >= 0 {
+				inner := env
+				inner.lateral = env.lateral || derived[d].Lateral
+				s.outputs = tr.body(derived[d].Tree, derived[d].Columns, inner)
 			}
 		case len(ctes) == 0:
 			s.outputs, s.nested = tr.table(rel), false
 		case hidden && len(ctes) == 1 && !tr.names.rebound(ctes[0], env):
 			s.outputs = tr.cte(ctes[0])
 		}
-		out = append(out, s)
+		out.srcs = append(out.srcs, s)
 	}
 	return out
 }
@@ -299,12 +339,12 @@ func (tr *tracer) body(t dialect.Tree, list []string, env cteEnv) outputs {
 // selected computes the outputs of one SELECT. Names resolve in its own FROM
 // only: a LATERAL body's outer columns have no source here.
 func (tr *tracer) selected(t dialect.Tree, env cteEnv) outputs {
-	srcs := tr.sources(t, env)
+	f := tr.from(t, ast.Rendering{}, env)
 	out := outputs{complete: true, ordered: true}
 	add := func(c output) {
 		for i := range out.cols {
 			if o := &out.cols[i]; c.name != "" && o.name == c.name {
-				o.from = merged([]candidate{{output: *o}, {output: c}})
+				o.from = mergedSources([]candidate{{output: *o}, {output: c}}, false)
 				out.ordered = false
 				return
 			}
@@ -313,19 +353,20 @@ func (tr *tracer) selected(t dialect.Tree, env cteEnv) outputs {
 	}
 	for _, it := range t.TargetItems() {
 		if !it.Star {
-			add(output{name: tr.itemName(it), from: merged(tr.candidates(it.Column, srcs, tr.names.relMust, ast.Rendering{}))})
+			add(output{name: tr.itemName(it), from: mergedSources(tr.candidates(it.Column, f, tr.names.relMust), env.lateral)})
 			continue
 		}
-		from := tr.qualified(srcs, it.Qualifier, tr.names.relMust)
+		from := tr.qualified(f.srcs, it.Qualifier, tr.names.relMay)
 		if len(from) == 0 { // VALUES ROW(…)
 			out.complete, out.ordered = false, false
 		}
 		for _, s := range from {
-			out.complete, out.ordered = out.complete && s.complete, out.ordered && s.ordered
-			for _, c := range s.cols {
-				c.star = true
-				add(c)
-			}
+			out.complete = out.complete && s.complete
+		}
+		cols, ordered := tr.star(f, it.Qualifier)
+		out.ordered = out.ordered && ordered
+		for _, c := range cols {
+			add(output{name: c.name, from: mergedSources(c.from, false), star: true})
 		}
 	}
 	return out

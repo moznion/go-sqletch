@@ -197,7 +197,10 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   `org_table` = possibly a CTE's name or an inner alias), so there a non-null
   verdict also needs `internal/nullability/named.go` to follow the name to
   the reported column; it only withdraws verdicts, and anything it cannot
-  follow stays nullable. Test MySQL hazards with `runMySQLHazardCases`, which
+  follow stays nullable. Never confirm an expression item (MySQL can report a
+  source for a scalar subquery), and never assume a star's column order:
+  `dialect.StarMerger` says when it is known (USING without RIGHT JOIN; the
+  orders are pinned by `TestMySQLStarOrder`). Test MySQL hazards with `runMySQLHazardCases`, which
   also runs them without that check. Statement-level
   set ops/grouping sets (plus db-qualified names on MySQL/SQLite)
   still disable narrowing wholesale. Proven counterexamples live in

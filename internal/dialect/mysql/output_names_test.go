@@ -51,3 +51,51 @@ func TestColumnLists(t *testing.T) {
 		t.Errorf("derived table e: Columns = %q, want none", got)
 	}
 }
+
+func TestDerivedRels_Lateral(t *testing.T) {
+	subs := mustParse(t, "SELECT 1 FROM ta JOIN LATERAL (SELECT 1 AS one) AS l ON 1 = 1 JOIN (SELECT 1 AS one) AS e ON 1 = 1").DerivedRels()
+	if !subs[0].Lateral || subs[1].Lateral {
+		t.Errorf("Lateral = %v, %v, want true, false", subs[0].Lateral, subs[1].Lateral)
+	}
+}
+
+// The orders are MySQL 8.4's: TestMySQLStarOrder in internal/e2e.
+func TestStarMerges(t *testing.T) {
+	k := []string{"k"}
+	for _, tc := range []struct {
+		from  string
+		using [][]string
+		ok    bool
+	}{
+		{"a", [][]string{nil}, true},
+		{"a, b", [][]string{nil, nil}, true},
+		{"a RIGHT JOIN b ON 1 = 1", [][]string{nil, nil}, true},
+		{"a JOIN (b JOIN c ON 1 = 1) ON 1 = 1", [][]string{nil, nil, nil}, true},
+		{"a JOIN b USING (k)", [][]string{nil, k}, true},
+		{"a LEFT JOIN (SELECT 1 AS k, 2 AS m) AS b USING (m, k)", [][]string{nil, {"m", "k"}}, true},
+		{"(a JOIN b USING (k)) JOIN c ON 1 = 1 LEFT JOIN d USING (k)", [][]string{nil, k, nil, k}, true},
+		{"a NATURAL JOIN b", nil, false},
+		{"a NATURAL LEFT JOIN b", nil, false},
+		{"a NATURAL JOIN b JOIN c ON 1 = 1", nil, false},
+		{"a NATURAL RIGHT JOIN b", nil, false},
+		{"a RIGHT JOIN b USING (k)", nil, false},
+		{"a RIGHT JOIN b ON 1 = 1 JOIN c USING (k)", nil, false},
+		{"a JOIN b USING (k) RIGHT JOIN c ON 1 = 1", nil, false},
+		{"a JOIN (b JOIN c ON 1 = 1) USING (k)", nil, false},
+		{"a JOIN (b JOIN c USING (k)) ON 1 = 1", nil, false},
+	} {
+		using, ok := mustParse(t, "SELECT * FROM "+tc.from).(dialect.StarMerger).StarMerges()
+		if ok != tc.ok || !reflect.DeepEqual(using, tc.using) {
+			t.Errorf("%s: StarMerges() = %q, %v, want %q, %v", tc.from, using, ok, tc.using, tc.ok)
+		}
+	}
+}
+
+// Only a SELECT has a star to expand; other statements also have relations.
+func TestStarMerges_NotASelect(t *testing.T) {
+	for _, sql := range []string{"UPDATE a JOIN b USING (k) SET a.p = 1", "SELECT 1", "SELECT 1 UNION SELECT 2"} {
+		if using, ok := mustParse(t, sql).(dialect.StarMerger).StarMerges(); ok || using != nil {
+			t.Errorf("%s: StarMerges() = %q, %v, want none", sql, using, ok)
+		}
+	}
+}

@@ -174,6 +174,14 @@ What this means in practice:
   names given by a column list (`WITH d(id) AS …`). To get a non-null
   column, select it under its own name inside, and rename it in the
   outermost select list.
+- **List the columns instead of `SELECT *` over a `NATURAL` join with a
+  derived table or CTE on MySQL**, and over a `USING` join when the `FROM`
+  clause also has a `RIGHT JOIN` or a parenthesized join. sqletch does not
+  know the order of such a star's columns, so a column whose name several of
+  the joined relations have can come out nullable. `SELECT d.id, t.name`
+  keeps the verdicts.
+- **An expression over a column is nullable on MySQL** even where MySQL
+  reports the column as its source, as for `+t.id` or `(SELECT t.id)`.
 - **MySQL table names spelled in another case** (`FROM Users` for a
   table `users`) name the table only under some
   `lower_case_table_names` settings, so that spelling never makes a
