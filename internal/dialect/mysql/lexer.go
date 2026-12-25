@@ -19,6 +19,7 @@ var (
 	_ dialect.InEmpty               = Profile{}
 	_ dialect.CaseInsensitiveIdents = Profile{}
 	_ dialect.PipesOr               = Profile{}
+	_ dialect.CTEReferenceScope     = Profile{}
 )
 
 // PlaceholderStyle declares MySQL's '?' per-occurrence binding.
@@ -33,6 +34,10 @@ func (Profile) CaseInsensitiveIdents() bool { return true }
 // looser than AND. With PIPES_AS_CONCAT it is concatenation instead;
 // treating it as OR-class then costs only a redundant wrap.
 func (Profile) PipesOr() bool { return true }
+
+// CTEReferenceScope reports that MySQL resolves a CTE's body in the scope
+// of each reference (TestNullabilityNameFold_MySQL*).
+func (Profile) CTEReferenceScope() bool { return true }
 
 // InEmptySQL is the arity-0 @in emission (FALSE even for NULL
 // operands; MySQL needs FROM DUAL to attach a WHERE).

@@ -85,6 +85,18 @@ var nameFoldCTEBodyCases = []nameFoldCase{
 		"WITH a AS (SELECT q.b AS b FROM C AS q), c AS (SELECT t.b AS b FROM ta AS x LEFT JOIN tl AS t ON t.id = x.r) SELECT a.b AS o FROM a JOIN tl AS z ON 1 = 1 WHERE z.b IS NOT NULL"},
 }
 
+// MySQL resolves the names in a CTE's body in the scope of each reference,
+// so a nested WITH beside the reference redefines them: k reads ta, whose
+// clean instance z would vouch for the column. DISTINCT materializes d.
+var mysqlReboundCTECases = []nameFoldCase{
+	{"cte body rebound at its reference",
+		"WITH k AS (SELECT y.id AS id, y.n AS n FROM tb AS y), d AS (WITH tb AS (SELECT t.id AS id, t.n AS n FROM ta AS t) SELECT DISTINCT k.n AS n FROM tu AS p LEFT JOIN k ON k.id = p.id + 90) SELECT d.n AS o FROM d JOIN ta AS z ON 1 = 1"},
+	{"cte body rebound through another cte",
+		"WITH j AS (SELECT y.id AS id, y.n AS n FROM tb AS y), k AS (SELECT j.id AS id, j.n AS n FROM j), d AS (WITH tb AS (SELECT t.id AS id, t.n AS n FROM ta AS t) SELECT DISTINCT k.n AS n FROM tu AS p LEFT JOIN k ON k.id = p.id + 90) SELECT d.n AS o FROM d JOIN ta AS z ON 1 = 1"},
+	{"redefinition reads a cte inside the rebound body",
+		"WITH k AS (WITH e AS (SELECT t.id AS id, t.n AS n FROM ta AS t) SELECT y.id AS id, y.n AS n FROM tb AS y), d AS (WITH tb AS (SELECT e.id AS id, e.n AS n FROM e) SELECT DISTINCT k.n AS n FROM tu AS p LEFT JOIN k ON k.id = p.id + 90) SELECT d.n AS o FROM d JOIN ta AS z ON 1 = 1"},
+}
+
 // runNameFoldCase describes, judges and executes one query. exec reports,
 // for the first column, whether any row was NULL.
 func runNameFoldCase(t *testing.T, tc nameFoldCase, p dialect.LexerProfile, fe dialect.Frontend, o dialect.Oracle,
@@ -181,7 +193,7 @@ func TestNullabilityNameFold_MySQL(t *testing.T) {
 	conn, _ := acquireMySQLWithSchema(t, "DROP VIEW IF EXISTS vw;"+nameFoldSchemaSQL+
 		"CREATE TABLE C (id INTEGER NOT NULL PRIMARY KEY, n INTEGER NOT NULL); INSERT INTO C VALUES (1, 1);")
 	t.Cleanup(func() { _, _ = conn.Execute("DROP VIEW IF EXISTS vw") })
-	runMySQLNameFold(t, conn, slices.Concat(nameFoldUsingCases, []nameFoldCase{
+	runMySQLNameFold(t, conn, slices.Concat(nameFoldUsingCases, mysqlReboundCTECases, []nameFoldCase{
 		{"cte does not hide a table spelled apart",
 			"WITH a AS (SELECT C.n AS n FROM C), c AS (SELECT 1 AS n) SELECT q.n AS o, a.n AS p FROM a JOIN ta AS x ON 1 = 1 LEFT JOIN C AS q ON q.id = x.r"},
 		{"outer cte behind a variant",
@@ -217,7 +229,9 @@ func TestNullabilityNameFold_MySQLLowerCaseTableNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(cleanup)
-	runMySQLNameFold(t, conn, slices.Concat(nameFoldRelationCases, nameFoldUsingCases, []nameFoldCase{
+	runMySQLNameFold(t, conn, slices.Concat(nameFoldRelationCases, nameFoldUsingCases, mysqlReboundCTECases, []nameFoldCase{
+		{"cte body rebound to a cte spelled apart",
+			"WITH k AS (SELECT y.id AS id, y.n AS n FROM tb AS y), d AS (WITH TB AS (SELECT t.id AS id, t.n AS n FROM ta AS t) SELECT DISTINCT k.n AS n FROM tu AS p LEFT JOIN k ON k.id = p.id + 90) SELECT d.n AS o FROM d JOIN ta AS z ON 1 = 1"},
 		{"inner cte spelled apart",
 			"WITH c AS (SELECT tb.n AS n FROM tb) SELECT d.n AS o FROM (WITH C AS (SELECT tb.n AS n FROM ta AS x LEFT JOIN tb ON tb.id = x.r) SELECT c.n FROM c) AS d JOIN tb AS z ON 1 = 1"},
 		{"bare column merged by using",

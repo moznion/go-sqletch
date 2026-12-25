@@ -188,7 +188,10 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   tables behind them (all definitions sharing the "may" key in scope,
   later ones included); never poison from a bare `DeepTables()` list. A clean body
   naming a LATER CTE poisons through it too (`nameKeys.later`: SQLite binds
-  the name to it, PG/MySQL do not). Statement-level
+  the name to it, PG/MySQL do not). MySQL resolves a CTE body in the scope
+  of each REFERENCE (`dialect.CTEReferenceScope`): a nested WITH that
+  redefines a name the body reads poisons both readings
+  (`nameKeys.rebound`). Statement-level
   set ops/grouping sets (plus db-qualified names on MySQL/SQLite)
   still disable narrowing wholesale. Proven counterexamples live in
   the devdb adversarial suite (nullability_soundness_devdb_test.go);

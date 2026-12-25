@@ -1,6 +1,7 @@
 package nullability
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -186,6 +187,79 @@ SELECT o.name FROM orgs AS o`, false},
 	})
 }
 
+// The scopes of sibling definitions must not share memory: a definition
+// that lists a later sibling as enclosing it would not count that sibling
+// as a later one. Whether an append shares depends on the nesting depth.
+func TestAnalyze_LaterCTEAtAnyDepth(t *testing.T) {
+	body := `WITH a AS (SELECT c.name FROM users AS u LEFT JOIN c ON c.id = u.id + 99),
+     c AS (SELECT o.id, o.name FROM orgs AS o)
+SELECT a.name FROM a`
+	var cases []cteCase
+	for depth := range 9 {
+		cases = append(cases, cteCase{fmt.Sprintf("sqlite: depth %d", depth),
+			"WITH d AS (" + body + ") SELECT d.name FROM d JOIN orgs AS z ON 1 = 1", true})
+		body = fmt.Sprintf("WITH l%d AS (%s) SELECT l%d.name FROM l%d", depth, body, depth, depth)
+	}
+	runCTECases(t, cases)
+}
+
+// MySQL resolves a CTE's body again at each reference, in the scope of the
+// reference: a nested WITH there can redefine a name the body reads.
+// Engine side: TestNullabilityNameFold_MySQL*.
+func TestAnalyze_CTEBodyReboundAtReference(t *testing.T) {
+	const (
+		k       = "WITH k AS (SELECT y.id AS id, y.n AS n FROM tb AS y), "
+		wrapsTA = "(SELECT t.id AS id, t.n AS n FROM ta AS t)"
+		readsK  = "SELECT DISTINCT k.n AS n FROM tu AS p LEFT JOIN k ON k.id = p.id"
+		tail    = " SELECT d.n FROM d JOIN ta AS z ON 1 = 1"
+	)
+	rebound := []foldCase{
+		{name: "redefined beside the reference",
+			sql: k + "d AS (WITH tb AS " + wrapsTA + " " + readsK + ")" + tail},
+		{name: "redefined around the reference",
+			sql: k + "d AS (WITH tb AS " + wrapsTA + " SELECT q.n AS n FROM (" + readsK + ") AS q)" + tail},
+		{name: "read through another CTE",
+			sql: "WITH j AS (SELECT y.id AS id, y.n AS n FROM tb AS y), k AS (SELECT j.id AS id, j.n AS n FROM j), d AS (WITH tb AS " + wrapsTA + " " + readsK + ")" + tail},
+		{name: "read below the body",
+			sql: "WITH k AS (SELECT q.id AS id, q.n AS n FROM (SELECT y.id AS id, y.n AS n FROM tb AS y) AS q), d AS (WITH tb AS " + wrapsTA + " " + readsK + ")" + tail},
+		{name: "the redefinition reads the table through another CTE",
+			sql: k + "d AS (WITH e AS " + wrapsTA + ", tb AS (SELECT e.id AS id, e.n AS n FROM e) " + readsK + ")" + tail},
+		{name: "the redefinition reads a CTE inside the body",
+			sql: "WITH k AS (WITH e AS " + wrapsTA + " SELECT y.id AS id, y.n AS n FROM tb AS y), d AS (WITH tb AS (SELECT e.id AS id, e.n AS n FROM e) " + readsK + ")" + tail},
+		{name: "a hazardous derived table reads the CTE",
+			sql: k + "d AS (WITH tb AS " + wrapsTA + " SELECT q.n AS n FROM (SELECT k.n AS n FROM k GROUP BY k.n WITH ROLLUP) AS q)" + tail},
+	}
+	n := []dialect.ColumnDesc{col("n", oidTA, 2)}
+	for i := range rebound {
+		rebound[i].cols, rebound[i].want = n, []bool{true}
+	}
+	runFoldCases(t, mysql.Profile{}, mysql.Frontend{}, append(rebound, []foldCase{
+		{name: "redefined in another case",
+			sql:  k + "d AS (WITH TB AS " + wrapsTA + " " + readsK + ")" + tail,
+			cols: n, want: []bool{true}},
+		{name: "read in another case",
+			sql:  "WITH k AS (SELECT y.id AS id, y.n AS n FROM TB AS y), d AS (WITH tb AS " + wrapsTA + " " + readsK + ")" + tail,
+			cols: n, want: []bool{true}},
+		{name: "the redefinition is not in scope at the reference",
+			sql:  k + "e AS (WITH tb AS " + wrapsTA + " SELECT tb.n AS n FROM tb), d AS (" + readsK + ")" + tail,
+			cols: n, want: []bool{false}},
+		{name: "the body does not read the redefined name",
+			sql:  k + "d AS (WITH tu AS " + wrapsTA + " SELECT k.n AS n FROM k)" + tail,
+			cols: n, want: []bool{false}},
+		{name: "a CTE wrapping the table of its name, read below a nested WITH",
+			sql:  "WITH ta AS (SELECT t.id AS id, t.n AS n FROM ta AS t), d AS (WITH e AS (SELECT 1 AS one) SELECT ta.n AS n FROM ta JOIN e ON 1 = 1) SELECT d.n FROM d",
+			cols: n, want: []bool{false}},
+	}...))
+
+	// The other engines bind the body where it is defined.
+	lexical := []foldCase{rebound[0], rebound[2]}
+	for i := range lexical {
+		lexical[i].want = []bool{false}
+	}
+	t.Run("postgres", func(t *testing.T) { runFoldCases(t, postgres.Profile{}, postgres.Frontend{}, lexical) })
+	t.Run("sqlite", func(t *testing.T) { runFoldCases(t, sqlite.Profile{}, sqlite.Frontend{}, lexical) })
+}
+
 // The names in these bodies compare like every other name (nameKeys): a
 // hazard follows each CTE the name MAY denote, a later one included.
 // caseVariantCTEHazards hold on every dialect that can treat the variants
@@ -298,10 +372,6 @@ func TestAnalyze_MySQLCTENameFold(t *testing.T) {
 			cols: ta, want: []bool{false}},
 		{name: "a visible CTE of the same spelling hides a later case variant",
 			sql:  "WITH d AS (WITH c AS " + wrapsTB + " SELECT q.n AS n FROM c AS q), C AS " + extendsTA + " SELECT z.n FROM d JOIN ta AS z ON 1 = 1",
-			cols: ta, want: []bool{false}},
-		// Whatever `c` denotes, the inner C comes before the outer one.
-		{name: "a visible case variant hides a later one of its own spelling",
-			sql:  "WITH d AS (WITH C AS " + wrapsTB + " SELECT q.n AS n FROM c AS q), C AS " + extendsTA + " SELECT z.n FROM d JOIN ta AS z ON 1 = 1",
 			cols: ta, want: []bool{false}},
 		{name: "a case variant read inside its own body is not a later one",
 			cat:  foldCatalog(foldTable("C", oidUpper)),

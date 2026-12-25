@@ -114,12 +114,19 @@ distrusting the whole statement. Mechanics:
   would then unsoundly narrow the column
   (`forward_cte_reference_base_table`). SQLite makes a whole WITH list
   visible within each body, so there the same name means the LATER CTE.
-  The analyzer does not know the engine and takes both readings: the name
-  is resolved positionally, and every table the later definition's body
+  The analyzer takes both readings on every dialect: the name is resolved
+  positionally, and every table the later definition's body
   mentions is poisoned (`later_cte_*`). A visible definition of the name
   between the reference and the later one hides it. A name read inside its
   own body is not a later one, so `WITH orgs AS (SELECT … FROM orgs)` keeps its
   verdicts.
+- MySQL resolves the names in a CTE's body again at each reference, in the
+  scope of the reference (`dialect.CTEReferenceScope`). A WITH nested
+  between the definition and the reference can therefore redefine a table
+  or CTE that the body, or a CTE the body reads, names. Such a reference
+  poisons every table that either reading reaches
+  (`nameKeys.rebound`, `TestNullabilityNameFold_MySQL*`). PostgreSQL and
+  SQLite bind the body where it is defined, so their verdicts do not change.
 - Null-extension compounds: a table inside a derived body is
   null-extended if ITS side is, or if ANY enclosing derived/CTE
   reference sits on a null-extended side.
@@ -176,9 +183,7 @@ relation, CTE, view, qualifier and column name up through its keys
 - A **grant** needs the one thing the name MUST denote ("must" key):
   presence, an `IS NOT NULL` filter and a strict aggregate's argument.
   Hiding needs it too: a CTE hides the catalog, and a visible CTE hides a
-  later one, only when the reference must denote it. A visible CTE that the
-  reference only may denote hides just the farther CTEs of its own "must"
-  key.
+  later one, only when the reference must denote it.
 - A reference that only may denote a CTE contributes the CTE body's
   hazards and the catalog table's, and grants nothing. An inner CTE
   replaces an outer one only when both have the same "must" key.
