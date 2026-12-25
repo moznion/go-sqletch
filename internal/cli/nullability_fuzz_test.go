@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/moznion/go-sqletch/internal/ast"
 	"github.com/moznion/go-sqletch/internal/cache"
@@ -123,6 +124,14 @@ type nullGen struct {
 	hints  []string
 	// ctes are the definitions visible at the current point.
 	ctes []nullRel
+	// cteReads makes the statement open with a WITH list and lets sublinks
+	// read it. Off, no byte is decoded for it, so other inputs keep their
+	// meaning.
+	cteReads bool
+	reads    map[string]bool // the kinds of CTE read emitted (cteRead)
+	chained  map[string]bool // CTEs whose body reads another CTE
+	fromCTE  int             // CTE reads emitted so far
+	level    int             // query nesting; 1 is the statement
 	// spell holds the spelling choices of a marked input (nullSpellMark).
 	spell []byte
 }
@@ -174,6 +183,38 @@ func (g *nullGen) respell(sql string) string {
 			return tok
 		}
 	})
+}
+
+// cteReadsPrefix opens an input decoded with nullGen.cteReads.
+var cteReadsPrefix = []byte{0xC7, 0xE5}
+
+// cteRead picks a CTE for a sublink to read and one of its columns.
+func (g *nullGen) cteRead(blob bool) (cte nullRel, col string, ok bool) {
+	if !g.cteReads || len(g.ctes) == 0 || g.pick(4) == 0 {
+		return nullRel{}, "", false
+	}
+	cte = g.ctes[g.pick(len(g.ctes))]
+	var cols []string
+	for _, c := range cte.cols {
+		if c.blob == blob {
+			cols = append(cols, c.name)
+		}
+	}
+	if len(cols) == 0 {
+		return nullRel{}, "", false
+	}
+	g.fromCTE++
+	g.reads["sublink reads a CTE"] = true
+	if g.level > 1 {
+		g.reads["sublink in a nested body reads a CTE"] = true
+	}
+	if g.chained[cte.name] {
+		g.reads["sublink reads a chained CTE"] = true
+	}
+	if !strings.HasPrefix(cte.name, "c") {
+		g.reads["sublink reads a CTE shadowing a table"] = true
+	}
+	return cte, cols[g.pick(len(cols))], true
 }
 
 func (g *nullGen) pick(n int) int {
@@ -234,8 +275,9 @@ func (g *nullGen) intCol(rels []nullRel) string {
 // item emits one FROM item.
 func (g *nullGen) item(depth int, laterals []nullRel) (string, nullRel) {
 	a := g.fresh("t")
-	if len(g.ctes) > 0 && g.pick(3) == 2 {
+	if len(g.ctes) > 0 && (g.pick(3) == 2 || g.cteReads && g.pick(2) == 1) {
 		c := g.ctes[g.pick(len(g.ctes))]
+		g.fromCTE++
 		return c.name + " AS " + a, nullRel{a, c.cols}
 	}
 	n := 8
@@ -353,10 +395,16 @@ func (g *nullGen) pred(rels []nullRel, depth int) string {
 	case 8:
 		return "NOT (" + g.pred(rels, depth+1) + ")"
 	case 9:
+		if cte, col, ok := g.cteRead(false); ok {
+			return "EXISTS (SELECT 1 FROM " + cte.name + " AS e WHERE e." + col + " = " + c + ")"
+		}
 		return "EXISTS (SELECT 1 FROM " + g.baseTable() + " AS e WHERE e.id = " + c + ")"
 	case 10:
 		return "(" + g.pred(rels, depth+1) + ")"
 	default:
+		if cte, col, ok := g.cteRead(false); ok {
+			return c + " IN (SELECT e." + col + " FROM " + cte.name + " AS e)"
+		}
 		return c + " IN (SELECT e.r FROM " + g.baseTable() + " AS e)"
 	}
 }
@@ -440,6 +488,13 @@ func (g *nullGen) expr(rels []nullRel, blob bool, depth int) string {
 }
 
 func (g *nullGen) scalarSub(rels []nullRel, blob bool, depth int) string {
+	if cte, col, ok := g.cteRead(blob); ok {
+		cond := "1 = 0"
+		if i := slices.IndexFunc(cte.cols, func(c nullCol) bool { return !c.blob }); i >= 0 {
+			cond = "s." + cte.cols[i].name + " = " + g.intCol(rels)
+		}
+		return "(SELECT s." + col + " FROM " + cte.name + " AS s WHERE " + cond + " LIMIT 1)"
+	}
 	col := []string{"id", "n", "r"}[g.pick(3)]
 	if blob {
 		col = "b"
@@ -479,14 +534,19 @@ func (g *nullGen) agg(rels []nullRel) string {
 // analyzer's name-based resolution meets shadowed names.
 func (g *nullGen) query(depth int, want []nullCol, outer []nullRel) (string, []nullCol) {
 	saved := len(g.ctes)
-	defer func() { g.ctes = g.ctes[:saved:saved] }()
+	g.level++
+	defer func() { g.ctes = g.ctes[:saved:saved]; g.level-- }()
 	with := ""
-	if want == nil && g.pick(5) == 4 && depth < 3 && (depth == 0 || g.d.nestedWith) {
+	if want == nil && (g.pick(5) == 4 || g.cteReads && depth == 0) && depth < 3 && (depth == 0 || g.d.nestedWith) {
 		var defs []string
-		recursive := g.pick(6) == 5
-		for range 1 + g.pick(2) {
+		recursive := g.pick(6) == 5 || g.cteReads && g.pick(3) == 2
+		n := 1 + g.pick(2)
+		if g.cteReads {
+			n++
+		}
+		for range n {
 			name := g.fresh("c")
-			if g.pick(5) == 4 { // a CTE named like a base table shadows it
+			if g.pick(5) == 4 || g.cteReads && g.pick(3) == 2 { // a CTE named like a base table shadows it
 				name = g.baseTable()
 			}
 			if slices.ContainsFunc(g.ctes[saved:], func(r nullRel) bool { return r.name == name }) {
@@ -494,8 +554,10 @@ func (g *nullGen) query(depth int, want []nullCol, outer []nullRel) (string, []n
 			}
 			var body string
 			var cols []nullCol
+			readsBefore := g.fromCTE
+			fixed := recursive && (!g.cteReads || g.pick(2) == 1)
 			switch {
-			case recursive:
+			case fixed:
 				t := g.baseTable()
 				cols = []nullCol{{"id", false}, {"n", false}}
 				body = "SELECT s.id AS id, s.n AS n FROM " + t + " AS s UNION SELECT s.id + 1, CASE WHEN s.id > 2 THEN NULL ELSE s.n END FROM " + name + " AS s WHERE s.id < 4"
@@ -504,7 +566,21 @@ func (g *nullGen) query(depth int, want []nullCol, outer []nullRel) (string, []n
 				cols = baseCols()
 				body = "UPDATE " + t + " AS u SET r = NULL FROM ta" + g.d.sfx + " AS x LEFT JOIN tb" + g.d.sfx + " AS y ON y.id = x.r WHERE u.id = x.id RETURNING u.id, y.n, u.r, y.b"
 			default:
-				body, cols = g.query(depth+1, nil, nil)
+				var want []nullCol
+				if g.cteReads && (!strings.HasPrefix(name, "c") || g.pick(3) != 0) {
+					want = baseCols() // readable wherever a base table is
+				}
+				body, cols = g.query(depth+1, want, nil)
+			}
+			if g.cteReads {
+				// SQLite reads a body's own name as recursion, which here has
+				// no end condition.
+				if !fixed && strings.Contains(body, " "+name+" AS ") {
+					name = g.fresh("c")
+				}
+				if g.fromCTE > readsBefore {
+					g.chained[name] = true
+				}
 			}
 			defs = append(defs, name+" AS ("+body+")")
 			g.ctes = append(g.ctes, nullRel{name, cols})
@@ -651,6 +727,10 @@ func (g *nullGen) dml() string {
 
 // generate returns a one-query template and whether it writes.
 func (g *nullGen) generate() (string, bool) {
+	if bytes.HasPrefix(g.b, cteReadsPrefix) {
+		g.i, g.cteReads = len(cteReadsPrefix), true
+		g.reads, g.chained = map[string]bool{}, map[string]bool{}
+	}
 	dml := g.d.returning && g.pick(8) == 7
 	var body string
 	if dml {
@@ -673,14 +753,16 @@ type nullCase struct {
 	nonNull  bool // some column was claimed non-null and a row was read
 	sawNulls bool // some column returned NULL
 	refusal  string
+	reads    map[string]bool // nullGen.reads
 }
 
 // checkVerdictSound is the property.
 func checkVerdictSound(t *testing.T, d nullDialect, eng nullEngine, raw []byte) nullCase {
 	t.Helper()
-	src, writes := newNullGen(raw, d).generate()
+	g := newNullGen(raw, d)
+	src, writes := g.generate()
 	c := checkVerdictSoundSrc(t, d, eng, src, writes)
-	c.src = src
+	c.src, c.reads = src, g.reads
 	return c
 }
 
@@ -778,7 +860,26 @@ func newSQLiteNullEngine(tb testing.TB) nullEngine {
 		tb.Fatal(err)
 	}
 	tb.Cleanup(cleanup)
-	return seedNullEngine(tb, d, sqliteLeakEngine{conn}, sqlite.NewOracle(conn))
+	return seedNullEngine(tb, d, sqliteNullEngine{sqliteLeakEngine{conn}}, sqlite.NewOracle(conn))
+}
+
+// sqliteNullEngine bounds each statement's run time, as statement_timeout
+// does on PostgreSQL: a generated cross product must not stall a worker.
+type sqliteNullEngine struct{ sqliteLeakEngine }
+
+func (e sqliteNullEngine) query(sql string, args []any) ([]string, [][]string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	defer e.conn.SetInterrupt(e.conn.SetInterrupt(ctx))
+	return e.sqliteLeakEngine.query(sql, args)
+}
+
+func (e sqliteNullEngine) exec(sql string, args []any) error {
+	if sql == "ROLLBACK" && e.conn.GetAutocommit() {
+		return nil // interrupting a write has rolled the transaction back
+	}
+	_, _, err := e.query(sql, args)
+	return err
 }
 
 func seedNullEngine(tb testing.TB, d nullDialect, eng leakEngine, oracle dialect.Oracle) nullEngine {
@@ -817,17 +918,29 @@ func nullSpellInput(i int) []byte {
 	return append(b, nullInput(i)...)
 }
 
-// checkNullGeneratorLive runs n generated inputs through the property
-// and fails when too few reach it.
-func checkNullGeneratorLive(t *testing.T, d nullDialect, eng nullEngine, n int, constructs ...string) {
-	t.Helper()
-	checkNullInputsLive(t, d, eng, n, nullInput, strings.Contains, constructs...)
+// nullCTEInput is nullInput(i) with sublinks reading CTEs.
+func nullCTEInput(i int) []byte {
+	return append(slices.Clone(cteReadsPrefix), nullInput(i)...)
 }
 
-// checkNullInputsLive is checkNullGeneratorLive over any input source;
-// has decides whether a template contains a construct.
+var nullCTEReadKinds = []string{
+	"sublink reads a CTE", "sublink in a nested body reads a CTE",
+	"sublink reads a chained CTE", "sublink reads a CTE shadowing a table",
+}
+
+// checkNullGeneratorLive runs n generated inputs through the property
+// and fails when too few reach it.
+func checkNullGeneratorLive(t *testing.T, d nullDialect, eng nullEngine, input func(int) []byte, n int, constructs ...string) {
+	t.Helper()
+	checkNullInputsLive(t, d, eng, n, input, func(c nullCase, k string) bool {
+		return strings.Contains(c.src, k) || c.reads[k]
+	}, constructs...)
+}
+
+// checkNullInputsLive is checkNullGeneratorLive with has deciding whether
+// a case contains a construct.
 func checkNullInputsLive(t *testing.T, d nullDialect, eng nullEngine, n int, input func(int) []byte,
-	has func(src, construct string) bool, constructs ...string) {
+	has func(c nullCase, construct string) bool, constructs ...string) {
 
 	t.Helper()
 	usable, judged := 0, 0
@@ -842,7 +955,7 @@ func checkNullInputsLive(t *testing.T, d nullDialect, eng nullEngine, n int, inp
 		if c.nonNull && c.sawNulls {
 			judged++
 			for _, k := range constructs {
-				if has(c.src, k) {
+				if has(c, k) {
 					seen[k]++
 				}
 			}
@@ -867,12 +980,14 @@ func FuzzNullabilitySound_SQLite(f *testing.F) {
 	for i := range 64 {
 		f.Add(nullInput(i))
 		f.Add(nullSpellInput(i))
+		f.Add(nullCTEInput(i))
 	}
 	// Inputs that catch an analyzer comparing names exactly: any of them
 	// (81), the view lookup (1227), poisoning (19636), CTE lookup (28972).
 	for _, i := range []int{81, 1227, 19636, 28972} {
 		f.Add(nullSpellInput(i))
 	}
+	f.Add(nullCTEInput(18387)) // a CTE body whose sublink reads a BLOB of another, shadowing CTE
 	eng := newSQLiteNullEngine(f)
 	f.Fuzz(func(t *testing.T, raw []byte) {
 		checkVerdictSound(t, sqliteNullDialect, eng, raw)
@@ -880,7 +995,7 @@ func FuzzNullabilitySound_SQLite(f *testing.F) {
 }
 
 func TestNullabilitySound_SQLiteGeneratorIsLive(t *testing.T) {
-	checkNullGeneratorLive(t, sqliteNullDialect, newSQLiteNullEngine(t), 2000,
+	checkNullGeneratorLive(t, sqliteNullDialect, newSQLiteNullEngine(t), nullInput, 2000,
 		"@if-present", "@when", "LEFT JOIN", "WITH ", "FROM (SELECT", "UNION", "GROUP BY", "RETURNING", "FROM vw", "OVER (")
 }
 
@@ -914,7 +1029,13 @@ func hasNameVariant(src, kind string) bool {
 	return false
 }
 
+func spellsApart(c nullCase, kind string) bool { return hasNameVariant(c.src, kind) }
+
 func TestNullabilitySound_SQLiteSpellingsAreLive(t *testing.T) {
-	checkNullInputsLive(t, sqliteNullDialect, newSQLiteNullEngine(t), 2000, nullSpellInput, hasNameVariant,
+	checkNullInputsLive(t, sqliteNullDialect, newSQLiteNullEngine(t), 2000, nullSpellInput, spellsApart,
 		"table", "view", "column", "CTE", "alias")
+}
+
+func TestNullabilitySound_SQLiteCTEReadsAreLive(t *testing.T) {
+	checkNullGeneratorLive(t, sqliteNullDialect, newSQLiteNullEngine(t), nullCTEInput, 2000, nullCTEReadKinds...)
 }

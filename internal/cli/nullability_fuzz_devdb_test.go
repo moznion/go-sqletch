@@ -60,7 +60,9 @@ func newPostgresNullEngine(tb testing.TB) nullEngine {
 func FuzzNullabilitySound_Postgres(f *testing.F) {
 	for i := range 64 {
 		f.Add(nullInput(i))
+		f.Add(nullCTEInput(i))
 	}
+	f.Add(nullCTEInput(32011)) // a WITH RECURSIVE body reading another CTE, null-extended outside
 	eng := newPostgresNullEngine(f)
 	f.Fuzz(func(t *testing.T, raw []byte) {
 		checkVerdictSound(t, postgresNullDialect(), eng, raw)
@@ -68,6 +70,11 @@ func FuzzNullabilitySound_Postgres(f *testing.F) {
 }
 
 func TestNullabilitySound_PostgresGeneratorIsLive(t *testing.T) {
-	checkNullGeneratorLive(t, postgresNullDialect(), newPostgresNullEngine(t), 1500,
+	checkNullGeneratorLive(t, postgresNullDialect(), newPostgresNullEngine(t), nullInput, 1500,
 		"@if-present", "@when", "RIGHT JOIN", "FULL JOIN", "LATERAL", "ROLLUP", "UNION", "RETURNING", "UPDATE", "th_")
+}
+
+func TestNullabilitySound_PostgresCTEReadsAreLive(t *testing.T) {
+	checkNullGeneratorLive(t, postgresNullDialect(), newPostgresNullEngine(t), nullCTEInput, 1500,
+		append([]string{"WITH RECURSIVE"}, nullCTEReadKinds...)...)
 }
