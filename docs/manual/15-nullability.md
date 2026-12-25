@@ -145,10 +145,12 @@ What this means in practice:
   reached by several paths and any path can null it, it is nullable.
 - **These disable narrowing for the whole statement** (every column
   sourced from a table becomes nullable; total expressions are
-  unaffected):
-  - a statement-level `UNION`/`INTERSECT`/`EXCEPT`;
+  unaffected unless noted):
+  - a statement-level `UNION`/`INTERSECT`/`EXCEPT` (total expressions
+    become nullable too: another branch can supply NULL);
   - `GROUP BY ROLLUP`/`CUBE`/`GROUPING SETS` (super-aggregate rows put
-    NULL in grouping columns regardless of `NOT NULL`);
+    NULL in grouping columns and grouping expressions, so every total
+    expression except `count(…)` becomes nullable too);
   - on MySQL and SQLite, a database-qualified table name
     (`otherdb.users`);
   - on SQLite, any view referenced anywhere in the statement (SQLite

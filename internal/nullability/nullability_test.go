@@ -557,6 +557,20 @@ func TestAnalyze_GroupingSetsNeverNarrow(t *testing.T) {
 	}
 }
 
+// A grouping expression is nulled in super-aggregate rows however total
+// it is; count cannot be a grouping expression and stays non-null.
+func TestAnalyze_GroupingSetsNullTotalExpressions(t *testing.T) {
+	src := `-- name: Q :many
+SELECT coalesce(u.org_id, 0) AS org, now() AS at, count(*) AS n
+FROM users AS u
+GROUP BY ROLLUP(coalesce(u.org_id, 0), now());
+`
+	got := analyze(t, src, dialect.Desc{Columns: []dialect.ColumnDesc{
+		{Name: "org"}, {Name: "at"}, {Name: "n"},
+	}}, nil)
+	assertNullable(t, got, []bool{true, true, false})
+}
+
 // An explicitly schema-qualified relation must resolve against that
 // schema exactly: aux.orgs shares its name with public-preferred orgs,
 // and its null-extended instance must not narrow (the devdb
