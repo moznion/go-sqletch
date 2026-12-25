@@ -214,7 +214,10 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   a join merges (`Tree.MergedColumns`: USING, or any name under NATURAL)
   never narrows a null-extended relation's column: it tests the preserved
   side. Do not key that on catalog ambiguity, which misses derived tables,
-  CTEs and SQLite generated columns. Statement-level
+  CTEs and SQLite generated columns. A QUALIFIED name can also read
+  something else (`instanceResolver.elsewhere`): SQLite accepts FROM items
+  of one name, and a join group's alias frees the names it hides. Refuse
+  there, never skip to the next relation: that would grant. Statement-level
   set ops/grouping sets (plus db-qualified names on MySQL/SQLite)
   still disable narrowing wholesale. Proven counterexamples live in
   the devdb adversarial suite (nullability_soundness_devdb_test.go);

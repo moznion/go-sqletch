@@ -463,7 +463,15 @@ escape hatches pinned by the adversarial suite:
    column is null-extended. When that relation is not null-extended, its
    column is the merged value or equals it (inner join), and the filter
    narrows it. Under a `NATURAL` join every bare name counts as merged.
-   A qualified name is never a merged one. **UPDATE … RETURNING is EXEMPT wholesale**: the "WHERE
+   A qualified name reads the relation it names, except in these cases,
+   where the filter narrows nothing: the alias of a join group hides the
+   relation (`RelRef.JoinAliasHidden`), so on PostgreSQL its name can be
+   another item or the alias of a `USING` clause; on SQLite, which accepts
+   several FROM items of one name, the qualifier names a join group, a
+   relation hidden by one or an unaliased table function
+   (`dialect.UnsettledQualifiers`), or it names two items and the column is
+   merged: it is then the first item's. The first two cases apply to the
+   arguments of strict aggregates, too. **UPDATE … RETURNING is EXEMPT wholesale**: the "WHERE
    runs after the joins" premise fails there — the WHERE tests the OLD
    row while RETURNING yields the NEW one, so
    `UPDATE t SET c=NULL WHERE c IS NOT NULL RETURNING c` narrows `c`
