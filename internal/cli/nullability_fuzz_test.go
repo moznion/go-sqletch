@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"math/rand/v2"
@@ -238,8 +239,42 @@ func (g *nullGen) implicitAgg(rels []nullRel) string {
 			return sub(fn(sub(c)))
 		}
 		return sub(fn(sub("1") + " + " + c))
+	case 8:
+		if g.d.name == "mysql" && g.pick(2) == 1 {
+			return g.barredAgg(rels)
+		}
+		g.reads["aggregate over a subquery's star"] = true
+		a := g.fresh("t")
+		if g.pick(2) == 1 {
+			a = cmp.Or(rels[g.pick(len(rels))].name, a)
+		}
+		if g.pick(2) == 1 {
+			c = a + "." + []string{"id", "n", "r"}[g.pick(3)]
+		}
+		return "(SELECT " + fn(c) + " FROM (SELECT * FROM " + g.baseTable() + ") AS " + a + " LIMIT 1)"
 	default:
 		return g.agg(rels)
+	}
+}
+
+// barredAgg emits a subquery with an aggregate where the subquery cannot
+// aggregate. MySQL then gives it to a query further out, if it reads no
+// column of the subquery.
+func (g *nullGen) barredAgg(rels []nullRel) string {
+	g.reads["aggregate where a subquery cannot aggregate"] = true
+	call := []string{"count(*)", "coalesce(max(1), 0)", "count(" + g.intCol(rels) + ")"}[g.pick(3)]
+	from := " FROM " + g.baseTable() + " AS " + g.fresh("t")
+	switch g.pick(5) {
+	case 1:
+		return "(SELECT 1" + from + " LEFT JOIN " + g.baseTable() + " AS " + g.fresh("t") + " ON " + call + " >= 0 LIMIT 1)"
+	case 2:
+		return "(VALUES ROW(" + call + "))"
+	case 3:
+		return "(SELECT (SELECT 1" + from + " WHERE " + call + " >= 0 LIMIT 1) FROM " + g.baseTable() + " AS " + g.fresh("t") + " LIMIT 1)"
+	case 4:
+		return "(SELECT 1" + from + " WHERE EXISTS (SELECT 1 FROM " + g.baseTable() + " AS " + g.fresh("t") + " WHERE " + call + " >= 0) LIMIT 1)"
+	default:
+		return "(SELECT 1" + from + " WHERE " + call + " >= 0 LIMIT 1)"
 	}
 }
 
@@ -274,7 +309,11 @@ func (g *nullGen) implicitCore(depth int, kinds []nullCol, extend bool, vis []nu
 	}
 	if having {
 		g.reads["aggregate in HAVING"] = true
-		tail += "\nHAVING count(*) >= 0"
+		cond := "count(*) >= 0"
+		if g.pick(3) == 2 {
+			cond = g.barredAgg(vis) + " IS NOT NULL"
+		}
+		tail += "\nHAVING " + cond
 	}
 	if depth > 0 {
 		g.reads["aggregate below the statement"] = true
@@ -1165,7 +1204,7 @@ func nullImplicitInput(i int) []byte {
 
 var nullImplicitKinds = []string{
 	"aggregate in a window", "aggregate in a subquery", "aggregate two subqueries down", "aggregate over a subquery",
-	"aggregate below the statement", "@choose of an aggregate or a column", "@choose of a GROUP BY",
+	"aggregate over a subquery's star", "aggregate below the statement", "@choose of an aggregate or a column", "@choose of a GROUP BY",
 }
 
 var nullCTEReadKinds = []string{
@@ -1237,8 +1276,8 @@ func FuzzNullabilitySound_SQLite(f *testing.F) {
 	}
 	// Inputs that catch an analyzer blind to an aggregate without GROUP BY: in
 	// any place (30), in a derived table or CTE (5113), beside a column of
-	// another @choose block (396), with a subquery as argument (4548).
-	for _, i := range []int{30, 5113, 396, 4548} {
+	// another @choose block (1268), with a subquery as argument (4548).
+	for _, i := range []int{30, 5113, 1268, 4548} {
 		f.Add(nullImplicitInput(i))
 	}
 	// Inputs that catch an analyzer comparing names exactly: any of them

@@ -151,7 +151,10 @@ func FuzzNullabilitySound_MySQL(f *testing.F) {
 		f.Add(nullNamedInput(i))
 		f.Add(nullImplicitInput(i))
 	}
-	for _, i := range []int{470, 626, 1598} { // see FuzzNullabilitySound_SQLite; 0 is any place
+	// See FuzzNullabilitySound_SQLite; 0 is any place. 938 reads a column of the
+	// outer query under the alias of a subquery's star body, 2611 has
+	// count(*) in WHERE below a CTE that a subquery reads.
+	for _, i := range []int{470, 626, 1598, 938, 2611} {
 		f.Add(nullImplicitInput(i))
 	}
 	f.Add(nullNamedInput(864))   // the reported table is only an alias, the column name is right
@@ -174,7 +177,7 @@ func TestNullabilitySound_MySQLCTEReadsAreLive(t *testing.T) {
 
 func TestNullabilitySound_MySQLImplicitAggregatesAreLive(t *testing.T) {
 	checkNullGeneratorLive(t, mysqlNullDialect(), newMySQLNullEngine(t), nullImplicitInput, 1500,
-		append([]string{"aggregate in HAVING"}, nullImplicitKinds...)...)
+		append([]string{"aggregate in HAVING", "aggregate where a subquery cannot aggregate"}, nullImplicitKinds...)...)
 }
 
 func TestNullabilitySound_MySQLNamesAreLive(t *testing.T) {
