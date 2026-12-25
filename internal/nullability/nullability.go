@@ -227,7 +227,7 @@ func AnalyzeVerdicts(maxTree dialect.Tree, maxR ast.Rendering, desc dialect.Desc
 			case groupedAggs && strictAggs[ti.FuncName] && ti.AggArg != nil:
 				if inst, c, ok := res.resolve(ti.AggArg); ok &&
 					!inst.NullableSide && c.NotNull &&
-					!(inst.table.HasChildren && !inst.Only) {
+					(!inst.table.HasChildren || inst.Only) {
 					out[i] = Verdict{Nullable: false,
 						Reason: ti.FuncName + "(" + inst.table.Name + "." + c.Name +
 							") over a non-null column with GROUP BY"}
