@@ -454,7 +454,16 @@ escape hatches pinned by the adversarial suite:
    nullable); `trustSrc` must hold; and the filtered table must have
    exactly ONE skeleton instance, because the described column's
    (SrcRel, SrcAtt) cannot tell `u1.org_id` from `u2.org_id` in a
-   self join. **UPDATE … RETURNING is EXEMPT wholesale**: the "WHERE
+   self join. **A bare name that a join merges** (`USING`, `NATURAL`;
+   `Tree.MergedColumns`) reads the preserved side of the join, or either
+   side of a `FULL JOIN`. In
+   `FROM (…) AS d LEFT JOIN orgs AS o USING (id) WHERE id IS NOT NULL`
+   the filter tests `d.id`, so `o.id` can still be NULL. Such a filter
+   therefore narrows nothing when the one catalog relation that has the
+   column is null-extended. When that relation is not null-extended, its
+   column is the merged value or equals it (inner join), and the filter
+   narrows it. Under a `NATURAL` join every bare name counts as merged.
+   A qualified name is never a merged one. **UPDATE … RETURNING is EXEMPT wholesale**: the "WHERE
    runs after the joins" premise fails there — the WHERE tests the OLD
    row while RETURNING yields the NEW one, so
    `UPDATE t SET c=NULL WHERE c IS NOT NULL RETURNING c` narrows `c`

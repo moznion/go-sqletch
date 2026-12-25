@@ -73,7 +73,11 @@ For each result column, in order:
    also appear only once in the query (in a self join the database
    cannot tell `u1.org_id` from `u2.org_id`), and `UPDATE … RETURNING`
    never narrows this way (WHERE tests the old row, RETURNING returns
-   the new one).
+   the new one). Qualify the column when a `USING` or `NATURAL` join
+   merges it: after `d LEFT JOIN orgs AS o USING (id)`, a bare
+   `id IS NOT NULL` tests `d.id` and does not make `o.id` non-null, while
+   `o.id IS NOT NULL` does. Under a `NATURAL` join this applies to every
+   bare column name.
 4. **An expression column** (`count(*)`, `lower(email)`,
    `a + b`, …) is nullable unless it is *provably total* — non-null
    regardless of the data:

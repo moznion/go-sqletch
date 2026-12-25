@@ -210,7 +210,11 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   source for a scalar subquery), and never assume a star's column order:
   `dialect.StarMerger` says when it is known (USING without RIGHT JOIN; the
   orders are pinned by `TestMySQLStarOrder`). Test MySQL hazards with `runMySQLHazardCases`, which
-  also runs them without that check. Statement-level
+  also runs them without that check. A bare `IS NOT NULL` on a name that
+  a join merges (`Tree.MergedColumns`: USING, or any name under NATURAL)
+  never narrows a null-extended relation's column: it tests the preserved
+  side. Do not key that on catalog ambiguity, which misses derived tables,
+  CTEs and SQLite generated columns. Statement-level
   set ops/grouping sets (plus db-qualified names on MySQL/SQLite)
   still disable narrowing wholesale. Proven counterexamples live in
   the devdb adversarial suite (nullability_soundness_devdb_test.go);
