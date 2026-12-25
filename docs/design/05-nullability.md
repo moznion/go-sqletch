@@ -113,10 +113,12 @@ distrusting the whole statement. Mechanics:
   instance of the base table (e.g. a schema-qualified `public.orgs`)
   would then unsoundly narrow the column
   (`forward_cte_reference_base_table`). SQLite makes a whole WITH list
-  visible within each body, but analyzing a forward reference as a base
-  relation only ever ADDS a presence instance or SKIPS a descent —
-  both conservative for narrowing — so positional scoping stays sound
-  there too.
+  visible within each body, so there the same name means the LATER CTE.
+  The analyzer does not know the engine and takes both readings: the name
+  is resolved positionally, and every table the later definition's body
+  mentions is poisoned (`later_cte_*`). A name read inside its own body is
+  not a later one, so `WITH orgs AS (SELECT … FROM orgs)` keeps its
+  verdicts.
 - Null-extension compounds: a table inside a derived body is
   null-extended if ITS side is, or if ANY enclosing derived/CTE
   reference sits on a null-extended side.

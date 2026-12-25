@@ -992,6 +992,37 @@ SELECT d.sl FROM d JOIN tags AS z ON 1 = 1;
 		note: "SQLite makes a whole WITH list visible in every body",
 		null: "sl",
 	},
+	// ---- a clean body reading a later CTE (design 05 §2b) ----
+	{
+		name: "later_cte_null_extended",
+		src: `-- name: LaterCTENullExtended :many
+WITH a AS (SELECT c.label FROM members AS m LEFT JOIN c ON c.id = m.id + 999),
+     c AS (SELECT t.id, t.label FROM tags AS t)
+SELECT a.label FROM a JOIN tags AS z ON 1 = 1;
+`,
+		note: "c is the later CTE, so the LEFT JOIN null-extends tags behind it",
+		null: "label",
+	},
+	{
+		name: "later_cte_hazardous",
+		src: `-- name: LaterCTEHazardous :many
+WITH a AS (SELECT c.label FROM c),
+     c AS (SELECT (SELECT t.label FROM tags AS t WHERE t.id = 999) AS label FROM members AS m)
+SELECT a.label FROM a JOIN tags AS z ON 1 = 1;
+`,
+		note: "the hazardous body is reachable only through the later name",
+		null: "label",
+	},
+	{
+		name: "later_cte_second_instance_is_not_null",
+		src: `-- name: LaterCTESecondInstance :many
+WITH a AS (SELECT c.label FROM members AS m JOIN c ON 1 = 1),
+     c AS (SELECT t.label FROM members AS m LEFT JOIN tags AS t ON t.id = 999)
+SELECT a.label FROM a JOIN tags AS z ON 1 = 1 WHERE z.label IS NOT NULL;
+`,
+		note: "IS NOT NULL on z must not vouch for the instance of tags behind the later CTE",
+		null: "label",
+	},
 	// ---- UPDATE … RETURNING skeleton IS NOT NULL (H1) ----
 	{
 		name: "update_returning_is_not_null",

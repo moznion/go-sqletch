@@ -186,7 +186,9 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   bodies projecting a sublink and data-modifying CTEs. Every poisoning
   goes through `nullability.poison`, which follows CTE names to the
   tables behind them (all same-named definitions in scope, later ones
-  included); never poison from a bare `DeepTables()` list. Statement-level
+  included); never poison from a bare `DeepTables()` list. A clean body
+  naming a LATER CTE poisons through it too (`nameKeys.later`: SQLite binds
+  the name to it, PG/MySQL do not). Statement-level
   set ops/grouping sets (plus db-qualified names on MySQL/SQLite)
   still disable narrowing wholesale. Proven counterexamples live in
   the devdb adversarial suite (nullability_soundness_devdb_test.go);

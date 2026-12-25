@@ -421,7 +421,7 @@ func srcVerdict(col dialect.ColumnDesc, cat *cache.Catalog,
 	}
 	if p.poisoned {
 		return Verdict{Nullable: true,
-			Reason: qual + " is exposed through a hazardous subquery (set operation, grouping sets, or a recursive CTE)"}
+			Reason: qual + " is exposed through a hazardous subquery (set operation, grouping sets, a recursive or data-modifying CTE, a CTE read before its definition, or on SQLite a selected scalar subquery)"}
 	}
 	if p.inherited {
 		return Verdict{Nullable: true,
@@ -538,6 +538,8 @@ type cteEnv struct {
 	// gets carry no scope, and the bodies it covers may see later
 	// definitions (WITH RECURSIVE; on SQLite, any WITH list).
 	named map[string][]*cteBinding
+	// within holds the definitions whose bodies enclose this point.
+	within []*cteBinding
 }
 
 // bind makes b visible in env. Slices are never appended in place: cloned
@@ -565,12 +567,43 @@ func (k nameKeys) ctes(env cteEnv, rel dialect.RelRef) (bs []*cteBinding, hidden
 	})
 }
 
+// later returns the definitions a relation reference may denote that follow
+// it in an enclosing WITH list. SQLite binds the name to such a definition;
+// PostgreSQL and MySQL do not see it. A name read inside its own body is
+// not a later one. A visible definition hides the ones outside it that
+// share its "must" key, and all of them when the reference must denote it;
+// one the reference only may denote hides no other name.
+func (k nameKeys) later(env cteEnv, rel dialect.RelRef) []*cteBinding {
+	if rel.Schema != "" {
+		return nil
+	}
+	key := k.relMay(rel.Table)
+	var out []*cteBinding
+	var hidden []string // "must" keys of the visible definitions passed
+
+	for _, b := range slices.Backward(env.named[key]) { // innermost first
+		must := k.relMust(b.def.Name)
+		if slices.Contains(env.visible[key], b) {
+			if must == k.relMust(rel.Table) {
+				break
+			}
+			hidden = append(hidden, must)
+			continue
+		}
+		if !slices.Contains(hidden, must) && !slices.Contains(env.within, b) {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
 // clone copies the environment, so that additions stay invisible to the
 // holders of the original.
 func (e cteEnv) clone() cteEnv {
 	out := cteEnv{
 		visible: make(map[string][]*cteBinding, len(e.visible)),
 		named:   make(map[string][]*cteBinding, len(e.named)),
+		within:  e.within,
 	}
 	maps.Copy(out.visible, e.visible)
 	maps.Copy(out.named, e.named)
@@ -601,10 +634,9 @@ func collectPresence(t dialect.Tree, env cteEnv,
 	// what keeps that base relation's null-extension hazard from being
 	// dropped. (WITH RECURSIVE is poisoned before recursion, so a
 	// definition's self-visibility never matters here.) SQLite makes a
-	// whole WITH list visible within each body, but analyzing a forward
-	// reference as a base relation only ever ADDS a presence instance or
-	// SKIPS a descent — both conservative for narrowing — so positional
-	// scoping stays sound there too.
+	// whole WITH list visible within each body, so a name with a later
+	// definition can mean that CTE instead: it is resolved positionally
+	// AND everything the later body mentions is poisoned (nameKeys.later).
 	if ctes := t.CTEs(); len(ctes) > 0 {
 		env = env.clone()
 		for _, def := range ctes {
@@ -614,9 +646,10 @@ func collectPresence(t dialect.Tree, env cteEnv,
 			// depth resolves the body against the same scope. named is
 			// shared, and complete before any body is entered.
 			b := &cteBinding{def: def, bodyEnv: cteEnv{visible: maps.Clone(env.visible), named: env.named}}
+			// Clip: sibling scopes must not append into one backing array.
+			b.bodyEnv.within = append(slices.Clip(env.within), b)
 			names.bind(env, b)
 			key := names.relMay(def.Name)
-			// Clip: sibling scopes must not append into one backing array.
 			env.named[key] = append(slices.Clip(env.named[key]), b)
 		}
 	}
@@ -632,6 +665,9 @@ func collectPresence(t dialect.Tree, env cteEnv,
 		ctes, hidden := names.ctes(env, rel)
 		if top && len(ctes) > 0 {
 			res.opaque = true
+		}
+		for _, b := range names.later(env, rel) {
+			poison(b.tables(), b.bodyEnv, names, present)
 		}
 		for _, b := range ctes {
 			if b.def.Tree == nil {

@@ -160,7 +160,9 @@ What this means in practice:
   operation, grouping sets, or `WITH RECURSIVE` *inside* a derived
   table or CTE; a data-modifying CTE; and, on SQLite, a derived table or
   CTE whose select list contains a scalar subquery. Mentioning a CTE
-  counts as mentioning the tables that CTE reads.
+  counts as mentioning the tables that CTE reads. A CTE that an earlier
+  definition of the same `WITH` list reads by name also disables
+  narrowing for the tables it mentions.
 - **MySQL table names spelled in another case** (`FROM Users` for a
   table `users`) name the table only under some
   `lower_case_table_names` settings, so that spelling never makes a

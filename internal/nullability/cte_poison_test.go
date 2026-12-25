@@ -44,12 +44,7 @@ func analyzeOn(t *testing.T, p dialect.LexerProfile, fe dialect.Frontend, sql st
 // Every query has one result column, attributed to orgs.name, and a
 // clean instance of orgs that would vouch for it.
 func TestAnalyze_PoisonFollowsCTENames(t *testing.T) {
-	orgsName := col("name", 200, 2)
-	cases := []struct {
-		name string
-		sql  string
-		want bool
-	}{
+	runCTECases(t, []cteCase{
 		// ---- SQLite: a scalar subquery reads the CTE ----
 		{"sqlite: sublink", `WITH c AS (SELECT o.id, o.name FROM orgs AS o),
      d AS (SELECT (SELECT c.name FROM c WHERE c.id = u.id + 99) AS name FROM users AS u)
@@ -141,7 +136,63 @@ JOIN orgs AS z ON true`, false},
 		{"postgres: clean bodies only", `WITH c AS (SELECT o.id, o.name FROM orgs AS o),
      d AS (SELECT c.id, c.name FROM c)
 SELECT d.name FROM d JOIN orgs AS z ON true`, false},
-	}
+	})
+}
+
+// A CLEAN body that reads a definition later in its WITH list: SQLite
+// binds the name to that CTE, whose hazards must not be lost.
+func TestAnalyze_LaterCTEReadByCleanBody(t *testing.T) {
+	runCTECases(t, []cteCase{
+		{"sqlite: null-extended", `WITH a AS (SELECT c.name FROM users AS u LEFT JOIN c ON c.id = u.id + 99),
+     c AS (SELECT o.id, o.name FROM orgs AS o)
+SELECT a.name FROM a JOIN orgs AS z ON 1 = 1`, true},
+		{"sqlite: hazardous", `WITH a AS (SELECT c.name FROM c),
+     c AS (SELECT (SELECT o.name FROM orgs AS o WHERE o.id = 99) AS name FROM users AS u)
+SELECT a.name FROM a JOIN orgs AS z ON 1 = 1`, true},
+		{"sqlite: a second instance under IS NOT NULL", `WITH a AS (SELECT c.name FROM users AS u JOIN c ON 1 = 1),
+     c AS (SELECT o.name FROM users AS u LEFT JOIN orgs AS o ON o.id = 99)
+SELECT a.name FROM a JOIN orgs AS z ON 1 = 1 WHERE z.name IS NOT NULL`, true},
+		{"sqlite: read below the body", `WITH a AS (SELECT q.name FROM users AS u LEFT JOIN (SELECT c.id, c.name FROM c) AS q ON q.id = u.id + 99),
+     c AS (SELECT o.id, o.name FROM orgs AS o)
+SELECT a.name FROM a JOIN orgs AS z ON 1 = 1`, true},
+		{"sqlite: the later CTE shadows an earlier outer one", `WITH c AS (SELECT u.id, u.email AS name FROM users AS u),
+     d AS (
+  WITH a AS (SELECT c.name FROM users AS u LEFT JOIN c ON c.id = u.id + 99),
+       c AS (SELECT o.id, o.name FROM orgs AS o)
+  SELECT a.name FROM a)
+SELECT d.name FROM d JOIN orgs AS z ON 1 = 1`, true},
+		{"sqlite: the later CTE reads the table through a third one", `WITH a AS (SELECT c.name FROM users AS u LEFT JOIN c ON c.id = u.id + 99),
+     c AS (SELECT b.id, b.name FROM b),
+     b AS (SELECT o.id, o.name FROM orgs AS o)
+SELECT a.name FROM a JOIN orgs AS z ON 1 = 1`, true},
+		{"sqlite: the later CTE reads another table", `WITH a AS (SELECT c.id FROM c),
+     c AS (SELECT u.id FROM users AS u)
+SELECT z.name FROM a JOIN orgs AS z ON 1 = 1`, false},
+		{"sqlite: the later CTE is shadowed where it is read", `WITH a AS (WITH c AS (SELECT u.id FROM users AS u) SELECT c.id FROM c),
+     c AS (SELECT o.id FROM orgs AS o)
+SELECT z.name FROM a JOIN orgs AS z ON 1 = 1`, false},
+		{"sqlite: the later CTE is not read by an earlier body", `WITH a AS (SELECT u.id FROM users AS u),
+     c AS (SELECT o.id, o.name FROM orgs AS o)
+SELECT c.name FROM a JOIN c ON 1 = 1`, false},
+		{"postgres: a qualified name is never the later CTE", `WITH a AS (SELECT u.id FROM public.users AS u),
+     users AS (SELECT o.id FROM orgs AS o)
+SELECT z.name FROM a JOIN orgs AS z ON true`, false},
+		{"postgres: a CTE wrapping the table of its name", `WITH orgs AS (SELECT o.id, o.name FROM orgs AS o)
+SELECT o.name FROM orgs AS o`, false},
+		{"postgres: the same below the body", `WITH orgs AS (SELECT q.id, q.name FROM (WITH e AS (SELECT o.id, o.name FROM orgs AS o) SELECT e.id, e.name FROM e) AS q)
+SELECT o.name FROM orgs AS o`, false},
+	})
+}
+
+type cteCase struct {
+	name string
+	sql  string
+	want bool
+}
+
+func runCTECases(t *testing.T, cases []cteCase) {
+	t.Helper()
+	orgsName := col("name", 200, 2)
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			p, fe := dialect.LexerProfile(postgres.Profile{}), dialect.Frontend(postgres.Frontend{})

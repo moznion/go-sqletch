@@ -867,7 +867,7 @@ JOIN (SELECT o.id FROM orgs AS o UNION ALL SELECT u.org_id FROM users AS u) AS s
 	got = analyzeVerdictsOf(t, src, dialect.Desc{Columns: []dialect.ColumnDesc{
 		col("name", 200, 2),
 	}})
-	wantReason = "orgs.name is exposed through a hazardous subquery (set operation, grouping sets, or a recursive CTE)"
+	wantReason = "orgs.name is exposed through a hazardous subquery (set operation, grouping sets, a recursive or data-modifying CTE, a CTE read before its definition, or on SQLite a selected scalar subquery)"
 	if !got[0].Nullable || got[0].Reason != wantReason {
 		t.Errorf("verdict = %+v, want nullable with reason %q", got[0], wantReason)
 	}
