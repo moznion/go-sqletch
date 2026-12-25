@@ -301,6 +301,9 @@ per-dialect guides, and the
   `runtime.Observer` with an OpenTelemetry adapter. See
   [generated code](docs/manual/07-runtime-and-generated-code.md) and
   [runtime metrics](docs/manual/13-runtime-metrics.md).
+- **Agent Skill**: [`skills/sqletch`](skills/sqletch/SKILL.md) teaches
+  a coding agent to write templates and fix diagnostics
+  ([install](docs/manual/01-getting-started.md#using-a-coding-agent)).
 - **Tooling**: `generate`, `check [--exhaustive]`,
   `explain [--enumerate|--analyze]`, `fmt`, and `lsp` — plus editor
   grammars under [`editors/`](editors/) (a VS Code extension with a

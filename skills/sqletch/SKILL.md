@@ -1,0 +1,370 @@
+---
+name: sqletch
+description: Write, change, and debug sqletch templates - conditional SQL compiled to typed Go by github.com/moznion/go-sqletch. Use when a project has a sqletch.yaml or .sqletch/ directory, when a .sql file or a //sqletch:query const contains @if-present, @when, @choose, @order-by, @filter-tree or @in, when a SQLETCHnnn or SQLETCHLnnn diagnostic appears, when calling code that sqletch generated (sqletch.Present, Omittable, runtime.Tree), or when adding sqletch to a Go project.
+---
+
+# sqletch
+
+sqletch compiles SQL templates with optional fragments into typed Go. Every
+SQL text the generated code can send is prepared against a real database at
+compile time. There is no string interpolation and no escape hatch: dynamic
+SQL is written only with the constructs below.
+
+## Rules
+
+- Never edit `*.gen.go` or files under `.sqletch/`. Change the template,
+  schema, or `sqletch.yaml`, then run `sqletch generate`.
+- Never build SQL with `fmt.Sprintf` or string concatenation to get around a
+  diagnostic. If the constructs cannot express a query, write two queries and
+  choose between them in Go.
+- Commit `.sqletch/cache/` together with the generated code.
+  Ignore `.sqletch/explain/` and `.sqletch/expanded/` in git.
+- Ask the user before you do any of these. Each one removes a protection:
+  - pass `--allow-destructive` (sqletch **drops the schema** of the database
+    at `database.dsn`) or `--allow-server-drift`
+  - add `-- @policy-optout` (the query then reads across tenants, or whatever
+    the policy scopes)
+  - add `-- @nullable col: false` (an unchecked claim; a NULL then fails at
+    scan time)
+
+## Workflow
+
+1. Read `sqletch.yaml`: `dialect`, `targets` (template patterns and output
+   packages), `policies`, `lint`. Read the schema files it lists.
+2. Edit the template.
+3. Run `sqletch fmt`, then `sqletch generate`. Pass `--config <path>` if
+   `sqletch.yaml` is not in the current directory.
+4. Fix diagnostics from the code and the `help:` line. `--json` prints them
+   as JSON lines on stderr.
+5. Run `sqletch explain <Query> --enumerate` to read the SQL of every shape
+   when the query has several constructs.
+6. Update the callers, then run `go build ./...` and the project's tests.
+7. Run `sqletch check`. After a successful `generate` it reports
+   `offline: yes`.
+
+Exit code 1 means the templates or config need a fix. Exit code 2 means the
+environment failed (no Docker, database unreachable): do not change templates
+to fix it.
+
+`generate` needs a database only when the committed cache lacks an answer.
+With an empty `dsn`, PostgreSQL and MySQL start a Docker container; SQLite
+runs in-process and needs nothing.
+
+If `sqletch` is not installed:
+`go install github.com/moznion/go-sqletch/cmd/sqletch@latest`. If the project
+already requires `github.com/moznion/go-sqletch`, install that version
+instead of `latest`, so that the generated code matches the runtime.
+
+## Dialect differences
+
+| | PostgreSQL (16+) | MySQL | SQLite |
+|---|---|---|---|
+| `-- @param name: type` | omit; types are inferred | **required for every `:param`** | **required for every `:param`** |
+| `-- @column name: type` | omit | only with `database.oracle: native`, for expression columns | **required for expression columns** (`count(*)`, `CAST`, ...) |
+| `@in` parameter type | array (`text[]`), normally omitted | element type (`varchar(32)`) | element type (`text`) |
+| Generated driver | pgx v5 | database/sql | database/sql |
+
+Annotations go directly after the `-- name:` line. Parameters that only
+select a shape (`@when`, `@choose`, `@order-by`, `@filter-tree`) take none.
+
+The examples below are written for PostgreSQL. On MySQL and SQLite, add the
+annotations:
+
+```sql
+-- name: CountUsersByStatus :many
+-- @param tenant_id: integer
+-- @column n: integer
+SELECT u.status, count(*) AS n
+FROM users AS u
+WHERE u.tenant_id = :tenant_id
+GROUP BY u.status;
+```
+
+## Query header and parameters
+
+Each statement starts with `-- name: QueryName :kind` and ends with `;`.
+
+| Kind | Returns |
+|---|---|
+| `:one` | `(Row, error)`; the driver's no-rows error when absent |
+| `:maybe-one` | `(optional.Option[Row], error)`; `None` when absent |
+| `:many` | `([]Row, error)` |
+| `:exec` | `error` |
+| `:execrows` | `(int64, error)` |
+
+Write parameters as `:snake_case`, never `$1` or `?`.
+
+## Constructs
+
+**Terminators differ:** `@if-present` closes with `@endif`; `@when`,
+`@choose`, `@order-by` and `@filter-tree` close with `@end`.
+
+| Need | Construct |
+|---|---|
+| Filter, join, `SET` item or `INSERT` column that the caller may omit | `@if-present(param)` |
+| Fragment switched by a value, including `IS NULL` filters | `@when(param = literal)` |
+| One of a fixed set of `ORDER BY`, `GROUP BY` or projection expressions | `@choose(param)` |
+| Caller-chosen sort by several keys and directions | `@order-by(param)` |
+| Caller-built AND/OR conditions | `@filter-tree(param)`; `@filter-tree!(param)` rejects a missing filter |
+| Membership in a list | `expr @in(:param)` |
+
+### Optional filters, optional join, fixed sort choices
+
+```sql
+-- name: SearchUsers :many
+SELECT u.id, u.email, u.status
+FROM users AS u
+
+@if-present(organization_id)
+JOIN organization_users AS ou
+  ON ou.user_id = u.id
+ AND ou.organization_id = :organization_id
+@endif
+
+WHERE TRUE
+
+@if-present(status)
+  AND u.status = :status
+@endif
+
+@if-present(created_from, created_to)
+  AND u.created_at BETWEEN :created_from AND :created_to
+@endif
+
+@choose(sort)
+@case(email_asc)
+ORDER BY u.email ASC, u.id ASC
+@default
+ORDER BY u.id ASC
+@end
+
+LIMIT :limit;
+```
+
+- Each fragment is exactly one conjunct, join, or list item, and a conjunct
+  starts with its own `AND`. Two conjuncts need two blocks.
+- If every conjunct is optional, write `WHERE TRUE`.
+- Blocks do not nest. Use `@if-present(a, b)` to require both.
+- An optional join is `INNER` or `LEFT` and only filters. Its columns may be
+  used only in blocks with the same guard, never in the projection.
+- The guard parameter must be bound inside its own block and nowhere outside.
+- Without `@default`, a `@choose` value is required.
+
+### Partial update
+
+```sql
+-- name: UpdateUserProfile :execrows
+UPDATE users
+SET
+    updated_at = CURRENT_TIMESTAMP
+@if-present(email)
+  , email = :email
+@endif
+@if-present(nickname)
+  , nickname = :nickname
+@endif
+WHERE id = :id;
+```
+
+Put the comma at the start of the optional item, and keep at least one
+unconditional item.
+
+### Optional INSERT column
+
+Guard the column and its value identically, and put them last:
+
+```sql
+-- name: CreateUser :one
+INSERT INTO users (
+    tenant_id, email, status
+@if-present(nickname)
+  , nickname
+@endif
+) VALUES (
+    :tenant_id, :email, :status
+@if-present(nickname)
+  , :nickname
+@endif
+)
+RETURNING id;
+```
+
+### Value condition and multi-key sort
+
+```sql
+-- name: ListUsersSorted :many
+SELECT u.id, u.email, u.created_at
+FROM users AS u
+WHERE TRUE
+@when(include_banned = false)
+  AND u.status != 'banned'
+@end
+@when(nickname_mode = 'unset')
+  AND u.nickname IS NULL
+@end
+@order-by(sort)
+@key(created_at)
+u.created_at
+@key(email)
+u.email
+@default
+ORDER BY u.id ASC
+@end
+LIMIT :limit;
+```
+
+`@when` accepts `=` and `!=` against a string, integer, or boolean literal. A
+`@key` body has no `ORDER BY` and no `ASC`/`DESC`; the `@default` body has the
+whole clause.
+
+### Caller-built filter
+
+```sql
+-- name: FilterUsers :many
+SELECT u.id, u.email
+FROM users AS u
+WHERE TRUE
+  AND @filter-tree!(scope)
+@predicate(tenant)
+u.tenant_id = :scope_tenant_id
+@predicate(status_eq)
+u.status = :scope_status
+@end
+ORDER BY u.id
+LIMIT :limit;
+```
+
+One per query, directly after an unconditional `AND`.
+
+### List membership
+
+```sql
+-- name: UsersInStatuses :many
+SELECT u.id, u.email
+FROM users AS u
+WHERE u.tenant_id = :tenant_id
+  AND u.status @in(:statuses)
+ORDER BY u.id
+LIMIT :limit;
+```
+
+`@in` is not allowed inside `@if-present` or `@when`. On PostgreSQL write
+`= ANY(:param)` there. An empty list matches no rows.
+
+### Where constructs are not allowed
+
+Not inside parentheses, subqueries, CTEs, derived tables, or window clauses. A
+guarded fragment may itself contain a subquery. In a `UNION`, `INTERSECT` or
+`EXCEPT`, each unparenthesized operand may have optional `WHERE`/`HAVING`
+conjuncts, but no optional join and no `@filter-tree`.
+
+## Calling the generated code
+
+```go
+q := gen.New(db) // pgx conn, pool or tx; *sql.DB or *sql.Tx on MySQL and SQLite
+
+users, err := q.SearchUsers(ctx, gen.SearchUsersParams{
+	Status: sqletch.Present("active"), // zero value: the fragment is left out
+	Sort:   gen.SearchUsersSortEmailAsc,
+	Limit:  50,
+})
+
+n, err := q.UpdateUserProfile(ctx, gen.UpdateUserProfileParams{
+	ID:       1,
+	Nickname: sqletch.Present(optional.None[string]()), // writes NULL; zero value leaves the column alone
+})
+
+sorted, err := q.ListUsersSorted(ctx, gen.ListUsersSortedParams{
+	Sort:  []gen.ListUsersSortedSortKey{gen.ListUsersSortedSortCreatedAtDesc},
+	Limit: 50,
+})
+
+filtered, err := q.FilterUsers(ctx,
+	gen.And(gen.FilterUsersTenant(1), gen.FilterUsersStatusEq("active")),
+	gen.FilterUsersParams{Limit: 50},
+)
+```
+
+- `sqletch.Omittable[T]` (`github.com/moznion/go-sqletch`) means "leave the
+  fragment out". `optional.Option[T]` (`github.com/moznion/go-optional`) means
+  SQL NULL. An omitted parameter never means `IS NULL`.
+- A result column is `Option[T]` if it can be NULL in any shape. An optional
+  join or filter never makes it non-null.
+- A parameter from a `policies` entry is a separate method argument with its
+  own type, such as `gen.TenantID(id)`. The compiler adds the predicate, so do
+  not add it to the template.
+- `q.WithTx(tx)` runs queries in a transaction.
+
+## Common diagnostics
+
+| Code | Fix |
+|---|---|
+| SQLETCH006, SQLETCH007 | The construct is in a position that does not allow it. Move it to the top level of the statement. |
+| SQLETCH008 | Start the optional conjunct with `AND`, or the optional list item with a comma. |
+| SQLETCH011 | Replace `$1` or `?` with `:name`. |
+| SQLETCH012 | Replace nested blocks with `@if-present(a, b)`. |
+| SQLETCH102 | Split the block so that each holds one conjunct or item. |
+| SQLETCH110 | The guard parameter is also bound outside its block. Remove the guard, or use another parameter. |
+| SQLETCH111 | The guard parameter is not bound in its block. Bind it, or use `@when`. |
+| SQLETCH113 | Add `WHERE TRUE` (`sqletch fmt` does it). |
+| SQLETCH114 | Qualify the column with its table alias. |
+| SQLETCH115, SQLETCH117 | The column belongs to an optional join. Guard the reference identically, or make the join unconditional. |
+| SQLETCH118 | Keep one unconditional `SET` or `INSERT` item. |
+| SQLETCH119 | Guard the `INSERT` column and value identically, in the same order, at the end. |
+| SQLETCH124, SQLETCH125 | A policy cannot scope this query. Restructure it; do not opt out without asking. |
+| SQLETCH201 | PostgreSQL cannot infer the type. Add a cast: `:param::text`. |
+| SQLETCH202 | The database rejected the SQL. Check names and types against the schema files. |
+| SQLETCH203 | The cache came from another server version. Ask whether to regenerate the whole cache or to match the version. |
+| SQLETCH204 | sqletch refused to drop the schema at `database.dsn`. Ask the user; an empty `dsn` uses a disposable database. |
+| SQLETCH213, SQLETCH216 | The annotation contradicts the database. Correct or remove it. |
+| SQLETCH311 | Add the missing `-- @param` or `-- @column`, or cast to a supported type. |
+
+`SQLETCHLnnn` codes are performance warnings. Prefer the rewrite in `help:`; if
+the finding is intended, add `-- @nolint SQLETCHL003 (reason)` after the header.
+
+## Adding sqletch to a project
+
+Minimal `sqletch.yaml`:
+
+```yaml
+version: 1
+dialect: postgres        # postgres | mysql | sqlite
+server_version: "16.15"  # pin the patch release the project runs
+schema:
+  files: [db/schema.sql] # plain DDL, not migrations with down steps
+targets:
+  - queries: [queries/*.sql]
+    output:
+      package: gen
+      path: gen
+```
+
+Unknown keys are errors and `${VAR}` is not expanded. Add `sqletch check` to CI;
+it needs no database while the committed cache is complete. sqletch can run
+beside sqlc: generate into a different package and share the connection.
+
+## Full manual
+
+sqletch is v0.x and may change between releases. When this file does not
+answer a question or disagrees with the tool, read the manual of the version
+the project uses:
+
+```console
+$ ls "$(go list -m -f '{{.Dir}}' github.com/moznion/go-sqletch)/docs/manual"
+```
+
+If the module is not in `go.mod`, read
+<https://github.com/moznion/go-sqletch/tree/main/docs/manual>.
+
+| Chapter | Read it for |
+|---|---|
+| `02-template-language.md` | every construct, its slots and limits |
+| `03-annotations.md` | `@param`, `@column`, `@nullable`, `@timeout`, `@nolint`, policy annotations |
+| `04-dialects.md` | type mapping, MySQL native oracle, SQLite limits |
+| `05-config.md` | `sqletch.yaml` keys, several output packages |
+| `07-runtime-and-generated-code.md` | runtime errors, timeouts, `Explain<Query>` |
+| `08-diagnostics.md` | every diagnostic code |
+| `10-sqlc-migration.md` | porting sqlc queries |
+| `12-policies.md` | tenant scoping and other policies |
+| `14-performance-lints.md` | `SQLETCHLnnn` rewrites |
+| `15-nullability.md` | why a column is `Option[T]` |
