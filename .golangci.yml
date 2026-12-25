@@ -4,8 +4,7 @@ linters:
   default: standard
   settings:
     staticcheck:
-      # QF checks are editor refactoring suggestions, not problems.
-      checks: ["all", "-QF*"]
+      checks: ["all"]
     errcheck:
       # Terminal-output write errors are unactionable in a CLI.
       exclude-functions:

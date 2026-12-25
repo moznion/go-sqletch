@@ -68,8 +68,8 @@ regression test.
   unused, and v2.15.0 is the first release that bundles
   honnef.co/go/tools v0.8.2, the version checked against Go 1.27
   (v0.7.0 panics on the go1.27 LINUX stdlib). Do not add a separate staticcheck install.
-  staticcheck's `QF*` checks (refactoring suggestions) are off. CI's
-  setup-go reads
+  All staticcheck checks are on, including `QF*` (refactoring
+  suggestions). CI's setup-go reads
   `go-version-file: go.mod` again (the rc-era explicit `1.27.0-rc.3`
   pin — `go-version-file` cannot parse an rc directive — is gone).
 - **JSON v1/v2 split**: byte-pinned outputs (cache JSON, `--json`
