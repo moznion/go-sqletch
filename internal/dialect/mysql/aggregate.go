@@ -36,6 +36,17 @@ func (t *tree) Aggregates() []dialect.AggregateCall {
 	return out
 }
 
+// HasStrayAggregate implements dialect.StrayAggregator.
+func (t *tree) HasStrayAggregate() bool {
+	s := t.sel()
+	if s == nil {
+		return false
+	}
+	v := &aggregateVisitor{}
+	s.Accept(v)
+	return v.stray
+}
+
 // aggregateVisitor collects the aggregate calls below a node. It walks
 // queries itself, to give each part of one its scopes.
 type aggregateVisitor struct {
@@ -46,6 +57,9 @@ type aggregateVisitor struct {
 	// scopes are those of the current position, and on those of an ON
 	// condition in the FROM clause being walked.
 	scopes, on []dialect.Tree
+	// barred: the current position is WHERE, ON or VALUES, where the query
+	// around it cannot aggregate. stray: see HasStrayAggregate.
+	barred, stray bool
 }
 
 func (v *aggregateVisitor) Enter(n ast.Node) (ast.Node, bool) {
@@ -55,7 +69,7 @@ func (v *aggregateVisitor) Enter(n ast.Node) (ast.Node, bool) {
 	case *ast.DefaultExpr:
 		v.column(x.Name) // the parser does not visit it
 	case *ast.OnCondition:
-		v.within(v.on, func() { x.Expr.Accept(v) })
+		v.within(v.on, true, func() { x.Expr.Accept(v) })
 		return n, true
 	case *ast.SubqueryExpr:
 		call := v.call
@@ -89,6 +103,7 @@ func (v *aggregateVisitor) Enter(n ast.Node) (ast.Node, bool) {
 		v.call = &dialect.AggregateCall{Scopes: v.scopes}
 		v.out = append(v.out, v.call)
 		v.arguments(n)
+		v.stray = v.stray || v.barred && len(v.call.Columns) == 0
 		v.call = call
 		return n, true
 	}
@@ -128,11 +143,11 @@ func (v *aggregateVisitor) orderBy(by *ast.OrderByClause) {
 	}
 }
 
-func (v *aggregateVisitor) within(scopes []dialect.Tree, walk func()) {
-	outer := v.scopes
-	v.scopes = scopes
+func (v *aggregateVisitor) within(scopes []dialect.Tree, barred bool, walk func()) {
+	outerScopes, outerBarred := v.scopes, v.barred
+	v.scopes, v.barred = scopes, barred
 	walk()
-	v.scopes = outer
+	v.scopes, v.barred = outerScopes, outerBarred
 }
 
 // inside returns the current scopes with s added. Scope lists share prefixes,
@@ -153,9 +168,9 @@ func (v *aggregateVisitor) query(with *ast.WithClause, walk func()) {
 		if !with.IsRecursive {
 			visible.CTEs = with.CTEs[:i]
 		}
-		v.within(v.inside(ast.SelectStmt{With: &visible}), func() { c.Query.Accept(v) })
+		v.within(v.inside(ast.SelectStmt{With: &visible}), v.barred, func() { c.Query.Accept(v) })
 	}
-	v.within(v.inside(ast.SelectStmt{With: with}), walk)
+	v.within(v.inside(ast.SelectStmt{With: with}), v.barred, walk)
 }
 
 // core walks a nested query without its WITH list. What stands in its FROM
@@ -172,16 +187,18 @@ func (v *aggregateVisitor) core(s *ast.SelectStmt) {
 		s.From.Accept(v)
 		v.on = on
 	}
-	v.within(own, func() {
-		v.output(s)
+	v.within(own, true, func() {
 		if s.Where != nil {
 			s.Where.Accept(v)
 		}
-		if s.GroupBy != nil {
-			s.GroupBy.Accept(v)
-		}
 		for _, row := range s.Lists {
 			row.Accept(v)
+		}
+	})
+	v.within(own, false, func() {
+		v.output(s)
+		if s.GroupBy != nil {
+			s.GroupBy.Accept(v)
 		}
 	})
 }

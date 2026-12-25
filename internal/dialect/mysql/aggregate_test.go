@@ -162,3 +162,41 @@ func TestAggregates_Clauses(t *testing.T) {
 		})
 	}
 }
+
+func TestHasStrayAggregate(t *testing.T) {
+	for _, tc := range []struct {
+		sql  string
+		want bool
+	}{
+		{"SELECT (SELECT 1 FROM t WHERE count(*) > 0) FROM s", true},
+		{"SELECT (SELECT 1 FROM t WHERE 1 = 1 + max(1)) FROM s", true},
+		{"SELECT (SELECT 1 FROM t WHERE st_collect(1)) FROM s", true},
+		{"SELECT (SELECT 1 FROM t WHERE count((SELECT u.x FROM u))) FROM s", true},
+		{"SELECT (SELECT 1 FROM t JOIN u ON count(*) > 0) FROM s", true},
+		{"SELECT (SELECT 1 FROM t LEFT JOIN (u JOIN v ON count(*) > 0) ON 1 = 1) FROM s", true},
+		{"SELECT (VALUES ROW(1, count(*))) FROM s", true},
+		{"SELECT s.x FROM s HAVING EXISTS (SELECT 1 FROM t WHERE count(*) > 0)", true},
+		{"SELECT 1 FROM s ORDER BY (SELECT 1 FROM t WHERE count(*) > 0)", true},
+		{"SELECT 1 FROM s GROUP BY (SELECT 1 FROM t WHERE count(*) > 0)", true},
+		{"SELECT 1 FROM s WHERE (SELECT 1 FROM t WHERE count(*) > 0)", true},
+		{"SELECT (SELECT 1 UNION SELECT 1 FROM t WHERE count(*) > 0) FROM s", true},
+		{"SELECT 1 FROM (SELECT (SELECT 1 FROM t WHERE count(*) > 0) FROM s) AS d", true},
+		{"WITH c AS (SELECT 1 FROM t WHERE count(*) > 0) SELECT (SELECT 1 FROM c) FROM s", true},
+		{"WITH c AS (SELECT (SELECT 1 FROM t WHERE count(*) > 0)) SELECT (SELECT 1 FROM c) FROM s", true},
+		{"SELECT (WITH c AS (SELECT 1 FROM t WHERE count(*) > 0) SELECT 1 FROM c) FROM s", true},
+		{"SELECT (SELECT 1 FROM t WHERE (SELECT max(u.x) FROM u) > 0 AND count(*) > 0) FROM s", true},
+		{"SELECT (SELECT max(t.x) FROM t WHERE count(*) > 0), count(*) FROM s", true},
+
+		{"SELECT count(*), (SELECT count(*) FROM t WHERE t.x = 1) FROM s", false},
+		{"SELECT (SELECT 1 FROM t WHERE max(s.m) > 0) FROM s", false}, // see Aggregates
+		{"SELECT (SELECT 1 FROM t WHERE (SELECT count(*) FROM u GROUP BY count(*) HAVING count(*) > 0 ORDER BY count(*)) > 0) FROM s", false},
+		{"SELECT (SELECT 1 FROM t JOIN u ON (SELECT count(*) FROM v) > 0) FROM s", false},
+		{"SELECT (SELECT 1 FROM t JOIN (SELECT count(*) AS n FROM u) AS d ON d.n > 0) FROM s", false},
+		{"SELECT 1 FROM s WHERE s.x = 1 GROUP BY s.x HAVING count(*) > 1 ORDER BY count(*)", false},
+		{"UPDATE s SET x = 1 WHERE x = 2", false},
+	} {
+		if got := parse(t, tc.sql).(dialect.StrayAggregator).HasStrayAggregate(); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.sql, got, tc.want)
+		}
+	}
+}

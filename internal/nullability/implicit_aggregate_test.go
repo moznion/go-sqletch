@@ -85,9 +85,13 @@ var bothEnginesAggCases = []aggCase{
 	{"an argument's qualifier without the column", "SELECT y.id, (SELECT count(y.r) FROM (SELECT z.n FROM tb AS z) AS y) AS k FROM ta AS y", true},
 	{"a CTE shadows the table that has the column", "WITH tb AS (SELECT 1 AS q) SELECT x.id, (SELECT max(n) FROM tb) AS k FROM ta AS x", true},
 	{"a CTE column list renames the column", "WITH c(q) AS (SELECT y.n FROM tb AS y) SELECT x.id, (SELECT max(n) FROM c) AS k FROM ta AS x", true},
-	{"an unknown inner column", "SELECT x.id, (SELECT max(d.zz) FROM (SELECT * FROM tb) AS d) AS k FROM ta AS x", true},
 
-	{"a star may omit a column of its table (INVISIBLE)", "SELECT x.id, (SELECT max(d.n) FROM (SELECT * FROM tb) AS d) AS k FROM ta AS x", true},
+	// A star may omit a column of its table (INVISIBLE).
+	{"a bare name from a star", "SELECT x.id, (SELECT max(n) FROM (SELECT * FROM tb) AS d) AS k FROM ta AS x", true},
+	{"a qualified name from a star, which the outer query may have, too", "SELECT x.id, (SELECT max(x.n) FROM (SELECT * FROM tb) AS x) AS k FROM ta AS x", true},
+	{"a qualified name from a star, which a subquery around it has", "SELECT x.id, (SELECT (SELECT max(d.n) FROM (SELECT * FROM tb) AS d) FROM ta AS d) AS k FROM ta AS x", false},
+	{"a qualified name from a star", "SELECT x.id, (SELECT max(d.n) FROM (SELECT * FROM tb) AS d) AS k FROM ta AS x", false},
+	{"a qualified name from a CTE's star", "WITH c AS (SELECT * FROM tb) SELECT x.id, (SELECT sum(c.n) FROM c) AS k FROM ta AS x", false},
 
 	{"subquery over its own columns", "SELECT x.id, (SELECT max(y.n) FROM tb AS y) AS k FROM ta AS x", false},
 	{"subquery over its own bare columns", "SELECT x.id, (SELECT max(n) FROM tb) AS k FROM ta AS x", false},
@@ -108,6 +112,12 @@ func TestAnalyze_SQLiteImplicitAggregate(t *testing.T) {
 		{"FILTER over its own columns", "SELECT x.id, (SELECT count(*) FILTER (WHERE y.n > 0) FROM tb AS y) AS k FROM ta AS x", false},
 		{"a schema-qualified outer column", "SELECT ta.id, (SELECT count(main.ta.n) FROM tb AS y) AS k FROM ta", true},
 		{"scalar max", "SELECT x.id, max(x.n, 0) AS k FROM ta AS x", false},
+		{"a table function's qualified column", "SELECT x.id, (SELECT max(j.value) FROM json_each('[1]') AS j) AS k FROM ta AS x", false},
+		{"a table function's bare column", "SELECT x.id, (SELECT max(value) FROM json_each('[1]')) AS k FROM ta AS x", true},
+		{"the outer query has an unnamed table function", "SELECT x.id, (SELECT max(json_each.value) FROM (SELECT * FROM tb UNION SELECT 1, 2, 3) AS json_each) AS k FROM ta AS x, json_each('[1]')", true},
+		{"the outer query has the name as a join's alias", "SELECT q.id, (SELECT count(q.r) FROM json_each('[1]') AS q) AS k FROM (ta JOIN tb ON 1 = 1) AS q", true},
+		{"the outer query renames a table in parentheses", "SELECT q.id, (SELECT count(q.r) FROM json_each('[1]') AS q) AS k FROM (ta) AS q", true},
+		{"a parenthesized table does not have its own name", "SELECT ta.id, (SELECT count(ta.n) FROM (ta) AS q) AS k FROM ta", true},
 		{"a table name after IN is not a column", "SELECT x.id, (SELECT count(x.n IN n) FROM tb AS y) AS k FROM ta AS x", true},
 	}, bothEnginesAggCases...))
 	// SQLite binds a name in a CTE body to a definition further down the list.
@@ -123,6 +133,19 @@ func TestAnalyze_MySQLImplicitAggregate(t *testing.T) {
 		{"HAVING, star", "SELECT * FROM ta AS x HAVING count(*) >= 0", true},
 		{"HAVING in a derived table", "SELECT d.id FROM (SELECT x.id FROM ta AS x HAVING count(*) >= 0) AS d", true},
 		{"HAVING reads an outer aggregate in a subquery", "SELECT x.id FROM ta AS x HAVING EXISTS (SELECT count(x.n))", true},
+		// Without a column, an aggregate belongs to the subquery it stands in,
+		// but not in that one's WHERE, ON or VALUES.
+		{"no column, in a subquery's WHERE", "SELECT x.id, (SELECT 1 FROM tb AS y WHERE count(*) >= 0 LIMIT 1) AS k FROM ta AS x", true},
+		{"no column, in a subquery's ON", "SELECT x.id, (SELECT 1 FROM tb AS y JOIN tb AS z ON max(1) >= 0 LIMIT 1) AS k FROM ta AS x", true},
+		{"no column, in a subquery's VALUES", "SELECT x.id, (VALUES ROW(count(*))) AS k FROM ta AS x", true},
+		{"no column, in WHERE under HAVING", "SELECT x.id FROM ta AS x HAVING EXISTS (SELECT 1 FROM tb AS y WHERE count(*) = 0)", true},
+		{"no column, in WHERE two subqueries down", "SELECT x.id, (SELECT (SELECT 1 FROM tb AS z WHERE count(*) >= 0 LIMIT 1) FROM tb AS y LIMIT 1) AS k FROM ta AS x", true},
+		{"no column, in WHERE of a CTE that a subquery reads", "WITH c AS (SELECT 1 AS q FROM tb AS y WHERE count(*) >= 0) SELECT x.id, (SELECT q FROM c LIMIT 1) AS k FROM ta AS x", true},
+		{"no column, in WHERE below a grouped statement", "SELECT d.id FROM (SELECT x.id, (SELECT 1 FROM tb AS y WHERE count(*) >= 0 LIMIT 1) AS k FROM ta AS x) AS d GROUP BY d.id", true},
+		{"no column, in a subquery's select list", "SELECT x.id, (SELECT count(*) FROM tb AS y WHERE y.n = 1) AS k FROM ta AS x", false},
+		{"no column, in a select list under WHERE", "SELECT x.id, (SELECT 1 FROM tb AS y WHERE (SELECT count(*) FROM tb AS z) >= 0 LIMIT 1) AS k FROM ta AS x", false},
+		{"in a subquery's WHERE over a middle query", "SELECT x.id, (SELECT (SELECT 1 FROM tb AS z WHERE max(y.n) >= 0 LIMIT 1) FROM tb AS y) AS k FROM ta AS x", false},
+		{"a qualified name from a star in a LATERAL body, which the query around it may have", "SELECT d.id FROM tb AS q, LATERAL (SELECT x.id, (SELECT count(q.n + x.n) FROM (SELECT * FROM tb) AS q) AS k FROM ta AS x) AS d", true},
 		{"HAVING without an aggregate", "SELECT x.id FROM ta AS x HAVING x.id > 0", false},
 		{"HAVING with GROUP BY", "SELECT x.id FROM ta AS x GROUP BY x.id HAVING count(*) >= 0", false},
 		{"an aggregate the parser does not know", "SELECT x.id, ST_Collect(x.n) AS k FROM ta AS x", true},
@@ -132,6 +155,7 @@ func TestAnalyze_MySQLImplicitAggregate(t *testing.T) {
 		{"subquery WITH", "SELECT x.id, (WITH c AS (SELECT y.n FROM tb AS y) SELECT max(n) FROM c) AS k FROM ta AS x", false},
 		{"subquery WITH shadows the table", "SELECT x.id, (WITH tb AS (SELECT 1 AS q) SELECT max(n) FROM tb) AS k FROM ta AS x", true},
 		{"an alias that the server may take for another", "SELECT x.id, (SELECT count(x.n) FROM tb AS X) AS k FROM ta AS x", true},
+		{"a qualifier that the server may take for the outer alias", "SELECT x.id, (SELECT count(X.n) FROM (SELECT * FROM tb) AS X) AS k FROM ta AS x", true},
 		{"a WITH list in the derived table", "SELECT d.id FROM (WITH tb AS (SELECT 1 AS q) SELECT x.id, (SELECT max(n) FROM tb) AS k FROM ta AS x) AS d", true},
 		{"a CTE body in a subquery", "SELECT x.id, (WITH c AS (SELECT count(x.n) AS m) SELECT m FROM c) AS k FROM ta AS x", true},
 		{"a CTE body in a subquery sees earlier definitions", "SELECT x.id, (WITH tb AS (SELECT 1 AS q), c AS (SELECT max(n) AS m FROM tb) SELECT m FROM c) AS k FROM ta AS x", true},
@@ -169,6 +193,11 @@ func TestAnalyzeAll_ImplicitAggregateAcrossChooseCases(t *testing.T) {
 			[]dialect.ColumnDesc{one, id, one, one, one}, []bool{true, false}},
 		{"grouped in every case", mysql.Profile{}, mysql.Frontend{},
 			"SELECT " + column + ", " + agg("count(*)") + " FROM ta AS x GROUP BY x.id", []dialect.ColumnDesc{one, id, one}, []bool{false, false}},
+		{"column and stray aggregate", mysql.Profile{}, mysql.Frontend{},
+			"SELECT " + column + ", " + agg("coalesce((SELECT 1 FROM tb AS y WHERE count(*) >= 0 LIMIT 1), 0)") + " FROM ta AS x", []dialect.ColumnDesc{one, id, one}, []bool{true, false}},
+		{"the last rendering has no stray aggregate", mysql.Profile{}, mysql.Frontend{},
+			"SELECT " + column + ", " + agg("coalesce((SELECT 1 FROM tb AS y WHERE count(*) >= 0 LIMIT 1), 0)") + " FROM ta AS x\n@choose(o)\n@case(asc)\nORDER BY 1\n@default\n@end",
+			[]dialect.ColumnDesc{one, id, one, one}, []bool{true, false}},
 		{"no aggregate in any case", sqlite.Profile{}, sqlite.Frontend{},
 			"SELECT " + column + ", " + agg("2") + " FROM ta AS x", []dialect.ColumnDesc{one, id, one}, []bool{false, false}},
 		{"strict aggregate and GROUP BY", postgres.Profile{}, postgres.Frontend{},
@@ -210,6 +239,17 @@ func TestAnalyze_ImplicitAggregateWithoutCatalog(t *testing.T) {
 	}
 	desc := dialect.Desc{Columns: []dialect.ColumnDesc{col("id", oidTA, 1), {Name: "k"}}}
 	assertNullable(t, Analyze(sqlite.Profile{}, tree, ast.Rendering{SQL: sql}, desc, nil, nil), []bool{true, true})
+}
+
+// A rendering without a description is not judged.
+func TestAnalyzeAll_FewerDescriptionsThanRenderings(t *testing.T) {
+	rs := []ast.Rendering{{SQL: "SELECT x.id FROM ta AS x"}, {SQL: "SELECT count(*) AS id FROM ta AS x"}}
+	descs := []dialect.Desc{{Columns: []dialect.ColumnDesc{col("id", oidTA, 1)}}}
+	got, err := AnalyzeAll(sqlite.Profile{}, sqlite.Frontend{}, rs, descs, foldCatalog(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertNullable(t, got, []bool{false})
 }
 
 func TestAnalyzeVerdicts_ImplicitAggregateReasons(t *testing.T) {

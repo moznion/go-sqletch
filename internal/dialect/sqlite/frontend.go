@@ -510,7 +510,13 @@ func collectSource(src rsql.Source, join dialect.JoinType, nullable bool, out *[
 			*out = append(*out, dialect.RelRef{Alias: alias, Loc: -1, Join: join, NullableSide: nullable})
 			return
 		}
+		first := len(*out)
 		collectSource(v.X, join, nullable, out) // parenthesized join
+		if v.Alias != nil {
+			for i := range (*out)[first:] {
+				(*out)[first+i].JoinAliased = true
+			}
+		}
 	case *rsql.QualifiedTableFunctionName:
 		// A table-valued function (FROM json_each(…)) is an opaque
 		// source, like a derived table: it is COUNTED so the weaver does

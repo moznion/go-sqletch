@@ -212,3 +212,20 @@ func TestAggregateFuncs_MatchEngine(t *testing.T) {
 		}
 	}
 }
+
+func TestRelations_JoinAliased(t *testing.T) {
+	for sql, want := range map[string][]bool{
+		"SELECT 1 FROM a JOIN (b JOIN (c) ON 1) AS q ON 1 JOIN d ON 1": {false, true, true, false},
+		"SELECT 1 FROM (a) AS q":               {true},
+		"SELECT 1 FROM (a JOIN b)":             {false, false},
+		"SELECT 1 FROM (SELECT 1 FROM a) AS q": {false}, // Relations reports this alias
+	} {
+		var got []bool
+		for _, r := range parse(t, sql).Relations() {
+			got = append(got, r.JoinAliased)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: got %v, want %v", sql, got, want)
+		}
+	}
+}

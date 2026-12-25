@@ -1091,6 +1091,63 @@ SELECT m.id, ST_AsText(ST_Collect(ST_GeomFromText('POINT(1 1)'))) AS k FROM memb
 		null: "id",
 	},
 	{
+		name: "subquery_aggregates_a_star_column",
+		src: `-- name: SubqueryAggregateStar :many
+WITH c AS (SELECT * FROM orgs) SELECT m.org_id, m.email, (SELECT max(c.name) FROM c) AS k FROM members AS m;
+`,
+		note:    "positive: only the subquery has a relation c",
+		null:    "org_id",
+		notNull: "email",
+	},
+	{
+		name: "implicit_aggregate_in_subquery_where",
+		src: `-- name: ImplicitAggregateInSubqueryWhere :many
+SELECT m.id, (SELECT 1 FROM orgs AS o WHERE count(*) >= 0 LIMIT 1) AS k FROM members AS m WHERE m.id = 99;
+`,
+		note: "a WHERE clause cannot aggregate, so count(*) belongs to the outer query",
+		null: "id",
+	},
+	{
+		name: "implicit_aggregate_in_subquery_on",
+		src: `-- name: ImplicitAggregateInSubqueryOn :many
+SELECT m.id, (SELECT 1 FROM orgs AS o JOIN orgs AS p ON count(*) >= 0 LIMIT 1) AS k FROM members AS m WHERE m.id = 99;
+`,
+		note: "nor can an ON condition",
+		null: "id",
+	},
+	{
+		name: "implicit_aggregate_in_subquery_values",
+		src: `-- name: ImplicitAggregateInSubqueryValues :many
+SELECT m.id, (VALUES ROW(count(*))) AS k FROM members AS m WHERE m.id = 99;
+`,
+		note: "nor can VALUES",
+		null: "id",
+	},
+	{
+		name: "implicit_aggregate_in_where_under_having",
+		src: `-- name: ImplicitAggregateInWhereUnderHaving :many
+SELECT m.id FROM members AS m WHERE m.id = 99 HAVING EXISTS (SELECT 1 FROM orgs AS o WHERE count(*) = 0);
+`,
+		note: "the same in a subquery of HAVING",
+		null: "id",
+	},
+	{
+		name: "implicit_aggregate_in_where_two_subqueries_down",
+		src: `-- name: ImplicitAggregateInWhereTwoSubqueriesDown :many
+SELECT m.id, (SELECT 1 FROM orgs AS o WHERE EXISTS (SELECT 1 FROM orgs AS p WHERE count(*) >= 0) LIMIT 1) AS k FROM members AS m WHERE m.id = 99;
+`,
+		note: "the query between the two cannot aggregate there either",
+		null: "id",
+	},
+	{
+		name: "implicit_aggregate_in_cte_where",
+		src: `-- name: ImplicitAggregateInCteWhere :many
+WITH c AS (SELECT 1 AS q FROM orgs WHERE count(*) >= 0) SELECT m.id, (SELECT q FROM c LIMIT 1) AS k FROM members AS m WHERE m.id = 99;
+`,
+		note: "count(*) moves from the CTE to the query around the subquery that reads it",
+		null: "id",
+	},
+	{
 		name: "having_without_aggregate",
 		src: `-- name: HavingAlone :many
 SELECT m.org_id, m.email FROM members AS m HAVING m.email > '';
@@ -1642,6 +1699,48 @@ SELECT m.org_id, m.email, d.k FROM members AS m JOIN (SELECT count(*) AS k FROM 
 		note:    "positive: the body exposes no column of members",
 		null:    "org_id",
 		notNull: "email",
+	},
+	{
+		name: "subquery_aggregates_a_star_column",
+		src: `-- name: SubqueryAggregateStar :many
+WITH c AS (SELECT * FROM orgs) SELECT m.org_id, m.email, (SELECT max(c.name) FROM c) AS k FROM members AS m;
+`,
+		note:    "positive: only the subquery has a relation c",
+		null:    "org_id",
+		notNull: "email",
+	},
+	{
+		name: "subquery_aggregates_a_table_function",
+		src: `-- name: SubqueryAggregateFunction :many
+SELECT m.org_id, m.email, (SELECT group_concat(j.value) FROM json_each('[1,2]') AS j WHERE j.value <> m.id) AS k FROM members AS m;
+`,
+		note:    "positive: only the subquery has a relation j",
+		null:    "org_id",
+		notNull: "email",
+	},
+	{
+		name: "implicit_aggregate_join_alias",
+		src: `-- name: ImplicitAggregateJoinAlias :many
+SELECT q.email, (SELECT count(q.org_id) FROM json_each('[1]') AS q) AS k FROM (members JOIN orgs ON 1 = 0) AS q;
+`,
+		note: "json_each has no org_id, so q is the alias of the outer join",
+		null: "email",
+	},
+	{
+		name: "implicit_aggregate_parenthesized_table",
+		src: `-- name: ImplicitAggregateParenthesizedTable :many
+SELECT members.email, (SELECT count(members.id) FROM (members) AS q) AS k FROM members WHERE members.id > 99;
+`,
+		note: "(members) AS q hides the name members, so the column is the outer one",
+		null: "email",
+	},
+	{
+		name: "implicit_aggregate_unnamed_table_function",
+		src: `-- name: ImplicitAggregateUnnamedTableFunction :many
+SELECT m.email, (SELECT count(json_each.value) FROM (SELECT * FROM orgs) AS json_each) AS k FROM members AS m, json_each('[]');
+`,
+		note: "a table function without an alias goes by its own name",
+		null: "email",
 	},
 	{
 		name: "grouped_by_a_constant",

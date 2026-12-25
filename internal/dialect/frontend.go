@@ -55,8 +55,13 @@ type RelRef struct {
 	// referenceable, so a qualified reference to it written in the
 	// core's WHERE resolves to a same-named relation of an ENCLOSING
 	// query level when one exists (a correlated sublink, a LATERAL
-	// subquery) — or fails. MySQL and SQLite cannot alias a join group.
+	// subquery) — or fails. MySQL cannot alias a join group; SQLite sets
+	// JoinAliased instead.
 	JoinAliasHidden bool
+	// JoinAliased reports that the relation sits inside parentheses that
+	// carry an alias (SQLite `(a JOIN b) AS j`, `(a) AS j`). Relations does
+	// not report that alias, and the relation's own name may not be visible.
+	JoinAliased bool
 }
 
 // TableRef is one base-table name referenced anywhere in the
@@ -99,6 +104,18 @@ type StarMerger interface {
 	// the relation's own. ok is false when the FROM clause merges columns in
 	// any other way: the star then has another order.
 	StarMerges() (using [][]string, ok bool)
+}
+
+// StrayAggregator is an optional Tree capability, for an engine that moves an
+// aggregate out of the query it stands in: MySQL does so with one that reads
+// no column and stands in WHERE, ON or VALUES, which cannot aggregate
+// (`(SELECT 1 FROM t WHERE count(*) > 0)`). SQLite and PostgreSQL reject it.
+type StrayAggregator interface {
+	// HasStrayAggregate reports whether a SELECT has such a call at any
+	// depth, CTE bodies and derived tables included. It does not say which
+	// query the call belongs to; for one in a CTE body, that depends on where
+	// the CTE is read.
+	HasStrayAggregate() bool
 }
 
 // CTEDef is one WITH-list definition.
@@ -303,7 +320,7 @@ type Tree interface {
 	// those in its select list, HAVING, ORDER BY and window definitions, at
 	// any depth, subqueries included. One in a subquery belongs to the
 	// innermost query whose columns its arguments read, which only the
-	// catalog can tell (design 05 §2b). Window functions are not aggregates,
+	// catalog can tell (design 05 §2c); see also StrayAggregator. Window functions are not aggregates,
 	// but their arguments and windows may contain some. nil for any other
 	// statement and for a set operation, and always on PostgreSQL, which
 	// rejects a bare column beside an aggregate.

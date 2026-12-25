@@ -101,14 +101,16 @@ func AnalyzeVerdicts(profile dialect.LexerProfile, maxTree dialect.Tree, maxR as
 }
 
 // grouping is what the shapes of a statement have in common: whether any may
-// aggregate, and whether all have a GROUP BY.
+// aggregate, whether all have a GROUP BY, and whether any has a stray
+// aggregate (dialect.StrayAggregator).
 type grouping struct {
-	aggregates, grouped bool
+	aggregates, grouped, stray bool
 }
 
 func groupingOf(profile dialect.LexerProfile, t dialect.Tree, cat *cache.Catalog) grouping {
 	names := newNameKeys(profile, cat)
-	return grouping{grouped: t.HasGroupBy(),
+	s, ok := t.(dialect.StrayAggregator)
+	return grouping{grouped: t.HasGroupBy(), stray: ok && s.HasStrayAggregate(),
 		aggregates: cat != nil && names.aggregates(t, names.scope(t, cteEnv{}))}
 }
 
@@ -123,7 +125,8 @@ func analyzeShape(profile dialect.LexerProfile, maxTree dialect.Tree, maxR ast.R
 	// (super-aggregate rows null grouping columns), name-keyed
 	// attribution defeated by database qualifiers (MySQL/SQLite), and an
 	// aggregate without GROUP BY (its one row exists without any input row,
-	// so not even a WHERE filter says anything about it).
+	// so not even a WHERE filter says anything about it). A stray aggregate
+	// can make any query around it such a one, a derived table's included.
 	untrusted := ""
 	switch {
 	case maxTree.HasSetOperation():
@@ -136,6 +139,8 @@ func analyzeShape(profile dialect.LexerProfile, maxTree dialect.Tree, maxR ast.R
 		untrusted = "narrowing disabled: a view in the statement attributes result columns through to base tables whose NOT NULL its (invisible, possibly null-extending) body need not preserve"
 	case shapes.aggregates && !shapes.grouped:
 		untrusted = "narrowing disabled: an aggregate without GROUP BY returns a row even when no input row matches, and columns are NULL in it"
+	case shapes.stray:
+		untrusted = "narrowing disabled: MySQL moves an aggregate without a column out of a subquery's WHERE, ON or VALUES to a query around it, which then returns a row even when no input row matches"
 	}
 	trustSrc := untrusted == ""
 
@@ -579,7 +584,7 @@ type cteEnv struct {
 	// within holds the definitions whose bodies enclose this point.
 	within []*cteBinding
 	// lateral: inside a LATERAL body, where a name may denote a column of
-	// an enclosing level (tracer).
+	// an enclosing level.
 	lateral bool
 }
 
@@ -809,7 +814,9 @@ func collectPresence(t dialect.Tree, env cteEnv,
 	}
 
 	for _, d := range t.DerivedRels() {
-		descend(d.Tree, false, env, maxR, names, nullExt || d.NullableSide, true, present, res, memo)
+		inner := env
+		inner.lateral = env.lateral || d.Lateral
+		descend(d.Tree, false, inner, maxR, names, nullExt || d.NullableSide, true, present, res, memo)
 	}
 }
 
@@ -1015,7 +1022,7 @@ func AnalyzeAllVerdicts(profile dialect.LexerProfile, fe dialect.Frontend, rs []
 		}
 		trees[i] = tree
 		g := groupingOf(profile, tree, cat)
-		shapes = grouping{aggregates: shapes.aggregates || g.aggregates, grouped: shapes.grouped && g.grouped}
+		shapes = grouping{aggregates: shapes.aggregates || g.aggregates, grouped: shapes.grouped && g.grouped, stray: shapes.stray || g.stray}
 	}
 	var out []Verdict
 	for i, r := range rs {
