@@ -826,6 +826,14 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   read). Keywords are recognized with `dialect.ASCIIUpper` everywhere —
   never `strings.ToUpper` (`lımıt`/`offſet`/`caſe` are identifiers to
   every engine).
+- Nullability too (design 05 §2b): `nullability.nameKeys` is the one
+  place the analyzer compares names; the profile is a required argument
+  of every entry point. Hazards (null extension, inheritance, poison,
+  views, instance count, bare-name ambiguity) apply to EVERY table and
+  CTE sharing the "may" key — never collapse them to one; grants
+  (`presence.granted`, `instance.table`) and hiding a table behind a CTE
+  need "must". Engine side: `TestNullabilityNameFold_*` (devdb; the
+  lower_case_table_names=1 server always runs in its own container).
 - Builtin function names (`TargetItem.FuncName`, the nullability
   whitelist key, 2026-11-19): PostgreSQL EXACT as parsed (quoted
   `"COUNT"` / unquoted `mİn` are user functions — lowering them narrowed

@@ -146,6 +146,31 @@ independent reflection scan of each level (same boundaries — sublinks
 skipped, subquery bodies counted but not entered) must agree with the
 facade's enumeration, recursing exactly where the analyzer recurses.
 
+**Names compare the way the engine compares them**
+(`dialect.IdentFolds`, design 01 "Identifier comparison keys"). The
+analyzer takes the dialect profile as a parameter and looks every
+relation, CTE, view, qualifier and column name up through its keys
+(`nameKeys`):
+
+- A **hazard** lands on everything the name MAY denote ("may" key):
+  null extension, inheritance, poisoning, the view kill-switch, the
+  instance count and the ambiguity of a bare column. Two catalog tables
+  can share a "may" key (MySQL `ta` and `TA`); each receives the hazard.
+- A **grant** needs the one thing the name MUST denote ("must" key):
+  presence, an `IS NOT NULL` filter and a strict aggregate's argument.
+  Hiding the catalog behind a CTE needs it too.
+- A reference that only may denote a CTE contributes the CTE body's
+  hazards and the catalog table's, and grants nothing. An inner CTE
+  replaces an outer one only when both have the same "must" key.
+- Column names have one key, used for hazards and grants alike.
+
+On SQLite both relation keys are the ASCII fold, so a case variant
+behaves exactly like the declared spelling. On MySQL a variant spelling
+(`FROM Users` for `users`) is always nullable: it names the table only
+under some `lower_case_table_names` settings. On PostgreSQL every key is
+the name the facade reports. `overrides` and `-- @nullable` match the
+result column's name exactly.
+
 Views are safe on PostgreSQL and MySQL, but need an explicit
 kill-switch on SQLite. PostgreSQL and MySQL report the *view's own*
 identity (whose catalog rows carry the engine's per-view nullability),

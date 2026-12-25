@@ -1,0 +1,187 @@
+//go:build devdb
+
+package e2e_test
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	gomysqlclient "github.com/go-mysql-org/go-mysql/client"
+	"github.com/ncruces/go-sqlite3"
+	"github.com/testcontainers/testcontainers-go"
+	tcmysql "github.com/testcontainers/testcontainers-go/modules/mysql"
+
+	"github.com/moznion/go-sqletch/internal/ast"
+	"github.com/moznion/go-sqletch/internal/devdb"
+	"github.com/moznion/go-sqletch/internal/dialect"
+	"github.com/moznion/go-sqletch/internal/dialect/mysql"
+	"github.com/moznion/go-sqletch/internal/dialect/sqlite"
+	"github.com/moznion/go-sqletch/internal/nullability"
+	"github.com/moznion/go-sqletch/internal/template"
+)
+
+// The analyzer compares names the way the engine does. In every case
+// below the engine resolves the variant spelling and returns NULL in the
+// first column, which therefore must be judged nullable; the unit table
+// (internal/nullability/namefold_test.go) covers the grants.
+
+const nameFoldSchemaSQL = `
+CREATE TABLE ta (id INTEGER NOT NULL PRIMARY KEY, n INTEGER NOT NULL, r INTEGER);
+CREATE TABLE tb (id INTEGER NOT NULL PRIMARY KEY, n INTEGER NOT NULL, r INTEGER);
+CREATE TABLE tu (id INTEGER NOT NULL PRIMARY KEY, R INTEGER);
+CREATE VIEW vw AS SELECT x.id AS id, tb.n AS n FROM ta AS x LEFT JOIN tb ON tb.id = x.r;
+`
+
+var nameFoldSeed = []string{
+	"INSERT INTO ta VALUES (1, 0, 1), (2, 1, NULL), (3, 1, 9)",
+	"INSERT INTO tb VALUES (1, 1, 7), (4, 0, 2)",
+	"INSERT INTO tu VALUES (1, 1), (2, 5)",
+}
+
+type nameFoldCase struct{ name, sql string }
+
+// Resolved by SQLite, and by MySQL under lower_case_table_names=1.
+var nameFoldRelationCases = []nameFoldCase{
+	{"table", "SELECT y.n AS o FROM ta AS x LEFT JOIN TA AS y ON y.id = x.r"},
+	{"table in derived", "SELECT y.n AS o FROM ta AS x LEFT JOIN (SELECT ta.n AS n, ta.id AS id FROM TA AS ta) AS y ON y.id = x.r"},
+	{"cte", "WITH c AS (SELECT tb.n AS n FROM ta AS x LEFT JOIN tb ON tb.id = x.r) SELECT q.n AS o FROM C AS q JOIN tb AS z ON 1 = 1"},
+	{"cte in cte", "WITH c AS (SELECT tb.n AS n FROM ta AS x LEFT JOIN tb ON tb.id = x.r), d AS (SELECT C.n AS n FROM C) SELECT D.n AS o FROM D JOIN tb AS z ON 1 = 1"},
+	{"view", "SELECT v.n AS o FROM VW AS v JOIN tb AS z ON 1 = 1"},
+}
+
+// runNameFoldCase describes, judges and executes one query. exec reports,
+// for the first column, whether any row was NULL.
+func runNameFoldCase(t *testing.T, tc nameFoldCase, p dialect.LexerProfile, fe dialect.Frontend, o dialect.Oracle,
+	compile func(*testing.T, string) *template.QueryTemplate, exec func(*testing.T, string) bool) {
+
+	t.Helper()
+	ctx := context.Background()
+	cat, err := o.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs, err := ast.Renderings(p, compile(t, "-- name: Q :many\n"+tc.sql+"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	desc, err := o.Describe(ctx, rs[0].SQL)
+	if err != nil {
+		t.Fatalf("describe: %v", err)
+	}
+	verdicts, err := nullability.AnalyzeAllVerdicts(p, fe, rs[:1], []dialect.Desc{desc}, cat, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if desc.Columns[0].SrcRel == 0 {
+		t.Fatal("the engine attributes the column to no table; the case proves nothing")
+	}
+	if !exec(t, rs[0].SQL) {
+		t.Fatal("the engine returned no NULL; the case proves nothing")
+	}
+	if v := verdicts[0]; !v.Nullable {
+		t.Errorf("SOUNDNESS VIOLATION: column claimed non-nullable (%s) but execution returned NULL", v.Reason)
+	}
+}
+
+func TestNullabilityNameFold_SQLite(t *testing.T) {
+	conn, _ := acquireSQLiteWithSchema(t, nameFoldSchemaSQL)
+	if err := conn.Exec(strings.Join(nameFoldSeed, ";")); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range nameFoldRelationCases {
+		t.Run(tc.name, func(t *testing.T) {
+			runNameFoldCase(t, tc, sqlite.Profile{}, sqlite.Frontend{}, sqlite.NewOracle(conn), compileSQLite,
+				func(t *testing.T, sql string) bool {
+					stmt, _, err := conn.Prepare(sql)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer func() { _ = stmt.Close() }()
+					sawNull := false
+					for stmt.Step() {
+						sawNull = sawNull || stmt.ColumnType(0) == sqlite3.NULL
+					}
+					if err := stmt.Err(); err != nil {
+						t.Fatal(err)
+					}
+					return sawNull
+				})
+		})
+	}
+}
+
+func runMySQLNameFold(t *testing.T, conn *gomysqlclient.Conn, cases []nameFoldCase) {
+	t.Helper()
+	for _, s := range nameFoldSeed {
+		if _, err := conn.Execute(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			runNameFoldCase(t, tc, mysql.Profile{}, mysql.Frontend{}, mysql.NewOracle(conn), compileMySQL,
+				func(t *testing.T, sql string) bool {
+					res, err := conn.Execute(sql)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer res.Close()
+					sawNull := false
+					for _, row := range res.Values {
+						sawNull = sawNull || row[0].Value() == nil
+					}
+					return sawNull
+				})
+		})
+	}
+}
+
+// The default server (lower_case_table_names=0): relation names are
+// exact, so `C` is a table no CTE `c` hides, while column names fold.
+func TestNullabilityNameFold_MySQL(t *testing.T) {
+	conn, _ := acquireMySQLWithSchema(t, "DROP VIEW IF EXISTS vw;"+nameFoldSchemaSQL+
+		"CREATE TABLE C (id INTEGER NOT NULL PRIMARY KEY, n INTEGER NOT NULL); INSERT INTO C VALUES (1, 1);")
+	t.Cleanup(func() { _, _ = conn.Execute("DROP VIEW IF EXISTS vw") })
+	runMySQLNameFold(t, conn, []nameFoldCase{
+		{"cte does not hide a table spelled apart",
+			"WITH a AS (SELECT C.n AS n FROM C), c AS (SELECT 1 AS n) SELECT q.n AS o, a.n AS p FROM a JOIN ta AS x ON 1 = 1 LEFT JOIN C AS q ON q.id = x.r"},
+		{"outer cte behind a variant",
+			"WITH c AS (SELECT tb.n AS n FROM ta AS x LEFT JOIN tb ON tb.id = x.r) SELECT d.n AS o FROM (WITH C AS (SELECT tb.n AS n FROM tb) SELECT c.n FROM c) AS d JOIN tb AS z ON 1 = 1"},
+		{"bare column merged by using",
+			"SELECT x.r AS o FROM ta AS x RIGHT JOIN tu AS y USING (r) WHERE r IS NOT NULL"},
+	})
+}
+
+// lower_case_table_names is fixed when the data directory is initialized,
+// so this test always starts its own container; SQLETCH_TEST_MYSQL_DSN
+// cannot provide the setting.
+func TestNullabilityNameFold_MySQLLowerCaseTableNames(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	t.Cleanup(cancel)
+	ctr, err := tcmysql.Run(ctx, "mysql:8.4",
+		tcmysql.WithDatabase("sqletch"), tcmysql.WithUsername("sqletch"), tcmysql.WithPassword("sqletch"),
+		testcontainers.WithCmd("--lower-case-table-names=1"))
+	testcontainers.CleanupContainer(t, ctr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dsn, err := ctr.ConnectionString(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, cleanup, err := devdb.AcquireMySQL(ctx, devdb.Config{
+		DSN: dsn, AllowDestructive: true, ServerVersion: "8.4", SchemaSQL: []string{nameFoldSchemaSQL},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+	runMySQLNameFold(t, conn, append(nameFoldRelationCases,
+		nameFoldCase{"inner cte spelled apart",
+			"WITH c AS (SELECT tb.n AS n FROM tb) SELECT d.n AS o FROM (WITH C AS (SELECT tb.n AS n FROM ta AS x LEFT JOIN tb ON tb.id = x.r) SELECT c.n FROM c) AS d JOIN tb AS z ON 1 = 1"},
+		nameFoldCase{"bare column merged by using",
+			"SELECT x.r AS o FROM ta AS x RIGHT JOIN TB AS y USING (r) WHERE r IS NOT NULL"},
+	))
+}

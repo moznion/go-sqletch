@@ -656,7 +656,7 @@ func checkVerdictSoundSrc(t *testing.T, d nullDialect, eng nullEngine, src strin
 			return refuse("describe: %v", err)
 		}
 	}
-	verdicts, err := nullability.AnalyzeAllVerdicts(drv.frontend, rs, descs, eng.cat, nil)
+	verdicts, err := nullability.AnalyzeAllVerdicts(drv.profile, drv.frontend, rs, descs, eng.cat, nil)
 	if err != nil {
 		t.Fatalf("analyze: %v\n%s", err, src)
 	}
