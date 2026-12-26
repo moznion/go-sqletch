@@ -124,7 +124,8 @@ breaks one is not done, whatever the unit suites say.
 
 Cross-cutting suites with the same standing: the oracle ground truth
 (`TestMySQLCorpusGroundTruth`, `TestNativeDifferential` — the ONLY
-check that server-derived bytes equal the committed cache), the seams
+check that server-derived bytes equal the committed cache), the native
+oracle's registered gaps (`TestASTRegistry_ServerRefusesNativeGaps`), the seams
 two consumers share (`TestLSPWarmCacheAgreesWithPipeline`,
 `TestLintParity*`, `TestGoSourceInputEquivalence`,
 `TestMultiTargetGeneratedModules`), and the documented driver/planner

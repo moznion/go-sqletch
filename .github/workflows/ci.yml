@@ -53,6 +53,10 @@ jobs:
       # guard and committed seed inputs (fuzzing itself is nightly).
       - name: Policy-weave leak harness on the server dialects (-tags devdb)
         run: go test -tags devdb -run 'PolicyWeaveNoLeak' -v ./internal/cli/
+      # The AST registry records clauses the native oracle accepts and the
+      # server refuses; this asks the server.
+      - name: Native oracle gaps against the server (-tags devdb)
+        run: go test -tags devdb -run 'ASTRegistry_Server' -v ./internal/dialect/mysql/
       - name: Offline check against the committed example caches
         run: |
           for d in postgres mysql sqlite; do
