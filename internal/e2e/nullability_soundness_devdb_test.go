@@ -14,6 +14,7 @@ import (
 
 	"github.com/moznion/go-sqletch/internal/ast"
 	"github.com/moznion/go-sqletch/internal/devdb"
+	"github.com/moznion/go-sqletch/internal/dialect"
 	"github.com/moznion/go-sqletch/internal/dialect/mysql"
 	"github.com/moznion/go-sqletch/internal/dialect/postgres"
 	"github.com/moznion/go-sqletch/internal/dialect/sqlite"
@@ -63,6 +64,11 @@ CREATE TABLE del_members (
     id     bigint PRIMARY KEY,
     org_id bigint
 );
+-- del_members2 likewise, for the DML body that reads a CTE.
+CREATE TABLE del_members2 (
+    id     bigint PRIMARY KEY,
+    org_id bigint
+);
 -- upd_members is dedicated to the UPDATE … RETURNING case: its UPDATE
 -- mutates org_id, so no other case may read it. org_id is nullable so
 -- SET org_id = NULL is legal; the IS NOT NULL filter is what the buggy
@@ -88,6 +94,7 @@ INSERT INTO inh_child VALUES (NULL);
 -- one del_members row whose org_id matches no org: the RIGHT JOIN
 -- null-extends orgs, so RETURNING o2.name is NULL.
 INSERT INTO del_members VALUES (1, NULL);
+INSERT INTO del_members2 VALUES (1, NULL);
 -- one upd_members row with a non-null org_id: it passes the
 -- org_id IS NOT NULL filter (which tests the OLD row) and the UPDATE
 -- sets the NEW row org_id to NULL, so RETURNING org_id is NULL.
@@ -98,6 +105,7 @@ var nullSoundCases = []struct {
 	name string
 	src  string
 	note string
+	null string // a column that must come back NULL, or the case proves nothing
 }{
 	{
 		name: "control_plain_left_join",
@@ -351,6 +359,52 @@ ORDER BY m.oname NULLS LAST;
 `,
 		note: "PostgreSQL attributes the wCTE column m.oname through GetCTETargetList (the RETURNING list) to orgs.name (NOT NULL), but orgs o2 is the null-extended LEFT operand of the DML's RIGHT JOIN, so RETURNING o2.name is NULL. The clean outer orgs o instance shares that OID; without poisoning the DML body's tables, m.oname narrows unsoundly",
 	},
+	// ---- a hazardous body reading a CTE (design 05 §2b) ----
+	{
+		name: "recursive_list_reads_cte",
+		src: `-- name: RecListReadsCTE :many
+WITH RECURSIVE c AS (SELECT o.id, o.name FROM orgs AS o),
+     d AS (SELECT c.name FROM members AS m LEFT JOIN c ON c.id = m.org_id)
+SELECT d.name FROM d JOIN orgs AS z ON true;
+`,
+		note: "PostgreSQL attributes d.name through c to orgs.name; poisoning must reach orgs behind the CTE name, or the clean orgs z vouches for it",
+		null: "name",
+	},
+	{
+		name: "recursive_list_reads_later_cte",
+		src: `-- name: RecListReadsLaterCTE :many
+WITH RECURSIVE d AS (SELECT c.name FROM members AS m LEFT JOIN c ON c.id = m.org_id),
+     c AS (SELECT o.id, o.name FROM orgs AS o)
+SELECT d.name FROM d JOIN orgs AS z ON true;
+`,
+		note: "WITH RECURSIVE makes later definitions visible too",
+		null: "name",
+	},
+	{
+		name: "recursive_list_reads_shadowing_cte",
+		src: `-- name: RecListReadsShadowingCTE :many
+WITH RECURSIVE del_members AS (SELECT o.id, o.name FROM orgs AS o),
+     d AS (SELECT c.name FROM members AS m LEFT JOIN del_members AS c ON c.id = m.org_id)
+SELECT d.name FROM d JOIN orgs AS z ON true;
+`,
+		note: "the name is the CTE's, not the base table's",
+		null: "name",
+	},
+	{
+		name: "data_modifying_cte_reads_cte",
+		src: `-- name: DMLReadsCTE :many
+WITH c AS (SELECT o.id, o.name FROM orgs AS o),
+     m AS (
+  DELETE FROM del_members2 AS m2
+  USING c RIGHT JOIN del_members2 AS m3 ON c.id = m3.org_id
+  WHERE m2.id = m3.id
+  RETURNING c.name AS oname
+)
+SELECT m.oname FROM orgs AS o, m;
+`,
+		note: "the DML body reads orgs through the CTE c",
+		null: "oname",
+	},
 	// ---- UPDATE … RETURNING skeleton IS NOT NULL (H1) ----
 	{
 		name: "update_returning_is_not_null",
@@ -436,6 +490,7 @@ func TestNullabilitySoundnessAdversarial(t *testing.T) {
 				t.Fatal("seed data produced no rows; the case proves nothing")
 			}
 
+			requireNull(t, tc.null, desc, sawNull)
 			for i := range verdict {
 				if !verdict[i] && sawNull[i] {
 					t.Errorf("SOUNDNESS VIOLATION: column %d %q claimed non-nullable but execution returned NULL (%s)",
@@ -443,6 +498,19 @@ func TestNullabilitySoundnessAdversarial(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// requireNull fails unless execution returned NULL in the named column.
+func requireNull(t *testing.T, column string, desc dialect.Desc, sawNull []bool) {
+	t.Helper()
+	for i, c := range desc.Columns {
+		if c.Name == column && sawNull[i] {
+			return
+		}
+	}
+	if column != "" {
+		t.Fatalf("column %q never returned NULL; the case proves nothing", column)
 	}
 }
 
@@ -480,6 +548,7 @@ var mysqlNullSoundCases = []struct {
 	name string
 	src  string
 	note string
+	null string // a column that must come back NULL, or the case proves nothing
 }{
 	{
 		name: "control_plain_left_join",
@@ -572,6 +641,16 @@ ORDER BY v.member_id;
 `,
 		note: "the view attributes org_name through to orgs.name (NOT NULL); the sibling base instance orgs AS o2 grants presence, so without IsView on the MySQL snapshot the view's invisible internal LEFT JOIN is missed and org_name narrows unsoundly",
 	},
+	{
+		name: "recursive_list_reads_cte",
+		src: `-- name: RecListReadsCTE :many
+WITH RECURSIVE c AS (SELECT o.id, o.name FROM orgs AS o),
+     d AS (SELECT DISTINCT c.name FROM members AS m LEFT JOIN c ON c.id = m.org_id)
+SELECT d.name FROM d JOIN orgs AS z ON 1 = 1;
+`,
+		note: "MySQL materializes d (DISTINCT) and attributes its column to orgs.name; poisoning must reach orgs behind the CTE name c",
+		null: "name",
+	},
 }
 
 func TestMySQLNullabilitySoundnessAdversarial(t *testing.T) {
@@ -626,6 +705,7 @@ func TestMySQLNullabilitySoundnessAdversarial(t *testing.T) {
 					}
 				}
 			}
+			requireNull(t, tc.null, desc, sawNull)
 			for i := range verdict {
 				if !verdict[i] && sawNull[i] {
 					t.Errorf("SOUNDNESS VIOLATION: column %d %q claimed non-nullable but execution returned NULL (%s)",
@@ -688,6 +768,7 @@ var sqliteNullSoundCases = []struct {
 	name string
 	src  string
 	note string
+	null string // a column that must come back NULL, or the case proves nothing
 }{
 	{
 		name: "control_plain_left_join",
@@ -868,6 +949,80 @@ ORDER BY m.id;
 `,
 		note: "positive: recursion narrows a clean INNER-joined CTE — execution must agree",
 	},
+	// ---- a hazardous body reading a CTE (design 05 §2b) ----
+	{
+		name: "sublink_reads_cte",
+		src: `-- name: SublinkReadsCTE :many
+WITH c AS (SELECT t.id, t.label FROM tags AS t),
+     d AS (SELECT (SELECT c.label FROM c WHERE c.id = m.id + 999) AS sl FROM members AS m)
+SELECT d.sl FROM d JOIN tags AS z ON 1 = 1;
+`,
+		note: "SQLite attributes d.sl through the sublink and c to tags.label; poisoning must reach tags behind the CTE name",
+		null: "sl",
+	},
+	{
+		name: "sublink_reads_chained_ctes",
+		src: `-- name: SublinkReadsChainedCTEs :many
+WITH a AS (SELECT t.id, t.label FROM tags AS t),
+     b AS (SELECT a.id, a.label FROM a),
+     c AS (SELECT b.id, b.label FROM b),
+     d AS (SELECT (SELECT c.label FROM c WHERE c.id = m.id + 999) AS sl FROM members AS m)
+SELECT d.sl FROM d JOIN tags AS z ON 1 = 1;
+`,
+		note: "the base table is several CTE names away",
+		null: "sl",
+	},
+	{
+		name: "sublink_reads_shadowing_cte",
+		src: `-- name: SublinkReadsShadowingCTE :many
+WITH orgs AS (SELECT t.id, t.label FROM tags AS t),
+     d AS (SELECT (SELECT c.label FROM orgs AS c WHERE c.id = m.id + 999) AS sl FROM members AS m)
+SELECT d.sl FROM d JOIN tags AS z ON 1 = 1;
+`,
+		note: "orgs is the CTE over tags, not the base table orgs",
+		null: "sl",
+	},
+	{
+		name: "sublink_reads_later_cte",
+		src: `-- name: SublinkReadsLaterCTE :many
+WITH d AS (SELECT (SELECT c.label FROM c WHERE c.id = m.id + 999) AS sl FROM members AS m),
+     c AS (SELECT t.id, t.label FROM tags AS t)
+SELECT d.sl FROM d JOIN tags AS z ON 1 = 1;
+`,
+		note: "SQLite makes a whole WITH list visible in every body",
+		null: "sl",
+	},
+	// ---- a clean body reading a later CTE (design 05 §2b) ----
+	{
+		name: "later_cte_null_extended",
+		src: `-- name: LaterCTENullExtended :many
+WITH a AS (SELECT c.label FROM members AS m LEFT JOIN c ON c.id = m.id + 999),
+     c AS (SELECT t.id, t.label FROM tags AS t)
+SELECT a.label FROM a JOIN tags AS z ON 1 = 1;
+`,
+		note: "c is the later CTE, so the LEFT JOIN null-extends tags behind it",
+		null: "label",
+	},
+	{
+		name: "later_cte_hazardous",
+		src: `-- name: LaterCTEHazardous :many
+WITH a AS (SELECT c.label FROM c),
+     c AS (SELECT (SELECT t.label FROM tags AS t WHERE t.id = 999) AS label FROM members AS m)
+SELECT a.label FROM a JOIN tags AS z ON 1 = 1;
+`,
+		note: "the hazardous body is reachable only through the later name",
+		null: "label",
+	},
+	{
+		name: "later_cte_second_instance_is_not_null",
+		src: `-- name: LaterCTESecondInstance :many
+WITH a AS (SELECT c.label FROM members AS m JOIN c ON 1 = 1),
+     c AS (SELECT t.label FROM members AS m LEFT JOIN tags AS t ON t.id = 999)
+SELECT a.label FROM a JOIN tags AS z ON 1 = 1 WHERE z.label IS NOT NULL;
+`,
+		note: "IS NOT NULL on z must not vouch for the instance of tags behind the later CTE",
+		null: "label",
+	},
 	// ---- UPDATE … RETURNING skeleton IS NOT NULL (H1) ----
 	{
 		name: "update_returning_is_not_null",
@@ -938,6 +1093,7 @@ INSERT INTO tags VALUES (1, 100, x'aa');
 			if nRows == 0 {
 				t.Fatal("seed data produced no rows; the case proves nothing")
 			}
+			requireNull(t, tc.null, desc, sawNull)
 			for i := range verdict {
 				if !verdict[i] && sawNull[i] {
 					t.Errorf("SOUNDNESS VIOLATION: column %d %q claimed non-nullable but execution returned NULL (%s)",

@@ -297,9 +297,9 @@ func TestNameKeys_CTEReplacement(t *testing.T) {
 		profile dialect.LexerProfile
 		visible int
 	}{{sqlite.Profile{}, 1}, {mysql.Profile{}, 2}} {
-		k, env := newNameKeys(tc.profile, nil), cteEnv{}
-		k.bind(env, cteBinding{def: dialect.CTEDef{Name: "c"}})
-		k.bind(env, cteBinding{def: dialect.CTEDef{Name: "C"}})
+		k, env := newNameKeys(tc.profile, nil), cteEnv{visible: map[string][]*cteBinding{}}
+		k.bind(env, &cteBinding{def: dialect.CTEDef{Name: "c"}})
+		k.bind(env, &cteBinding{def: dialect.CTEDef{Name: "C"}})
 		bs, hidden := k.ctes(env, dialect.RelRef{Table: "c"})
 		if len(bs) != tc.visible || !hidden || bs[0].def.Name != "C" {
 			t.Errorf("%T: visible %+v, hidden %v", tc.profile, bs, hidden)

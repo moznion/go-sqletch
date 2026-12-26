@@ -198,6 +198,22 @@ func PipesAreOr(profile LexerProfile) bool {
 	return ok && p.PipesOr()
 }
 
+// CTEReferenceScope is implemented by lexer profiles whose engine resolves
+// the names in a CTE's body again at each reference, in the scope of the
+// reference: a WITH nested there can redefine a table or CTE the body
+// reads. MySQL does; PostgreSQL and SQLite bind the body where it is
+// defined, so they leave it unimplemented.
+type CTEReferenceScope interface {
+	CTEReferenceScope() bool
+}
+
+// CTEBodiesUseReferenceScope reports whether profile's engine resolves CTE
+// bodies in the scope of each reference.
+func CTEBodiesUseReferenceScope(profile LexerProfile) bool {
+	p, ok := profile.(CTEReferenceScope)
+	return ok && p.CTEReferenceScope()
+}
+
 // LexError is returned for unterminated strings/comments; the scanner
 // converts it into a diagnostic at Pos.
 type LexError struct {
