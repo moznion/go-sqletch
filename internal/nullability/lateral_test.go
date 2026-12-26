@@ -172,6 +172,29 @@ func TestAnalyze_LateralSchemaQualifiedName(t *testing.T) {
 	})
 }
 
+// The search_path, which starts with pg_catalog, decides what a name without a
+// schema means, so the body need not read public's table of that name.
+func TestAnalyze_LateralUnqualifiedTableIsUncertain(t *testing.T) {
+	other := foldTable("tc", 50)
+	other.Schema, other.Cols = "s2", other.Cols[:1]
+	same := foldTable("tb", 51)
+	same.Schema = "s2"
+	cat := foldCatalog(foldTable("tc", oidTC), foldTable("pg_am", 52), other, same)
+	for i := range cat.Tables[:4] {
+		cat.Tables[i].Schema = "public"
+	}
+	n := []dialect.ColumnDesc{col("n", oidTA, 2)}
+	var cases []foldCase
+	for from, want := range map[string]bool{
+		"tc": true, "pg_am": true, "public.tc": false, "public.pg_am": false,
+		"tb": false, // each has the column
+	} {
+		cases = append(cases, foldCase{name: from, cat: cat, cols: n, want: []bool{want},
+			sql: "SELECT ta.n FROM ta LEFT JOIN LATERAL (SELECT n FROM " + from + ") AS l ON false"})
+	}
+	runLateralCases(t, cases)
+}
+
 // An outer CTE or derived table whose output names are all known does not
 // supply another name.
 func TestAnalyze_LateralKeepsVerdictsOfKnownOutputs(t *testing.T) {

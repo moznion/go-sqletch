@@ -7,6 +7,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/moznion/go-sqletch/internal/ast"
 	"github.com/moznion/go-sqletch/internal/dialect"
 	"github.com/moznion/go-sqletch/internal/dialect/mysql"
@@ -227,30 +229,64 @@ func TestLateralOuterColumn_Postgres(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	runLateralCases(t, slices.Concat(lateralCases, postgresLateralCases), postgres.Profile{}, postgres.Frontend{}, postgres.NewOracle(conn),
-		func(t *testing.T, sql string) [][]bool {
-			rows, err := conn.Query(ctx, sql)
+	runLateralCases(t, slices.Concat(lateralCases, postgresLateralCases), postgres.Profile{}, postgres.Frontend{}, postgres.NewOracle(conn), pgNulls(ctx, conn))
+}
+
+// pgNulls executes a statement and returns, per row, which columns are NULL.
+func pgNulls(ctx context.Context, conn *pgx.Conn) func(t *testing.T, sql string) [][]bool {
+	return func(t *testing.T, sql string) [][]bool {
+		rows, err := conn.Query(ctx, sql)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var out [][]bool
+		for rows.Next() {
+			vals, err := rows.Values()
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer rows.Close()
-			var out [][]bool
-			for rows.Next() {
-				vals, err := rows.Values()
-				if err != nil {
-					t.Fatal(err)
-				}
-				row := make([]bool, len(vals))
-				for i, v := range vals {
-					row[i] = v == nil
-				}
-				out = append(out, row)
+			row := make([]bool, len(vals))
+			for i, v := range vals {
+				row[i] = v == nil
 			}
-			if err := rows.Err(); err != nil {
-				t.Fatal(err)
-			}
-			return out
-		})
+			out = append(out, row)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+}
+
+// A name without a schema is what the server's search_path finds first, which
+// need not be the table of that name in public.
+func TestLateralSearchPath_Postgres(t *testing.T) {
+	conn, ctx := acquireWithSchema(t, lateralSchemaSQL+`
+CREATE TABLE public.pg_am (n INTEGER NOT NULL);
+DROP SCHEMA IF EXISTS lateral_path CASCADE;
+CREATE SCHEMA lateral_path;
+CREATE TABLE lateral_path.tc (id INTEGER NOT NULL);
+SET search_path TO lateral_path, public;
+`)
+	t.Cleanup(func() {
+		if _, err := conn.Exec(context.Background(), "DROP SCHEMA lateral_path CASCADE"); err != nil {
+			t.Error(err)
+		}
+	})
+	if _, err := conn.Exec(ctx, "INSERT INTO ta VALUES (1, 0, 1); INSERT INTO public.tc VALUES (1, 1, 1)"); err != nil {
+		t.Fatal(err)
+	}
+	runLateralCases(t, []lateralCase{
+		{name: "system catalog", null: "v",
+			sql: "SELECT l.n AS v FROM ta LEFT JOIN LATERAL (SELECT n FROM pg_am) AS l ON false"},
+		{name: "table of an earlier schema", null: "v",
+			sql: "SELECT l.n AS v FROM ta LEFT JOIN LATERAL (SELECT n FROM tc) AS l ON false"},
+		{name: "positive: qualified name", null: "v", notNull: "n",
+			sql: "SELECT ta.n, l.n AS v FROM ta LEFT JOIN LATERAL (SELECT n FROM public.tc) AS l ON false"},
+		{name: "positive: one table of the name", null: "v", notNull: "n",
+			sql: "SELECT ta.n, l.n AS v FROM ta LEFT JOIN LATERAL (SELECT n FROM tb) AS l ON false"},
+	}, postgres.Profile{}, postgres.Frontend{}, postgres.NewOracle(conn), pgNulls(ctx, conn))
 }
 
 const lateralCastSchemaSQL = `

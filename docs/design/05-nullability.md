@@ -232,7 +232,10 @@ distrusting the whole statement. Mechanics:
     (a function, a body with a star or an unnamed item, a name that a later
     CTE of a `WITH RECURSIVE` list may take), one with other names
     (`RelRef.Renamed`: a column list, a join alias or a `USING` alias), and
-    any relation with the table's name when the item names a schema.
+    any relation with the table's name when the item names a schema. A table
+    named without a schema must have the column only if every catalog table
+    of that name has it and the name does not start with `pg_`: the server's
+    `search_path`, which starts with `pg_catalog`, decides which one it is.
   - The relations that a LATERAL item sees are those before it. The item is
     found by `RelRef.Derived`, not by its alias, which can be missing or
     repeated.

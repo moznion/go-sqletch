@@ -3,6 +3,7 @@ package nullability
 import (
 	"cmp"
 	"slices"
+	"strings"
 
 	"github.com/moznion/go-sqletch/internal/cache"
 	"github.com/moznion/go-sqletch/internal/dialect"
@@ -178,7 +179,17 @@ func (o *outerReads) exposes(rel dialect.RelRef, l *level, name string) (may, mu
 			may, must = true, must || t == certain
 		}
 	}
-	return may, must
+	return may, must && (rel.Schema != "" || k.anySchema(rel.Table, name))
+}
+
+// anySchema reports whether the relation that table names without a schema has
+// the column under every search_path. That path decides which one the server
+// reads, not the preference of Catalog.Lookup. It starts with pg_catalog,
+// whose relations the catalog lacks; all their names start with pg_.
+func (k nameKeys) anySchema(table, column string) bool {
+	return !strings.HasPrefix(table, "pg_") && !slices.ContainsFunc(k.cat.Tables, func(t cache.Table) bool {
+		return k.relMay(t.Name) == k.relMay(table) && k.column(&t, column) == nil
+	})
 }
 
 // outputs is exposes for the body t of a derived table or CTE; list is the
