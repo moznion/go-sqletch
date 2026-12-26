@@ -1,8 +1,12 @@
 package sqlite
 
 import (
+	"errors"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/ncruces/go-sqlite3"
 
 	"github.com/moznion/go-sqletch/internal/dialect"
 )
@@ -23,7 +27,14 @@ func TestFrontend_DeepTables_InTableOperand(t *testing.T) {
 		{"SELECT x FROM t WHERE x IN secret_table", []string{"secret_table", "t"}},
 		{"SELECT x FROM t WHERE x NOT IN secret_table", []string{"secret_table", "t"}},
 		{"SELECT x FROM t WHERE x IN aux2.secret_table", []string{"secret_table", "t"}},
+		// Empty parentheses do not make it a function: SQLite reads the
+		// table (TestInEmptyParensReadsTheTable).
+		{"SELECT x FROM t WHERE x IN secret_table()", []string{"secret_table", "t"}},
+		{"SELECT x FROM t WHERE x NOT IN secret_table()", []string{"secret_table", "t"}},
+		{"SELECT x FROM t WHERE x IN aux2.secret_table()", []string{"secret_table", "t"}},
 		// negatives: no new base-table ref for these forms.
+		{"SELECT x FROM t WHERE x IN json_each('[1]')", []string{"t"}},
+		{"SELECT x FROM t WHERE x = random()", []string{"t"}},
 		{"SELECT x FROM t WHERE x IN (SELECT id FROM users)", []string{"t", "users"}},
 		{"SELECT x FROM t WHERE x IN (1, 2, 3)", []string{"t"}},
 	}
@@ -47,7 +58,15 @@ func TestFrontend_DeepTables_InTableOperand(t *testing.T) {
 // qualifier survives on a db-qualified IN-table operand (coordinates
 // with finding M8: a db qualifier disables nullability narrowing).
 func TestFrontend_DeepTables_InTableSchemaQualifier(t *testing.T) {
-	tree, err := Frontend{}.Parse("SELECT x FROM t WHERE x IN aux2.secret_table")
+	for _, operand := range []string{"aux2.secret_table", "aux2.secret_table()"} {
+		t.Run(operand, func(t *testing.T) { checkInTableSchemaQualifier(t, operand) })
+	}
+}
+
+func checkInTableSchemaQualifier(t *testing.T, operand string) {
+	t.Helper()
+	sql := "SELECT x FROM t WHERE x IN " + operand
+	tree, err := Frontend{}.Parse(sql)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -61,11 +80,45 @@ func TestFrontend_DeepTables_InTableSchemaQualifier(t *testing.T) {
 	if found == nil {
 		t.Fatal("secret_table not in DeepTables")
 	}
+	if want := strings.Index(sql, "secret_table"); found.Loc != want {
+		t.Errorf("secret_table Loc = %d, want %d", found.Loc, want)
+	}
 	if found.Schema != "aux2" {
 		t.Errorf("secret_table schema = %q, want %q", found.Schema, "aux2")
 	}
 	if !tree.HasUnresolvableProvenance() {
 		t.Error("HasUnresolvableProvenance = false; a db-qualified IN-table operand must disable narrowing")
+	}
+}
+
+// TestInEmptyParensReadsTheTable is the engine evidence behind the
+// `x IN t()` cases above: SQLite returns the table's (or view's) rows.
+func TestInEmptyParensReadsTheTable(t *testing.T) {
+	conn, err := sqlite3.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if err := conn.Exec("CREATE TABLE t (x); INSERT INTO t VALUES (1), (2), (3);" +
+		"CREATE TABLE secret (x); INSERT INTO secret VALUES (2); CREATE VIEW v AS SELECT x FROM secret"); err != nil {
+		t.Fatal(err)
+	}
+	for _, operand := range []string{"secret", "secret()", "main.secret()", "v()"} {
+		stmt, _, err := conn.Prepare("SELECT x FROM t WHERE x IN " + operand)
+		if err != nil {
+			t.Errorf("IN %s: %v", operand, err)
+			continue
+		}
+		var got []int
+		for stmt.Step() {
+			got = append(got, stmt.ColumnInt(0))
+		}
+		if err := errors.Join(stmt.Err(), stmt.Close()); err != nil {
+			t.Errorf("IN %s: %v", operand, err)
+		}
+		if !slices.Equal(got, []int{2}) {
+			t.Errorf("IN %s returned %v, want the table's row [2]", operand, got)
+		}
 	}
 }
 
