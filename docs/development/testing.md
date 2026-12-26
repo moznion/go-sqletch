@@ -235,7 +235,9 @@ and template DoS is a known limitation).
    reading of the same AST (`FuzzProvenanceFlags`: facade vs protobuf
    reflection).
 4. Soundness properties an engine can decide
-   (`FuzzPolicyWeaveNoLeak_*`: woven SQL executed against two tenants).
+   (`FuzzPolicyWeaveNoLeak_*`: woven SQL executed against two tenants;
+   `FuzzNullabilitySound_*`: a column judged non-null never returns NULL
+   on generated queries over NULL-heavy data).
 5. Robustness/determinism of offline oracles (`FuzzNativeDescribe`).
 
 Inputs crossing the trust boundary (LSP inbound frames, committed cache
@@ -248,9 +250,10 @@ files) SHOULD have robustness targets.
   If a byte-mutated input almost never survives the front end (measured:
   2 % of a 30 s compose corpus nested two constructs), decode the fuzz
   bytes as production choices so every input is a plausible program
-  (`leakGen`).
+  (`leakGen`, `nullGen`).
 - **A liveness test for every generator**, failing when the share of
-  inputs that reach the property drops (`TestPolicyWeaveNoLeak_*Live`).
+  inputs that reach the property drops (`TestPolicyWeaveNoLeak_*Live`,
+  `TestNullabilitySound_*Live`).
   A generator that drifted out of what the pipeline accepts passes
   forever.
 - **Seeds** for every historic bug in the target's class, in generator
@@ -263,8 +266,8 @@ files) SHOULD have robustness targets.
 
 | Lane | Targets | Budget | Corpus |
 |---|---|---|---|
-| PR smoke (`ci.yml`) | the seven plain targets | 30 s each | empty every run |
-| Nightly (`fuzz-nightly.yml`) | all nine, server dialects included | 10 min each (dispatchable) | committed to the `fuzz-corpus` branch, compounding |
+| PR smoke (`ci.yml`) | the eight plain targets | 30 s each | empty every run |
+| Nightly (`fuzz-nightly.yml`) | all eleven, server dialects included | 10 min each (dispatchable) | committed to the `fuzz-corpus` branch, compounding |
 | Seeds in `go test` | every target | — | `f.Add` + `testdata/fuzz/` |
 
 A nightly crasher fails the run and is uploaded as an artifact; it is

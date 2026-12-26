@@ -156,6 +156,24 @@ ORDER BY m.email NULLS LAST;
 		note: "super-aggregate rows null the grouping column even though members.email is NOT NULL",
 	},
 	{
+		name: "total_expression_grouped_by_rollup",
+		src: `-- name: RollupTotalExpr :many
+SELECT coalesce(m.org_id, 0) AS org, count(*) AS n
+FROM members AS m
+GROUP BY ROLLUP(coalesce(m.org_id, 0));
+`,
+		note: "a grouping EXPRESSION is nulled in super-aggregate rows like a grouping column, however total it is",
+	},
+	{
+		name: "total_expression_in_first_union_branch",
+		src: `-- name: UnionTotalFirst :many
+SELECT count(*) AS v FROM members AS m
+UNION ALL
+SELECT m2.org_id AS v FROM members AS m2;
+`,
+		note: "the first branch's total expression says nothing about the other branch's rows",
+	},
+	{
 		name: "union_all_branch_provenance",
 		src: `-- name: UnionBranches :many
 SELECT m.id AS v FROM members AS m
@@ -509,6 +527,15 @@ GROUP BY m.email WITH ROLLUP;
 `,
 		note: "WITH ROLLUP nulls the grouping column",
 	},
+	{
+		name: "total_expression_grouped_with_rollup",
+		src: `-- name: RollupTotalExpr :many
+SELECT coalesce(m.org_id, 0) AS org, count(*) AS n
+FROM members AS m
+GROUP BY coalesce(m.org_id, 0) WITH ROLLUP;
+`,
+		note: "a grouping EXPRESSION is nulled in super-aggregate rows like a grouping column, however total it is",
+	},
 	// No union case: the MySQL dialect maps TiDB's SetOprStmt to
 	// StmtOther, so R1 (SQLETCH103) rejects top-level set operations
 	// outright — the vector cannot occur.
@@ -770,6 +797,15 @@ FROM members AS m LEFT JOIN s ON s.id = m.org_id
 ORDER BY m.id;
 `,
 		note: "CTE origin attribution",
+	},
+	{
+		name: "total_expression_in_first_union_branch",
+		src: `-- name: UnionTotalFirst :many
+SELECT count(*) AS v, 1 AS w FROM members AS m
+UNION ALL
+SELECT m2.org_id AS v, m2.org_id AS w FROM members AS m2;
+`,
+		note: "the first branch's total expressions say nothing about the other branch's rows",
 	},
 	{
 		name: "union_all_branch_provenance",
