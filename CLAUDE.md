@@ -59,8 +59,8 @@ regression test.
 
 ## Go toolchain policy (v0.5)
 
-- The module requires go1.27.0+ (`go 1.27.0` directive; no
-  `toolchain` line — GOTOOLCHAIN=auto makes the requirement
+- The module requires go1.27.3+ (`go 1.27.3` directive, the minimum
+  the TiDB parser module declares; no `toolchain` line — GOTOOLCHAIN=auto makes the requirement
   transparent for most consumers).
   A `go 1.26` directive + 1.27 `toolchain` split (keeping consumers
   on 1.26) was considered and rejected 2026-08, during the rc period:

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/pingcap/tidb/pkg/parser/ast"
+	parsermysql "github.com/pingcap/tidb/pkg/parser/mysql"
 	parsertypes "github.com/pingcap/tidb/pkg/parser/types"
 
 	"github.com/moznion/go-sqletch/internal/cache"
@@ -154,6 +155,11 @@ func buildTable(file string, pos int, s *ast.CreateTableStmt) (*cache.Table, err
 
 	t := &cache.Table{Schema: CatalogSchemaName, Name: s.Table.Name.O}
 	for i, def := range s.Cols {
+		if def.Tp.GetType() == parsermysql.TypeGeometry {
+			// No Go mapping, and the catalog spelling is not pinned
+			// against a server.
+			return reject(fmt.Sprintf("the spatial column %q", def.Name.Name.O))
+		}
 		col := cache.Column{
 			Name:     def.Name.Name.O,
 			Att:      int16(i + 1), // information_schema ordinal_position

@@ -73,8 +73,8 @@ database:
 The discipline, relative to the server backend:
 
 - **Schema files must be plain DDL**: `CREATE TABLE`, `DROP TABLE`,
-  and `SET` statements only. `ALTER TABLE`, views, and generated
-  columns are refused (`SQLETCH215`) — consolidate migrations into a
+  and `SET` statements only. `ALTER TABLE`, views, generated columns,
+  and spatial columns are refused (`SQLETCH215`) — consolidate migrations into a
   dump, or use the server backend.
 - **Expression result columns** (`count(*)`, arithmetic, `concat`)
   need an `AS` alias *and* a `-- @column alias: type` annotation
