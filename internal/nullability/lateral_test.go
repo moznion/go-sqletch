@@ -384,6 +384,8 @@ func TestAnalyze_LateralCastCall(t *testing.T) {
 			sql: "SELECT l.v FROM (SELECT * FROM ta) AS d LEFT JOIN LATERAL (SELECT " + item + " AS v) AS l ON false"})
 	}
 	cases = append(cases,
+		foldCase{name: "polymorphic type", cat: cat, cols: v, want: null,
+			sql: "SELECT l.v FROM ta LEFT JOIN LATERAL (SELECT anyelement(ta.n) AS v) AS l ON false"},
 		foldCase{name: "type name in another case", cat: cat, cols: []dialect.ColumnDesc{col("v", oidTA, 3)}, want: null,
 			sql: `SELECT l.v FROM ta LEFT JOIN LATERAL (SELECT "Mood"(ta.r) AS v) AS l ON false WHERE ta.r IS NOT NULL`})
 	// No column has a type of these names, or the call reads no plain column.

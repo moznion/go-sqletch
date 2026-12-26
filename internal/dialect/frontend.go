@@ -199,8 +199,9 @@ type ColRef struct {
 type ColumnOrigin struct {
 	// Path is the column's path; it ends in "*" for a star.
 	Path []string
-	// Casts are the names that the item calls as functions on the column. The
-	// reading holds only if each of them names the column's type.
+	// Casts are the names that the item calls as functions on the column,
+	// except those of polymorphic types (`anyelement`), which keep it whatever
+	// its type is. The reading holds only if each names the column's type.
 	Casts []string
 }
 

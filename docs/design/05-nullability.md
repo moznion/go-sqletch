@@ -212,13 +212,15 @@ distrusting the whole statement. Mechanics:
   | `(t).c`, `c(t)`, `(t.*).c`, `c(t.*)` | when `c` is a column of `t` |
   | `x::type`, `CAST(x AS type)` | when `x` already has the type and its modifier; the analyzer assumes it does |
   | `type(x)`, `s.type(x)`, `(x).type`, `TREAT(x AS type)` | when `x` already has the type |
+  | `anyelement(x)`, `(x).anyelement` and the other polymorphic types | when `x` is a string (`text`, `varchar`, …) |
   | `record(d)`, `(d).record`, `d.record` below one of the row forms | when `d` is a derived table or CTE, whose row has the type `record` |
 
   `COLLATE`, subscripts, operators, `coalesce`, scalar subqueries and fields
   of a composite column are never attributed.
   - The parse tree cannot tell `c(t)`, `type(x)` and a function call apart, so
     a call with one argument, and `(x).name`, has one origin per reading and
-    each is followed. The reading as a cast counts only if some column in the
+    each is followed. The reading as a cast to a polymorphic type always
+    counts. That to another type counts only if some column in the
     catalog has a type of that name (`ColumnOrigin.Casts`): only a column
     in the catalog can be judged non-null, and the cast keeps its source only
     when it names the column's type. So `abs(t.c)` poisons nothing, unless a

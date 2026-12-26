@@ -228,6 +228,7 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   one-argument call is a field (`c(t)`) AND a cast (`int4(t.c)` keeps the
   column's source): follow both. No list of builtin functions can rule the
   cast out (a type can have any name); only the catalog's column types can.
+  A polymorphic type (`anyelement(t.s)`) keeps every string column.
   Statement-level
   set ops/grouping sets (plus db-qualified names on MySQL/SQLite)
   still disable narrowing wholesale. Proven counterexamples live in

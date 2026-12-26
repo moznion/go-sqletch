@@ -1094,6 +1094,15 @@ func (t *tree) TargetItems() []dialect.TargetItem {
 // nothing, so its fields are still the columns of the relation.
 const rowType = "record"
 
+// polymorphic holds the polymorphic pseudo-types. A cast to one changes neither
+// the value nor its type, whatever that is; a call accepts only a string.
+var polymorphic = map[string]bool{
+	"any": true, "anyelement": true, "anyarray": true, "anynonarray": true,
+	"anyenum": true, "anyrange": true, "anymultirange": true,
+	"anycompatible": true, "anycompatiblearray": true, "anycompatiblenonarray": true,
+	"anycompatiblerange": true, "anycompatiblemultirange": true,
+}
+
 // origins returns TargetItem.Origins: PostgreSQL attributes an item that its
 // parser turns into a plain column (markTargetListOrigin).
 func origins(node *pgquery.Node) []dialect.ColumnOrigin {
@@ -1159,7 +1168,7 @@ func applied(from []dialect.ColumnOrigin, name string, field bool) []dialect.Col
 	}
 	for _, o := range from {
 		o.Path = row(o.Path)
-		if name != rowType || !isRow(o) {
+		if !polymorphic[name] && (name != rowType || !isRow(o)) {
 			o.Casts = append(slices.Clip(o.Casts), name)
 		}
 		add(o)

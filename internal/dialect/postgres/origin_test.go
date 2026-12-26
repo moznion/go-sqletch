@@ -41,6 +41,14 @@ func TestTargetItems_Origins(t *testing.T) {
 		{"((t).c).d", []string{"t.c.d", "t.c|d", "t|c|d"}, nil},
 		{"d(c(t))", []string{"t.c.d", "t.c|d", "t|c|d"}, nil},
 
+		// a cast to a polymorphic type keeps every string column
+		{"anyelement(t.c)", []string{"t.c.anyelement", "t.c"}, nil},
+		{"(t.c).anyelement", []string{"t.c.anyelement", "t.c"}, nil},
+		{`pg_catalog."any"(t.c)`, []string{"t.c"}, nil},
+		{"text(s.anyelement(t.c))", []string{"t.c.text", "t.c|text"}, nil},
+		{"s.anyelement(text(t.c))", []string{"t.c.text", "t.c|text"}, nil},
+		{`"AnyElement"(t.c)`, []string{"t.c.AnyElement", "t.c|AnyElement"}, nil},
+
 		// record keeps the row of a derived table
 		{"record(t)", []string{"t.record", "t|record"}, nil},
 		{"t.record", []string{"t.record", "t|record"}, []string{"t", "record"}},

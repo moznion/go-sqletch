@@ -183,8 +183,9 @@ What this means in practice:
   non-null; using it in the subquery's `WHERE` or in an expression has no
   effect on it. A cast (`u.id::bigint`) counts as the column itself, and so
   does a one-argument call named after the type of any column in your schema
-  (`date(u.created_on)`); `abs(u.id)` or `u.id + 0` does not. On MySQL an outer column returned by a `LATERAL` subquery
-  is always nullable, and the table keeps its verdicts.
+  (`date(u.created_on)`) or after a polymorphic type (`anyelement(u.name)`);
+  `abs(u.id)` or `u.id + 0` does not. On MySQL an outer column returned by a
+  `LATERAL` subquery is always nullable, and the table keeps its verdicts.
 - **A column renamed inside a derived table or CTE is nullable on MySQL.**
   MySQL reports such a column under its new name, so sqletch cannot rely on
   the report: in

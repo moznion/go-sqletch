@@ -278,6 +278,12 @@ func TestLateralAttributedForms_Postgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A cast to a polymorphic type changes nothing; as a call it takes a string.
+	var polymorphic []string
+	if err := conn.QueryRow(ctx, "SELECT array_agg(quote_ident(typname) || '(ty.s)' ORDER BY typname)"+
+		" FROM pg_type WHERE typtype = 'p' AND typname LIKE 'any%'").Scan(&polymorphic); err != nil || len(polymorphic) < 12 {
+		t.Fatalf("polymorphic types: %v, %v", polymorphic, err)
+	}
 	const row, record = "ty", "(SELECT * FROM ty) AS ty" // the type of ty's row
 	for _, tc := range []struct {
 		from       string
@@ -293,6 +299,11 @@ func TestLateralAttributedForms_Postgres(t *testing.T) {
 			"pg_catalog.int4(ty.id)", "int4(VARIADIC ty.id)", "TREAT(ty.id AS integer)", "int4(public.ty.id)",
 			"date(d)", "int4((ty).id)", "int4(id(ty))", "date(date(ty.d))", "date(ty.d)::date", "date(ty.d::date)",
 			"(ty.id).int4", "(id).int4", "(ty).id.int4", "(id(ty)).int4", "(int4(ty.id)).int4", "(ty.id).int4.int4", "(ty.m).mood",
+		}},
+		{row, true, polymorphic},
+		{row, true, []string{
+			"anyelement(ty.vc)", "anyelement(ty.v5)", "anyelement(ty.lo)", "anyelement(ty.c3)", "pg_catalog.anyelement(ty.s)", "(ty.s).anyelement",
+			"text(anyelement(ty.s))", "anyelement(text(ty.s))", "anyelement(s(ty))", "s(ty::anyelement)",
 		}},
 		{record, true, []string{
 			"(ty::record).id", "(record(ty)).id", "(record(ty.*)).id", "(pg_catalog.record(ty)).id", "id(record(ty))", "(ty.record).id",
