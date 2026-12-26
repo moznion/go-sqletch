@@ -1,5 +1,24 @@
 # Changelog
 
+## [v0.0.13](https://github.com/moznion/go-sqletch/compare/v0.0.12...v0.0.13) - 2026-12-26
+
+- build(deps): bump Songmu/tagpr from 1.22.0 to 1.22.1 by @dependabot[bot] in https://github.com/moznion/go-sqletch/pull/229
+- build(deps): bump golangci/golangci-lint-action from 9.3.0 to 10.0.0 by @dependabot[bot] in https://github.com/moznion/go-sqletch/pull/230
+- build(deps): bump the go-modules group across 1 directory with 2 updates by @dependabot[bot] in https://github.com/moznion/go-sqletch/pull/231
+- chore(ci): run staticcheck through golangci-lint again by @moznion in https://github.com/moznion/go-sqletch/pull/241
+- build(deps): bump github.com/jackc/pgx/v5 from 5.13.0 to 5.14.0 by @moznion in https://github.com/moznion/go-sqletch/pull/243
+- fix(sqlite): update rqlite/sql and walk its new expression positions by @moznion in https://github.com/moznion/go-sqletch/pull/244
+- chore(ci): lock GitHub Actions and the editor grammar tools by @moznion in https://github.com/moznion/go-sqletch/pull/245
+- fix(nullability): total expressions are nullable under set operations and grouping sets by @moznion in https://github.com/moznion/go-sqletch/pull/232
+- test(nullability): fuzz verdict soundness against real engines by @moznion in https://github.com/moznion/go-sqletch/pull/233
+- test: fail on parser AST kinds and fields the walkers do not account for by @moznion in https://github.com/moznion/go-sqletch/pull/234
+- fix(policy): report every SQLite table read to the policy weaver by @moznion in https://github.com/moznion/go-sqletch/pull/252
+- test(sqlite): cover parenthesized joins in the AST registry by @moznion in https://github.com/moznion/go-sqletch/pull/253
+- test(postgres): record the `JOIN … USING` column gap by @moznion in https://github.com/moznion/go-sqletch/pull/254
+- build(deps-dev): bump tree-sitter-cli from 0.25.10 to 0.27.3 in /editors/tree-sitter-sqletch by @dependabot[bot] in https://github.com/moznion/go-sqletch/pull/246
+- build(deps): bump vscode-languageclient from 9.0.1 to 12.0.0 in /editors/vscode by @dependabot[bot] in https://github.com/moznion/go-sqletch/pull/247
+- fix(policy): weave an ON conjunct only where it provably scopes the table by @moznion in https://github.com/moznion/go-sqletch/pull/235
+
 ## [v0.0.12](https://github.com/moznion/go-sqletch/compare/v0.0.11...v0.0.12) - 2026-12-11
 
 - build(deps): bump actions/setup-node from 7.1.0 to 7.2.0 by @dependabot[bot] in https://github.com/moznion/go-sqletch/pull/224
