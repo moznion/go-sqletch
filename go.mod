@@ -11,7 +11,7 @@ require (
 	github.com/ncruces/go-sqlite3 v0.39.0
 	github.com/pganalyze/pg_query_go/v6 v6.2.5
 	github.com/pingcap/tidb/pkg/parser v0.0.0-20260801050029-6f5bfe198fa0
-	github.com/rqlite/sql v0.0.0-20260224021119-1b2524a41372
+	github.com/rqlite/sql v0.0.0-20261016220845-5c0832fea6e1
 	github.com/spf13/cobra v1.10.2
 	github.com/testcontainers/testcontainers-go v0.45.0
 	github.com/testcontainers/testcontainers-go/modules/mysql v0.45.0

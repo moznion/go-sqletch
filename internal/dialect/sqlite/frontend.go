@@ -11,29 +11,27 @@ import (
 
 // Frontend is the rqlite/sql-backed grammar frontend for SQLite: a
 // pure-Go parser with byte offsets on every node (including relation
-// names, unlike the TiDB AST). Known parser gaps versus the current
-// SQLite grammar — RIGHT/FULL JOIN (3.39+) — surface as parse
-// diagnostics; the real-engine oracle backstops everything the
+// names, unlike the TiDB AST). RIGHT/FULL JOIN (3.39+) is refused as a
+// parse diagnostic; the real-engine oracle backstops everything the
 // grammar accepts.
 type Frontend struct{}
 
 var _ dialect.Frontend = Frontend{}
 
 func (Frontend) Parse(sqlText string) (dialect.Tree, error) {
-	// rqlite/sql predates SQLite 3.39's RIGHT/FULL JOIN and has no operator
-	// for them: it silently parses `a RIGHT JOIN b` as `a AS "RIGHT" INNER
-	// JOIN b` (RIGHT becomes an alias). The real engine runs it as a true
-	// RIGHT/FULL OUTER JOIN, so the analyzer would see INNER and miss the
-	// null-extension — narrowing a NOT NULL column on the preserved side
-	// that the engine can return NULL for (silent for BLOB columns, where
-	// a NULL scans as nil with no error; audit-18). Detect the construct
-	// lexically and reject it, per this frontend's stated contract.
+	// This facade does not model RIGHT/FULL JOIN: joinType would report
+	// INNER and the analyzer would miss the null-extension of the left
+	// side — narrowing a NOT NULL column that the engine can return NULL
+	// for (silent for BLOB columns, where a NULL scans as nil with no
+	// error; audit-18). Detect the construct lexically and reject it, per
+	// this frontend's stated contract; the check does not depend on which
+	// join operators the parser version knows.
 	if pos, ok := unsupportedRightFullJoin(sqlText); ok {
 		return nil, &dialect.ParseError{Pos: pos, Msg: "RIGHT/FULL JOIN is not supported by the SQLite frontend; rewrite it as a LEFT JOIN"}
 	}
 	r2b := runeToByteTable(sqlText)
-	// `$` / non-ASCII inside an unquoted identifier: rqlite cannot scan
-	// them, the engine can (ident_rewrite.go). The rewrite keeps every
+	// `$` / non-ASCII inside an unquoted identifier: the engine
+	// takes them, rqlite may not (ident_rewrite.go). The rewrite keeps every
 	// rune offset.
 	parseText, words, err := rewriteIdents(sqlText)
 	if err != nil {
@@ -51,7 +49,7 @@ func (Frontend) Parse(sqlText string) (dialect.Tree, error) {
 }
 
 // unsupportedRightFullJoin reports the byte offset of a `RIGHT`/`FULL`
-// [`OUTER`] `JOIN` keyword sequence that rqlite/sql cannot represent, so
+// [`OUTER`] `JOIN` keyword sequence, which the facade does not model, so
 // the query must be rejected rather than silently mis-analyzed. A `RIGHT`
 // or `FULL` identifier introduced by `AS` is a deliberate table alias
 // (`t AS right JOIN u`), which both rqlite and the engine run as an INNER
@@ -339,7 +337,13 @@ func (t *tree) HasConflictUpdate() bool {
 		}
 		// ON CONFLICT … DO UPDATE modifies rows on a conflict; DO NOTHING
 		// (DoUpdate position invalid) does not.
-		return s.UpsertClause != nil && s.UpsertClause.DoUpdate.IsValid()
+		// An INSERT may carry several clauses; any one can modify.
+		for _, u := range s.UpsertClauses {
+			if u != nil && u.DoUpdate.IsValid() {
+				return true
+			}
+		}
+		return false
 	case *rsql.UpdateStatement:
 		// UPDATE OR REPLACE deletes any OTHER row the updated values
 		// collide with — a row the statement's (woven) WHERE never
@@ -486,8 +490,7 @@ func joinType(op *rsql.JoinOperator) dialect.JoinType {
 }
 
 // collectSource flattens the FROM tree. nullable tracks null-extended
-// outer-join sides (the right of LEFT; the rqlite/sql grammar predates
-// SQLite's RIGHT/FULL JOIN).
+// outer-join sides (the right of LEFT; Parse refuses RIGHT/FULL JOIN).
 func collectSource(src rsql.Source, join dialect.JoinType, nullable bool, out *[]dialect.RelRef) {
 	switch v := src.(type) {
 	case *rsql.JoinClause:
@@ -716,7 +719,9 @@ func (t *tree) DeepTables() []dialect.TableRef {
 			}
 		}
 		w.walkSelect(s.Select)
-		w.walkUpsert(s.UpsertClause)
+		for _, u := range s.UpsertClauses {
+			w.walkUpsert(u)
+		}
 		w.walkReturning(s.ReturningClause)
 	}
 	for i := range w.out {
@@ -877,6 +882,7 @@ func (w *tableWalker) walkExpr(e rsql.Expr) {
 		} else {
 			w.walkExpr(v.Y)
 		}
+		w.walkExpr(v.EscapeExpr) // LIKE … ESCAPE (SELECT …)
 	case *rsql.UnaryExpr:
 		w.walkExpr(v.X)
 	case *rsql.ParenExpr:
@@ -995,7 +1001,9 @@ func (t *tree) ColumnRefs() []dialect.ColRef {
 		if s.Select != nil {
 			w.walkSelect(s.Select, true, nil)
 		}
-		w.walkUpsert(s.UpsertClause, false, nil)
+		for _, u := range s.UpsertClauses {
+			w.walkUpsert(u, false, nil)
+		}
 		if s.ReturningClause != nil {
 			for _, rc := range s.ReturningClause.Columns {
 				w.walkResultColumn(rc, false, nil)
@@ -1182,6 +1190,7 @@ func (w *refWalker) walkExpr(e rsql.Expr, inSub bool, scope []string) {
 	case *rsql.BinaryExpr:
 		w.walkExpr(v.X, inSub, scope)
 		w.walkExpr(v.Y, inSub, scope)
+		w.walkExpr(v.EscapeExpr, inSub, scope)
 	case *rsql.UnaryExpr:
 		w.walkExpr(v.X, inSub, scope)
 	case *rsql.ParenExpr:
