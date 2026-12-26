@@ -27,7 +27,7 @@ func postgresNullDialect() nullDialect {
 	return nullDialect{
 		name: "postgres", rightJoin: true, fullJoin: true, lateral: true, rowField: true, nestedWith: true,
 		filterAgg: true, rollup: "ROLLUP (%s)", returning: true,
-		dmlCTE: true, inherit: true, sfx: fmt.Sprintf("_p%d", os.Getpid()),
+		dmlCTE: true, inherit: true, tableLists: true, sfx: fmt.Sprintf("_p%d", os.Getpid()),
 	}
 }
 
@@ -106,9 +106,13 @@ func FuzzNullabilitySound_Postgres(f *testing.F) {
 		// 1, among others, catches an analyzer that looks for grouping sets in
 		// the rendering at hand only.
 		f.Add(nullBlocksInput(i))
+		f.Add(nullListInput(i))
 	}
 	f.Add(nullMergedInput(652))  // IS NOT NULL on a name USING merges with the null-extended column
 	f.Add(nullSharedInput(6084)) // IS NOT NULL on an item named like a relation that a join group's alias hides
+	f.Add(nullListInput(330))    // IS NOT NULL on a name that a table's column list gives to another column
+	f.Add(nullListInput(273))    // the same with a join group's column list
+	f.Add(nullListInput(85333))  // a strict aggregate over a name that a table's column list gives to another column
 	f.Add(nullCTEInput(32011))   // a WITH RECURSIVE body reading another CTE, null-extended outside
 	f.Add(nullOuterInput(1104))  // an outer column returned by a null-extended LATERAL body
 	f.Add(nullOuterInput(44912)) // the same below grouping sets
@@ -232,6 +236,11 @@ func TestNullabilitySound_PostgresMergedColumnsAreLive(t *testing.T) {
 
 func TestNullabilitySound_PostgresSharedNamesAreLive(t *testing.T) {
 	checkNullGeneratorLive(t, postgresNullDialect(), newPostgresNullEngine(t), nullSharedInput, 1500, "item named like a hidden relation")
+}
+
+func TestNullabilitySound_PostgresColumnListsAreLive(t *testing.T) {
+	checkNullGeneratorLive(t, postgresNullDialect(), newPostgresNullEngine(t), nullListInput, 1500,
+		"column list on a table", "column list on a subquery", "column list on a join group", "column list shorter than the table")
 }
 
 func TestNullabilitySound_MySQLMergedColumnsAreLive(t *testing.T) {
