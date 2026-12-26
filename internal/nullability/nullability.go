@@ -875,8 +875,8 @@ func collectPresence(t dialect.Tree, env cteEnv,
 		}
 	}
 
-	for _, d := range here.derived {
-		descend(d.Tree, false, here.inside(d), maxR, names, nullExt || d.NullableSide, true, present, res, memo)
+	for i, d := range here.derived {
+		descend(d.Tree, false, here.inside(i), maxR, names, nullExt || d.NullableSide, true, present, res, memo)
 	}
 }
 

@@ -205,9 +205,15 @@ distrusting the whole statement. Mechanics:
   (`TargetItem.Origin`): `t.c`, `t.*`, `(t).c`, `c(t)` and casts of
   these; an outer column in a filter or an expression poisons nothing.
   - A name is resolved from the inside out and stops at the first relation
-    that must have it. A relation that only may have it (its columns are not
-    known, or `RelRef.Renamed`: a column list, a join alias or a `USING`
-    alias gives it other names) is poisoned as well, and the search goes on.
+    that must have it. A relation that only may have it is poisoned as well,
+    and the search goes on. This is a relation whose names are not all known
+    (a function, a body with a star or an unnamed item, a name that a later
+    CTE of a `WITH RECURSIVE` list may take), one with other names
+    (`RelRef.Renamed`: a column list, a join alias or a `USING` alias), and
+    any relation with the table's name when the item names a schema.
+  - The relations that a LATERAL item sees are those before it. The item is
+    found by `RelRef.Derived`, not by its alias, which can be missing or
+    repeated.
   - An outer column that a clean, inner-joined LATERAL body returns keeps
     its verdict, also under an `IS NOT NULL` filter on the outer relation.
   - On MySQL an outer column never confirms the reported name (§2a), so it

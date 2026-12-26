@@ -21,18 +21,16 @@ type level struct {
 	derived []dialect.SubRel
 }
 
-// inside returns the scope of a derived table's body. A LATERAL body sees the
-// relations before it. Aliases can repeat where a join alias hides one, so the
-// last relation of the name is taken, which leaves out none.
-func (l *level) inside(d dialect.SubRel) cteEnv {
+// inside returns the scope of the body of derived[i]. A LATERAL body sees the
+// relations before its own item. The item is found by RelRef.Derived, never by
+// its alias, which can be missing or repeated: a later relation would then
+// hide the one the body really reads.
+func (l *level) inside(i int) cteEnv {
 	env := l.env
-	if d.Lateral {
+	if l.derived[i].Lateral {
 		before := *l
-		for i, rel := range slices.Backward(l.rels) {
-			if rel.Table == "" && rel.Alias == d.Alias {
-				before.rels = l.rels[:i]
-				break
-			}
+		if at := slices.IndexFunc(l.rels, func(rel dialect.RelRef) bool { return rel.Derived == i+1 }); at >= 0 {
+			before.rels = l.rels[:at]
 		}
 		env.lateral, env.outer = true, &before
 	}
@@ -59,8 +57,8 @@ func (o *outerReads) body(t dialect.Tree, env cteEnv) {
 	o.seen[t] = true
 	l := &level{env: o.names.scope(t, env), rels: t.Relations(), derived: t.DerivedRels()}
 	o.selected(t, l)
-	for _, d := range l.derived {
-		o.body(d.Tree, l.inside(d))
+	for i, d := range l.derived {
+		o.body(d.Tree, l.inside(i))
 	}
 	for _, rel := range l.rels {
 		o.ctes(rel, l.env)
@@ -111,11 +109,10 @@ func (o *outerReads) poison(rel dialect.RelRef, l *level) {
 		o.ctes(rel, l.env)
 		return
 	}
-	for _, d := range l.derived {
-		if d.Alias == rel.Alias {
-			poison(d.Tree.DeepTables(), l.env, o.names, o.present)
-			o.body(d.Tree, l.inside(d))
-		}
+	if i := rel.Derived - 1; i >= 0 {
+		body := l.derived[i].Tree
+		poison(body.DeepTables(), l.env, o.names, o.present)
+		o.body(body, l.inside(i))
 	}
 }
 
@@ -142,19 +139,19 @@ func (o *outerReads) exposes(rel dialect.RelRef, l *level, name string) (may, mu
 		return true, false
 	}
 	if rel.Table == "" {
-		named := false
-		for _, d := range l.derived { // all of that alias: see inside
-			if d.Alias == rel.Alias {
-				if !o.lists(d.Tree, name) {
-					return true, false
-				}
-				named = true
-			}
+		if rel.Derived == 0 {
+			return true, false
 		}
-		return true, named
+		return o.outputs(l.derived[rel.Derived-1].Tree, nil, name)
+	}
+	if len(k.later(l.env, rel)) > 0 { // WITH RECURSIVE makes it visible
+		return true, false
 	}
 	if ctes, hidden := k.ctes(l.env, rel); len(ctes) > 0 {
-		return true, hidden && len(ctes) == 1 && len(ctes[0].def.Columns) == 0 && o.lists(ctes[0].def.Tree, name)
+		if !hidden || len(ctes) > 1 {
+			return true, false
+		}
+		return o.outputs(ctes[0].def.Tree, ctes[0].def.Columns, name)
 	}
 	certain, tables := k.tables(rel.Schema, rel.Table)
 	for _, t := range tables {
@@ -165,16 +162,33 @@ func (o *outerReads) exposes(rel dialect.RelRef, l *level, name string) (may, mu
 	return may, must
 }
 
-// lists reports whether t's select list names an output column name.
-func (o *outerReads) lists(t dialect.Tree, name string) bool {
-	if t == nil {
-		return false
+// outputs is exposes for the body t of a derived table or CTE; list is the
+// column list after its name, which renames the first outputs. The body may
+// have any name when it is a data-modifying CTE or a set operation, or when an
+// item says none: the server names an expression and expands a star.
+func (o *outerReads) outputs(t dialect.Tree, list []string, name string) (may, must bool) {
+	k := o.names
+	if slices.ContainsFunc(list, func(c string) bool { return k.col(c) == k.col(name) }) {
+		return true, true
 	}
-	return slices.ContainsFunc(t.TargetItems(), func(it dialect.TargetItem) bool {
+	if t == nil {
+		return true, false
+	}
+	items := t.TargetItems()
+	may = len(items) == 0
+	for i, it := range items {
 		out := it.Name
 		if out == "" && len(it.Column) > 0 {
 			out = it.Column[len(it.Column)-1]
 		}
-		return o.names.col(out) == o.names.col(name)
-	})
+		switch {
+		case out == "" && len(list) > 0:
+			return true, false // a star moves the outputs that list renames
+		case out == "":
+			may = true
+		case i >= len(list) && k.col(out) == k.col(name):
+			return true, true
+		}
+	}
+	return may, false
 }

@@ -67,6 +67,10 @@ type RelRef struct {
 	// column list, or a join around it has an alias (`(a JOIN b) AS j`,
 	// `a JOIN b USING (k) AS j`). Only the PostgreSQL facade sets it.
 	Renamed bool
+	// Derived is the 1-based index in DerivedRels() of the derived table this
+	// relation is; 0 for any other relation. An alias cannot identify it: two
+	// items can have the same one, or none. Only the PostgreSQL facade sets it.
+	Derived int
 }
 
 // TableRef is one base-table name referenced anywhere in the

@@ -510,9 +510,13 @@ func collectFromItem(node *pgquery.Node, join dialect.JoinType, nullable bool, o
 		if rs.Alias != nil {
 			alias = rs.Alias.Aliasname
 		}
+		derived := 0 // the ones before it; collectDerived has the same order
+		for _, rel := range *out {
+			derived = max(derived, rel.Derived)
+		}
 		*out = append(*out, dialect.RelRef{
 			Alias: alias, Renamed: len(rs.GetAlias().GetColnames()) > 0,
-			Loc: -1, Join: join, NullableSide: nullable,
+			Loc: -1, Join: join, NullableSide: nullable, Derived: derived + 1,
 		})
 	case node.GetRangeFunction() != nil:
 		rf := node.GetRangeFunction()
@@ -1069,6 +1073,9 @@ func (t *tree) TargetItems() []dialect.TargetItem {
 			if !item.Star {
 				item.Column = quals
 			}
+		}
+		if ind := rt.Val.GetAIndirection().GetIndirection(); item.Star || len(ind) > 0 && ind[len(ind)-1].GetAStar() != nil {
+			item.Name = "" // the server ignores the alias of a star
 		}
 		item.Origin = originPath(rt.Val)
 		if fc := rt.Val.GetFuncCall(); fc != nil {

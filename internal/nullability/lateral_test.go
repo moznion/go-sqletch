@@ -3,6 +3,7 @@ package nullability
 import (
 	"testing"
 
+	"github.com/moznion/go-sqletch/internal/cache"
 	"github.com/moznion/go-sqletch/internal/dialect"
 	"github.com/moznion/go-sqletch/internal/dialect/mysql"
 	"github.com/moznion/go-sqletch/internal/dialect/postgres"
@@ -16,7 +17,9 @@ import (
 func runLateralCases(t *testing.T, cases []foldCase) {
 	t.Helper()
 	for i := range cases {
-		cases[i].cat = foldCatalog(foldTable("tc", oidTC))
+		if cases[i].cat == nil {
+			cases[i].cat = foldCatalog(foldTable("tc", oidTC))
+		}
 	}
 	runFoldCases(t, postgres.Profile{}, postgres.Frontend{}, cases)
 }
@@ -83,6 +86,8 @@ func TestAnalyze_LateralOuterColumnNeverNarrows(t *testing.T) {
 			sql: "SELECT l.n FROM ta JOIN LATERAL (WITH c AS (SELECT ta.n FROM tb) SELECT q.n FROM (SELECT c.n FROM c GROUP BY ROLLUP (c.n)) AS q) AS l ON true"},
 		{name: "recursive list reads a later CTE", cols: ta, want: null,
 			sql: "SELECT l.n FROM ta JOIN LATERAL (WITH RECURSIVE d AS (SELECT c.n FROM tc LEFT JOIN c ON false), c AS (SELECT ta.n) SELECT d.n FROM d) AS l ON true"},
+		{name: "alias on a star of the body's own derived table", cols: ta, want: null,
+			sql: "SELECT l.n AS v FROM ta LEFT JOIN LATERAL (SELECT n FROM (SELECT (w).* AS n FROM (SELECT 1 AS k) AS w) AS q) AS l ON false"},
 		{name: "item named like one that a join alias hides", cols: ta, want: null,
 			sql: "SELECT l.n FROM ((SELECT 1 AS one) AS l JOIN tb ON true) AS j CROSS JOIN ta LEFT JOIN LATERAL (SELECT ta.n) AS l ON false"},
 		{name: "body renames the column its FROM hides", cols: ta, want: null,
@@ -105,6 +110,88 @@ func TestAnalyze_LateralOuterColumnNeverNarrows(t *testing.T) {
 			sql: "SELECT m.id FROM tc AS j JOIN LATERAL (SELECT l.id FROM ta JOIN tb USING (id) AS j LEFT JOIN LATERAL (SELECT j.id) AS l ON false) AS m ON true"},
 		{name: "outer column list", cols: ta, want: null,
 			sql: "SELECT l.v FROM ta AS x(k, v) LEFT JOIN LATERAL (SELECT v) AS l ON false"},
+	})
+}
+
+// Two items of one FROM clause can have one name, or none: an unnamed
+// derived table or function, and a name that a join alias hides. The body must
+// not see the relations after its own item.
+func TestAnalyze_LateralItemsWithoutAUniqueName(t *testing.T) {
+	n, r := []dialect.ColumnDesc{col("v", oidTA, 2)}, []dialect.ColumnDesc{col("v", oidTA, 3)}
+	null := []bool{true}
+	runLateralCases(t, []foldCase{
+		{name: "later relation named like the outer one, beside unnamed items", cols: n, want: null,
+			sql: "SELECT x.v FROM ta, LATERAL (SELECT v FROM tc LEFT JOIN LATERAL (SELECT ta.n AS v) ON false, tb AS ta, (SELECT 1 AS one)) AS x"},
+		{name: "later relation named like the outer one, beside an unnamed function", cols: n, want: null,
+			sql: "SELECT x.v FROM ta, LATERAL (SELECT v FROM tc LEFT JOIN LATERAL (SELECT ta.n AS v) ON false, tb AS ta, generate_series(1, 1)) AS x"},
+		{name: "later relation named like the outer one, IS NOT NULL filter", cols: r, want: null,
+			sql: "SELECT x.v FROM ta, LATERAL (SELECT v FROM tc LEFT JOIN LATERAL (SELECT ta.r AS v) ON false, tb AS ta, (SELECT 1 AS one)) AS x WHERE ta.r IS NOT NULL"},
+		{name: "later relation named like the outer one, grouping sets", cols: n, want: null,
+			sql: "SELECT x.v FROM ta, LATERAL (SELECT v FROM LATERAL (SELECT ta.n AS v FROM tc GROUP BY ROLLUP (ta.n)), tb AS ta, (SELECT 1 AS one)) AS x"},
+		{name: "later derived table named like the outer one", cols: n, want: null,
+			sql: "SELECT x.v FROM ta, LATERAL (SELECT v FROM tc LEFT JOIN LATERAL (SELECT ta.n AS v) ON false, (SELECT tb.n FROM tb) AS ta, (SELECT 1 AS one)) AS x"},
+		{name: "later relation named like the outer one, item name hidden by a join alias", cols: n, want: null,
+			sql: "SELECT x.v FROM ta, LATERAL (SELECT j.v FROM (LATERAL (SELECT ta.n AS v FROM tc GROUP BY ROLLUP (ta.n)) AS l CROSS JOIN tc) AS j, tb AS ta, (SELECT 1 AS one) AS l) AS x"},
+		{name: "later relation named like the outer one, three items of one name", cols: n, want: null,
+			sql: "SELECT x.v FROM ta, LATERAL (SELECT j.v FROM (tc LEFT JOIN LATERAL (SELECT ta.n AS v) AS l ON false) AS j, tb AS ta, (tc AS c2 CROSS JOIN (SELECT 2 AS two) AS l) AS k, (SELECT 1 AS one) AS l) AS x"},
+		{name: "item named like the relation its body reads", cols: n, want: null,
+			sql: "SELECT x.v FROM ta AS l JOIN LATERAL (SELECT l.n AS v FROM tc LEFT JOIN LATERAL (SELECT l.n) AS l ON false) AS x ON true"},
+		{name: "function named like a derived table that a join alias hides", cols: n, want: null,
+			sql: "SELECT l.n AS v FROM ta LEFT JOIN LATERAL (SELECT n FROM ((SELECT tb.n FROM tb) AS q JOIN tc ON true) AS j(a, b, c, d) CROSS JOIN generate_series(1, 1) AS q) AS l ON false"},
+	})
+}
+
+// WITH RECURSIVE makes a later definition visible, and it hides a table or an
+// outer CTE of its name.
+func TestAnalyze_LateralLaterCTEHidesARelation(t *testing.T) {
+	n, null := []dialect.ColumnDesc{col("v", oidTA, 2)}, []bool{true}
+	runLateralCases(t, []foldCase{
+		{name: "recursive list reads a later CTE named like a table", cols: n, want: null,
+			sql: "SELECT l.n AS v FROM ta JOIN LATERAL (WITH RECURSIVE d AS (SELECT n FROM tb), tb AS (SELECT 1 AS m) SELECT q.n FROM tc LEFT JOIN d AS q ON false) AS l ON true"},
+		{name: "recursive list reads a later CTE named like an outer one", cols: n, want: null,
+			sql: "WITH c AS (SELECT tb.n FROM tb) SELECT l.n AS v FROM ta JOIN LATERAL (WITH RECURSIVE d AS (SELECT n FROM c), c AS (SELECT 1 AS m) SELECT q.n FROM tc LEFT JOIN d AS q ON false) AS l ON true"},
+	})
+}
+
+// A schema-qualified name does not say whether a same-named relation has that
+// schema, so such a relation never ends the search.
+func TestAnalyze_LateralSchemaQualifiedName(t *testing.T) {
+	const oidOther = 50
+	inSchema := func(schema, name string, oid uint32) cache.Table {
+		tbl := foldTable(name, oid)
+		tbl.Schema = schema
+		return tbl
+	}
+	cat := &cache.Catalog{Tables: []cache.Table{inSchema("public", "ta", oidTA), inSchema("s2", "ta", oidOther)}}
+	n, null := []dialect.ColumnDesc{col("v", oidTA, 2)}, []bool{true}
+	runLateralCases(t, []foldCase{
+		{name: "schema-qualified name beside a table of another schema", cat: cat, cols: n, want: null,
+			sql: "SELECT l.n AS v FROM ta LEFT JOIN LATERAL (SELECT public.ta.n FROM s2.ta) AS l ON false"},
+		{name: "schema-qualified name below a table of another schema", cat: cat, cols: n, want: null,
+			sql: "SELECT l.n AS v FROM ta JOIN LATERAL (SELECT m.n FROM s2.ta LEFT JOIN LATERAL (SELECT public.ta.n) AS m ON false) AS l ON true"},
+	})
+}
+
+// An outer CTE or derived table whose output names are all known does not
+// supply another name.
+func TestAnalyze_LateralKeepsVerdictsOfKnownOutputs(t *testing.T) {
+	cols := []dialect.ColumnDesc{col("n", oidTA, 2), {Name: "v"}}
+	want := []bool{false, true}
+	runLateralCases(t, []foldCase{
+		{name: "CTE beside a function without a column list", cols: cols, want: want,
+			sql: "WITH r AS (SELECT o.id, o.n FROM ta AS o) SELECT r.n, e.v FROM r LEFT JOIN LATERAL (SELECT value AS v FROM jsonb_array_elements('[]'::jsonb)) AS e ON true"},
+		{name: "CTE beside a function", cols: cols, want: want,
+			sql: "WITH r AS (SELECT o.id, o.n FROM ta AS o) SELECT r.n, e.v FROM r LEFT JOIN LATERAL (SELECT v FROM generate_series(1, r.n) AS g(v)) AS e ON true"},
+		{name: "derived table beside a function", cols: cols, want: want,
+			sql: "SELECT r.n, e.v FROM (SELECT o.id, o.n FROM ta AS o) AS r LEFT JOIN LATERAL (SELECT v FROM generate_series(1, r.n) AS g(v)) AS e ON true"},
+		{name: "derived table beside VALUES", cols: cols, want: want,
+			sql: "SELECT r.n, e.v FROM (SELECT o.id, o.n FROM ta AS o) AS r LEFT JOIN LATERAL (SELECT v FROM (VALUES (1), (2)) AS w(v) WHERE v < r.n) AS e ON true"},
+		{name: "CTE with a column list beside a function", cols: cols, want: want,
+			sql: "WITH r(id, n) AS (SELECT o.id, o.n FROM ta AS o) SELECT r.n, e.v FROM r LEFT JOIN LATERAL (SELECT v FROM generate_series(1, r.n) AS g(v)) AS e ON true"},
+		{name: "the body's own CTE has a column list", cols: cols, want: want,
+			sql: "WITH a AS (SELECT id, n FROM ta), b(id, v) AS (SELECT id, n FROM tb) SELECT a.n, l.v FROM a LEFT JOIN LATERAL (SELECT v FROM b WHERE b.id = a.id) AS l ON true"},
+		{name: "the body's own recursive CTE has a column list", cols: cols, want: want,
+			sql: "SELECT r.n, l.v FROM (SELECT o.* FROM ta AS o) AS r LEFT JOIN LATERAL (WITH RECURSIVE b(v) AS (SELECT 5 UNION ALL SELECT v + 1 FROM b WHERE v < 6) SELECT v FROM b WHERE v < r.n) AS l ON true"},
 	})
 }
 
@@ -207,7 +294,7 @@ func TestOuterReads_SuppliesByBothKeys(t *testing.T) {
 		{"column of a table spelled apart", cteEnv{}, "TA", []string{"n"}, true, false},
 		{"no such column", cteEnv{}, "ta", []string{"v"}, false, false},
 		{"column of a CTE", one, "c", []string{"n"}, true, true},
-		{"unknown column of a CTE", one, "c", []string{"v"}, true, false},
+		{"unknown column of a CTE", one, "c", []string{"v"}, false, false},
 		{"column of a CTE spelled apart", one, "C", []string{"n"}, true, false},
 		{"column of one of two CTEs", two, "C", []string{"m"}, true, false},
 	} {
@@ -216,6 +303,45 @@ func TestOuterReads_SuppliesByBothKeys(t *testing.T) {
 		if may != tc.may || must != tc.must {
 			t.Errorf("%s: supplies() = %v, %v, want %v, %v", tc.name, may, must, tc.may, tc.must)
 		}
+	}
+}
+
+// Which names a derived table or CTE exposes: a name that only may be there is
+// a candidate, and a name that must be there ends the search.
+func TestOuterReads_Outputs(t *testing.T) {
+	o := newOuterReads(newNameKeys(postgres.Profile{}, foldCatalog()), map[uint32]*presence{})
+	for _, tc := range []struct {
+		body      string
+		list      []string
+		may, must bool
+	}{
+		{"SELECT 1 AS n", nil, true, true},
+		{"SELECT t.n FROM t", nil, true, true},
+		{"SELECT t.n AS v FROM t", nil, false, false},
+		{"SELECT 1 AS v, 2 AS w", nil, false, false},
+		{"SELECT f()", nil, true, false},
+		{"SELECT f(), 1 AS n", nil, true, true},
+		{"SELECT t.* FROM t", nil, true, false},
+		{"SELECT (t).* AS n FROM t", nil, true, false},
+		{"SELECT *, 1 AS n FROM t", nil, true, true},
+		{"SELECT 1 AS v UNION SELECT 2", nil, true, false},
+		{"SELECT 1 UNION SELECT 2", []string{"n"}, true, true},
+		{"SELECT *", []string{"n"}, true, true},
+		{"SELECT 1 AS n", []string{"v"}, false, false},
+		{"SELECT 1 AS v, 2 AS n", []string{"v"}, true, true},
+		{"SELECT 1, 2 AS n", []string{"v"}, true, false},
+		{"SELECT (t).*, 1 AS n FROM t", []string{"a", "b"}, true, false},
+	} {
+		tree, err := postgres.Frontend{}.Parse(tc.body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if may, must := o.outputs(tree, tc.list, "n"); may != tc.may || must != tc.must {
+			t.Errorf("%s with list %q: outputs() = %v, %v, want %v, %v", tc.body, tc.list, may, must, tc.may, tc.must)
+		}
+	}
+	if may, must := o.outputs(nil, []string{"v"}, "n"); !may || must {
+		t.Errorf("data-modifying CTE: outputs() = %v, %v, want true, false", may, must)
 	}
 }
 

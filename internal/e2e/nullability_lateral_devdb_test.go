@@ -116,6 +116,48 @@ var postgresLateralCases = []lateralCase{
 		sql: "SELECT l.id AS v FROM ta JOIN tb USING (id) AS j LEFT JOIN LATERAL (SELECT j.id) AS l ON false"},
 	{name: "outer column list", null: "v",
 		sql: "SELECT l.v FROM ta AS x(k, v) LEFT JOIN LATERAL (SELECT v) AS l ON false"},
+	{name: "later relation named like the outer one, beside unnamed items", null: "v",
+		sql: "SELECT x.v FROM ta, LATERAL (SELECT v FROM tc LEFT JOIN LATERAL (SELECT ta.n AS v) ON false, tb AS ta, (SELECT 1 AS one)) AS x"},
+	{name: "later relation named like the outer one, beside an unnamed function", null: "v",
+		sql: "SELECT x.v FROM ta, LATERAL (SELECT v FROM tc LEFT JOIN LATERAL (SELECT ta.n AS v) ON false, tb AS ta, generate_series(1, 1)) AS x"},
+	{name: "later relation named like the outer one, IS NOT NULL filter", null: "v",
+		sql: "SELECT x.v FROM ta, LATERAL (SELECT v FROM tc LEFT JOIN LATERAL (SELECT ta.r AS v) ON false, tb AS ta, (SELECT 1 AS one)) AS x WHERE ta.r IS NOT NULL"},
+	{name: "later relation named like the outer one, grouping sets", null: "v",
+		sql: "SELECT x.v FROM ta, LATERAL (SELECT v FROM LATERAL (SELECT ta.n AS v FROM tc GROUP BY ROLLUP (ta.n)), tb AS ta, (SELECT 1 AS one)) AS x"},
+	{name: "later derived table named like the outer one", null: "v",
+		sql: "SELECT x.v FROM ta, LATERAL (SELECT v FROM tc LEFT JOIN LATERAL (SELECT ta.n AS v) ON false, (SELECT tb.n FROM tb) AS ta, (SELECT 1 AS one)) AS x"},
+	{name: "later relation named like the outer one, item name hidden by a join alias", null: "v",
+		sql: "SELECT x.v FROM ta, LATERAL (SELECT j.v FROM (LATERAL (SELECT ta.n AS v FROM tc GROUP BY ROLLUP (ta.n)) AS l CROSS JOIN tc) AS j, tb AS ta, (SELECT 1 AS one) AS l) AS x"},
+	{name: "later relation named like the outer one, three items of one name", null: "v",
+		sql: "SELECT x.v FROM ta, LATERAL (SELECT j.v FROM (tc LEFT JOIN LATERAL (SELECT ta.n AS v) AS l ON false) AS j, tb AS ta, (tc AS c2 CROSS JOIN (SELECT 2 AS two) AS l) AS k, (SELECT 1 AS one) AS l) AS x"},
+	{name: "item named like the relation its body reads", null: "v",
+		sql: "SELECT x.v FROM ta AS l JOIN LATERAL (SELECT l.n AS v FROM tc LEFT JOIN LATERAL (SELECT l.n) AS l ON false) AS x ON true"},
+	{name: "function named like a derived table that a join alias hides", null: "v",
+		sql: "SELECT l.n AS v FROM ta LEFT JOIN LATERAL (SELECT n FROM ((SELECT tb.n FROM tb) AS q JOIN tc ON true) AS j(a, b, c, d) CROSS JOIN generate_series(1, 1) AS q) AS l ON false"},
+	{name: "recursive list reads a later CTE named like a table", null: "v",
+		sql: "SELECT l.n AS v FROM ta JOIN LATERAL (WITH RECURSIVE d AS (SELECT n FROM tb), tb AS (SELECT 1 AS m) SELECT q.n FROM tc LEFT JOIN d AS q ON false) AS l ON true"},
+	{name: "recursive list reads a later CTE named like an outer one", null: "v",
+		sql: "WITH c AS (SELECT tb.n FROM tb) SELECT l.n AS v FROM ta JOIN LATERAL (WITH RECURSIVE d AS (SELECT n FROM c), c AS (SELECT 1 AS m) SELECT q.n FROM tc LEFT JOIN d AS q ON false) AS l ON true"},
+	{name: "alias on a star of the body's own derived table", null: "v",
+		sql: "SELECT l.n AS v FROM ta LEFT JOIN LATERAL (SELECT n FROM (SELECT (w).* AS n FROM (SELECT 1 AS k) AS w) AS q) AS l ON false"},
+	{name: "schema-qualified name beside a table of another schema", null: "v",
+		sql: "SELECT l.n AS v FROM ta LEFT JOIN LATERAL (SELECT public.ta.n FROM s2.ta) AS l ON false"},
+	{name: "schema-qualified name below a table of another schema", null: "v",
+		sql: "SELECT l.n AS v FROM ta JOIN LATERAL (SELECT m.n FROM s2.ta LEFT JOIN LATERAL (SELECT public.ta.n) AS m ON false) AS l ON true"},
+	{name: "positive: CTE beside a function without a column list", null: "v", notNull: "n",
+		sql: "WITH r AS (SELECT o.id, o.n FROM ta AS o) SELECT r.n, e.v FROM r LEFT JOIN LATERAL (SELECT value AS v FROM jsonb_array_elements('[]'::jsonb)) AS e ON true"},
+	{name: "positive: CTE beside a function", null: "v", notNull: "n",
+		sql: "WITH r AS (SELECT o.id, o.n FROM ta AS o) SELECT r.n, e.v FROM r LEFT JOIN LATERAL (SELECT v FROM generate_series(1, r.n) AS g(v)) AS e ON true"},
+	{name: "positive: derived table beside a function", null: "v", notNull: "n",
+		sql: "SELECT r.n, e.v FROM (SELECT o.id, o.n FROM ta AS o) AS r LEFT JOIN LATERAL (SELECT v FROM generate_series(1, r.n) AS g(v)) AS e ON true"},
+	{name: "positive: derived table beside VALUES", null: "v", notNull: "n",
+		sql: "SELECT r.n, e.v FROM (SELECT o.id, o.n FROM ta AS o) AS r LEFT JOIN LATERAL (SELECT v FROM (VALUES (1), (2)) AS w(v) WHERE v < r.n) AS e ON true"},
+	{name: "positive: CTE with a column list beside a function", null: "v", notNull: "n",
+		sql: "WITH r(id, n) AS (SELECT o.id, o.n FROM ta AS o) SELECT r.n, e.v FROM r LEFT JOIN LATERAL (SELECT v FROM generate_series(1, r.n) AS g(v)) AS e ON true"},
+	{name: "positive: the body's own CTE has a column list", null: "v", notNull: "n",
+		sql: "WITH a AS (SELECT id, n FROM ta), b(id, v) AS (SELECT id, n FROM tb) SELECT a.n, l.v FROM a LEFT JOIN LATERAL (SELECT v FROM b WHERE b.id = a.id) AS l ON true"},
+	{name: "positive: the body's own recursive CTE has a column list", null: "v", notNull: "n",
+		sql: "SELECT r.n, l.v FROM (SELECT o.* FROM ta AS o) AS r LEFT JOIN LATERAL (WITH RECURSIVE b(v) AS (SELECT 5 UNION ALL SELECT v + 1 FROM b WHERE v < 6) SELECT v FROM b WHERE v < r.n) AS l ON true"},
 	{name: "positive: outer column of an inner-joined item", notNull: "v",
 		sql: "SELECT l.n AS v FROM ta JOIN LATERAL (SELECT ta.n FROM tb) AS l ON true"},
 	{name: "positive: outer column that a filter covers", notNull: "v",
@@ -173,7 +215,14 @@ func runLateralCases(t *testing.T, cases []lateralCase, p dialect.LexerProfile, 
 
 func TestLateralOuterColumn_Postgres(t *testing.T) {
 	conn, ctx := acquireWithSchema(t, lateralSchemaSQL)
-	for _, s := range lateralSeed {
+	const dropOther = "DROP SCHEMA IF EXISTS s2 CASCADE" // the reset covers public only
+	t.Cleanup(func() {
+		if _, err := conn.Exec(ctx, dropOther); err != nil {
+			t.Error(err)
+		}
+	})
+	other := []string{dropOther, "CREATE SCHEMA s2", "CREATE TABLE s2.ta (LIKE public.ta)", "INSERT INTO s2.ta VALUES (1, 1, 1)"}
+	for _, s := range slices.Concat(other, lateralSeed) {
 		if _, err := conn.Exec(ctx, s); err != nil {
 			t.Fatal(err)
 		}
