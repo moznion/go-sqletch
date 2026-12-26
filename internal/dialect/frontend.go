@@ -79,13 +79,35 @@ type TableRef struct {
 type SubRel struct {
 	Alias        string
 	NullableSide bool // on a null-extended side of the ENCLOSING level
-	Tree         Tree
+	// Lateral: the body may read columns of the enclosing level. Only the
+	// MySQL facade sets it.
+	Lateral bool
+	// Columns is the column list after the alias, which renames the body's
+	// output positionally; nil without one. Only the MySQL facade sets it.
+	Columns []string
+	Tree    Tree
+}
+
+// StarMerger is an optional Tree capability: how the FROM joins merge the
+// columns of an unqualified star. The nullability analyzer uses it to match a
+// star's columns by position where the engine reports only names
+// (NamedProvenance), so only the MySQL facade has it.
+type StarMerger interface {
+	// StarMerges returns, per relation of Relations(), the columns its join
+	// merges with the relations before it (USING). A star lists the merged
+	// columns first, then the other columns of the relations before, then
+	// the relation's own. ok is false when the FROM clause merges columns in
+	// any other way: the star then has another order.
+	StarMerges() (using [][]string, ok bool)
 }
 
 // CTEDef is one WITH-list definition.
 type CTEDef struct {
 	Name      string
 	Recursive bool
+	// Columns is the column list after the name, which renames the body's
+	// output positionally; nil without one. Only the MySQL facade sets it.
+	Columns []string
 	// Tree is the facade over the body, nil when the body is not a
 	// plain query (a data-modifying CTE): such bodies expose only
 	// RETURNING rows via a target list the engine attributes to the
@@ -158,6 +180,12 @@ type TargetItem struct {
 	// a non-nullable column of a non-null-extended relation is
 	// non-null when every output row's group is non-empty.
 	AggArg []string
+	// Column is the qualified path of the column when the item is a bare
+	// column reference, parenthesized or not; nil for every other item. The
+	// nullability analyzer uses it to follow an output name to its source
+	// where the engine reports only names (NamedProvenance), so only the
+	// MySQL facade sets it.
+	Column []string
 	// Sublink marks a projection item that IS a scalar subquery
 	// (`(SELECT …)`). Such a column can be NULL when the subquery matches
 	// no rows, regardless of the subquery column's catalog nullability.

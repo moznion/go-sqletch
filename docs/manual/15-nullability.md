@@ -165,6 +165,26 @@ What this means in practice:
   narrowing for the tables it mentions. On MySQL, so does a nested `WITH`
   that redefines a name read by a CTE it uses. On SQLite and MySQL a CTE name
   spelled in another case counts as the same name here.
+- **A column renamed inside a derived table or CTE is nullable on MySQL.**
+  MySQL reports such a column under its new name, so sqletch cannot rely on
+  the report: in
+  `SELECT d.id FROM (SELECT DISTINCT org_id AS id FROM members) AS d` the
+  column is reported as `members.id`. A column that keeps its name
+  (`SELECT DISTINCT id FROM members`) keeps its verdict. The same holds for
+  names given by a column list (`WITH d(id) AS …`). To get a non-null
+  column, select it under its own name inside, and rename it in the
+  outermost select list. Do not alias the table inside a plain subquery
+  either: MySQL then reports the alias (`x` in
+  `SELECT d.id FROM (SELECT x.id FROM members AS x) AS d`), and the column is
+  nullable.
+- **List the columns instead of `SELECT *` over a `NATURAL` join with a
+  derived table or CTE on MySQL**, and over a `USING` join when the `FROM`
+  clause also has a `RIGHT JOIN` or a parenthesized join. sqletch does not
+  know the order of such a star's columns, so a column whose name several of
+  the joined relations have can come out nullable. `SELECT d.id, t.name`
+  keeps the verdicts.
+- **An expression over a column is nullable on MySQL** even where MySQL
+  reports the column as its source, as for `+t.id` or `(SELECT t.id)`.
 - **MySQL table names spelled in another case** (`FROM Users` for a
   table `users`) name the table only under some
   `lower_case_table_names` settings, so that spelling never makes a

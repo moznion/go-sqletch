@@ -5,6 +5,7 @@ package e2e_test
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -530,6 +531,13 @@ CREATE TABLE members (
     email  VARCHAR(255) NOT NULL,
     org_id BIGINT
 );
+CREATE TABLE secrets (
+    id    BIGINT PRIMARY KEY,
+    note  VARCHAR(64),
+    label VARCHAR(64) NOT NULL INVISIBLE
+);
+CREATE TABLE badges (badge BIGINT NOT NULL);
+CREATE TABLE teams (org_id BIGINT NOT NULL);
 CREATE VIEW members_orgs AS
   SELECT m.id AS member_id, m.email, o.name AS org_name
   FROM members AS m LEFT JOIN orgs AS o ON o.id = m.org_id;
@@ -549,6 +557,8 @@ var mysqlNullSoundCases = []struct {
 	src  string
 	note string
 	null string // a column that must come back NULL, or the case proves nothing
+	// notNull is a column that must be judged non-nullable.
+	notNull string
 }{
 	{
 		name: "control_plain_left_join",
@@ -651,6 +661,239 @@ SELECT d.name FROM d JOIN orgs AS z ON 1 = 1;
 		note: "MySQL materializes d (DISTINCT) and attributes its column to orgs.name; poisoning must reach orgs behind the CTE name c",
 		null: "name",
 	},
+	// ---- sources MySQL reports by name (design 05 §2a) ----
+	{
+		name: "derived_distinct_renames",
+		src: `-- name: DerivedDistinctRenames :many
+SELECT d.id FROM (SELECT DISTINCT m.org_id AS id FROM members AS m) AS d;
+`,
+		note: "MySQL materializes d and reports members.id, the output name, for a value that comes from members.org_id",
+		null: "id",
+	},
+	{
+		name: "derived_limit_renames",
+		src: `-- name: DerivedLimitRenames :many
+SELECT d.id FROM (SELECT m.org_id AS id FROM members AS m ORDER BY m.email LIMIT 10) AS d;
+`,
+		note: "LIMIT materializes too",
+		null: "id",
+	},
+	{
+		name: "derived_group_by_renames",
+		src: `-- name: DerivedGroupByRenames :many
+SELECT d.id, d.n FROM (SELECT m.org_id AS id, count(*) AS n FROM members AS m GROUP BY m.org_id) AS d;
+`,
+		note: "GROUP BY materializes too",
+		null: "id",
+	},
+	{
+		name: "derived_window_renames",
+		src: `-- name: DerivedWindowRenames :many
+SELECT d.id FROM (SELECT m.org_id AS id, count(*) OVER () AS n FROM members AS m) AS d;
+`,
+		note: "a window function materializes too",
+		null: "id",
+	},
+	{
+		name: "derived_sublink_renames",
+		src: `-- name: DerivedSublinkRenames :many
+SELECT d.id FROM (SELECT m.org_id AS id, (SELECT o.name FROM orgs AS o WHERE o.id = m.id) AS n FROM members AS m) AS d;
+`,
+		note: "a scalar subquery in the select list materializes too",
+		null: "id",
+	},
+	{
+		name: "cte_renames",
+		src: `-- name: CTERenames :many
+WITH d AS (SELECT DISTINCT m.org_id AS id FROM members AS m) SELECT d.id FROM d;
+`,
+		note: "a materialized CTE is reported like a derived table",
+		null: "id",
+	},
+	{
+		name: "cte_column_list_renames",
+		src: `-- name: CTEColumnListRenames :many
+WITH d(id) AS (SELECT DISTINCT m.org_id FROM members AS m) SELECT d.id FROM d;
+`,
+		note: "the output name comes from the CTE's column list",
+		null: "id",
+	},
+	{
+		name: "lateral_column_list_renames",
+		src: `-- name: LateralColumnListRenames :many
+SELECT l.id FROM orgs AS o JOIN LATERAL (SELECT DISTINCT m.org_id FROM members AS m) AS l(id) ON 1 = 1;
+`,
+		note: "the output name comes from the derived table's column list",
+		null: "id",
+	},
+	{
+		name: "derived_renames_twice",
+		src: `-- name: DerivedRenamesTwice :many
+SELECT d.id FROM (SELECT DISTINCT e.email AS id FROM (SELECT DISTINCT m.org_id AS email FROM members AS m) AS e) AS d;
+`,
+		note: "both levels rename: members.email inside, members.id outside",
+		null: "id",
+	},
+	{
+		name: "star_over_renaming_body",
+		src: `-- name: StarOverRenames :many
+SELECT * FROM (SELECT DISTINCT m.org_id AS id FROM members AS m) AS d;
+`,
+		note: "the star expands to the renamed output",
+		null: "id",
+	},
+	{
+		name: "unary_plus_over_renaming_body",
+		src: `-- name: UnaryPlusOverRenames :many
+SELECT +d.id AS id FROM (SELECT DISTINCT m.org_id AS id FROM members AS m) AS d;
+`,
+		note: "MySQL reports the operand's source for a unary plus",
+		null: "id",
+	},
+	{
+		name: "cte_named_like_a_table",
+		src: `-- name: CTENamedLikeTable :many
+WITH orgs AS (SELECT DISTINCT o.id, NULLIF(1, 1) AS name FROM orgs AS o),
+     d AS (SELECT DISTINCT orgs.name FROM orgs)
+SELECT d.name FROM d;
+`,
+		note: "MySQL reports the CTE's name as the table: orgs.name, for an expression",
+		null: "name",
+	},
+	{
+		name: "derived_alias_named_like_a_table",
+		src: `-- name: DerivedAliasNamedLikeTable :many
+SELECT q.name
+FROM (SELECT orgs.name FROM (SELECT DISTINCT m.id, NULLIF(1, 1) AS name FROM members AS m) AS orgs) AS q
+JOIN orgs AS z ON 1 = 1;
+`,
+		note: "MySQL merges q and reports the inner alias as the table: orgs.name, for an expression",
+		null: "name",
+	},
+	{
+		name: "table_alias_named_like_a_table",
+		src: `-- name: TableAliasNamedLikeTable :many
+SELECT q.name
+FROM (SELECT orgs.org_id AS name FROM members AS orgs) AS q
+JOIN orgs AS z ON 1 = 1;
+`,
+		note: "MySQL merges q and reports the alias orgs of members as the table",
+		null: "name",
+	},
+	{
+		name: "star_omits_invisible_column",
+		src: `-- name: StarOmitsInvisible :many
+SELECT label FROM (SELECT DISTINCT s.note AS label FROM secrets AS s) AS d
+JOIN (SELECT * FROM secrets) AS e ON 1 = 1;
+`,
+		note: "the catalog lists secrets.label, but a star omits it: label is the renamed note, not a merged column",
+		null: "label",
+	},
+	{
+		name: "star_over_rebound_cte",
+		src: `-- name: StarOverReboundCTE :many
+WITH k AS (SELECT * FROM members),
+     d AS (WITH members AS (SELECT orgs.id, orgs.org_id AS name FROM members AS orgs) SELECT * FROM k)
+SELECT * FROM d JOIN (SELECT DISTINCT o.name FROM orgs AS o) AS e ON 1 = 1;
+`,
+		note: "k's star has the columns of the nested members, whose alias orgs MySQL reports as the table",
+		null: "name",
+	},
+	{
+		name: "cte_list_over_natural_right_join",
+		src: `-- name: CteListOverNaturalRightJoin :many
+WITH d(a, b, email, c) AS (SELECT * FROM badges NATURAL RIGHT JOIN members) SELECT d.email FROM d;
+`,
+		note: "the star lists the right side first, so the list names org_id email; the written order has members.email there",
+		null: "email",
+	},
+	{
+		name: "cte_list_over_right_join_below_using",
+		src: `-- name: CteListOverRightJoinBelowUsing :many
+WITH d(a, b, email, c, e) AS (SELECT * FROM badges RIGHT JOIN members ON 1 = 1 LEFT JOIN orgs USING (id)) SELECT d.email FROM d;
+`,
+		note: "a RIGHT JOIN below USING changes the order too",
+		null: "email",
+	},
+	{
+		name: "star_over_natural_right_join",
+		src: `-- name: StarOverNaturalRightJoin :many
+SELECT * FROM badges NATURAL RIGHT JOIN (SELECT DISTINCT m.org_id AS id FROM members AS m) AS d;
+`,
+		note: "the renamed column comes first, where the written order has badges.badge",
+		null: "id",
+	},
+	{
+		name: "swapped_lateral_column_list",
+		src: `-- name: SwappedLateralColumnList :many
+SELECT l.email FROM orgs AS o JOIN LATERAL (SELECT DISTINCT m.org_id, m.email FROM members AS m) AS l(email, org_id) ON 1 = 1;
+`,
+		note: "the list swaps the names, so the body alone would confirm members.email",
+		null: "email",
+	},
+	{
+		name: "cte_list_over_invisible_column",
+		src: `-- name: CteListOverInvisibleColumn :many
+WITH d(id, label) AS (SELECT DISTINCT * FROM secrets) SELECT d.id, d.label FROM d;
+`,
+		note: "the catalog lists note, label and the star only note, so the list names note label",
+		null: "label",
+	},
+	{
+		name: "lateral_reads_outer_column_past_a_star",
+		src: `-- name: LateralReadsOuterColumnPastAStar :many
+SELECT l.label FROM (SELECT DISTINCT s.note AS label FROM secrets AS s) AS d
+JOIN LATERAL (SELECT DISTINCT label FROM (SELECT * FROM secrets LIMIT 5) AS e) AS l ON 1 = 1;
+`,
+		note: "e has no label, so the name is d.label",
+		null: "label",
+	},
+	{
+		name: "grouped_subquery_reports_an_alias",
+		src: `-- name: GroupedSubqueryReportsAnAlias :many
+SELECT (SELECT teams.org_id) AS v FROM members AS teams JOIN teams AS t ON 1 = 1
+GROUP BY (SELECT teams.org_id);
+`,
+		note: "MySQL reports the alias teams of members as the table",
+		null: "v",
+	},
+	{
+		name: "subquery_to_derived",
+		src: `-- name: SubqueryToDerived :many
+SELECT /*+ SET_VAR(optimizer_switch='subquery_to_derived=on') */ m.id, (SELECT o.id FROM orgs AS o WHERE o.id = m.org_id) AS org_id
+FROM members AS m JOIN orgs AS z ON 1 = 1;
+`,
+		note:    "with this switch MySQL reports the source of a scalar subquery",
+		null:    "org_id",
+		notNull: "id",
+	},
+	{
+		name: "star_with_a_merged_column",
+		src: `-- name: StarWithAMergedColumn :many
+SELECT * FROM members AS m LEFT JOIN (SELECT o.id, count(*) AS c FROM orgs AS o GROUP BY o.id) AS x USING (id);
+`,
+		note:    "positive: the merged column comes first, and is counted once",
+		null:    "c",
+		notNull: "id",
+	},
+	{
+		name: "passed_through_beside_renamed",
+		src: `-- name: PassedThroughBesideRenamed :many
+SELECT d.id, d.email FROM (SELECT DISTINCT m.org_id AS id, m.email FROM members AS m) AS d;
+`,
+		note:    "positive: email keeps its name through the body, so the report is its source",
+		null:    "id",
+		notNull: "email",
+	},
+	{
+		name: "star_passes_through",
+		src: `-- name: StarPassesThrough :many
+SELECT d.* FROM (SELECT DISTINCT * FROM members) AS d;
+`,
+		note:    "positive: stars keep the names",
+		null:    "org_id",
+		notNull: "email",
+	},
 }
 
 func TestMySQLNullabilitySoundnessAdversarial(t *testing.T) {
@@ -659,6 +902,9 @@ func TestMySQLNullabilitySoundnessAdversarial(t *testing.T) {
 	for _, stmt := range []string{
 		"INSERT INTO orgs VALUES (1, 'acme')",
 		"INSERT INTO members VALUES (1, 'a@example.com', 1), (2, 'b@example.com', NULL)",
+		"INSERT INTO secrets (id, note, label) VALUES (1, NULL, 'x')",
+		"INSERT INTO badges VALUES (7)",
+		"INSERT INTO teams VALUES (1)",
 	} {
 		if _, err := conn.Execute(stmt); err != nil {
 			t.Fatalf("seed: %v", err)
@@ -711,8 +957,52 @@ func TestMySQLNullabilitySoundnessAdversarial(t *testing.T) {
 					t.Errorf("SOUNDNESS VIOLATION: column %d %q claimed non-nullable but execution returned NULL (%s)",
 						i, desc.Columns[i].Name, tc.note)
 				}
+				if verdict[i] && desc.Columns[i].Name == tc.notNull {
+					t.Errorf("column %d %q is judged nullable (%s)", i, tc.notNull, tc.note)
+				}
 			}
 		})
+	}
+}
+
+// The order in which MySQL lists a star's columns, which column lists rename
+// by position (dialect.StarMerger).
+func TestMySQLStarOrder(t *testing.T) {
+	conn, _ := acquireMySQLWithSchema(t, `
+CREATE TABLE a (p INT, k INT, q INT, m INT);
+CREATE TABLE b (r INT, k INT, s INT, m INT);
+CREATE TABLE c (t INT, k INT, r INT);
+CREATE TABLE e (e INT);
+CREATE TABLE h (i INT, v INT INVISIBLE, z INT);
+CREATE TABLE w (x INT, v INT);
+`)
+	for _, tc := range []struct{ from, want string }{
+		// Counted: written order, a merged column first.
+		{"a RIGHT JOIN b ON 1 = 1", "p k q m r k s m"},
+		{"a JOIN b USING (k)", "k p q m r s m"},
+		{"a LEFT JOIN b USING (m, k)", "k m p q r s"},
+		{"a JOIN b USING (k) LEFT JOIN c USING (r)", "r k p q m s m t k"},
+		{"a JOIN b USING (k) JOIN e ON 1 = 1 JOIN c USING (k)", "k p q m r s m e t r"},
+		{"h JOIN w USING (v)", "v i z x"},
+		// Not counted: the right side first, moved relations, and a natural
+		// join that does not merge an INVISIBLE column.
+		{"a RIGHT JOIN b USING (k)", "k r s m p q m"},
+		{"a NATURAL RIGHT JOIN e", "e p k q m"},
+		{"e RIGHT JOIN a ON 1 = 1 JOIN b USING (k)", "k p q m e r s m"},
+		{"h NATURAL JOIN w", "i z x v"},
+	} {
+		res, err := conn.Execute("SELECT * FROM " + tc.from)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.from, err)
+		}
+		var got []string
+		for _, f := range res.Fields {
+			got = append(got, string(f.Name))
+		}
+		res.Close()
+		if g := strings.Join(got, " "); g != tc.want {
+			t.Errorf("%s: columns %q, want %q", tc.from, g, tc.want)
+		}
 	}
 }
 

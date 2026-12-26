@@ -79,6 +79,20 @@ func runFoldCases(t *testing.T, p dialect.LexerProfile, fe dialect.Frontend, cas
 	}
 }
 
+// trustedNames is the MySQL profile without the check that the parse tree
+// confirms a reported source (named_provenance_test.go).
+type trustedNames struct{ mysql.Profile }
+
+func (trustedNames) NamedProvenance() bool { return false }
+
+// runMySQLHazardCases also runs the cases without that check: it rejects
+// many of them too, which would hide a hazard that is no longer tracked.
+func runMySQLHazardCases(t *testing.T, cases []foldCase) {
+	t.Helper()
+	runFoldCases(t, mysql.Profile{}, mysql.Frontend{}, cases)
+	t.Run("hazards alone", func(t *testing.T) { runFoldCases(t, trustedNames{}, mysql.Frontend{}, cases) })
+}
+
 // A CTE whose n is tb.n null-extended.
 const extendedBody = "(SELECT y.n AS n FROM ta AS x LEFT JOIN tb AS y ON y.id = x.r)"
 
@@ -191,7 +205,7 @@ func TestAnalyze_MySQLNameFold(t *testing.T) {
 	view.IsView = true
 	upperCol := foldTable("tu", oidUpper)
 	upperCol.Cols[2].Name = "R"
-	runFoldCases(t, mysql.Profile{}, mysql.Frontend{}, slices.Concat(caseVariantHazards(), mergedBareColumn(), []foldCase{
+	runMySQLHazardCases(t, slices.Concat(caseVariantHazards(), mergedBareColumn(), []foldCase{
 		{name: "exact spelling grants",
 			sql:  "SELECT x.n FROM ta AS x",
 			cols: []dialect.ColumnDesc{col("n", oidTA, 2)}, want: []bool{false}},

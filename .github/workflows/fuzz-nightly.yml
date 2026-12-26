@@ -60,6 +60,7 @@ jobs:
           - { pkg: ./internal/cli, target: FuzzPolicyWeaveNoLeak_Postgres, tags: devdb, parallel: 2 }
           - { pkg: ./internal/cli, target: FuzzPolicyWeaveNoLeak_MySQL, tags: devdb, parallel: 2 }
           - { pkg: ./internal/cli, target: FuzzNullabilitySound_Postgres, tags: devdb, parallel: 2, minimize: 1x }
+          - { pkg: ./internal/cli, target: FuzzNullabilitySound_MySQL, tags: devdb, parallel: 2, minimize: 1x }
     env:
       FUZZTIME: ${{ inputs.fuzztime || '10m' }}
       # An explicit cache dir (not $GOCACHE/fuzz) so exactly the corpus
