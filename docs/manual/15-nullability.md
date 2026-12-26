@@ -79,12 +79,11 @@ For each result column, in order:
    `o.id IS NOT NULL` does. Under a `NATURAL` join this applies to every
    bare column name. Give each table, subquery and join group its own
    alias: a filter on, or an aggregate over, a column of an alias that is
-   used twice may not count. On
-   PostgreSQL, a column that an alias list renames
-   (`members AS m(k, mail, org)`) must be filtered under a name it also has
-   in the table: `m.org IS NOT NULL` does not count, and neither does a
-   filter on a bare column of a join group with such a list. Rename the
-   column in the select list instead (`m.org_id AS org`).
+   used twice may not count. On PostgreSQL, a filter on a column that an
+   alias list renames does not count (`m.org IS NOT NULL` with
+   `members AS m(k, mail, org)`), and neither does a filter on a bare column
+   of a join group with such a list. Rename the column in the select list
+   instead (`m.org_id AS org`).
 4. **An expression column** (`count(*)`, `lower(email)`,
    `a + b`, …) is nullable unless it is *provably total* — non-null
    regardless of the data:
