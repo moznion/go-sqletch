@@ -79,8 +79,12 @@ For each result column, in order:
    `o.id IS NOT NULL` does. Under a `NATURAL` join this applies to every
    bare column name. Give each table, subquery and join group its own
    alias: a filter on, or an aggregate over, a column of an alias that is
-   used twice may not count. Neither does one that names a column of a table
-   with a column list (`orgs AS o(a, b)`, PostgreSQL).
+   used twice may not count. On
+   PostgreSQL, a column that an alias list renames
+   (`members AS m(k, mail, org)`) must be filtered under a name it also has
+   in the table: `m.org IS NOT NULL` does not count, and neither does a
+   filter on a bare column of a join group with such a list. Rename the
+   column in the select list instead (`m.org_id AS org`).
 4. **An expression column** (`count(*)`, `lower(email)`,
    `a + b`, …) is nullable unless it is *provably total* — non-null
    regardless of the data:
@@ -95,7 +99,8 @@ For each result column, in order:
    - `sum`/`min`/`max`/`avg` over a single `NOT NULL` column of a
      non-null-extended table, under a `GROUP BY` without grouping
      sets, `FILTER`, or `OVER` (every group is non-empty, so the
-     aggregate has an input).
+     aggregate has an input). As in 3, a column that an alias list renames
+     does not count.
 
    Anything else — any other function call, arithmetic, `CASE`, a
    scalar subquery — is nullable. Add a `coalesce` or an override
