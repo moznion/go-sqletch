@@ -15,6 +15,17 @@ updates:
       - "/contrib/otel"
     schedule:
       interval: "weekly"
+    # The TiDB parser is required by commit because its module has no tags
+    # of its own. Dependabot picks a tag of the parent repository
+    # (v2.1.0-rc.5) that does not contain the package, and the job fails.
+    # Update it with `go get github.com/pingcap/tidb/pkg/parser@<commit>`.
+    # `update-types` keeps security updates enabled.
+    ignore:
+      - dependency-name: "github.com/pingcap/tidb/pkg/parser"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+          - "version-update:semver-patch"
     groups:
       go-modules:
         applies-to: version-updates
