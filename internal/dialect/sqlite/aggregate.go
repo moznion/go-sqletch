@@ -166,6 +166,7 @@ func (w *aggregateWalker) walkExpr(e rsql.Expr, scopes []dialect.Tree) {
 			}
 		}
 		w.walkExpr(v.Y, scopes)
+		w.walkExpr(v.EscapeExpr, scopes)
 	case *rsql.UnaryExpr:
 		w.walkExpr(v.X, scopes)
 	case *rsql.ParenExpr:

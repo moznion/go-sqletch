@@ -1719,6 +1719,14 @@ SELECT m.org_id, m.email, (SELECT group_concat(j.value) FROM json_each('[1,2]') 
 		notNull: "email",
 	},
 	{
+		name: "implicit_aggregate_in_like_escape",
+		src: `-- name: ImplicitAggregateEscape :many
+SELECT m.email, coalesce('a' LIKE 'b' ESCAPE max(m.email), 0) AS k FROM members AS m WHERE m.id > 99;
+`,
+		note: "the ESCAPE operand is an expression, too",
+		null: "email",
+	},
+	{
 		name: "implicit_aggregate_join_alias",
 		src: `-- name: ImplicitAggregateJoinAlias :many
 SELECT q.email, (SELECT count(q.org_id) FROM json_each('[1]') AS q) AS k FROM (members JOIN orgs ON 1 = 0) AS q;

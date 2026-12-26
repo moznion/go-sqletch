@@ -70,6 +70,7 @@ func TestAggregates_EveryExpressionPosition(t *testing.T) {
 		{"isnull", "total(s.m) ISNULL"},
 		{"is not null", "total(s.m) IS NOT NULL"},
 		{"like", "total(s.m) LIKE 'a' ESCAPE 'b'"},
+		{"like escape", "'a' LIKE 'b' ESCAPE total(s.m)"},
 		{"between operand", "total(s.m) BETWEEN 1 AND 2"},
 		{"between low", "1 BETWEEN total(s.m) AND 3"},
 		{"between high", "1 BETWEEN 0 AND total(s.m)"},
