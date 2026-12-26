@@ -67,11 +67,15 @@ type RelRef struct {
 	// column list, or a join around it has an alias (`(a JOIN b) AS j`,
 	// `a JOIN b USING (k) AS j`). Only the PostgreSQL facade sets it.
 	Renamed bool
-	// ColumnList reports that a column list renames columns of the relation:
-	// its own (`a AS x(k)`) or that of the alias of a join group around it
-	// (`(a JOIN b) AS j(k)`). Only the PostgreSQL facade sets it; on MySQL
-	// only derived tables can have one (SubRel.Columns).
-	ColumnList bool
+	// ColumnAliases is the column list after the alias (PostgreSQL
+	// `orgs AS o(x, y)`): it renames the relation's columns in order, and
+	// the columns beyond it keep their names. nil without one. MySQL and
+	// SQLite accept such a list on no table.
+	ColumnAliases []string
+	// JoinColumnsRenamed reports that the relation sits inside a join group
+	// whose alias has a column list (`(a JOIN b) AS j(x, y)`), so a bare name
+	// can mean another column than the relation's.
+	JoinColumnsRenamed bool
 	// Derived is the 1-based index in DerivedRels() of the derived table this
 	// relation is; 0 for any other relation. An alias cannot identify it: two
 	// items can have the same one, or none. Only the PostgreSQL facade sets it.

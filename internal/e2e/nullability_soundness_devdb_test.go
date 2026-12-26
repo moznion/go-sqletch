@@ -82,6 +82,9 @@ CREATE TABLE upd_members (
     id     bigint PRIMARY KEY,
     org_id bigint
 );
+-- The attribute numbers of shrunk start at 2.
+CREATE TABLE shrunk (gone int, id bigint NOT NULL, v bigint);
+ALTER TABLE shrunk DROP COLUMN gone;
 -- User functions whose names Go's Unicode/ASCII lowering turns into a
 -- whitelisted builtin's (count, min). PostgreSQL resolves function names
 -- exactly (its parser downcases unquoted ASCII only), so these are NOT
@@ -104,6 +107,7 @@ INSERT INTO del_members2 VALUES (1, NULL);
 -- org_id IS NOT NULL filter (which tests the OLD row) and the UPDATE
 -- sets the NEW row org_id to NULL, so RETURNING org_id is NULL.
 INSERT INTO upd_members VALUES (1, 5);
+INSERT INTO shrunk VALUES (7, NULL), (8, 9);
 `
 
 var nullSoundCases = []struct {
@@ -583,6 +587,105 @@ SELECT m.org_id AS v, m.email AS w FROM members AS m(id, org_id, email);
 		note:    "PostgreSQL reports m.org_id as members.email whatever its name",
 		null:    "w",
 		notNull: "v",
+	},
+	{
+		name: "column_list_hides_the_filtered_name",
+		src: `-- name: ColumnListBare :many
+SELECT o.x FROM (SELECT m.id FROM members AS m) AS d LEFT JOIN orgs AS o(x, name) ON o.x = d.id WHERE id IS NOT NULL;
+`,
+		note: "orgs has no column id here, so the filter tests d.id",
+		null: "x",
+	},
+	{
+		name: "column_list_reuses_the_filtered_name",
+		src: `-- name: ColumnListQualified :many
+SELECT m.x FROM members AS m(org_id, email, x) WHERE m.org_id IS NOT NULL;
+`,
+		note: "m.org_id is the real id, m.x the real org_id",
+		null: "x",
+	},
+	{
+		name: "column_list_reuses_the_bare_filtered_name",
+		src: `-- name: ColumnListReusedBare :many
+SELECT x FROM members AS m(org_id, email, x) WHERE org_id IS NOT NULL;
+`,
+		note: "org_id is the real id, x the real org_id",
+		null: "x",
+	},
+	{
+		name: "column_list_after_a_dropped_column",
+		src: `-- name: ColumnListDropped :many
+SELECT s.id FROM shrunk AS s(v, id) WHERE s.v IS NOT NULL;
+`,
+		note: "the list skips the dropped column: s.v is the real id, s.id the real v",
+		null: "id",
+	},
+	{
+		name: "column_list_merged_by_using",
+		src: `-- name: ColumnListUsing :many
+SELECT o.k FROM (SELECT m.id AS k, m.id FROM members AS m) AS d LEFT JOIN orgs AS o(k, name) USING (k) WHERE id IS NOT NULL;
+`,
+		note: "the join merges k; id is d.id alone",
+		null: "k",
+	},
+	{
+		name: "column_list_merged_by_natural",
+		src: `-- name: ColumnListNatural :many
+SELECT m.x FROM members AS m(org_id, email, x) NATURAL JOIN (SELECT o.id AS org_id FROM orgs AS o UNION ALL SELECT 2) AS d WHERE org_id IS NOT NULL;
+`,
+		note: "the join merges the real id under the name org_id",
+		null: "x",
+	},
+	{
+		name: "column_list_on_a_join_group",
+		src: `-- name: ColumnListGroup :many
+SELECT g.id2 FROM ((SELECT m.id FROM members AS m) AS d LEFT JOIN orgs AS o ON o.id = d.id) AS g(id, id2, name) WHERE id IS NOT NULL;
+`,
+		note: "g.id is d.id, g.id2 is orgs.id",
+		null: "id2",
+	},
+	{
+		name: "aggregate_over_a_name_reused_by_a_column_list",
+		src: `-- name: ColumnListAggregate :many
+SELECT max(m.id) AS m, max(id) AS n FROM members AS m(k, email, id) GROUP BY m.k;
+`,
+		note: "m.id is the real org_id",
+		null: "m",
+	},
+	{
+		name: "aggregate_over_a_name_reused_by_a_join_group",
+		src: `-- name: ColumnListGroupAggregate :many
+SELECT max(id) AS m FROM ((SELECT NULL::bigint AS k) AS e CROSS JOIN orgs AS o) AS g(id, id2) GROUP BY name;
+`,
+		note: "g.id is e.k, not orgs.id",
+		null: "m",
+	},
+	{
+		name: "column_list_shorter_than_the_table",
+		src: `-- name: ColumnListShort :many
+SELECT m.org_id, NULLIF(1, 1) AS x FROM members AS m(k) WHERE m.org_id IS NOT NULL;
+`,
+		note:    "positive: the columns beyond the list keep their names",
+		null:    "x",
+		notNull: "org_id",
+	},
+	{
+		name: "column_list_shorter_than_a_table_with_a_dropped_column",
+		src: `-- name: ColumnListShortDropped :many
+SELECT s.v, NULLIF(1, 1) AS x FROM shrunk AS s(k) CROSS JOIN (SELECT 1 AS one) AS d WHERE v IS NOT NULL;
+`,
+		note:    "positive: the list names only the real id",
+		null:    "x",
+		notNull: "v",
+	},
+	{
+		name: "aggregate_beyond_a_column_list",
+		src: `-- name: ColumnListShortAggregate :many
+SELECT max(m.email) AS e, max(m.org_id) AS x FROM members AS m(k) GROUP BY m.k;
+`,
+		note:    "positive: m.email is NOT NULL",
+		null:    "x",
+		notNull: "e",
 	},
 }
 
@@ -1458,6 +1561,27 @@ func TestMySQLNullabilitySoundnessAdversarial(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Only PostgreSQL has column lists on tables and join groups
+// (dialect.RelRef.ColumnAliases).
+func TestColumnListsOnTablesAreRefused(t *testing.T) {
+	my, ctx := acquireMySQLWithSchema(t, mysqlNullSoundSchemaSQL)
+	lite, _ := acquireSQLiteWithSchema(t, sqliteNullSoundSchemaSQL)
+	for name, oracle := range map[string]dialect.Oracle{"mysql": mysql.NewOracle(my), "sqlite": sqlite.NewOracle(lite)} {
+		for _, sql := range []string{
+			"SELECT o.x FROM orgs AS o(x)",
+			"SELECT o.x FROM members JOIN orgs AS o(x) ON 1 = 1",
+			"SELECT g.x FROM (members AS m JOIN orgs AS o ON 1 = 1) AS g(x)",
+		} {
+			if _, err := oracle.Describe(ctx, sql); err == nil {
+				t.Errorf("%s accepts %s", name, sql)
+			}
+		}
+		if _, err := oracle.Describe(ctx, "SELECT o.id AS x FROM orgs AS o"); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 

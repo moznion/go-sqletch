@@ -99,7 +99,7 @@ func TestRelations_Renamed(t *testing.T) {
 	const sql = "SELECT 1 FROM a, b AS x(k), (SELECT 1) AS d, (SELECT 1) AS e(k)," +
 		" (f JOIN g ON true) AS j, h JOIN i USING (k) AS u, l JOIN m USING (k)"
 	want := map[string]bool{"a": false, "x": true, "d": false, "e": true, "f": true, "g": true, "h": true, "i": true, "l": false, "m": false}
-	list := map[string]bool{"x": true, "e": true} // the others are renamed by an alias only
+	lists := map[string][]string{"x": {"k"}} // only a table's own list is reported
 	for _, rel := range mustParse(t, sql).Relations() {
 		name := rel.Alias
 		if name == "" {
@@ -108,8 +108,8 @@ func TestRelations_Renamed(t *testing.T) {
 		if w, ok := want[name]; !ok || rel.Renamed != w {
 			t.Errorf("%s: Renamed = %v, want %v (known %v)", name, rel.Renamed, w, ok)
 		}
-		if rel.ColumnList != list[name] {
-			t.Errorf("%s: ColumnList = %v, want %v", name, rel.ColumnList, list[name])
+		if !slices.Equal(rel.ColumnAliases, lists[name]) || rel.JoinColumnsRenamed {
+			t.Errorf("%s: ColumnAliases = %q, want %q (JoinColumnsRenamed %v)", name, rel.ColumnAliases, lists[name], rel.JoinColumnsRenamed)
 		}
 		delete(want, name)
 	}
@@ -165,8 +165,8 @@ func TestTargetItems_StarHasNoName(t *testing.T) {
 func TestRelations_ColumnListOfAJoinGroup(t *testing.T) {
 	const sql = "SELECT 1 FROM ((a JOIN b ON true) AS i JOIN c ON true) AS j(k) JOIN (d JOIN e ON true) AS l ON true"
 	for _, rel := range mustParse(t, sql).Relations() {
-		if want := rel.Table < "d"; rel.ColumnList != want {
-			t.Errorf("%s: ColumnList = %v, want %v", rel.Table, rel.ColumnList, want)
+		if want := rel.Table < "d"; rel.JoinColumnsRenamed != want {
+			t.Errorf("%s: JoinColumnsRenamed = %v, want %v", rel.Table, rel.JoinColumnsRenamed, want)
 		}
 	}
 }
