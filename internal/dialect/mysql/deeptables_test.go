@@ -17,6 +17,8 @@ func TestFrontend_DeepTables(t *testing.T) {
 		{"INSERT INTO archive SELECT * FROM orders", []string{"archive", "orders"}},
 		{"UPDATE orders SET total = 0 WHERE id IN (SELECT order_id FROM order_items)", []string{"order_items", "orders"}},
 		{"DELETE FROM orders WHERE EXISTS (SELECT 1 FROM users WHERE users.id = orders.user_id)", []string{"orders", "users"}},
+		{"SELECT id FROM orders WHERE at > NOW() - INTERVAL (SELECT days FROM settings) DAY", []string{"orders", "settings"}},
+		{"SELECT INTERVAL((SELECT n FROM settings), 1, 2) FROM orders", []string{"orders", "settings"}},
 		{"SELECT 1", nil},
 	}
 	for _, tc := range cases {

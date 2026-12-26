@@ -125,6 +125,9 @@ func TestBuildCatalogRejections(t *testing.T) {
 		{"temporary", "CREATE TEMPORARY TABLE t (id BIGINT);", "TEMPORARY"},
 		{"duplicate", "CREATE TABLE t (id BIGINT);\nCREATE TABLE t (id BIGINT);", "created twice"},
 		{"drop unknown", "DROP TABLE nope;", "no such table"},
+		{"spatial", "CREATE TABLE t (id BIGINT, g GEOMETRY NOT NULL);", "spatial column \"g\""},
+		{"spatial subtype", "CREATE TABLE t (id BIGINT, p POINT NOT NULL SRID 4326);", "spatial column \"p\""},
+		{"materialized view", "CREATE MATERIALIZED VIEW v (a) AS SELECT 1;", "subset"},
 		{"unparsable", "CREATE TABLE t (id BIGINT;", "unparsable"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
