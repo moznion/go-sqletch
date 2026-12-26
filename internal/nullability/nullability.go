@@ -375,6 +375,7 @@ type instance struct {
 	dialect.RelRef
 	table *cache.Table
 	may   []*cache.Table
+	item  int // index in instanceResolver.items
 }
 
 // instanceResolver answers "which TOP-LEVEL relation instance and
@@ -420,27 +421,24 @@ func itemName(rel dialect.RelRef) string {
 // from something else. The alias of a join group hides the relations in it,
 // so their names can mean another item, a USING alias or the group. SQLite
 // also accepts several items of one name: a merged column is the first one's,
-// any other must be unambiguous. If inst is not null-extended, its column is
-// or equals the merged value.
+// any other must be unambiguous. inst is therefore credited with a merged
+// column of a shared name only if it is the first item and, conservatively,
+// not null-extended.
 func (r *instanceResolver) elsewhere(inst instance, column string) bool {
 	name := r.names.relMay(itemName(inst.RelRef))
 	if inst.JoinAliasHidden || slices.Contains(r.unsettled, name) {
 		return true
 	}
-	if !inst.NullableSide || !r.merged(column) {
+	if !r.merged(column) {
 		return false
 	}
-	n := 0
-	for _, item := range r.items {
-		if item == name {
-			n++
-		}
-	}
-	return n > 1
+	first := slices.Index(r.items, name)
+	return first != inst.item || inst.NullableSide && slices.Contains(r.items[first+1:], name)
 }
 
+// add records the relation whose name was appended to items last.
 func (r *instanceResolver) add(rel dialect.RelRef, certain *cache.Table, may []*cache.Table) {
-	r.rels = append(r.rels, instance{RelRef: rel, table: certain, may: may})
+	r.rels = append(r.rels, instance{RelRef: rel, table: certain, may: may, item: len(r.items) - 1})
 }
 
 func (r *instanceResolver) resolve(fields []string) (instance, *cache.Column, bool) {

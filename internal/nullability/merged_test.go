@@ -78,6 +78,7 @@ func mergedRight() []foldCase {
 func mergedSharedAlias() []foldCase {
 	const d = "(SELECT x.id AS r, x.n AS k FROM ta AS x)"
 	r := []dialect.ColumnDesc{col("r", oidTB, 3)}
+	m := []dialect.ColumnDesc{{Name: "m"}}
 	null, notNull := []bool{true}, []bool{false}
 	return []foldCase{
 		{name: "shared alias, derived table", cols: r, want: null,
@@ -108,6 +109,20 @@ func mergedSharedAlias() []foldCase {
 			sql: "SELECT y.r FROM (" + d + " AS d CROSS JOIN (SELECT 1 AS one) AS e) AS g LEFT JOIN tb AS y USING (r) WHERE y.r IS NOT NULL"},
 		{name: "shared alias, preserved side", cols: r, want: notNull,
 			sql: "SELECT y.r FROM tb AS y LEFT JOIN " + d + " AS y USING (r) WHERE y.r IS NOT NULL"},
+		{name: "shared alias, inner join second", cols: r, want: null, // conservative: the join makes both columns equal
+			sql: "SELECT y.r FROM " + d + " AS y JOIN tb AS y USING (r) WHERE y.r IS NOT NULL"},
+		{name: "shared alias, null-extended item first", cols: r, want: null, // conservative: y.r is tb's
+			sql: "SELECT y.r FROM ta AS o LEFT JOIN tb AS y USING (r) LEFT JOIN " + d + " AS y USING (r) WHERE y.r IS NOT NULL"},
+		{name: "aggregate, shared alias, first item null-extended", cols: m, want: null,
+			sql: "SELECT max(y.id) AS m FROM ta AS o LEFT JOIN (SELECT 99 AS id) AS y USING (id) JOIN tb AS y USING (id) GROUP BY o.id"},
+		{name: "aggregate, shared alias, NATURAL", cols: m, want: null,
+			sql: "SELECT max(y.id) AS m FROM ta AS o NATURAL LEFT JOIN (SELECT 99 AS id) AS y NATURAL JOIN tb AS y GROUP BY o.id"},
+		{name: "aggregate, shared alias, preserved side first", cols: m, want: notNull,
+			sql: "SELECT max(y.id) AS m FROM tb AS y LEFT JOIN (SELECT 99 AS id) AS y USING (id) GROUP BY y.id"},
+		{name: "aggregate, shared alias, column not merged", cols: m, want: notNull,
+			sql: "SELECT max(y.id) AS m FROM ta AS o LEFT JOIN (SELECT 99 AS n) AS y USING (n) JOIN tb AS y USING (n) GROUP BY o.id"},
+		{name: "aggregate, own alias", cols: m, want: notNull,
+			sql: "SELECT max(y.id) AS m FROM ta AS o LEFT JOIN (SELECT 99 AS id) AS g USING (id) JOIN tb AS y USING (id) GROUP BY o.id"},
 		{name: "shared alias, column not merged", cols: r, want: notNull,
 			sql: "SELECT y.r FROM (SELECT x.n AS n FROM ta AS x) AS y LEFT JOIN tb AS y USING (n) WHERE y.r IS NOT NULL"},
 	}

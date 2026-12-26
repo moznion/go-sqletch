@@ -469,9 +469,13 @@ escape hatches pinned by the adversarial suite:
    another item or the alias of a `USING` clause; on SQLite, which accepts
    several FROM items of one name, the qualifier names a join group, a
    relation hidden by one or an unaliased table function
-   (`dialect.UnsettledQualifiers`), or it names two items and the column is
-   merged: it is then the first item's. The first two cases apply to the
-   arguments of strict aggregates, too. **UPDATE … RETURNING is EXEMPT wholesale**: the "WHERE
+   (`dialect.UnsettledQualifiers`), or it names several items and the
+   column is merged: it is then the first item's, so the filter narrows
+   only the first item, and only if that is not null-extended. The same
+   cases apply to the arguments of strict aggregates: in
+   `orgs AS o LEFT JOIN (…) AS g USING (id) JOIN members AS g USING (id)`,
+   `max(g.id)` reads the null-extended derived table.
+   **UPDATE … RETURNING is EXEMPT wholesale**: the "WHERE
    runs after the joins" premise fails there — the WHERE tests the OLD
    row while RETURNING yields the NEW one, so
    `UPDATE t SET c=NULL WHERE c IS NOT NULL RETURNING c` narrows `c`

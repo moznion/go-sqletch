@@ -2010,6 +2010,23 @@ SELECT o._rowid_ AS rid FROM ((SELECT m.id FROM members AS m) AS d CROSS JOIN (S
 		null: "rid",
 	},
 	{
+		name: "aggregate_of_a_merged_column_under_a_shared_alias",
+		src: `-- name: SharedAliasAggregate :many
+SELECT max(g.id) AS m FROM orgs AS o LEFT JOIN (SELECT 99 AS id) AS g USING (id) JOIN members AS g USING (id) GROUP BY o.id;
+`,
+		note: "g.id is the null-extended first item's, not members.id",
+		null: "m",
+	},
+	{
+		name: "aggregate_of_a_merged_column_of_the_first_item",
+		src: `-- name: SharedAliasAggregateFirst :many
+SELECT max(g.id) AS m, g.x FROM members AS g LEFT JOIN (SELECT 99 AS id, 1 AS x) AS g USING (id) GROUP BY g.id;
+`,
+		note:    "positive: members is the first g, and preserved",
+		null:    "x",
+		notNull: "m",
+	},
+	{
 		name: "derived_table_named_like_a_hidden_relation",
 		src: `-- name: HiddenDerived :many
 SELECT g.id FROM (SELECT 1 AS k) AS e LEFT JOIN (orgs AS j) AS g ON g.id = 99 CROSS JOIN (SELECT m.id FROM members AS m) AS j WHERE j.id IS NOT NULL;

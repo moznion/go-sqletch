@@ -216,7 +216,8 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   side. Do not key that on catalog ambiguity, which misses derived tables,
   CTEs and SQLite generated columns. A QUALIFIED name can also read
   something else (`instanceResolver.elsewhere`): SQLite accepts FROM items
-  of one name, and a join group's alias frees the names it hides. Refuse
+  of one name (a merged column is the FIRST one's, also for `max(g.id)`),
+  and a join group's alias frees the names it hides. Refuse
   there, never skip to the next relation: that would grant. Statement-level
   set ops/grouping sets (plus db-qualified names on MySQL/SQLite)
   still disable narrowing wholesale. Proven counterexamples live in
