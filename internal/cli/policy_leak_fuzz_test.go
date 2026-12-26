@@ -413,7 +413,7 @@ func (g *leakGen) join(l, r joinNode) joinNode {
 	}
 	kind := kinds[g.pick(len(kinds))]
 	natural := strings.HasPrefix(kind, "NATURAL ")
-	if natural && !(l.uniqAll && r.uniqAll) {
+	if natural && (!l.uniqAll || !r.uniqAll) {
 		kind, natural = strings.TrimPrefix(kind, "NATURAL "), false
 	}
 	out := joinNode{rels: slices.Concat(l.rels, r.rels), joined: true, uniqK: natural, uniqAll: natural}

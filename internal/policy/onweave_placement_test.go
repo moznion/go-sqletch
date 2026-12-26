@@ -307,6 +307,11 @@ func TestWeaveON_PlacementWoven(t *testing.T) {
 			from: "acc a LEFT JOIN orders o ON o.acc_id = a.acc_id<C>\n@if-present(f)\nLEFT JOIN plans p ON p.f = :f\n@endif",
 		},
 		{
+			// Every construct is skipped when looking for what follows the ON.
+			name: "two guarded joins after the ON", kits: []dialectKit{pgKit, mysqlKit, sqliteKit},
+			from: "acc a LEFT JOIN orders o ON o.acc_id = a.acc_id<C>\n@if-present(f)\nLEFT JOIN plans p ON p.f = :f\n@endif\n@if-present(g)\nLEFT JOIN plans r ON r.f = :g\n@endif\nWHERE a.ok",
+		},
+		{
 			// A NATURAL join of the core or the FROM item before must not
 			// be read as the one that introduces orders.
 			name: "NATURAL join in the operand before", kits: []dialectKit{pgKit},
@@ -485,6 +490,29 @@ func TestWeave_BetweenAndIsNotAConjunctBoundary(t *testing.T) {
 	noDiags(t, res)
 	if got := first(k.render(t, res.Query)); got != dotted {
 		t.Errorf("a column named between hides the conjunct after it:\n got: %s", got)
+	}
+}
+
+// A policy predicate that is itself a BETWEEN stays one conjunct, so a
+// hand-written copy is recognized: Enforce credits it and Weave does not
+// add a second one.
+func TestWeave_BetweenPredicateCopyIsCredited(t *testing.T) {
+	pol := Policy{Name: "tenant", Tables: []string{"orders"}, Predicate: "{}.tenant_id BETWEEN 1 AND 2"}
+	for _, src := range []string{
+		"SELECT o.id FROM orders o WHERE o.tenant_id BETWEEN 1 AND 2 AND o.x = 1",
+		"SELECT o.id FROM acc a LEFT JOIN orders o ON o.acc_id = a.id AND o.tenant_id BETWEEN 1 AND 2",
+	} {
+		for _, k := range []dialectKit{pgKit, mysqlKit, sqliteKit} {
+			q := k.scan(t, src)
+			if diags := k.enforce(t, q, pol); len(diags) != 0 {
+				t.Errorf("Enforce rejects the hand-written copy: %+v\n%s", diags, src)
+			}
+			res := Weave(k.profile, k.fe, []Policy{pol}, q)
+			noDiags(t, res)
+			if got := first(k.render(t, res.Query)); got != src {
+				t.Errorf("a hand-scoped query is woven again:\n got: %s\nwant: %s", got, src)
+			}
+		}
 	}
 }
 
