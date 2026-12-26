@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	gomysql "github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/pingcap/tidb/pkg/parser/ast"
 
 	"github.com/moznion/go-sqletch/internal/dialect/dialecttest"
@@ -513,6 +514,9 @@ type nativeField struct {
 	// refuses it; why says so.
 	refusal string
 	why     string
+	// serverErr is the error the server refuses such an accepted sql with
+	// (TestASTRegistry_ServerRefusesNativeGaps).
+	serverErr uint16
 }
 
 const (
@@ -524,7 +528,7 @@ const (
 var nativeFields = map[string]nativeField{
 	"DeleteStmt.Limit":      {why: literalLimit},
 	"DeleteStmt.Order":      {sql: "DELETE FROM users ORDER BY nosuch LIMIT 1", refusal: `"nosuch"`},
-	"DeleteStmt.Returning":  {sql: "DELETE FROM users RETURNING id", why: noReturning},
+	"DeleteStmt.Returning":  {sql: "DELETE FROM users RETURNING id", why: noReturning, serverErr: gomysql.ER_PARSE_ERROR},
 	"DeleteStmt.TableHints": {why: noReference},
 	"DeleteStmt.TableRefs":  {sql: "DELETE FROM nosuch", refusal: `"nosuch"`},
 	"DeleteStmt.Tables":     {sql: "DELETE nosuch FROM users JOIN orgs ON TRUE", refusal: `"nosuch"`},
@@ -534,7 +538,7 @@ var nativeFields = map[string]nativeField{
 	"InsertStmt.Columns":     {sql: "INSERT INTO users (nosuch) VALUES (1)", refusal: `"nosuch"`},
 	"InsertStmt.Lists":       {sql: "INSERT INTO users (email) VALUES (nosuch)", refusal: `"nosuch"`},
 	"InsertStmt.OnDuplicate": {sql: "INSERT INTO users (email) VALUES ('x') ON DUPLICATE KEY UPDATE email = nosuch", refusal: `"nosuch"`},
-	"InsertStmt.Returning":   {sql: "INSERT INTO users (email) VALUES ('x') RETURNING id", why: noReturning},
+	"InsertStmt.Returning":   {sql: "INSERT INTO users (email) VALUES ('x') RETURNING id", why: noReturning, serverErr: gomysql.ER_PARSE_ERROR},
 	"InsertStmt.Select":      {sql: "INSERT INTO users (email) SELECT nosuch", refusal: "INSERT ... SELECT"},
 	"InsertStmt.Table":       {sql: "INSERT INTO nosuch (email) VALUES ('x')", refusal: `"nosuch"`},
 	"InsertStmt.TableHints":  {why: noReference},
@@ -545,7 +549,7 @@ var nativeFields = map[string]nativeField{
 	"SelectStmt.Having":         {sql: "SELECT id FROM users HAVING nosuch = 1", refusal: `"nosuch"`},
 	"SelectStmt.Limit":          {why: literalLimit},
 	"SelectStmt.Lists":          {sql: "VALUES ROW(nosuch)", refusal: "* with no tables"},
-	"SelectStmt.LockInfo":       {sql: "SELECT id FROM users FOR UPDATE OF nosuch", why: "gap: the server refuses an unknown table (ER_UNRESOLVED_TABLE_LOCK)"},
+	"SelectStmt.LockInfo":       {sql: "SELECT id FROM users FOR UPDATE OF nosuch", why: "gap: the server refuses an unknown table (ER_UNRESOLVED_TABLE_LOCK)", serverErr: 3568},
 	"SelectStmt.OrderBy":        {sql: "SELECT id FROM users ORDER BY nosuch", refusal: `"nosuch"`},
 	"SelectStmt.SelectIntoOpt":  {sql: "SELECT id FROM users INTO OUTFILE 'x'", refusal: "INTO"},
 	"SelectStmt.SelectStmtOpts": {why: noReference},
@@ -557,7 +561,7 @@ var nativeFields = map[string]nativeField{
 	"UpdateStmt.Limit":      {why: literalLimit},
 	"UpdateStmt.List":       {sql: "UPDATE users SET email = nosuch", refusal: `"nosuch"`},
 	"UpdateStmt.Order":      {sql: "UPDATE users SET email = 'x' ORDER BY nosuch LIMIT 1", refusal: `"nosuch"`},
-	"UpdateStmt.Returning":  {sql: "UPDATE users SET email = 'x' RETURNING id", why: noReturning},
+	"UpdateStmt.Returning":  {sql: "UPDATE users SET email = 'x' RETURNING id", why: noReturning, serverErr: gomysql.ER_PARSE_ERROR},
 	"UpdateStmt.TableHints": {why: noReference},
 	"UpdateStmt.TableRefs":  {sql: "UPDATE nosuch SET email = 'x'", refusal: `"nosuch"`},
 	"UpdateStmt.Where":      {sql: "UPDATE users SET email = 'x' WHERE nosuch = 1", refusal: `"nosuch"`},
@@ -567,12 +571,12 @@ var nativeFields = map[string]nativeField{
 	"Join.On":               {sql: "SELECT users.id FROM users JOIN orgs ON nosuch = 1", refusal: `"nosuch"`},
 	"Join.Right":            {sql: "SELECT users.id FROM users JOIN nosuch", refusal: `"nosuch"`},
 	"Join.Using":            {sql: "SELECT users.id FROM users JOIN orgs USING (nosuch)", refusal: "USING"},
-	"TableName.AsOf":        {sql: "SELECT id FROM users AS OF TIMESTAMP nosuch", why: "gap: TiDB syntax MySQL does not have (ER_PARSE_ERROR)"},
-	"TableName.TableSample": {sql: "SELECT id FROM users TABLESAMPLE SYSTEM (10 PERCENT)", why: "gap: TiDB syntax MySQL does not have (ER_PARSE_ERROR)"},
+	"TableName.AsOf":        {sql: "SELECT id FROM users AS OF TIMESTAMP nosuch", why: "gap: TiDB syntax MySQL does not have (ER_PARSE_ERROR)", serverErr: gomysql.ER_PARSE_ERROR},
+	"TableName.TableSample": {sql: "SELECT id FROM users TABLESAMPLE SYSTEM (10 PERCENT)", why: "gap: TiDB syntax MySQL does not have (ER_PARSE_ERROR)", serverErr: gomysql.ER_PARSE_ERROR},
 	"TableSource.Source":    {sql: "SELECT 1 AS one FROM (SELECT nosuch) AS d", refusal: "derived table"},
 
-	"DefaultExpr.Name":         {sql: "SELECT id FROM users WHERE DEFAULT(nosuch) = 1", why: "gap: the server refuses an unknown column (ER_BAD_FIELD_ERROR)"},
-	"MatchAgainst.ColumnNames": {sql: "SELECT id FROM users WHERE MATCH(nosuch) AGAINST ('x')", why: "gap: the server refuses an unknown column (ER_BAD_FIELD_ERROR)"},
+	"DefaultExpr.Name":         {sql: "SELECT id FROM users WHERE DEFAULT(nosuch) = 1", why: "gap: the server refuses an unknown column (ER_BAD_FIELD_ERROR)", serverErr: gomysql.ER_BAD_FIELD_ERROR},
+	"MatchAgainst.ColumnNames": {sql: "SELECT id FROM users WHERE MATCH(nosuch) AGAINST ('x')", why: "gap: the server refuses an unknown column (ER_BAD_FIELD_ERROR)", serverErr: gomysql.ER_BAD_FIELD_ERROR},
 }
 
 func TestASTRegistry_NativeOracleReadsEveryClause(t *testing.T) {
@@ -595,6 +599,9 @@ func TestASTRegistry_NativeOracleReadsEveryClause(t *testing.T) {
 		tc := nativeFields[field]
 		if tc.refusal == "" && tc.why == "" {
 			t.Errorf("%s: not refused and gives no reason", field)
+		}
+		if accepted := tc.sql != "" && tc.refusal == ""; accepted != (tc.serverErr != 0) {
+			t.Errorf("%s: serverErr belongs to exactly the entries whose sql Describe accepts", field)
 		}
 		if tc.sql == "" {
 			continue
