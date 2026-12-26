@@ -438,7 +438,7 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 			return nil, fmt.Errorf("internal: maximal rendering re-parse: %w", err)
 		}
 		cq.nullableParams = rules.DeriveNullableParams(profile, cq.q, cq.rs[0], maxTree, cat)
-		verdicts, err := nullability.AnalyzeAllVerdicts(frontend, cq.rs, cq.descs, cat, effectiveNullOverrides(cfg, cq.q))
+		verdicts, err := nullability.AnalyzeAllVerdicts(profile, frontend, cq.rs, cq.descs, cat, effectiveNullOverrides(cfg, cq.q))
 		if err != nil {
 			return nil, err
 		}

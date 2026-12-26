@@ -331,7 +331,7 @@ WHERE TRUE;
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := nullability.Analyze(tree, rs[0], desc, cat, nil)
+	got := nullability.Analyze(sqlite.Profile{}, tree, rs[0], desc, cat, nil)
 	// id/email NOT NULL; org_id/nickname nullable; ou.organization_id
 	// NOT NULL in the catalog but null-extended by the LEFT JOIN.
 	want := []bool{false, false, true, true, true}

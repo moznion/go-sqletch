@@ -200,7 +200,7 @@ func TestPolicyWeavingEndToEnd(t *testing.T) {
 		for _, pt := range types {
 			typeMap[pt.Name] = pt.Type
 		}
-		nullable, err := nullability.AnalyzeAll(postgres.Frontend{}, rs, descs, cat, nil)
+		nullable, err := nullability.AnalyzeAll(postgres.Profile{}, postgres.Frontend{}, rs, descs, cat, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -35,7 +35,7 @@ func analyzeWithCat(t *testing.T, c *cache.Catalog, src string, desc dialect.Des
 	if err != nil {
 		t.Fatal(err)
 	}
-	return Analyze(tree, rs[0], desc, c, nil)
+	return Analyze(postgres.Profile{}, tree, rs[0], desc, c, nil)
 }
 
 func TestAnalyze_UnqualifiedIsNotNullNarrows(t *testing.T) {

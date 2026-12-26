@@ -159,6 +159,10 @@ What this means in practice:
 - **These disable narrowing for the tables they mention**: a set
   operation, grouping sets, or `WITH RECURSIVE` *inside* a derived
   table or CTE.
+- **MySQL table names spelled in another case** (`FROM Users` for a
+  table `users`) name the table only under some
+  `lower_case_table_names` settings, so that spelling never makes a
+  column non-null. Spell table, CTE and alias names as declared.
 - **PostgreSQL inheritance**: a child table can drop an inherited
   `NOT NULL`, so a parent with children narrows only under `FROM ONLY`.
   (Partitioned tables are unaffected; partitions cannot drop it.)

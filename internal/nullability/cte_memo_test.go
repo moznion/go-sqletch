@@ -54,7 +54,7 @@ func analyzeChain(t *testing.T, n int) []bool {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return Analyze(tree, rs[0], dialect.Desc{Columns: []dialect.ColumnDesc{
+	return Analyze(postgres.Profile{}, tree, rs[0], dialect.Desc{Columns: []dialect.ColumnDesc{
 		col("name", 200, 2),
 	}}, cat(), nil)
 }
@@ -116,7 +116,7 @@ func TestAnalyze_ChainedCTEPreservesNullExtension(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := Analyze(tree, rs[0], dialect.Desc{Columns: []dialect.ColumnDesc{
+	got := Analyze(postgres.Profile{}, tree, rs[0], dialect.Desc{Columns: []dialect.ColumnDesc{
 		col("name", 200, 2),
 	}}, cat(), nil)
 	// orgs.name is null-extended at the base of the chain — stays nullable.

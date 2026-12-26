@@ -1,9 +1,11 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"math/rand/v2"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -121,6 +123,57 @@ type nullGen struct {
 	hints  []string
 	// ctes are the definitions visible at the current point.
 	ctes []nullRel
+	// spell holds the spelling choices of a marked input (nullSpellMark).
+	spell []byte
+}
+
+// nullSpellMark opens an input whose next nullSpellLen bytes choose the
+// letter case of every name occurrence; the rest decodes like an unmarked
+// input, in which every name is lower-case.
+const (
+	nullSpellMark = "case"
+	nullSpellLen  = 48
+)
+
+func newNullGen(raw []byte, d nullDialect) *nullGen {
+	if rest, ok := bytes.CutPrefix(raw, []byte(nullSpellMark)); ok {
+		n := min(len(rest), nullSpellLen)
+		return &nullGen{b: rest[n:], d: d, spell: rest[:n]}
+	}
+	return &nullGen{b: raw, d: d}
+}
+
+// nullNameRe matches what respell must skip — string literals, bind
+// parameters and directive lines — or a lower-case word. The generator
+// writes keywords in upper case and calls without a space before the
+// parenthesis, so any other word is a relation, CTE, alias or column.
+var nullNameRe = regexp.MustCompile(`'[^']*'|:\w+|(?m:^@.*$)|\b[a-z][a-z0-9_]*\b\(?`)
+
+func isNullName(tok string) bool {
+	return tok[0] >= 'a' && tok[0] <= 'z' && !strings.HasSuffix(tok, "(")
+}
+
+// respell varies the case of each name occurrence on its own.
+func (g *nullGen) respell(sql string) string {
+	if len(g.spell) == 0 {
+		return sql
+	}
+	i := 0
+	return nullNameRe.ReplaceAllStringFunc(sql, func(tok string) string {
+		if !isNullName(tok) {
+			return tok
+		}
+		choice := g.spell[(i/4)%len(g.spell)] >> (i % 4 * 2) & 3
+		i++
+		switch choice {
+		case 2:
+			return strings.ToUpper(tok)
+		case 3:
+			return strings.ToUpper(tok[:1]) + tok[1:]
+		default:
+			return tok
+		}
+	})
 }
 
 func (g *nullGen) pick(n int) int {
@@ -605,6 +658,7 @@ func (g *nullGen) generate() (string, bool) {
 	} else {
 		body, _ = g.query(0, nil, nil)
 	}
+	body = g.respell(body)
 	head := "-- name: Q :many\n"
 	for _, h := range g.hints {
 		head += h + "\n"
@@ -624,7 +678,7 @@ type nullCase struct {
 // checkVerdictSound is the property.
 func checkVerdictSound(t *testing.T, d nullDialect, eng nullEngine, raw []byte) nullCase {
 	t.Helper()
-	src, writes := (&nullGen{b: raw, d: d}).generate()
+	src, writes := newNullGen(raw, d).generate()
 	c := checkVerdictSoundSrc(t, d, eng, src, writes)
 	c.src = src
 	return c
@@ -656,7 +710,7 @@ func checkVerdictSoundSrc(t *testing.T, d nullDialect, eng nullEngine, src strin
 			return refuse("describe: %v", err)
 		}
 	}
-	verdicts, err := nullability.AnalyzeAllVerdicts(drv.frontend, rs, descs, eng.cat, nil)
+	verdicts, err := nullability.AnalyzeAllVerdicts(drv.profile, drv.frontend, rs, descs, eng.cat, nil)
 	if err != nil {
 		t.Fatalf("analyze: %v\n%s", err, src)
 	}
@@ -753,14 +807,33 @@ func nullInput(i int) []byte {
 	return b
 }
 
+// nullSpellInput is nullInput with spelling choices in front.
+func nullSpellInput(i int) []byte {
+	r := rand.New(rand.NewPCG(uint64(i), 0xca5e))
+	b := []byte(nullSpellMark)
+	for range nullSpellLen {
+		b = append(b, byte(r.Uint32()))
+	}
+	return append(b, nullInput(i)...)
+}
+
 // checkNullGeneratorLive runs n generated inputs through the property
 // and fails when too few reach it.
 func checkNullGeneratorLive(t *testing.T, d nullDialect, eng nullEngine, n int, constructs ...string) {
 	t.Helper()
+	checkNullInputsLive(t, d, eng, n, nullInput, strings.Contains, constructs...)
+}
+
+// checkNullInputsLive is checkNullGeneratorLive over any input source;
+// has decides whether a template contains a construct.
+func checkNullInputsLive(t *testing.T, d nullDialect, eng nullEngine, n int, input func(int) []byte,
+	has func(src, construct string) bool, constructs ...string) {
+
+	t.Helper()
 	usable, judged := 0, 0
 	refusals, seen := map[string]int{}, map[string]int{}
 	for i := range n {
-		c := checkVerdictSound(t, d, eng, nullInput(i))
+		c := checkVerdictSound(t, d, eng, input(i))
 		if c.usable {
 			usable++
 		} else {
@@ -769,7 +842,7 @@ func checkNullGeneratorLive(t *testing.T, d nullDialect, eng nullEngine, n int, 
 		if c.nonNull && c.sawNulls {
 			judged++
 			for _, k := range constructs {
-				if strings.Contains(c.src, k) {
+				if has(c.src, k) {
 					seen[k]++
 				}
 			}
@@ -793,6 +866,12 @@ func checkNullGeneratorLive(t *testing.T, d nullDialect, eng nullEngine, n int, 
 func FuzzNullabilitySound_SQLite(f *testing.F) {
 	for i := range 64 {
 		f.Add(nullInput(i))
+		f.Add(nullSpellInput(i))
+	}
+	// Inputs that catch an analyzer comparing names exactly: any of them
+	// (81), the view lookup (1227), poisoning (19636), CTE lookup (28972).
+	for _, i := range []int{81, 1227, 19636, 28972} {
+		f.Add(nullSpellInput(i))
 	}
 	eng := newSQLiteNullEngine(f)
 	f.Fuzz(func(t *testing.T, raw []byte) {
@@ -803,4 +882,39 @@ func FuzzNullabilitySound_SQLite(f *testing.F) {
 func TestNullabilitySound_SQLiteGeneratorIsLive(t *testing.T) {
 	checkNullGeneratorLive(t, sqliteNullDialect, newSQLiteNullEngine(t), 2000,
 		"@if-present", "@when", "LEFT JOIN", "WITH ", "FROM (SELECT", "UNION", "GROUP BY", "RETURNING", "FROM vw", "OVER (")
+}
+
+// nullNameKinds sorts the generated names; a schema name counts as varied
+// when it is not spelled as declared, a query's own name when the query
+// spells it in two ways.
+var nullNameKinds = map[string]*regexp.Regexp{
+	"table":  regexp.MustCompile(`^t[abce]$`),
+	"view":   regexp.MustCompile(`^vw$`),
+	"column": regexp.MustCompile(`^(id|n|r|b)$`),
+	"CTE":    regexp.MustCompile(`^c\d+$`),
+	"alias":  regexp.MustCompile(`^t\d+$`),
+}
+
+func hasNameVariant(src, kind string) bool {
+	first := map[string]string{}
+	for _, tok := range regexp.MustCompile(`(?m)^(--|@).*$|'[^']*'|:\w+|\w+`).FindAllString(src, -1) {
+		low := strings.ToLower(tok)
+		if !nullNameKinds[kind].MatchString(low) {
+			continue
+		}
+		if kind != "CTE" && kind != "alias" {
+			first[low] = low
+		} else if first[low] == "" {
+			first[low] = tok
+		}
+		if tok != first[low] {
+			return true
+		}
+	}
+	return false
+}
+
+func TestNullabilitySound_SQLiteSpellingsAreLive(t *testing.T) {
+	checkNullInputsLive(t, sqliteNullDialect, newSQLiteNullEngine(t), 2000, nullSpellInput, hasNameVariant,
+		"table", "view", "column", "CTE", "alias")
 }

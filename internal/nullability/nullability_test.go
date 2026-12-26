@@ -43,7 +43,7 @@ func analyze(t *testing.T, src string, desc dialect.Desc, overrides map[string]V
 	if err != nil {
 		t.Fatal(err)
 	}
-	return Analyze(tree, rs[0], desc, cat(), overrides)
+	return Analyze(postgres.Profile{}, tree, rs[0], desc, cat(), overrides)
 }
 
 func col(name string, rel uint32, att int16) dialect.ColumnDesc {
@@ -465,7 +465,7 @@ FROM members_orgs AS v JOIN orgs AS o2 ON o2.id = 1;
 	// v.org_name attributes through the view to orgs.name; o2.name is the
 	// direct base-table column. Both must stay nullable: the view poisons
 	// the statement wholesale.
-	got := Analyze(tree, rs[0], dialect.Desc{Columns: []dialect.ColumnDesc{
+	got := Analyze(postgres.Profile{}, tree, rs[0], dialect.Desc{Columns: []dialect.ColumnDesc{
 		col("org_name", 200, 2), col("name", 200, 2),
 	}}, viewCat, nil)
 	assertNullable(t, got, []bool{true, true})
@@ -631,7 +631,7 @@ SELECT u.id, o.name FROM users AS u LEFT JOIN aux.orgs AS o ON o.id = u.org_id;
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := Analyze(tree, rs[0], dialect.Desc{Columns: []dialect.ColumnDesc{
+	got := Analyze(postgres.Profile{}, tree, rs[0], dialect.Desc{Columns: []dialect.ColumnDesc{
 		col("id", 100, 1), col("name", 900, 2), // the wire reports aux.orgs' true identity
 	}}, auxCat, nil)
 	assertNullable(t, got, []bool{false, true})
@@ -781,7 +781,7 @@ func TestAnalyze_InheritanceParentNeverNarrows(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return Analyze(tree, rs[0], dialect.Desc{Columns: []dialect.ColumnDesc{
+		return Analyze(postgres.Profile{}, tree, rs[0], dialect.Desc{Columns: []dialect.ColumnDesc{
 			col("x", 300, 1),
 		}}, inhCat, nil)
 	}
@@ -813,7 +813,7 @@ FROM users AS u LEFT JOIN orgs AS o ON o.id = u.org_id;
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := AnalyzeVerdicts(tree, rs[0], dialect.Desc{Columns: []dialect.ColumnDesc{
+	got := AnalyzeVerdicts(postgres.Profile{}, tree, rs[0], dialect.Desc{Columns: []dialect.ColumnDesc{
 		col("id", 100, 1), col("name", 200, 2), col("org_id", 100, 3),
 		{Name: "e"}, {Name: "n"},
 	}}, cat(), map[string]Verdict{"e": {Nullable: false, Reason: "forced by -- @nullable"}})
@@ -887,7 +887,7 @@ func analyzeVerdictsOf(t *testing.T, src string, desc dialect.Desc) []Verdict {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return AnalyzeVerdicts(tree, rs[0], desc, cat(), nil)
+	return AnalyzeVerdicts(postgres.Profile{}, tree, rs[0], desc, cat(), nil)
 }
 
 func assertNullable(t *testing.T, got, want []bool) {

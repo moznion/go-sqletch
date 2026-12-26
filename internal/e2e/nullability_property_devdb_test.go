@@ -132,7 +132,7 @@ func TestPropertyVerdictSoundness(t *testing.T) {
 					t.Fatalf("describe rendering %d: %v", i, err)
 				}
 			}
-			verdict, err := nullability.AnalyzeAll(postgres.Frontend{}, rs, descs, cat, nil)
+			verdict, err := nullability.AnalyzeAll(postgres.Profile{}, postgres.Frontend{}, rs, descs, cat, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -222,7 +222,7 @@ func TestMySQLPropertyVerdictSoundness(t *testing.T) {
 					t.Fatalf("describe rendering %d: %v", i, err)
 				}
 			}
-			verdict, err := nullability.AnalyzeAll(mysql.Frontend{}, rs, descs, cat, nil)
+			verdict, err := nullability.AnalyzeAll(mysql.Profile{}, mysql.Frontend{}, rs, descs, cat, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -298,7 +298,7 @@ func TestSQLitePropertyVerdictSoundness(t *testing.T) {
 					t.Fatalf("describe rendering %d: %v", i, err)
 				}
 			}
-			verdict, err := nullability.AnalyzeAll(sqlite.Frontend{}, rs, descs, cat, nil)
+			verdict, err := nullability.AnalyzeAll(sqlite.Profile{}, sqlite.Frontend{}, rs, descs, cat, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

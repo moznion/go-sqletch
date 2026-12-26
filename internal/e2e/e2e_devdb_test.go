@@ -461,7 +461,7 @@ WHERE TRUE;
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := nullability.Analyze(tree, rs[0], desc, cat, nil)
+	got := nullability.Analyze(postgres.Profile{}, tree, rs[0], desc, cat, nil)
 	// id/email NOT NULL; org_id and nickname nullable; count(*) is
 	// total even as a window function (returns 0, never NULL).
 	want := []bool{false, false, true, true, false}
