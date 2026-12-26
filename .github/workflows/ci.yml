@@ -49,8 +49,10 @@ jobs:
       # would pass CI silently.
       - name: Oracle ground-truth corpus (server re-derivation, -tags devdb)
         run: go test -tags devdb -v ./internal/corpus/
-      # The PostgreSQL/MySQL policy-weave leak harness: its liveness
-      # guard and committed seed inputs (fuzzing itself is nightly).
+      # The server-dialect fuzz harnesses (policy-weave leak on
+      # PostgreSQL/MySQL, nullability verdicts on PostgreSQL): their
+      # liveness guards, historic counterexamples and committed seed
+      # inputs (fuzzing itself is nightly).
       - name: Policy-weave leak and nullability harnesses on the server dialects (-tags devdb)
         run: go test -tags devdb -run 'PolicyWeaveNoLeak|NullabilitySound' -v ./internal/cli/
       - name: Offline check against the committed example caches

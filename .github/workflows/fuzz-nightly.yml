@@ -57,6 +57,10 @@ jobs:
           - { pkg: ./internal/cli, target: FuzzNullabilitySound_SQLite }
           # Server dialects: every fuzz worker process starts its own
           # testcontainers database, so keep the worker count small.
+          # `minimize` is -fuzzminimizetime: Go minimizes every new
+          # interesting input for up to 60 s by default, and with a
+          # server round trip per attempt that stalled the nullability
+          # workers. 1x keeps the time for new inputs.
           - { pkg: ./internal/cli, target: FuzzPolicyWeaveNoLeak_Postgres, tags: devdb, parallel: 2 }
           - { pkg: ./internal/cli, target: FuzzPolicyWeaveNoLeak_MySQL, tags: devdb, parallel: 2 }
           - { pkg: ./internal/cli, target: FuzzNullabilitySound_Postgres, tags: devdb, parallel: 2, minimize: 1x }

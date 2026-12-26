@@ -2,11 +2,14 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/moznion/go-sqletch/internal/ast"
 	"github.com/moznion/go-sqletch/internal/cache"
@@ -56,6 +59,22 @@ type nullEngine struct {
 	leakEngine
 	oracle dialect.Oracle
 	cat    *cache.Catalog
+	// lost reports why the engine can no longer answer (nil func = it
+	// cannot be lost). A refused query is not a finding, so without this
+	// a dropped connection would turn every later input into a pass.
+	lost func() error
+}
+
+// requireAlive fails the test when err came from a lost engine rather
+// than from the query.
+func (e nullEngine) requireAlive(tb testing.TB, err error) {
+	tb.Helper()
+	if e.lost == nil {
+		return
+	}
+	if cause := e.lost(); cause != nil {
+		tb.Fatalf("the engine is gone (%v), so nothing is being checked; not a verdict finding: %v", cause, err)
+	}
 }
 
 // nullSchema: every base table has the same columns, so any table fits
@@ -630,7 +649,7 @@ func checkVerdictSound(t *testing.T, d nullDialect, eng nullEngine, raw []byte) 
 	return c
 }
 
-func checkVerdictSoundSrc(t *testing.T, d nullDialect, eng nullEngine, src string, writes bool) nullCase {
+func checkVerdictSoundSrc(t testing.TB, d nullDialect, eng nullEngine, src string, writes bool) nullCase {
 	t.Helper()
 	refuse := func(format string, a ...any) nullCase { return nullCase{refusal: fmt.Sprintf(format, a...)} }
 	drv := driverFor(config.Config{Dialect: d.name})
@@ -653,6 +672,7 @@ func checkVerdictSoundSrc(t *testing.T, d nullDialect, eng nullEngine, src strin
 	descs := make([]dialect.Desc, len(rs))
 	for i := range rs {
 		if descs[i], err = eng.oracle.Describe(context.Background(), rs[i].SQL); err != nil {
+			eng.requireAlive(t, err)
 			return refuse("describe: %v", err)
 		}
 	}
@@ -680,6 +700,7 @@ func checkVerdictSoundSrc(t *testing.T, d nullDialect, eng nullEngine, src strin
 			}
 		}
 		if err != nil {
+			eng.requireAlive(t, err)
 			out.refusal = fmt.Sprintf("execute: %v", err)
 			continue // a data-dependent runtime error, e.g. a key collision
 		}
@@ -714,6 +735,27 @@ func leakArgsNull(seq []string) []any {
 	return args
 }
 
+// sqliteNullEngine bounds every statement. SQLite treats a CTE that
+// names itself as recursive even without RECURSIVE, so a generated body
+// over a same-named base table can run forever and stall a fuzz worker.
+type sqliteNullEngine struct{ sqliteLeakEngine }
+
+func (e sqliteNullEngine) query(sql string, args []any) ([]string, [][]string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	old := e.conn.SetInterrupt(ctx)
+	defer e.conn.SetInterrupt(old)
+	return e.sqliteLeakEngine.query(sql, args)
+}
+
+func (e sqliteNullEngine) exec(sql string, args []any) error {
+	// An interrupted write has already rolled its transaction back.
+	if sql == "ROLLBACK" && e.conn.GetAutocommit() {
+		return nil
+	}
+	return e.sqliteLeakEngine.exec(sql, args)
+}
+
 func newSQLiteNullEngine(tb testing.TB) nullEngine {
 	tb.Helper()
 	d := sqliteNullDialect
@@ -724,7 +766,7 @@ func newSQLiteNullEngine(tb testing.TB) nullEngine {
 		tb.Fatal(err)
 	}
 	tb.Cleanup(cleanup)
-	return seedNullEngine(tb, d, sqliteLeakEngine{conn}, sqlite.NewOracle(conn))
+	return seedNullEngine(tb, d, sqliteNullEngine{sqliteLeakEngine{conn}}, sqlite.NewOracle(conn))
 }
 
 func seedNullEngine(tb testing.TB, d nullDialect, eng leakEngine, oracle dialect.Oracle) nullEngine {
@@ -790,8 +832,150 @@ func checkNullGeneratorLive(t *testing.T, d nullDialect, eng nullEngine, n int, 
 	}
 }
 
+// historicNull are the proven unsound narrowings, written out so that
+// they keep their meaning when the generator changes. "{}" is the
+// dialect's table suffix.
+var historicNull = []struct {
+	name   string
+	only   string // "" = every dialect
+	writes bool
+	src    string
+}{
+	{name: "guarded IS NOT NULL (F1a)", src: `-- name: Q :many
+SELECT x.id, x.r FROM ta{} AS x
+WHERE 1 = 1
+@when(mode = 1)
+  AND x.r IS NOT NULL
+@end
+`},
+	{name: "guarded inner join (F1b)", src: `-- name: Q :many
+-- @param p1: integer
+SELECT x.id, x.r FROM ta{} AS x
+@if-present(p1)
+JOIN tb{} AS g ON g.id = x.r AND g.id = :p1
+@endif
+`},
+	{name: "UPDATE RETURNING yields the new row", writes: true, src: `-- name: Q :many
+UPDATE ta{} SET r = NULL WHERE r IS NOT NULL RETURNING id, r
+`},
+	{name: "outer join", src: `-- name: Q :many
+SELECT x.id, y.n FROM ta{} AS x LEFT JOIN tb{} AS y ON y.id = x.r
+`},
+	{name: "outer join around a CTE", src: `-- name: Q :many
+WITH c AS (SELECT y.id AS id, y.n AS n FROM tb{} AS y)
+SELECT x.id, c.n FROM ta{} AS x LEFT JOIN c ON c.id = x.r
+`},
+	{name: "scalar subquery", src: `-- name: Q :many
+SELECT x.id, (SELECT s.b FROM ta{} AS s WHERE s.id = x.r) AS sb FROM ta{} AS x
+`},
+	{name: "star beside a scalar subquery", src: `-- name: Q :many
+SELECT x.*, (SELECT s.b FROM ta{} AS s WHERE s.id = x.r) AS sb FROM ta{} AS x
+`},
+	{name: "scalar subquery in a derived table", src: `-- name: Q :many
+SELECT q.id, q.sb FROM (SELECT x.id AS id, (SELECT s.b FROM ta{} AS s WHERE s.id = x.r) AS sb FROM ta{} AS x) AS q
+`},
+	{name: "view body with an outer join", src: `-- name: Q :many
+SELECT v.id, v.n FROM vw{} AS v JOIN tb{} AS y ON 1 = 1
+`},
+	{name: "set operation, column", src: `-- name: Q :many
+SELECT x.id AS v FROM ta{} AS x UNION ALL SELECT y.r FROM tb{} AS y
+`},
+	{name: "set operation, total expression", src: `-- name: Q :many
+SELECT count(*) AS v FROM ta{} AS x UNION ALL SELECT y.r FROM tb{} AS y
+`},
+	{name: "ROLLUP, column", only: "postgres", src: `-- name: Q :many
+SELECT x.n, count(*) AS c FROM ta{} AS x GROUP BY ROLLUP (x.n)
+`},
+	{name: "ROLLUP, total expression", only: "postgres", src: `-- name: Q :many
+SELECT coalesce(x.r, 0) AS v, count(*) AS c FROM ta{} AS x GROUP BY ROLLUP (coalesce(x.r, 0))
+`},
+	{name: "LATERAL under an outer join", only: "postgres", src: `-- name: Q :many
+SELECT x.id, l.n FROM ta{} AS x LEFT JOIN LATERAL (SELECT y.n AS n FROM tb{} AS y WHERE y.id = x.r) AS l ON 1 = 1
+`},
+	{name: "inheritance child without NOT NULL", only: "postgres", src: `-- name: Q :many
+SELECT h.id, h.n FROM th{} AS h
+`},
+}
+
+// checkHistoricNull runs the property on every historic counterexample
+// and requires each to return the NULL that makes it one.
+func checkHistoricNull(t *testing.T, d nullDialect, eng nullEngine) {
+	t.Helper()
+	for _, h := range historicNull {
+		if h.only != "" && h.only != d.name {
+			continue
+		}
+		t.Run(h.name, func(t *testing.T) {
+			c := checkVerdictSoundSrc(t, d, eng, strings.ReplaceAll(h.src, "{}", d.sfx), h.writes)
+			if !c.usable || !c.sawNulls {
+				t.Errorf("the counterexample is vacuous (usable %v, returned a NULL %v): %s", c.usable, c.sawNulls, c.refusal)
+			}
+		})
+	}
+}
+
+func TestNullabilitySound_SQLiteHistoric(t *testing.T) {
+	checkHistoricNull(t, sqliteNullDialect, newSQLiteNullEngine(t))
+}
+
+// A query that never ends is refused, and the engine stays usable.
+func TestNullabilitySound_SQLiteRunawayQueryIsRefused(t *testing.T) {
+	eng := newSQLiteNullEngine(t)
+	c := checkVerdictSoundSrc(t, sqliteNullDialect, eng, `-- name: Q :many
+WITH ta AS (SELECT y.n AS id FROM tb AS y UNION ALL SELECT x.id AS id FROM ta AS x)
+SELECT q.id FROM ta AS q
+`, false)
+	if c.usable || !strings.Contains(c.refusal, "interrupted") {
+		t.Errorf("want the endless query interrupted, got usable %v, refusal %q", c.usable, c.refusal)
+	}
+	if c := checkVerdictSoundSrc(t, sqliteNullDialect, eng, "-- name: Q :many\nSELECT x.id, x.r FROM ta AS x\n", false); !c.usable {
+		t.Errorf("the engine is unusable after an interrupt: %s", c.refusal)
+	}
+}
+
+// fatalTB records a Fatalf instead of failing the enclosing test.
+type fatalTB struct {
+	testing.TB
+	msg string
+}
+
+func (f *fatalTB) Fatalf(format string, args ...any) {
+	f.msg = fmt.Sprintf(format, args...)
+	runtime.Goexit()
+}
+
+// A lost engine must fail the run: refusals are skipped, so every later
+// input would otherwise pass without being checked.
+func TestNullabilitySound_LostEngineFails(t *testing.T) {
+	src := "-- name: Q :many\nSELECT x.nope FROM ta AS x\n" // the engine refuses it
+	run := func(eng nullEngine) string {
+		tb := &fatalTB{TB: t}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			checkVerdictSoundSrc(tb, sqliteNullDialect, eng, src, false)
+		}()
+		<-done
+		return tb.msg
+	}
+	eng := newSQLiteNullEngine(t)
+	if msg := run(eng); msg != "" {
+		t.Errorf("a refused query on a live engine must not fail: %s", msg)
+	}
+	eng.lost = func() error { return errors.New("connection closed") }
+	if msg := run(eng); !strings.Contains(msg, "connection closed") {
+		t.Errorf("a lost engine must fail the run, got %q", msg)
+	}
+}
+
 func FuzzNullabilitySound_SQLite(f *testing.F) {
 	for i := range 64 {
+		f.Add(nullInput(i))
+	}
+	// Generator-form seeds of historic bugs the first 64 miss: UPDATE …
+	// RETURNING, F1a, null extension into a CTE. A generator change
+	// re-decodes them; historicNull holds the durable form.
+	for _, i := range []int{3684, 13587, 25462} {
 		f.Add(nullInput(i))
 	}
 	eng := newSQLiteNullEngine(f)
@@ -802,5 +986,6 @@ func FuzzNullabilitySound_SQLite(f *testing.F) {
 
 func TestNullabilitySound_SQLiteGeneratorIsLive(t *testing.T) {
 	checkNullGeneratorLive(t, sqliteNullDialect, newSQLiteNullEngine(t), 2000,
-		"@if-present", "@when", "LEFT JOIN", "WITH ", "FROM (SELECT", "UNION", "GROUP BY", "RETURNING", "FROM vw", "OVER (")
+		"@if-present", "@when", "LEFT JOIN", "WITH ", "FROM (SELECT", "UNION", "GROUP BY", "RETURNING", "FROM vw", "OVER (",
+		"WITH RECURSIVE", "USING (id)", "SELECT DISTINCT", "FILTER", "HAVING", "SELECT *", "INTERSECT", "ON CONFLICT", "DELETE FROM")
 }
