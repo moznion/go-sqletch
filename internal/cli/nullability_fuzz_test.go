@@ -432,7 +432,8 @@ var sharesPrefix = []byte("same")
 // nullGen.later.
 var laterPrefix = []byte("late")
 
-// listsPrefix opens an input decoded with nullGen.merges and nullGen.lists.
+// listsPrefix opens an input decoded with nullGen.merges and nullGen.lists;
+// outerReadsPrefix may precede it, and blocksPrefix follow it.
 var listsPrefix = []byte("list")
 
 // merge joins r to rels on columns that both sides name unambiguously. ok is
@@ -562,7 +563,8 @@ func (g *nullGen) twinCols(rels []nullRel) []nullCol {
 }
 
 // outerReadsPrefix opens an input decoded with nullGen.outerReads;
-// castCallsPrefix, namedPrefix and cteReadsPrefix may follow it.
+// castCallsPrefix, then namedPrefix or listsPrefix, and cteReadsPrefix may
+// follow it.
 var outerReadsPrefix = []byte("latr")
 
 // castCallsPrefix opens an input decoded with nullGen.castCalls, where
@@ -744,8 +746,12 @@ func (g *nullGen) item(depth int, laterals []nullRel) (string, nullRel) {
 		return g.unlistedItem(depth, laterals)
 	}
 	if depth < 2 && g.pick(3) == 2 {
-		left, l := g.item(depth+1, nil)
-		right, r := g.item(depth+1, nil)
+		var before []nullRel
+		if g.outerReads {
+			before = laterals
+		}
+		left, l := g.item(depth+1, before)
+		right, r := g.item(depth+1, before)
 		kind := []string{" JOIN ", " LEFT JOIN "}[g.pick(2)]
 		group := nullRel{g.fresh("t"), append(slices.Clone(l.cols), r.cols...)}
 		list, renamed := g.itemList("column list on a join group", group)
@@ -1451,8 +1457,8 @@ func (g *nullGen) generate() (string, bool) {
 	if bytes.HasPrefix(g.b, laterPrefix) {
 		g.i, g.merges, g.shares, g.later, g.reads = len(laterPrefix), true, true, true, map[string]bool{}
 	}
-	if bytes.HasPrefix(g.b, listsPrefix) {
-		g.i, g.merges, g.lists, g.reads = len(listsPrefix), true, g.d.tableLists, map[string]bool{}
+	if (g.i == 0 || g.outerReads && !g.named) && bytes.HasPrefix(g.b[g.i:], listsPrefix) {
+		g.i, g.merges, g.lists, g.reads = g.i+len(listsPrefix), true, g.d.tableLists, map[string]bool{}
 	}
 	if bytes.HasPrefix(g.b[g.i:], cteReadsPrefix) {
 		g.i += len(cteReadsPrefix)
@@ -1737,6 +1743,20 @@ func nullLaterInput(i int) []byte {
 // nullListInput is nullInput(i) with nullGen.lists.
 func nullListInput(i int) []byte {
 	return append(slices.Clone(listsPrefix), nullInput(i)...)
+}
+
+// nullListOuterInput is nullInput(i) with nullGen.outerReads and nullGen.lists.
+func nullListOuterInput(i int) []byte {
+	return slices.Concat(outerReadsPrefix, listsPrefix, nullInput(i))
+}
+
+// nullListBlocksInput is nullInput(i) with nullGen.lists and nullGen.blocks.
+func nullListBlocksInput(i int) []byte {
+	return slices.Concat(listsPrefix, blocksPrefix, nullInput(i))
+}
+
+var nullListKinds = []string{
+	"column list on a table", "column list on a subquery", "column list on a join group", "column list shorter than the table",
 }
 
 var nullMergedKinds = []string{"filter on a merged column", "NATURAL", " USING ("}
