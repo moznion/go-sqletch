@@ -54,10 +54,12 @@ jobs:
           - { pkg: ./internal/dialect/mysql, target: FuzzNativeDescribe }
           - { pkg: ./internal/pathpat, target: FuzzPattern }
           - { pkg: ./internal/cli, target: FuzzPolicyWeaveNoLeak_SQLite }
+          - { pkg: ./internal/cli, target: FuzzNullabilitySound_SQLite }
           # Server dialects: every fuzz worker process starts its own
           # testcontainers database, so keep the worker count small.
           - { pkg: ./internal/cli, target: FuzzPolicyWeaveNoLeak_Postgres, tags: devdb, parallel: 2 }
           - { pkg: ./internal/cli, target: FuzzPolicyWeaveNoLeak_MySQL, tags: devdb, parallel: 2 }
+          - { pkg: ./internal/cli, target: FuzzNullabilitySound_Postgres, tags: devdb, parallel: 2, minimize: 1x }
     env:
       FUZZTIME: ${{ inputs.fuzztime || '10m' }}
       # An explicit cache dir (not $GOCACHE/fuzz) so exactly the corpus
@@ -86,6 +88,7 @@ jobs:
           go test ${{ matrix.tags && format('-tags {0}', matrix.tags) || '' }} ${{ matrix.pkg }} \
             -run '^$' -fuzz='^${{ matrix.target }}$' -fuzztime="$FUZZTIME" \
             -parallel=${{ matrix.parallel || 4 }} \
+            ${{ matrix.minimize && format('-fuzzminimizetime={0}', matrix.minimize) || '' }} \
             -test.fuzzcachedir="$CORPUS_DIR"
       - name: Corpus size after
         if: always()

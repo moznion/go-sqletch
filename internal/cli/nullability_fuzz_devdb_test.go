@@ -1,0 +1,73 @@
+//go:build devdb
+
+package cli
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/moznion/go-sqletch/internal/devdb"
+	"github.com/moznion/go-sqletch/internal/dialect/postgres"
+)
+
+// The PostgreSQL side of FuzzNullabilitySound_SQLite (see
+// nullability_fuzz_test.go). It reaches what SQLite's frontend refuses:
+// RIGHT/FULL joins, LATERAL, grouping sets, data-modifying CTEs and table
+// inheritance.
+//
+// Fuzz workers are separate processes sharing one server, so every
+// table name carries the process id: the catalog snapshot covers every
+// schema, and an unqualified name must resolve to this process's table.
+
+func postgresNullDialect() nullDialect {
+	return nullDialect{
+		name: "postgres", rightJoin: true, fullJoin: true, lateral: true, nestedWith: true,
+		filterAgg: true, rollup: "ROLLUP (%s)", returning: true,
+		dmlCTE: true, inherit: true, sfx: fmt.Sprintf("_p%d", os.Getpid()),
+	}
+}
+
+func newPostgresNullEngine(tb testing.TB) nullEngine {
+	tb.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	tb.Cleanup(cancel)
+	conn, cleanup, err := devdb.Acquire(ctx, devdb.Config{DSN: os.Getenv("SQLETCH_TEST_DSN")})
+	if err != nil {
+		tb.Fatalf("acquire PostgreSQL: %v", err)
+	}
+	tb.Cleanup(cleanup)
+	d := postgresNullDialect()
+	schema := fmt.Sprintf("nullfuzz_%d", os.Getpid())
+	eng := pgLeakEngine{ctx: ctx, conn: conn}
+	for _, s := range append([]string{
+		"DROP SCHEMA IF EXISTS " + schema + " CASCADE",
+		"CREATE SCHEMA " + schema,
+		"SET search_path TO " + schema,
+		// A generated cross product must not stall a fuzz worker.
+		"SET statement_timeout TO '2s'",
+	}, nullSchema(d)...) {
+		if err := eng.exec(s, nil); err != nil {
+			tb.Fatalf("%s: %v", s, err)
+		}
+	}
+	tb.Cleanup(func() { _ = eng.exec("DROP SCHEMA IF EXISTS "+schema+" CASCADE", nil) })
+	return seedNullEngine(tb, d, eng, postgres.NewOracle(conn))
+}
+
+func FuzzNullabilitySound_Postgres(f *testing.F) {
+	for i := range 64 {
+		f.Add(nullInput(i))
+	}
+	eng := newPostgresNullEngine(f)
+	f.Fuzz(func(t *testing.T, raw []byte) {
+		checkVerdictSound(t, postgresNullDialect(), eng, raw)
+	})
+}
+
+func TestNullabilitySound_PostgresGeneratorIsLive(t *testing.T) {
+	checkNullGeneratorLive(t, postgresNullDialect(), newPostgresNullEngine(t), 1500,
+		"@if-present", "@when", "RIGHT JOIN", "FULL JOIN", "LATERAL", "ROLLUP", "UNION", "RETURNING", "UPDATE", "th_")
+}
