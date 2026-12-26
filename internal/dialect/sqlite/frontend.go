@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"cmp"
 	"errors"
 	"strings"
 
@@ -607,6 +608,68 @@ func (t *tree) DerivedRels() []dialect.SubRel {
 		if s.Source != nil {
 			collectDerivedSource(s.Source, false, t.r2b, &out)
 		}
+	}
+	return out
+}
+
+func (t *tree) MergedColumns() (using []string, natural bool) {
+	var walk func(rsql.Source)
+	walk = func(src rsql.Source) {
+		switch v := src.(type) {
+		case *rsql.JoinClause:
+			natural = natural || v.Operator != nil && v.Operator.Natural.IsValid()
+			if u, ok := v.Constraint.(*rsql.UsingConstraint); ok {
+				for _, c := range u.Columns {
+					using = append(using, c.Name)
+				}
+			}
+			walk(v.X)
+			walk(v.Y)
+		case *rsql.ParenSource: // a parenthesized join; a subquery is no join
+			walk(v.X)
+		}
+	}
+	switch s := t.first().(type) {
+	case *rsql.SelectStatement:
+		walk(s.Source)
+	case *rsql.UpdateStatement:
+		walk(s.Source)
+	}
+	return using, natural
+}
+
+func (t *tree) UnsettledQualifiers() []string {
+	var out []string
+	var walk func(rsql.Source)
+	walk = func(src rsql.Source) {
+		switch v := src.(type) {
+		case *rsql.JoinClause:
+			walk(v.X)
+			walk(v.Y)
+		case *rsql.QualifiedTableFunctionName:
+			if v.Alias == nil {
+				out = append(out, v.Name.Name)
+			}
+		case *rsql.ParenSource:
+			if _, subquery := v.X.(*rsql.SelectStatement); subquery {
+				return
+			}
+			if v.Alias != nil {
+				out = append(out, v.Alias.Name)
+				var rels []dialect.RelRef
+				collectSource(v.X, dialect.JoinBase, false, &rels)
+				for _, r := range rels {
+					out = append(out, cmp.Or(r.Alias, r.Table))
+				}
+			}
+			walk(v.X)
+		}
+	}
+	switch s := t.first().(type) {
+	case *rsql.SelectStatement:
+		walk(s.Source)
+	case *rsql.UpdateStatement:
+		walk(s.Source)
 	}
 	return out
 }

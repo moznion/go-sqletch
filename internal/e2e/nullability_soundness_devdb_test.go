@@ -107,6 +107,8 @@ var nullSoundCases = []struct {
 	src  string
 	note string
 	null string // a column that must come back NULL, or the case proves nothing
+	// notNull is a column that must be judged non-nullable.
+	notNull string
 }{
 	{
 		name: "control_plain_left_join",
@@ -429,6 +431,106 @@ SELECT mİn(o.id) AS m FROM orgs AS o GROUP BY o.id ORDER BY o.id;
 `,
 		note: "PostgreSQL keeps `mİn` as written (it downcases ASCII only); Go's ToLower maps İ to i, so the user function matched strictAggs[min] and narrowed a NULL result",
 	},
+	// ---- a bare IS NOT NULL on a merged column (design 05 §3a) ----
+	{
+		name: "bare_filter_merged_with_derived",
+		src: `-- name: BareFilterDerived :many
+SELECT o.id, id AS merged FROM (SELECT m.id FROM members AS m) AS d LEFT JOIN orgs AS o USING (id) WHERE id IS NOT NULL;
+`,
+		note: "the bare id is d.id, not the null-extended o.id",
+		null: "id",
+	},
+	{
+		name: "bare_filter_merged_with_cte_natural",
+		src: `-- name: BareFilterNatural :many
+WITH d AS (SELECT m.id FROM members AS m) SELECT o.id FROM d NATURAL LEFT JOIN orgs AS o WHERE id IS NOT NULL;
+`,
+		note: "NATURAL merges id too",
+		null: "id",
+	},
+	{
+		name: "bare_filter_merged_in_a_chain",
+		src: `-- name: BareFilterChain :many
+SELECT o.id FROM (SELECT m.id FROM members AS m) AS d LEFT JOIN (SELECT 1 AS id) AS e USING (id) LEFT JOIN orgs AS o USING (id) WHERE id IS NOT NULL;
+`,
+		note: "two joins merge id; its value is the leftmost one",
+		null: "id",
+	},
+	{
+		name: "bare_filter_merged_on_preserved_side",
+		src: `-- name: BareFilterPreserved :many
+SELECT m.org_id, d.x FROM members AS m LEFT JOIN (SELECT o.id AS org_id, NULLIF(1, 1) AS x FROM orgs AS o) AS d USING (org_id) WHERE org_id IS NOT NULL;
+`,
+		note:    "positive: members is the preserved side, so the bare org_id is m.org_id",
+		null:    "x",
+		notNull: "org_id",
+	},
+	{
+		name: "bare_filter_merged_by_inner_join",
+		src: `-- name: BareFilterInner :many
+SELECT m.org_id, d.x FROM (SELECT o.id AS org_id, NULLIF(1, 1) AS x FROM orgs AS o) AS d JOIN members AS m USING (org_id) WHERE org_id IS NOT NULL;
+`,
+		note:    "positive: an inner join makes both columns equal",
+		null:    "x",
+		notNull: "org_id",
+	},
+	{
+		name: "bare_filter_of_an_unmerged_column",
+		src: `-- name: BareFilterUnmerged :many
+SELECT o.name, d.x FROM (SELECT m.id, NULLIF(1, 1) AS x FROM members AS m) AS d LEFT JOIN orgs AS o USING (id) WHERE name IS NOT NULL;
+`,
+		note:    "positive: no join merges name, so it is o.name",
+		null:    "x",
+		notNull: "name",
+	},
+	{
+		name: "bare_filter_merged_by_right_join",
+		src: `-- name: BareFilterRight :many
+SELECT o.id FROM orgs AS o RIGHT JOIN (SELECT m.id FROM members AS m) AS d USING (id) WHERE id IS NOT NULL;
+`,
+		note: "the merged id is the one of the right side",
+		null: "id",
+	},
+	{
+		name: "bare_filter_merged_by_full_join",
+		src: `-- name: BareFilterFull :many
+SELECT o.id FROM orgs AS o FULL JOIN (SELECT m.id FROM members AS m) AS d USING (id) WHERE id IS NOT NULL;
+`,
+		note: "the merged id is coalesce(o.id, d.id)",
+		null: "id",
+	},
+	{
+		name: "using_alias_named_like_a_hidden_relation",
+		src: `-- name: HiddenUsingAlias :many
+SELECT g.id FROM ((SELECT 1 AS k) AS e LEFT JOIN orgs AS j ON j.id = 99) AS g FULL JOIN (SELECT m.id FROM members AS m) AS c USING (id) AS j WHERE j.id IS NOT NULL;
+`,
+		note: "j is the USING alias: the alias g hides orgs AS j",
+		null: "id",
+	},
+	{
+		name: "derived_table_named_like_a_hidden_relation",
+		src: `-- name: HiddenDerived :many
+SELECT g.id FROM ((SELECT 1 AS k) AS e LEFT JOIN orgs AS j ON j.id = 99) AS g CROSS JOIN (SELECT m.id FROM members AS m) AS j WHERE j.id IS NOT NULL;
+`,
+		note: "j is the derived table: the alias g hides orgs AS j",
+		null: "id",
+	},
+	{
+		name: "join_group_named_like_a_hidden_relation",
+		src: `-- name: HiddenByOwnName :many
+SELECT o.id2 FROM ((SELECT m.id FROM members AS m) AS d LEFT JOIN orgs AS o ON o.id = d.id) AS o(id, id2, name) WHERE o.id IS NOT NULL;
+`,
+		note: "o is the join group, whose column list renames d.id to id and orgs.id to id2",
+		null: "id2",
+	},
+	{
+		name: "aggregate_over_a_name_like_a_hidden_relation",
+		src: `-- name: HiddenAggregate :many
+SELECT max(j.id) AS m FROM (orgs AS j CROSS JOIN (SELECT 1 AS k) AS e) AS g LEFT JOIN (SELECT 99 AS id) AS j ON j.id = g.id GROUP BY g.k;
+`,
+		note: "max reads the null-extended derived table, not the hidden orgs AS j",
+		null: "m",
+	},
 }
 
 func TestNullabilitySoundnessAdversarial(t *testing.T) {
@@ -496,6 +598,9 @@ func TestNullabilitySoundnessAdversarial(t *testing.T) {
 				if !verdict[i] && sawNull[i] {
 					t.Errorf("SOUNDNESS VIOLATION: column %d %q claimed non-nullable but execution returned NULL (%s)",
 						i, desc.Columns[i].Name, tc.note)
+				}
+				if verdict[i] && desc.Columns[i].Name == tc.notNull {
+					t.Errorf("column %d %q is judged nullable (%s)", i, tc.notNull, tc.note)
 				}
 			}
 		})
@@ -1165,6 +1270,66 @@ SELECT m.org_id, m.email, any_value(m.id) AS k FROM members AS m;
 		null:    "org_id",
 		notNull: "email",
 	},
+	// ---- a bare IS NOT NULL on a merged column (design 05 §3a) ----
+	{
+		name: "bare_filter_merged_with_derived",
+		src: `-- name: BareFilterDerived :many
+SELECT o.id, id AS merged FROM (SELECT m.id FROM members AS m) AS d LEFT JOIN orgs AS o USING (id) WHERE id IS NOT NULL;
+`,
+		note: "the bare id is d.id, not the null-extended o.id",
+		null: "id",
+	},
+	{
+		name: "bare_filter_merged_with_cte_natural",
+		src: `-- name: BareFilterNatural :many
+WITH d AS (SELECT m.id FROM members AS m) SELECT o.id FROM d NATURAL LEFT JOIN orgs AS o WHERE id IS NOT NULL;
+`,
+		note: "NATURAL merges id too",
+		null: "id",
+	},
+	{
+		name: "bare_filter_merged_in_a_chain",
+		src: `-- name: BareFilterChain :many
+SELECT o.id FROM (SELECT m.id FROM members AS m) AS d LEFT JOIN (SELECT 1 AS id) AS e USING (id) LEFT JOIN orgs AS o USING (id) WHERE id IS NOT NULL;
+`,
+		note: "two joins merge id; its value is the leftmost one",
+		null: "id",
+	},
+	{
+		name: "bare_filter_merged_on_preserved_side",
+		src: `-- name: BareFilterPreserved :many
+SELECT m.org_id, d.x FROM members AS m LEFT JOIN (SELECT o.id AS org_id, NULLIF(1, 1) AS x FROM orgs AS o) AS d USING (org_id) WHERE org_id IS NOT NULL;
+`,
+		note:    "positive: members is the preserved side, so the bare org_id is m.org_id",
+		null:    "x",
+		notNull: "org_id",
+	},
+	{
+		name: "bare_filter_merged_by_inner_join",
+		src: `-- name: BareFilterInner :many
+SELECT m.org_id, d.x FROM (SELECT o.id AS org_id, NULLIF(1, 1) AS x FROM orgs AS o) AS d JOIN members AS m USING (org_id) WHERE org_id IS NOT NULL;
+`,
+		note:    "positive: an inner join makes both columns equal",
+		null:    "x",
+		notNull: "org_id",
+	},
+	{
+		name: "bare_filter_of_an_unmerged_column",
+		src: `-- name: BareFilterUnmerged :many
+SELECT o.name, d.x FROM (SELECT m.id, NULLIF(1, 1) AS x FROM members AS m) AS d LEFT JOIN orgs AS o USING (id) WHERE name IS NOT NULL;
+`,
+		note:    "positive: no join merges name, so it is o.name",
+		null:    "x",
+		notNull: "name",
+	},
+	{
+		name: "bare_filter_merged_by_right_join",
+		src: `-- name: BareFilterRight :many
+SELECT o.id FROM orgs AS o RIGHT JOIN (SELECT m.id FROM members AS m) AS d USING (id) WHERE id IS NOT NULL;
+`,
+		note: "the merged id is the one of the right side",
+		null: "id",
+	},
 }
 
 func TestMySQLNullabilitySoundnessAdversarial(t *testing.T) {
@@ -1330,6 +1495,7 @@ CREATE TABLE tags (
     doc_id INTEGER,
     label  BLOB NOT NULL
 );
+CREATE TABLE gens (id INTEGER PRIMARY KEY, org_id INTEGER GENERATED ALWAYS AS (id + 100));
 `
 
 var sqliteNullSoundCases = []struct {
@@ -1759,6 +1925,115 @@ SELECT m.org_id, m.email, count(*) AS k FROM members AS m GROUP BY m.id + 0;
 		null:    "org_id",
 		notNull: "email",
 	},
+	// ---- a bare IS NOT NULL on a merged column (design 05 §3a) ----
+	{
+		name: "bare_filter_merged_with_derived",
+		src: `-- name: BareFilterDerived :many
+SELECT o.id, id AS merged FROM (SELECT m.id FROM members AS m) AS d LEFT JOIN orgs AS o USING (id) WHERE id IS NOT NULL;
+`,
+		note: "the bare id is d.id, not the null-extended o.id",
+		null: "id",
+	},
+	{
+		name: "bare_filter_merged_with_cte_natural",
+		src: `-- name: BareFilterNatural :many
+WITH d AS (SELECT m.id FROM members AS m) SELECT o.id FROM d NATURAL LEFT JOIN orgs AS o WHERE id IS NOT NULL;
+`,
+		note: "NATURAL merges id too",
+		null: "id",
+	},
+	{
+		name: "bare_filter_merged_in_a_chain",
+		src: `-- name: BareFilterChain :many
+SELECT o.id FROM (SELECT m.id FROM members AS m) AS d LEFT JOIN (SELECT 1 AS id) AS e USING (id) LEFT JOIN orgs AS o USING (id) WHERE id IS NOT NULL;
+`,
+		note: "two joins merge id; its value is the leftmost one",
+		null: "id",
+	},
+	{
+		name: "bare_filter_merged_on_preserved_side",
+		src: `-- name: BareFilterPreserved :many
+SELECT m.org_id, d.x FROM members AS m LEFT JOIN (SELECT o.id AS org_id, NULLIF(1, 1) AS x FROM orgs AS o) AS d USING (org_id) WHERE org_id IS NOT NULL;
+`,
+		note:    "positive: members is the preserved side, so the bare org_id is m.org_id",
+		null:    "x",
+		notNull: "org_id",
+	},
+	{
+		name: "bare_filter_merged_by_inner_join",
+		src: `-- name: BareFilterInner :many
+SELECT m.org_id, d.x FROM (SELECT o.id AS org_id, NULLIF(1, 1) AS x FROM orgs AS o) AS d JOIN members AS m USING (org_id) WHERE org_id IS NOT NULL;
+`,
+		note:    "positive: an inner join makes both columns equal",
+		null:    "x",
+		notNull: "org_id",
+	},
+	{
+		name: "bare_filter_of_an_unmerged_column",
+		src: `-- name: BareFilterUnmerged :many
+SELECT o.name, d.x FROM (SELECT m.id, NULLIF(1, 1) AS x FROM members AS m) AS d LEFT JOIN orgs AS o USING (id) WHERE name IS NOT NULL;
+`,
+		note:    "positive: no join merges name, so it is o.name",
+		null:    "x",
+		notNull: "name",
+	},
+	{
+		name: "bare_filter_merged_with_generated_column",
+		src: `-- name: BareFilterGenerated :many
+SELECT m.org_id FROM gens AS g LEFT JOIN members AS m USING (org_id) WHERE org_id IS NOT NULL;
+`,
+		note: "PRAGMA table_info does not list the generated column, so the catalog shows org_id only in members",
+		null: "org_id",
+	},
+	{
+		name: "qualified_filter_merged_under_a_shared_alias",
+		src: `-- name: SharedAliasUsing :many
+SELECT o._rowid_ AS rid FROM (SELECT m.id FROM members AS m) AS o LEFT JOIN orgs AS o USING (id) WHERE o.id IS NOT NULL;
+`,
+		note: "both items are named o, so the merged o.id is the first one's",
+		null: "rid",
+	},
+	{
+		name: "qualified_filter_merged_under_a_shared_cte_name",
+		src: `-- name: SharedAliasNatural :many
+WITH o AS (SELECT m.id FROM members AS m) SELECT o.oid AS rid, o.name FROM o NATURAL LEFT JOIN orgs AS o WHERE o.id IS NOT NULL;
+`,
+		note: "the CTE o comes first, so o.id is its column",
+		null: "rid",
+	},
+	{
+		name: "qualified_filter_merged_under_a_join_group_alias",
+		src: `-- name: GroupAliasUsing :many
+SELECT o._rowid_ AS rid FROM ((SELECT m.id FROM members AS m) AS d CROSS JOIN (SELECT 1 AS k) AS e) AS o LEFT JOIN orgs AS o USING (id) WHERE o.id IS NOT NULL;
+`,
+		note: "the first o is the join group",
+		null: "rid",
+	},
+	{
+		name: "aggregate_of_a_merged_column_under_a_shared_alias",
+		src: `-- name: SharedAliasAggregate :many
+SELECT max(g.id) AS m FROM orgs AS o LEFT JOIN (SELECT 99 AS id) AS g USING (id) JOIN members AS g USING (id) GROUP BY o.id;
+`,
+		note: "g.id is the null-extended first item's, not members.id",
+		null: "m",
+	},
+	{
+		name: "aggregate_of_a_merged_column_of_the_first_item",
+		src: `-- name: SharedAliasAggregateFirst :many
+SELECT max(g.id) AS m, g.x FROM members AS g LEFT JOIN (SELECT 99 AS id, 1 AS x) AS g USING (id) GROUP BY g.id;
+`,
+		note:    "positive: members is the first g, and preserved",
+		null:    "x",
+		notNull: "m",
+	},
+	{
+		name: "derived_table_named_like_a_hidden_relation",
+		src: `-- name: HiddenDerived :many
+SELECT g.id FROM (SELECT 1 AS k) AS e LEFT JOIN (orgs AS j) AS g ON g.id = 99 CROSS JOIN (SELECT m.id FROM members AS m) AS j WHERE j.id IS NOT NULL;
+`,
+		note: "j is the derived table: the alias g hides orgs AS j",
+		null: "id",
+	},
 }
 
 func TestSQLiteNullabilitySoundnessAdversarial(t *testing.T) {
@@ -1768,6 +2043,7 @@ func TestSQLiteNullabilitySoundnessAdversarial(t *testing.T) {
 INSERT INTO orgs VALUES (1, 'acme');
 INSERT INTO members VALUES (1, 'a@example.com', 1), (2, 'b@example.com', NULL);
 INSERT INTO upd_members VALUES (1, 5);
+INSERT INTO gens (id) VALUES (1);
 -- one tag whose doc has no sibling: the sibling scalar subquery matches
 -- zero rows and yields NULL for its BLOB column.
 INSERT INTO tags VALUES (1, 100, x'aa');

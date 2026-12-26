@@ -118,6 +118,17 @@ type StrayAggregator interface {
 	HasStrayAggregate() bool
 }
 
+// UnsettledQualifiers is an optional Tree capability: the qualifiers whose
+// meaning Relations does not settle. Only the SQLite facade has it: SQLite
+// accepts several FROM items of one name. On PostgreSQL
+// RelRef.JoinAliasHidden is enough.
+type UnsettledQualifiers interface {
+	// UnsettledQualifiers returns, for the statement's own FROM clause, the
+	// alias of every aliased join group, the names of the relations that the
+	// alias hides, and the name of every table function without an alias.
+	UnsettledQualifiers() []string
+}
+
 // CTEDef is one WITH-list definition.
 type CTEDef struct {
 	Name      string
@@ -356,6 +367,12 @@ type Tree interface {
 	// §D6, owner decision 2026-10-21). MySQL and SQLite admit only
 	// SELECT bodies in WITH, so their facades report nothing.
 	NestedDML() []NestedDML
+	// MergedColumns returns the column names that the joins of the
+	// statement's own FROM clause merge with USING, and whether a NATURAL
+	// join, whose names the tree does not say, merges others. A bare
+	// reference to a merged column reads the value of the join, not a
+	// column of one relation (design 05 §3a).
+	MergedColumns() (using []string, natural bool)
 	// ValueTargets reports every direct value position (design 20 §3.1)
 	// of the statement: a placeholder that is the whole value of an
 	// INSERT VALUES item paired with an explicit column list, or of a

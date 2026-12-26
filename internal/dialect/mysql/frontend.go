@@ -593,6 +593,37 @@ func collectDerived(node ast.ResultSetNode, nullable bool, out *[]dialect.SubRel
 	}
 }
 
+func (t *tree) MergedColumns() (using []string, natural bool) {
+	var walk func(ast.ResultSetNode)
+	walk = func(node ast.ResultSetNode) {
+		j, ok := node.(*ast.Join) // parenthesized or not
+		if !ok {
+			return
+		}
+		natural = natural || j.NaturalJoin
+		for _, c := range j.Using {
+			using = append(using, c.Name.O)
+		}
+		walk(j.Left)
+		walk(j.Right)
+	}
+	switch s := t.first().(type) {
+	case *ast.SelectStmt:
+		if s.From != nil {
+			walk(s.From.TableRefs)
+		}
+	case *ast.UpdateStmt:
+		if s.TableRefs != nil {
+			walk(s.TableRefs.TableRefs)
+		}
+	case *ast.DeleteStmt:
+		if s.TableRefs != nil {
+			walk(s.TableRefs.TableRefs)
+		}
+	}
+	return using, natural
+}
+
 // StarMerges reports how the FROM joins merge a star's columns. MySQL puts
 // the right side of a merging RIGHT JOIN first and moves the relations of
 // any RIGHT JOIN below a merging one, so ok is false when both are present.

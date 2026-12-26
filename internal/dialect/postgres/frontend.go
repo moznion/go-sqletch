@@ -727,6 +727,26 @@ func (t *tree) DerivedRels() []dialect.SubRel {
 	return out
 }
 
+func (t *tree) MergedColumns() (using []string, natural bool) {
+	var walk func(*pgquery.Node)
+	walk = func(node *pgquery.Node) {
+		je := node.GetJoinExpr()
+		if je == nil {
+			return
+		}
+		natural = natural || je.IsNatural
+		for _, c := range je.UsingClause {
+			using = append(using, c.GetString_().GetSval())
+		}
+		walk(je.Larg)
+		walk(je.Rarg)
+	}
+	for _, item := range t.fromItems() {
+		walk(item)
+	}
+	return using, natural
+}
+
 func collectDerived(node *pgquery.Node, nullable bool, out *[]dialect.SubRel) {
 	switch {
 	case node == nil:
