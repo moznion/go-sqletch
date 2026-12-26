@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("111010c\x1f010y$$U00y$$U011y&0\x00\x10")

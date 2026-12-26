@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("))90011\"bZ0B0@y")
