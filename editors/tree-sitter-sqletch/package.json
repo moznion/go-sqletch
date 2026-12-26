@@ -28,5 +28,11 @@
       "highlights": "queries/highlights.scm",
       "injections": "queries/injections.scm"
     }
-  ]
+  ],
+  "devDependencies": {
+    "tree-sitter-cli": "^0.25.10"
+  },
+  "allowScripts": {
+    "tree-sitter-cli": true
+  }
 }

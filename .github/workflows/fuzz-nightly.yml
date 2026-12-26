@@ -65,8 +65,8 @@ jobs:
       # files by default.
       CORPUS_DIR: ${{ github.workspace }}/fuzz-corpus-work
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: "go.mod"
       # -test.fuzzcachedir=DIR keeps a target's corpus in DIR/<target>/,
@@ -95,7 +95,7 @@ jobs:
       # crasher is the most valuable one to keep.
       - name: Upload corpus
         if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: fuzz-corpus-${{ matrix.target }}
           path: ${{ env.CORPUS_DIR }}/
@@ -103,7 +103,7 @@ jobs:
           if-no-files-found: ignore
       - name: Upload crashing inputs
         if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: fuzz-crashers-${{ matrix.target }}
           path: ${{ matrix.pkg }}/testdata/fuzz/${{ matrix.target }}/
@@ -120,9 +120,9 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
       - name: Download corpora
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        uses: actions/download-artifact@v8.0.2
         with:
           pattern: fuzz-corpus-*
           merge-multiple: true

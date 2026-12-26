@@ -24,7 +24,17 @@ updates:
         applies-to: security-updates
         patterns:
           - "*"
+  # Also updates .github/workflows/actions.lock in the same pull request.
   - package-ecosystem: "github-actions"
     directory: "/"
+    schedule:
+      interval: "weekly"
+  # A tree-sitter-cli update can change the generated parser: run
+  # `npx tree-sitter generate` in editors/tree-sitter-sqletch and commit
+  # src/ when the "editor grammars" job reports a diff.
+  - package-ecosystem: "npm"
+    directories:
+      - "/editors/tree-sitter-sqletch"
+      - "/editors/vscode"
     schedule:
       interval: "weekly"

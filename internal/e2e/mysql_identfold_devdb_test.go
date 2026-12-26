@@ -40,7 +40,7 @@ SELECT cp, lowcp FROM m WHERE orig <> low ORDER BY cp`)
 		t.Fatal(err)
 	}
 	var server [][2]rune
-	for r := range res.Resultset.RowDatas {
+	for r := range res.RowDatas {
 		from, err := res.GetInt(r, 0)
 		if err != nil {
 			t.Fatal(err)

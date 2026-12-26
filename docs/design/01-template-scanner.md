@@ -80,8 +80,8 @@ SQLite unquoted identifiers continue through `$` (the engine's IdChar:
 `SELECT a$b FROM t` runs); a leading `$` still opens an engine variable,
 and a sqletch `:name` ends before `$` on every dialect (the template
 parameter grammar is sqletch's). SQLite's IdChar also admits EVERY byte
->= 0x80 (accented letters, CJK, U+3000, invalid UTF-8). The rqlite/sql
-frontend's scanner takes only `[A-Za-z0-9_]`, so the frontend bridges
+>= 0x80 (accented letters, CJK, U+3000, invalid UTF-8). The frontend does
+not rely on the rqlite/sql scanner to accept the same bytes; it bridges
 both (`sqlite/ident_rewrite.go`): in every profile identifier, each `$`
 and each non-ASCII rune is replaced by ONE `_` for the parse only. Byte
 lengths may change but rune counts do not, and rqlite reports RUNE

@@ -14,12 +14,12 @@ jobs:
     name: release pull request
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           # tagpr pushes with GITHUB_TOKEN from the env below; the
           # credentials checkout would otherwise persist in .git/config
           # are unnecessary.
           persist-credentials: false
-      - uses: Songmu/tagpr@047aec4b6c0ce166f52958b5a97f5a3d927fd65b # v1.22.0
+      - uses: Songmu/tagpr@v1.22.1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

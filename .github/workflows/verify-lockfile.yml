@@ -1,0 +1,23 @@
+name: Verify Actions lockfile
+
+# actions.lock pins every action the workflows use to a commit. After
+# changing a `uses:` line, run `gh actions-lock` and commit the result
+# (Dependabot does this in its own pull requests).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: actions lockfile
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/gh-actions-lock@verify/v0.5.1
