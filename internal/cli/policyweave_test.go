@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -133,6 +134,32 @@ func TestOffline_PolicyUnweavableIsDiagnosed(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("no SQLETCH125 for the nullable-side USING join: %+v", res.Diags[path])
+	}
+}
+
+// SQLite reads `x IN t()` as the table t, so a policy on t must refuse it
+// exactly like `x IN t`; it used to generate the query unscoped.
+func TestOffline_PolicyRefusesSQLiteInTableOperand(t *testing.T) {
+	for _, operand := range []string{"orders", "orders()", "main.orders()"} {
+		for _, op := range []string{"IN", "NOT IN"} {
+			t.Run(op+" "+operand, func(t *testing.T) {
+				cfg := writeOfflineProject(t, map[string]string{
+					"sqletch.yaml": strings.NewReplacer("dialect: postgres", "dialect: sqlite", `"16"`, `"3"`).Replace(policyProjectYAML),
+					"queries/q.sql": "-- name: Leaky :many\n" +
+						"SELECT u.id FROM u WHERE u.id " + op + " " + operand + ";\n",
+				})
+				res, err := NewOfflineChecker(cfg).Check(nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				diags := res.Diags[cfg.Abs("queries/q.sql")]
+				if !slices.ContainsFunc(diags, func(d diagnostics.Diagnostic) bool {
+					return d.Code == diagnostics.CodePolicyUnweavable
+				}) {
+					t.Errorf("no SQLETCH125: %+v", diags)
+				}
+			})
+		}
 	}
 }
 
