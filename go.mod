@@ -6,7 +6,7 @@ require (
 	github.com/go-mysql-org/go-mysql v1.17.1
 	github.com/go-sql-driver/mysql v1.11.0
 	github.com/goccy/go-yaml v1.19.2
-	github.com/jackc/pgx/v5 v5.13.0
+	github.com/jackc/pgx/v5 v5.14.0
 	github.com/moznion/go-optional v0.13.0
 	github.com/ncruces/go-sqlite3 v0.39.0
 	github.com/pganalyze/pg_query_go/v6 v6.2.5
