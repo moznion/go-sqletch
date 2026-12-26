@@ -194,6 +194,9 @@ func FuzzPolicyWeaveNoLeak_Postgres(f *testing.F) {
 	for _, s := range slices.Concat(leakSeeds(), nestedLeakSeeds(), sublinkLeakSeeds()) {
 		f.Add(s)
 	}
+	for _, s := range columnListSeeds() {
+		f.Add(s)
+	}
 	eng := newPostgresLeakEngine(f)
 	f.Fuzz(func(t *testing.T, raw []byte) {
 		checkNoLeak(t, postgresLeakDialect, eng, raw)
