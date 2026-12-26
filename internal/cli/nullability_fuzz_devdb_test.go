@@ -103,6 +103,9 @@ func FuzzNullabilitySound_Postgres(f *testing.F) {
 		f.Add(nullMergedInput(i))
 		f.Add(nullOuterInput(i))
 		f.Add(nullCastInput(i))
+		// 1, among others, catches an analyzer that looks for grouping sets in
+		// the rendering at hand only.
+		f.Add(nullBlocksInput(i))
 	}
 	f.Add(nullMergedInput(652))  // IS NOT NULL on a name USING merges with the null-extended column
 	f.Add(nullSharedInput(6084)) // IS NOT NULL on an item named like a relation that a join group's alias hides
@@ -146,6 +149,11 @@ GROUP BY t.id
 	}
 }
 
+func TestNullabilitySound_PostgresChooseBlocksAreLive(t *testing.T) {
+	checkNullGeneratorLive(t, postgresNullDialect(), newPostgresNullEngine(t), nullBlocksInput, 1500,
+		append([]string{"a column and grouping sets from two blocks"}, nullBlocksKinds...)...)
+}
+
 func TestNullabilitySound_PostgresCTEReadsAreLive(t *testing.T) {
 	checkNullGeneratorLive(t, postgresNullDialect(), newPostgresNullEngine(t), nullCTEInput, 1500,
 		append([]string{"WITH RECURSIVE"}, nullCTEReadKinds...)...)
@@ -171,6 +179,7 @@ func FuzzNullabilitySound_MySQL(f *testing.F) {
 		f.Add(nullImplicitInput(i))
 		f.Add(nullMergedInput(i))
 		f.Add(nullOuterInput(i))
+		f.Add(nullBlocksInput(i)) // 2 is like 1 on PostgreSQL
 	}
 	// See FuzzNullabilitySound_SQLite; 0 is any place. 938 reads a column of the
 	// outer query under the alias of a subquery's star body, 2611 has
@@ -191,6 +200,11 @@ func FuzzNullabilitySound_MySQL(f *testing.F) {
 func TestNullabilitySound_MySQLGeneratorIsLive(t *testing.T) {
 	checkNullGeneratorLive(t, mysqlNullDialect(), newMySQLNullEngine(t), nullInput, 1500,
 		"@if-present", "@when", "RIGHT JOIN", "LATERAL", "ROLLUP", "GROUP BY", "WITH ", "DISTINCT")
+}
+
+func TestNullabilitySound_MySQLChooseBlocksAreLive(t *testing.T) {
+	checkNullGeneratorLive(t, mysqlNullDialect(), newMySQLNullEngine(t), nullBlocksInput, 1500,
+		append([]string{"a column and grouping sets from two blocks"}, nullBlocksKinds...)...)
 }
 
 func TestNullabilitySound_MySQLCTEReadsAreLive(t *testing.T) {
