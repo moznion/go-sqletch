@@ -167,13 +167,19 @@ func TestAnalyze_MySQLImplicitAggregate(t *testing.T) {
 	t.Run("hazards alone", func(t *testing.T) { runAggCases(t, trustedNames{}, mysql.Frontend{}, cases) })
 }
 
-// The aggregate, the missing GROUP BY and the bare column can come from
-// different @choose blocks, a combination no verified rendering has.
-func TestAnalyzeAll_ImplicitAggregateAcrossChooseCases(t *testing.T) {
+// The aggregate, the GROUP BY clause (none, plain or with grouping sets) and
+// the bare column can come from different @choose blocks, a combination no
+// verified rendering has.
+func TestAnalyzeAll_GroupingAcrossChooseCases(t *testing.T) {
 	const aggregate = "@choose(b)\n@case(one)\n1\n@default\n%s\n@end AS k"
 	const column = "@choose(a)\n@case(one)\n1\n@default\nx.id\n@end AS id"
 	const groupBy = "@choose(g)\n@case(id)\nGROUP BY x.id\n@default\n@end"
 	agg := func(call string) string { return strings.ReplaceAll(aggregate, "%s", call) }
+	// count is the only item that a rendering with grouping sets leaves non-null.
+	counted := func(item string) string { return "@choose(a)\n@case(n)\ncount(*)\n@default\n" + item + "\n@end AS id" }
+	groupings := func(plain, sets string) string {
+		return "@choose(g)\n@case(plain)\nGROUP BY " + plain + "\n@default\nGROUP BY " + sets + "\n@end"
+	}
 	id, one := col("id", oidTA, 1), dialect.ColumnDesc{Name: "id"}
 	k := dialect.ColumnDesc{Name: "k"}
 	for _, tc := range []struct {
@@ -204,6 +210,23 @@ func TestAnalyzeAll_ImplicitAggregateAcrossChooseCases(t *testing.T) {
 			"SELECT 1 AS id, " + agg("max(x.n)") + " FROM ta AS x\n" + groupBy, []dialect.ColumnDesc{one, one, one}, []bool{false, true}},
 		{"strict aggregate grouped in every case", postgres.Profile{}, postgres.Frontend{},
 			"SELECT 1 AS id, " + agg("max(x.n)") + " FROM ta AS x GROUP BY x.id", []dialect.ColumnDesc{one, one}, []bool{false, false}},
+		{"column and ROLLUP", postgres.Profile{}, postgres.Frontend{},
+			"SELECT " + counted("x.id") + ", count(*) AS k FROM ta AS x\n" + groupings("x.id", "ROLLUP (x.id)"), []dialect.ColumnDesc{one, id, one}, []bool{true, false}},
+		{"column and WITH ROLLUP", mysql.Profile{}, mysql.Frontend{},
+			"SELECT " + counted("x.id") + ", count(*) AS k FROM ta AS x\n" + groupings("x.id", "x.id WITH ROLLUP"), []dialect.ColumnDesc{one, id, one}, []bool{true, false}},
+		{"filtered column and ROLLUP", postgres.Profile{}, postgres.Frontend{},
+			"SELECT " + counted("x.id") + ", count(*) AS k FROM ta AS x WHERE x.id IS NOT NULL\n" + groupings("x.id", "ROLLUP (x.id)"), []dialect.ColumnDesc{one, id, one}, []bool{true, false}},
+		{"the last rendering has no grouping sets", postgres.Profile{}, postgres.Frontend{},
+			"SELECT " + counted("x.id") + ", count(*) AS k FROM ta AS x\n" + groupings("x.id", "ROLLUP (x.id)") + "\n@choose(o)\n@case(asc)\nORDER BY 1\n@default\n@end",
+			[]dialect.ColumnDesc{one, id, one, one}, []bool{true, false}},
+		{"total expression and ROLLUP", postgres.Profile{}, postgres.Frontend{},
+			"SELECT " + counted("coalesce(x.r, 0)") + ", count(*) AS k FROM ta AS x\n" + groupings("x.r", "ROLLUP (coalesce(x.r, 0))"), []dialect.ColumnDesc{one, one, one}, []bool{true, false}},
+		{"strict aggregate and ROLLUP", postgres.Profile{}, postgres.Frontend{},
+			"SELECT " + counted("max(x.n)") + ", count(*) AS k FROM ta AS x\n" + groupings("x.id", "ROLLUP (x.id)"), []dialect.ColumnDesc{one, one, one}, []bool{true, false}},
+		{"only counts and ROLLUP", postgres.Profile{}, postgres.Frontend{},
+			"SELECT " + counted("count(x.r)") + ", count(*) AS k FROM ta AS x\n" + groupings("x.id", "ROLLUP (x.id)"), []dialect.ColumnDesc{one, one, one}, []bool{false, false}},
+		{"column and two plain groupings", postgres.Profile{}, postgres.Frontend{},
+			"SELECT " + counted("x.id") + ", count(*) AS k FROM ta AS x\n" + groupings("x.id", "x.id, x.n"), []dialect.ColumnDesc{one, id, one}, []bool{false, false}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, diags := template.NewScanner(tc.p).ScanFile("t.sql", []byte("-- name: Q :many\n"+tc.sql+"\n"))
