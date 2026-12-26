@@ -186,6 +186,19 @@ exact alignment: any star target item, or a length mismatch between
 target items and described columns, disables it — a `count(*)` target
 must never vouch for a differently-indexed column.
 
+Totality is a fact about the rows of ONE core, before
+super-aggregation, so two statement-level constructs also switch the
+expression rules off:
+
+- **Set operations**: every expression column is nullable, because
+  another branch can supply NULL in the same position. SQLite's target
+  items are the first branch's; PostgreSQL's facade reports none for a
+  set operation, so no expression rule applies there to begin with.
+- **Grouping sets**: every expression column except `count` is
+  nullable. A grouping expression (`GROUP BY ROLLUP(coalesce(x, 0))`)
+  is NULL in super-aggregate rows even though the expression itself is
+  total; `count` is an aggregate and cannot be a grouping expression.
+
 The whitelist keys on `TargetItem.FuncName`, which each facade spells
 the way its ENGINE matches builtin names (owner decision 2026-11-17
 "engine keys", applied to function names 2026-11-19): PostgreSQL exact
