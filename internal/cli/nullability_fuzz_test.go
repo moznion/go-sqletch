@@ -151,6 +151,9 @@ type nullGen struct {
 	// take (twin) a name that the alias of a join group (group) hides (hidden).
 	shares              bool
 	twin, group, hidden string
+	// later gives a twin on SQLite the name of an item that is not the first,
+	// so that both may follow an outer join, and aggregates their merged columns.
+	later bool
 	// spell holds the spelling choices of a marked input (nullSpellMark).
 	spell []byte
 }
@@ -337,13 +340,24 @@ var mergesPrefix = []byte("merg")
 // sharesPrefix opens an input decoded with nullGen.merges and nullGen.shares.
 var sharesPrefix = []byte("same")
 
+// laterPrefix opens an input decoded with nullGen.merges, nullGen.shares and
+// nullGen.later.
+var laterPrefix = []byte("late")
+
 // merge joins r to rels on columns that both sides name unambiguously. ok is
 // false when there is none. The merged columns become a nameless relation:
 // they are reachable by their bare names, too.
 func (g *nullGen) merge(sql, kind, right string, rels []nullRel, r nullRel) (string, []nullRel, bool) {
 	var shared []nullCol
 	natural := true
-	if first := rels[0].name; g.shares && g.d.name == "sqlite" && first != "" && g.pick(2) == 1 {
+	first := rels[0].name
+	if g.later {
+		first = ""
+		if named := namedRels(rels[1:]); len(named) > 0 {
+			first = named[g.pick(len(named))].name
+		}
+	}
+	if g.shares && g.d.name == "sqlite" && first != "" && (g.later || g.pick(2) == 1) {
 		right = strings.TrimSuffix(right, r.name) + first
 		r.name, g.twin = first, first
 		g.reads["two items of one name"] = true
@@ -444,6 +458,16 @@ func (g *nullGen) filteredCol(rels []nullRel) (string, bool) {
 	}
 	rels = slices.DeleteFunc(namedRels(rels), func(r nullRel) bool { return !hasCol(r, g.filtered) })
 	return rels[g.pick(len(rels))].name + "." + g.filtered, true
+}
+
+// twinCols returns the merged columns that the twin's name qualifies, with later.
+func (g *nullGen) twinCols(rels []nullRel) []nullCol {
+	if !g.later || g.twin == "" {
+		return nil
+	}
+	return slices.DeleteFunc(slices.Clone(mergedRel(rels).cols), func(c nullCol) bool {
+		return c.blob || !slices.ContainsFunc(rels, func(r nullRel) bool { return r.name == g.twin && hasCol(r, c.name) })
+	})
 }
 
 // fromAlias names a FROM item.
@@ -649,6 +673,9 @@ func (g *nullGen) from(depth int, outer []nullRel) (string, []nullRel) {
 	sql, first := g.item(depth, outer)
 	rels := []nullRel{first}
 	joins := g.pick(4)
+	if g.later && depth == 0 {
+		joins = max(joins, 2)
+	}
 	if depth > 0 {
 		joins = min(joins, g.pick(3))
 	}
@@ -1072,6 +1099,10 @@ func (g *nullGen) core(depth int, want []nullCol, outer []nullRel) (string, []nu
 	items := make([]string, len(kinds))
 	tail := ""
 	mode := g.pick(6) // 4 = aggregate, 5 = GROUP BY
+	twins := g.twinCols(rels)
+	if len(twins) > 0 && mode < 4 {
+		mode = 5
+	}
 	if slices.ContainsFunc(kinds, func(c nullCol) bool { return c.blob }) || g.named && g.pick(3) != 0 {
 		mode = 0
 	}
@@ -1092,6 +1123,10 @@ func (g *nullGen) core(depth int, want []nullCol, outer []nullRel) (string, []nu
 			items[i] = gc
 			if g.pick(3) != 0 {
 				items[i] = g.agg(vis)
+			}
+			if len(twins) > 0 && i == 0 {
+				g.reads["aggregate of a merged column under a shared name"] = true
+				items[i] = "max(" + g.twin + "." + twins[g.pick(len(twins))].name + ")"
 			}
 		}
 		tail = "\nGROUP BY " + gc
@@ -1155,6 +1190,9 @@ func (g *nullGen) generate() (string, bool) {
 	}
 	if bytes.HasPrefix(g.b, sharesPrefix) {
 		g.i, g.merges, g.shares, g.reads = len(sharesPrefix), true, true, map[string]bool{}
+	}
+	if bytes.HasPrefix(g.b, laterPrefix) {
+		g.i, g.merges, g.shares, g.later, g.reads = len(laterPrefix), true, true, true, map[string]bool{}
 	}
 	if bytes.HasPrefix(g.b[g.i:], cteReadsPrefix) {
 		g.i += len(cteReadsPrefix)
@@ -1407,6 +1445,11 @@ func nullSharedInput(i int) []byte {
 	return append(slices.Clone(sharesPrefix), nullInput(i)...)
 }
 
+// nullLaterInput is nullInput(i) with nullGen.later.
+func nullLaterInput(i int) []byte {
+	return append(slices.Clone(laterPrefix), nullInput(i)...)
+}
+
 var nullMergedKinds = []string{"filter on a merged column", "NATURAL", " USING ("}
 
 var nullCTEReadKinds = []string{
@@ -1485,6 +1528,7 @@ func FuzzNullabilitySound_SQLite(f *testing.F) {
 	}
 	f.Add(nullMergedInput(8326)) // IS NOT NULL on a name USING merges with the null-extended column
 	f.Add(nullSharedInput(6172)) // the same, qualified with a name that two FROM items share
+	f.Add(nullLaterInput(7469))  // max over such a name, whose first item is null-extended and whose second is not
 	// Inputs that catch an analyzer comparing names exactly: any of them
 	// (81), the view lookup (1227), poisoning (19636), CTE lookup (28972).
 	for _, i := range []int{81, 1227, 19636, 28972} {
@@ -1548,6 +1592,11 @@ func TestNullabilitySound_SQLiteMergedColumnsAreLive(t *testing.T) {
 
 func TestNullabilitySound_SQLiteSharedNamesAreLive(t *testing.T) {
 	checkNullGeneratorLive(t, sqliteNullDialect, newSQLiteNullEngine(t), nullSharedInput, 2000, "two items of one name")
+}
+
+func TestNullabilitySound_SQLiteLaterSharedNamesAreLive(t *testing.T) {
+	checkNullGeneratorLive(t, sqliteNullDialect, newSQLiteNullEngine(t), nullLaterInput, 8000,
+		"two items of one name", "aggregate of a merged column under a shared name")
 }
 
 func TestNullabilitySound_SQLiteCTEReadsAreLive(t *testing.T) {
