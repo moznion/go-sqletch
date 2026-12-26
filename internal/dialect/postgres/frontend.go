@@ -444,11 +444,15 @@ func placeholderLoc(node *pgquery.Node) (int, bool) {
 
 func relFromRangeVar(rv *pgquery.RangeVar, join dialect.JoinType, nullable bool) dialect.RelRef {
 	alias := ""
+	var columns []string
 	if rv.Alias != nil {
 		alias = rv.Alias.Aliasname
+		for _, c := range rv.Alias.Colnames {
+			columns = append(columns, c.GetString_().GetSval())
+		}
 	}
 	return dialect.RelRef{
-		Alias: alias, Table: rv.Relname, Schema: rv.Schemaname,
+		Alias: alias, ColumnAliases: columns, Table: rv.Relname, Schema: rv.Schemaname,
 		Only: !rv.Inh, Loc: int(rv.Location),
 		Join: join, NullableSide: nullable,
 	}
@@ -501,6 +505,9 @@ func collectFromItem(node *pgquery.Node, join dialect.JoinType, nullable bool, o
 			// nothing).
 			for i := first; i < len(*out); i++ {
 				(*out)[i].JoinAliasHidden = true
+				if len(je.Alias.Colnames) > 0 {
+					(*out)[i].JoinColumnsRenamed = true
+				}
 			}
 		}
 	case node.GetRangeSubselect() != nil:
