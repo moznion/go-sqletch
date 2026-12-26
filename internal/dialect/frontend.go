@@ -55,8 +55,13 @@ type RelRef struct {
 	// referenceable, so a qualified reference to it written in the
 	// core's WHERE resolves to a same-named relation of an ENCLOSING
 	// query level when one exists (a correlated sublink, a LATERAL
-	// subquery) — or fails. MySQL and SQLite cannot alias a join group.
+	// subquery) — or fails. MySQL cannot alias a join group; SQLite sets
+	// JoinAliased instead.
 	JoinAliasHidden bool
+	// JoinAliased reports that the relation sits inside parentheses that
+	// carry an alias (SQLite `(a JOIN b) AS j`, `(a) AS j`). Relations does
+	// not report that alias, and the relation's own name may not be visible.
+	JoinAliased bool
 }
 
 // TableRef is one base-table name referenced anywhere in the
@@ -101,12 +106,25 @@ type StarMerger interface {
 	StarMerges() (using [][]string, ok bool)
 }
 
+// StrayAggregator is an optional Tree capability, for an engine that moves an
+// aggregate out of the query it stands in: MySQL does so with one that reads
+// no column and stands in WHERE, ON or VALUES, which cannot aggregate
+// (`(SELECT 1 FROM t WHERE count(*) > 0)`). SQLite and PostgreSQL reject it.
+type StrayAggregator interface {
+	// HasStrayAggregate reports whether a SELECT has such a call at any
+	// depth, CTE bodies and derived tables included. It does not say which
+	// query the call belongs to; for one in a CTE body, that depends on where
+	// the CTE is read.
+	HasStrayAggregate() bool
+}
+
 // CTEDef is one WITH-list definition.
 type CTEDef struct {
 	Name      string
 	Recursive bool
 	// Columns is the column list after the name, which renames the body's
-	// output positionally; nil without one. Only the MySQL facade sets it.
+	// output positionally; nil without one. Not set by the PostgreSQL
+	// facade.
 	Columns []string
 	// Tree is the facade over the body, nil when the body is not a
 	// plain query (a data-modifying CTE): such bodies expose only
@@ -183,8 +201,9 @@ type TargetItem struct {
 	// Column is the qualified path of the column when the item is a bare
 	// column reference, parenthesized or not; nil for every other item. The
 	// nullability analyzer uses it to follow an output name to its source
-	// where the engine reports only names (NamedProvenance), so only the
-	// MySQL facade sets it.
+	// where the engine reports only names (NamedProvenance), and to tell
+	// whether a query exposes columns of its FROM clause. Not set by the
+	// PostgreSQL facade.
 	Column []string
 	// Sublink marks a projection item that IS a scalar subquery
 	// (`(SELECT …)`). Such a column can be NULL when the subquery matches
@@ -195,6 +214,21 @@ type TargetItem struct {
 	// for a Sublink item (audit-19).
 	Sublink bool
 	Loc     int
+}
+
+// AggregateCall is one aggregate call (see Tree.Aggregates).
+type AggregateCall struct {
+	// Columns are the column references in the call's arguments, FILTER and
+	// ORDER BY, without those inside a subquery there; Subquery reports that
+	// there is one.
+	Columns  [][]string
+	Subquery bool
+	// Scopes are the queries between the statement and the call, outermost
+	// first; empty when the call stands in the statement itself. Each is a
+	// facade of only what the call sees of that query: its WITH list and its
+	// FROM clause are separate entries, and a call inside the FROM clause or
+	// a CTE body sees no FROM clause at that level.
+	Scopes []Tree
 }
 
 // Tree is the narrow dialect-AST facade the rules engine consumes.
@@ -282,6 +316,15 @@ type Tree interface {
 	// row aggregates a NON-EMPTY group, which is what lets strict
 	// aggregates over non-nullable columns narrow (design 05 §3a).
 	HasGroupBy() bool
+	// Aggregates returns the aggregate calls that may belong to a SELECT:
+	// those in its select list, HAVING, ORDER BY and window definitions, at
+	// any depth, subqueries included. One in a subquery belongs to the
+	// innermost query whose columns its arguments read, which only the
+	// catalog can tell (design 05 §2c); see also StrayAggregator. Window
+	// functions are not aggregates, but their arguments and windows may
+	// contain some. nil for any other statement and for a set operation, and
+	// always on PostgreSQL, which rejects a bare column beside an aggregate.
+	Aggregates() []AggregateCall
 	// NotNullConjuncts returns the bare column reference of every
 	// depth-0 statement-level WHERE conjunct of the exact form
 	// `col IS NOT NULL`. Loc is the conjunct's byte offset in the

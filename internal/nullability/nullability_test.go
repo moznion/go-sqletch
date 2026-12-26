@@ -567,7 +567,7 @@ SELECT u2.org_id, u2.org_id, u2.org_id FROM users AS u2;
 	if n := len(tree.TargetItems()); n != 3 {
 		t.Fatalf("TargetItems = %d, want the first branch's 3 (the test is vacuous otherwise)", n)
 	}
-	got := Analyze(tree, rs[0], dialect.Desc{Columns: []dialect.ColumnDesc{
+	got := Analyze(sqlite.Profile{}, tree, rs[0], dialect.Desc{Columns: []dialect.ColumnDesc{
 		{Name: "n"}, {Name: "lit"}, {Name: "org"},
 	}}, cat(), nil)
 	assertNullable(t, got, []bool{true, true, true})
@@ -867,7 +867,7 @@ JOIN (SELECT o.id FROM orgs AS o UNION ALL SELECT u.org_id FROM users AS u) AS s
 	got = analyzeVerdictsOf(t, src, dialect.Desc{Columns: []dialect.ColumnDesc{
 		col("name", 200, 2),
 	}})
-	wantReason = "orgs.name is exposed through a hazardous subquery (set operation, grouping sets, a recursive or data-modifying CTE, a CTE read before its definition or redefined where it is read, or on SQLite a selected scalar subquery)"
+	wantReason = "orgs.name is exposed through a hazardous subquery (set operation, grouping sets, an aggregate without GROUP BY, a recursive or data-modifying CTE, a CTE read before its definition or redefined where it is read, or on SQLite a selected scalar subquery)"
 	if !got[0].Nullable || got[0].Reason != wantReason {
 		t.Errorf("verdict = %+v, want nullable with reason %q", got[0], wantReason)
 	}
