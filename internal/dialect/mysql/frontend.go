@@ -826,7 +826,7 @@ func locateRelationsIn(sql string, rels []dialect.RelRef, setOp bool) {
 						if !inPos {
 							if isFromOpener(u) {
 								inFrom = true
-							} else if isFromCloser(u) && !(curAlias && isAliasCapableCloser(u)) {
+							} else if isFromCloser(u) && (!curAlias || !isAliasCapableCloser(u)) {
 								inFrom = false
 							}
 						}

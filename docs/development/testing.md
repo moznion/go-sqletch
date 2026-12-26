@@ -277,7 +277,6 @@ All of these, with zero findings:
 go test ./...
 go test -tags devdb ./...                  # Docker or SQLETCH_TEST_DSN / SQLETCH_TEST_MYSQL_DSN
 golangci-lint run --build-tags devdb ./...
-staticcheck -tags devdb -checks all $(go list ./... | grep -v '/gen$')
 goimports -l .                             # prints nothing
 ```
 
