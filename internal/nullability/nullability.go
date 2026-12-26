@@ -370,7 +370,7 @@ func (k nameKeys) column(t *cache.Table, name string) *cache.Column {
 
 // instance is one named, non-guarded skeleton FROM relation resolved
 // against the catalog (nameKeys.tables): table is nil when the name only
-// may denote the tables in may.
+// may denote the tables in may, or a column list renames its columns.
 type instance struct {
 	dialect.RelRef
 	table *cache.Table
@@ -436,8 +436,12 @@ func (r *instanceResolver) elsewhere(inst instance, column string) bool {
 	return first != inst.item || inst.NullableSide && slices.Contains(r.items[first+1:], name)
 }
 
-// add records the relation whose name was appended to items last.
+// add records the relation whose name was appended to items last. Behind a
+// column list a name need not be the catalog column of that name.
 func (r *instanceResolver) add(rel dialect.RelRef, certain *cache.Table, may []*cache.Table) {
+	if rel.ColumnList {
+		certain = nil
+	}
 	r.rels = append(r.rels, instance{RelRef: rel, table: certain, may: may, item: len(r.items) - 1})
 }
 

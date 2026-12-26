@@ -531,6 +531,55 @@ SELECT max(j.id) AS m FROM (orgs AS j CROSS JOIN (SELECT 1 AS k) AS e) AS g LEFT
 		note: "max reads the null-extended derived table, not the hidden orgs AS j",
 		null: "m",
 	},
+	{
+		name: "filter_on_a_name_from_a_column_list",
+		src: `-- name: ColumnListFilter :many
+SELECT m.email AS v FROM members AS m(id, org_id, email) WHERE m.org_id IS NOT NULL;
+`,
+		note: "m.org_id is members.email, and m.email is members.org_id",
+		null: "v",
+	},
+	{
+		name: "bare_filter_on_a_name_from_a_column_list",
+		src: `-- name: ColumnListBareFilter :many
+SELECT email AS v FROM members AS m(id, org_id, email) WHERE org_id IS NOT NULL;
+`,
+		note: "org_id is members.email, and email is members.org_id",
+		null: "v",
+	},
+	{
+		name: "filter_on_a_name_from_a_join_groups_column_list",
+		src: `-- name: GroupColumnListFilter :many
+SELECT j.email AS v FROM (members AS m CROSS JOIN (SELECT 1 AS one) AS e) AS j(id, org_id, email) WHERE org_id IS NOT NULL;
+`,
+		note: "org_id is members.email, and email is members.org_id",
+		null: "v",
+	},
+	{
+		name: "aggregate_over_a_name_from_a_column_list",
+		src: `-- name: ColumnListAggregate :many
+SELECT m.id, max(m.email) AS v FROM members AS m(id, org_id, email) GROUP BY m.id;
+`,
+		note: "m.email is members.org_id",
+		null: "v",
+	},
+	{
+		name: "bare_aggregate_over_a_name_from_a_column_list",
+		src: `-- name: ColumnListBareAggregate :many
+SELECT id, max(email) AS v FROM members AS m(id, org_id, email) GROUP BY id;
+`,
+		note: "email is members.org_id",
+		null: "v",
+	},
+	{
+		name: "column_list_keeps_the_reported_source",
+		src: `-- name: ColumnListSource :many
+SELECT m.org_id AS v, m.email AS w FROM members AS m(id, org_id, email);
+`,
+		note:    "PostgreSQL reports m.org_id as members.email whatever its name",
+		null:    "w",
+		notNull: "v",
+	},
 }
 
 func TestNullabilitySoundnessAdversarial(t *testing.T) {

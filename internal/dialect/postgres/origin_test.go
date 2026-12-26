@@ -99,6 +99,7 @@ func TestRelations_Renamed(t *testing.T) {
 	const sql = "SELECT 1 FROM a, b AS x(k), (SELECT 1) AS d, (SELECT 1) AS e(k)," +
 		" (f JOIN g ON true) AS j, h JOIN i USING (k) AS u, l JOIN m USING (k)"
 	want := map[string]bool{"a": false, "x": true, "d": false, "e": true, "f": true, "g": true, "h": true, "i": true, "l": false, "m": false}
+	list := map[string]bool{"x": true, "e": true} // the others are renamed by an alias only
 	for _, rel := range mustParse(t, sql).Relations() {
 		name := rel.Alias
 		if name == "" {
@@ -106,6 +107,9 @@ func TestRelations_Renamed(t *testing.T) {
 		}
 		if w, ok := want[name]; !ok || rel.Renamed != w {
 			t.Errorf("%s: Renamed = %v, want %v (known %v)", name, rel.Renamed, w, ok)
+		}
+		if rel.ColumnList != list[name] {
+			t.Errorf("%s: ColumnList = %v, want %v", name, rel.ColumnList, list[name])
 		}
 		delete(want, name)
 	}
@@ -153,6 +157,16 @@ func TestTargetItems_StarHasNoName(t *testing.T) {
 	} {
 		if got := mustParse(t, "SELECT "+tc.item+" FROM t").TargetItems()[0].Name; got != tc.want {
 			t.Errorf("%s: Name = %q, want %q", tc.item, got, tc.want)
+		}
+	}
+}
+
+// The column list of a join group renames the columns of every relation in it.
+func TestRelations_ColumnListOfAJoinGroup(t *testing.T) {
+	const sql = "SELECT 1 FROM ((a JOIN b ON true) AS i JOIN c ON true) AS j(k) JOIN (d JOIN e ON true) AS l ON true"
+	for _, rel := range mustParse(t, sql).Relations() {
+		if want := rel.Table < "d"; rel.ColumnList != want {
+			t.Errorf("%s: ColumnList = %v, want %v", rel.Table, rel.ColumnList, want)
 		}
 	}
 }

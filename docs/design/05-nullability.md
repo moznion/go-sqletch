@@ -524,7 +524,12 @@ escape hatches pinned by the adversarial suite:
    only the first item, and only if that is not null-extended. The same
    cases apply to the arguments of strict aggregates: in
    `orgs AS o LEFT JOIN (…) AS g USING (id) JOIN members AS g USING (id)`,
-   `max(g.id)` reads the null-extended derived table.
+   `max(g.id)` reads the null-extended derived table. On PostgreSQL a
+   column list (`orgs AS o(id, x)`, also after the alias of a join group;
+   `RelRef.ColumnList`) gives columns other names than the catalog's, so
+   neither a filter nor an aggregate argument that names a column of such a
+   relation narrows anything. A column with a source reported by the server
+   keeps its verdict there.
    **UPDATE … RETURNING is EXEMPT wholesale**: the "WHERE
    runs after the joins" premise fails there — the WHERE tests the OLD
    row while RETURNING yields the NEW one, so

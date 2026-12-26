@@ -79,7 +79,8 @@ For each result column, in order:
    `o.id IS NOT NULL` does. Under a `NATURAL` join this applies to every
    bare column name. Give each table, subquery and join group its own
    alias: a filter on, or an aggregate over, a column of an alias that is
-   used twice may not count.
+   used twice may not count. Neither does one that names a column of a table
+   with a column list (`orgs AS o(a, b)`, PostgreSQL).
 4. **An expression column** (`count(*)`, `lower(email)`,
    `a + b`, …) is nullable unless it is *provably total* — non-null
    regardless of the data:

@@ -176,3 +176,36 @@ func TestAnalyze_HiddenRelation_Postgres(t *testing.T) {
 			sql: "SELECT y.r FROM ((SELECT 1 AS k) AS e LEFT JOIN tb AS y ON y.id = e.k) WHERE y.r IS NOT NULL"},
 	})
 }
+
+// A column list gives the columns other names than the catalog's, so a name
+// says nothing about the catalog column of that name.
+func TestAnalyze_ColumnList_Postgres(t *testing.T) {
+	r, m := []dialect.ColumnDesc{col("n", oidTB, 3)}, []dialect.ColumnDesc{{Name: "m"}}
+	null, notNull := []bool{true}, []bool{false}
+	const group = "(tb AS y CROSS JOIN (SELECT 1 AS k) AS e) AS g(id, r, n)"
+	runFoldCases(t, postgres.Profile{}, postgres.Frontend{}, []foldCase{
+		{name: "qualified filter", cols: r, want: null,
+			sql: "SELECT y.n FROM tb AS y(id, r, n) WHERE y.r IS NOT NULL"},
+		{name: "bare filter", cols: r, want: null,
+			sql: "SELECT y.n FROM tb AS y(id, r, n) WHERE r IS NOT NULL"},
+		{name: "bare filter, join group", cols: r, want: null,
+			sql: "SELECT g.n FROM " + group + " WHERE r IS NOT NULL"},
+		{name: "bare filter, group in a group", cols: r, want: null,
+			sql: "SELECT h.n FROM ((tb AS y CROSS JOIN (SELECT 1 AS k) AS e) AS g CROSS JOIN (SELECT 1 AS k) AS f) AS h(id, r, n) WHERE r IS NOT NULL"},
+		{name: "qualified aggregate argument", cols: m, want: null,
+			sql: "SELECT max(y.n) AS m FROM tb AS y(id, r, n) GROUP BY y.id"},
+		{name: "bare aggregate argument", cols: m, want: null,
+			sql: "SELECT max(n) AS m FROM tb AS y(id, r, n) GROUP BY y.id"},
+		{name: "bare aggregate argument, join group", cols: m, want: null,
+			sql: "SELECT max(n) AS m FROM " + group + " GROUP BY g.id"},
+
+		{name: "alias without a list", cols: r, want: notNull,
+			sql: "SELECT y.r FROM tb AS y WHERE y.r IS NOT NULL"},
+		{name: "beside a relation with a list", cols: r, want: null, // conservative: x's column of that name is hidden
+			sql: "SELECT y.r FROM tb AS y CROSS JOIN ta AS x(a, b, c) WHERE r IS NOT NULL"},
+		{name: "USING alias", cols: r, want: notNull,
+			sql: "SELECT y.r FROM tb AS y JOIN ta AS x USING (id) AS j WHERE y.r IS NOT NULL"},
+		{name: "join group without a list", cols: r, want: notNull,
+			sql: "SELECT g.r FROM (tb AS y CROSS JOIN (SELECT 1 AS k) AS e) AS g WHERE r IS NOT NULL"},
+	})
+}
