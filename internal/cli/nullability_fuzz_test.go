@@ -161,6 +161,10 @@ type nullGen struct {
 	outerReads bool
 	outer      []nullRel
 	laterals   map[string]bool // aliases of LATERAL items
+	// castCalls, with outerReads, calls int4 on the columns that select items
+	// read: as a cast to their own type it keeps the column's source. Off, no
+	// byte is decoded for it.
+	castCalls bool
 	// spell holds the spelling choices of a marked input (nullSpellMark).
 	spell []byte
 }
@@ -478,8 +482,12 @@ func (g *nullGen) twinCols(rels []nullRel) []nullCol {
 }
 
 // outerReadsPrefix opens an input decoded with nullGen.outerReads;
-// namedPrefix and cteReadsPrefix may follow it.
+// castCallsPrefix, namedPrefix and cteReadsPrefix may follow it.
 var outerReadsPrefix = []byte("latr")
+
+// castCallsPrefix opens an input decoded with nullGen.castCalls, where
+// outerReadsPrefix comes before it.
+var castCallsPrefix = []byte("cast")
 
 // fromAlias names a FROM item.
 func (g *nullGen) fromAlias() string {
@@ -893,6 +901,7 @@ func (g *nullGen) expr(rels []nullRel, blob bool, depth int) string {
 	if t, name, ok := strings.Cut(c, "."); ok && g.outerReads && g.d.rowField && g.pick(6) == 5 {
 		c = "(" + t + ")." + name
 	}
+	c = g.castCall(c)
 	if (g.named || g.outerReads) && g.pick(4) != 0 {
 		return c
 	}
@@ -1168,6 +1177,8 @@ func (g *nullGen) core(depth int, want []nullCol, outer []nullRel) (string, []nu
 			gc = "1 + 0"
 		case g.pick(4) == 3: // a total grouping expression
 			gc = "coalesce(" + gc + ", 0)"
+		default:
+			gc = g.castCall(gc)
 		}
 		for i := range kinds {
 			items[i] = gc
@@ -1229,6 +1240,14 @@ func (g *nullGen) readable(rels, vis []nullRel) []nullRel {
 	return out
 }
 
+// castCall calls int4 on the column c, with castCalls.
+func (g *nullGen) castCall(c string) string {
+	if !g.castCalls || !g.d.rowField {
+		return c
+	}
+	return []string{c, "int4(" + c + ")", "(" + c + ").int4"}[g.pick(3)]
+}
+
 func (g *nullGen) dml() string {
 	t := g.baseTable()
 	ret := "\nRETURNING id, n, r, b"
@@ -1258,6 +1277,9 @@ func (g *nullGen) generate() (string, bool) {
 	if bytes.HasPrefix(g.b, outerReadsPrefix) {
 		g.i, g.outerReads = len(outerReadsPrefix), true
 		g.reads, g.laterals = map[string]bool{}, map[string]bool{}
+		if bytes.HasPrefix(g.b[g.i:], castCallsPrefix) {
+			g.i, g.castCalls = g.i+len(castCallsPrefix), true
+		}
 	}
 	if bytes.HasPrefix(g.b[g.i:], namedPrefix) {
 		g.i += len(namedPrefix)
@@ -1539,6 +1561,11 @@ func nullLaterInput(i int) []byte {
 }
 
 var nullMergedKinds = []string{"filter on a merged column", "NATURAL", " USING ("}
+
+// nullCastInput is nullInput(i) with nullGen.outerReads and nullGen.castCalls.
+func nullCastInput(i int) []byte {
+	return slices.Concat(outerReadsPrefix, castCallsPrefix, nullInput(i))
+}
 
 var nullCTEReadKinds = []string{
 	"sublink reads a CTE", "sublink in a nested body reads a CTE",

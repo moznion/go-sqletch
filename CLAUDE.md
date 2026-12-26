@@ -223,8 +223,11 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   relation's column, which PostgreSQL attributes to a table the body does
   not mention: when the body is null-extended or hazardous, `lateral.go`
   poisons the tables behind the outer relations its select items name
-  (`TargetItem.Origin`; candidates by "may", the search stops at "must";
-  a FROM item is found by `RelRef.Derived`, never by its alias).
+  (`TargetItem.Origins`; candidates by "may", the search stops at "must";
+  a FROM item is found by `RelRef.Derived`, never by its alias). A
+  one-argument call is a field (`c(t)`) AND a cast (`int4(t.c)` keeps the
+  column's source): follow both. No list of builtin functions can rule the
+  cast out (a type can have any name); only the catalog's column types can.
   Statement-level
   set ops/grouping sets (plus db-qualified names on MySQL/SQLite)
   still disable narrowing wholesale. Proven counterexamples live in

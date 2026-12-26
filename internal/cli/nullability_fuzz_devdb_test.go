@@ -102,12 +102,15 @@ func FuzzNullabilitySound_Postgres(f *testing.F) {
 		f.Add(nullCTEInput(i))
 		f.Add(nullMergedInput(i))
 		f.Add(nullOuterInput(i))
+		f.Add(nullCastInput(i))
 	}
 	f.Add(nullMergedInput(652))  // IS NOT NULL on a name USING merges with the null-extended column
 	f.Add(nullSharedInput(6084)) // IS NOT NULL on an item named like a relation that a join group's alias hides
 	f.Add(nullCTEInput(32011))   // a WITH RECURSIVE body reading another CTE, null-extended outside
 	f.Add(nullOuterInput(1104))  // an outer column returned by a null-extended LATERAL body
 	f.Add(nullOuterInput(44912)) // the same below grouping sets
+	f.Add(nullCastInput(5256))   // an outer column under casts to its own type
+	f.Add(nullCastInput(11473))  // the same over a field of the row
 	eng := newPostgresNullEngine(f)
 	f.Fuzz(func(t *testing.T, raw []byte) {
 		checkVerdictSound(t, postgresNullDialect(), eng, raw)
@@ -151,6 +154,11 @@ func TestNullabilitySound_PostgresCTEReadsAreLive(t *testing.T) {
 func TestNullabilitySound_PostgresOuterReadsAreLive(t *testing.T) {
 	checkNullGeneratorLive(t, postgresNullDialect(), newPostgresNullEngine(t), nullOuterInput, 2000,
 		"LEFT JOIN LATERAL", "FROM LATERAL", "ROLLUP", "star of an outer relation", ").n", "sublink reads a CTE")
+}
+
+func TestNullabilitySound_PostgresCastCallsAreLive(t *testing.T) {
+	checkNullGeneratorLive(t, postgresNullDialect(), newPostgresNullEngine(t), nullCastInput, 2000,
+		"LEFT JOIN LATERAL", "ROLLUP (int4(", "int4((", ").int4")
 }
 
 // FuzzNullabilitySound_MySQL also decodes nullGen.named: MySQL reports the

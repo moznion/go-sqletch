@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"slices"
 
+	"github.com/moznion/go-sqletch/internal/cache"
 	"github.com/moznion/go-sqletch/internal/dialect"
 )
 
@@ -83,21 +84,30 @@ func (o *outerReads) ctes(rel dialect.RelRef, env cteEnv) {
 // only costs an Option.
 func (o *outerReads) selected(t dialect.Tree, l *level) {
 	for _, it := range t.TargetItems() {
-		if len(it.Origin) == 0 || slices.ContainsFunc(l.rels, func(rel dialect.RelRef) bool {
-			_, must := o.supplies(rel, l, it.Origin)
-			return must
-		}) {
-			continue
-		}
-		found := false
-		for out := l.env.outer; out != nil && !found; out = out.env.outer {
-			for _, rel := range out.rels {
-				may, must := o.supplies(rel, out, it.Origin)
-				if may {
-					o.poison(rel, out)
-				}
-				found = found || must
+		for _, origin := range it.Origins {
+			if !slices.ContainsFunc(origin.Casts, func(name string) bool { return !o.names.columnType(name) }) {
+				o.follow(origin.Path, l)
 			}
+		}
+	}
+}
+
+// follow poisons the tables behind path when it names an outer column.
+func (o *outerReads) follow(path []string, l *level) {
+	if slices.ContainsFunc(l.rels, func(rel dialect.RelRef) bool {
+		_, must := o.supplies(rel, l, path)
+		return must
+	}) {
+		return
+	}
+	found := false
+	for out := l.env.outer; out != nil && !found; out = out.env.outer {
+		for _, rel := range out.rels {
+			may, must := o.supplies(rel, out, path)
+			if may {
+				o.poison(rel, out)
+			}
+			found = found || must
 		}
 	}
 }
@@ -114,6 +124,15 @@ func (o *outerReads) poison(rel dialect.RelRef, l *level) {
 		poison(body.DeepTables(), l.env, o.names, o.present)
 		o.body(body, l.inside(i))
 	}
+}
+
+// columnType reports whether a column of the catalog has a type of this name. A
+// call named after no such type is no cast that keeps a column's type: a source
+// column is trusted only if the catalog has it.
+func (k nameKeys) columnType(name string) bool {
+	return slices.ContainsFunc(k.cat.Tables, func(t cache.Table) bool {
+		return slices.ContainsFunc(t.Cols, func(c cache.Column) bool { return c.TypeName == name })
+	})
 }
 
 // supplies reports whether path may, and whether it must, name a column of

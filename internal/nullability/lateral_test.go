@@ -360,3 +360,36 @@ func TestAnalyze_MySQLLateralOuterColumn(t *testing.T) {
 			sql: "SELECT l.n FROM tb JOIN LATERAL (SELECT m.n FROM ta LEFT JOIN LATERAL (SELECT DISTINCT ta.n) AS m ON 1 = 0) AS l ON 1 = 1"},
 	})
 }
+
+// A one-argument call named after the type of its argument is a cast that
+// adds nothing, so the column keeps its attribution.
+func TestAnalyze_LateralCastCall(t *testing.T) {
+	typed := foldTable("ta", oidTA)
+	typed.Cols[0].TypeName, typed.Cols[1].TypeName, typed.Cols[2].TypeName = "int8", "int4", "Mood"
+	cat := &cache.Catalog{Tables: []cache.Table{typed, foldTable("tb", oidTB), foldTable("tc", oidTC)}}
+	v, null := []dialect.ColumnDesc{col("v", oidTA, 2)}, []bool{true}
+	var cases []foldCase
+	for _, item := range []string{
+		"int4(ta.n)", "int4(n)", "pg_catalog.int4(ta.n)", "int4((ta).n)", "int4(n(ta))", "int4(int4(ta.n))",
+		"int4(ta.n)::int", "int4(ta.n::int)", "int4(public.ta.n)", "(ta.n).int4", "(ta).n.int4", "TREAT(ta.n AS integer)",
+	} {
+		cases = append(cases,
+			foldCase{name: item, cat: cat, cols: v, want: null,
+				sql: "SELECT l.v FROM ta LEFT JOIN LATERAL (SELECT " + item + " AS v FROM tc AS x(a, b, c)) AS l ON false"},
+			foldCase{name: item + ", grouping sets", cat: cat, cols: v, want: null,
+				sql: "SELECT l.v FROM ta JOIN LATERAL (SELECT " + item + " AS v FROM tc AS x(a, b, c) GROUP BY ROLLUP (1)) AS l ON true"})
+	}
+	for _, item := range []string{"(record(d)).n", "n(record(d))", "(d.record).n", "(d).record.n", "int4((record(d.*)).n)"} {
+		cases = append(cases, foldCase{name: item, cat: cat, cols: v, want: null,
+			sql: "SELECT l.v FROM (SELECT * FROM ta) AS d LEFT JOIN LATERAL (SELECT " + item + " AS v) AS l ON false"})
+	}
+	cases = append(cases,
+		foldCase{name: "type name in another case", cat: cat, cols: []dialect.ColumnDesc{col("v", oidTA, 3)}, want: null,
+			sql: `SELECT l.v FROM ta LEFT JOIN LATERAL (SELECT "Mood"(ta.r) AS v) AS l ON false WHERE ta.r IS NOT NULL`})
+	// No column has a type of these names, or the call reads no plain column.
+	for _, item := range []string{"abs(ta.n)", "mood(ta.r)", "int4(abs(ta.n))", "abs(int4(ta.n))", "int4(ta.n + 1)", "int4(tc.n)"} {
+		cases = append(cases, foldCase{name: "positive: " + item, cat: cat, cols: []dialect.ColumnDesc{col("n", oidTA, 2)}, want: []bool{false},
+			sql: "SELECT ta.n FROM ta LEFT JOIN LATERAL (SELECT " + item + " AS v FROM tc) AS l ON false"})
+	}
+	runLateralCases(t, cases)
+}

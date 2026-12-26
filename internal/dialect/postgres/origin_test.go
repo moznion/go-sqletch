@@ -2,37 +2,63 @@ package postgres
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
 // Which of these PostgreSQL attributes to a table column is observed by
-// TestLateralOuterColumn_Postgres in internal/e2e.
-func TestTargetItems_Origin(t *testing.T) {
+// TestLateralOuterColumn_Postgres in internal/e2e. An origin is written as its
+// path, then a "|" before each cast.
+func TestTargetItems_Origins(t *testing.T) {
 	for _, tc := range []struct {
-		item           string
-		origin, column []string
+		item            string
+		origins, column []string
 	}{
 		{"c", []string{"c"}, []string{"c"}},
-		{"t.c", []string{"t", "c"}, []string{"t", "c"}},
-		{"(t.c)", []string{"t", "c"}, []string{"t", "c"}},
-		{"s.t.c", []string{"s", "t", "c"}, []string{"s", "t", "c"}},
-		{"t.c::int::int", []string{"t", "c"}, nil},
-		{"(t).c", []string{"t", "c"}, nil},
-		{"(t.*).c", []string{"t", "c"}, nil},
-		{"(t::t).c", []string{"t", "c"}, nil},
-		{"c(t)", []string{"t", "c"}, nil},
-		{"c(t.*)", []string{"t", "c"}, nil},
-		{"t.*", []string{"t", "*"}, nil},
-		{"(t).*", []string{"t", "*"}, nil},
+		{"t.c", []string{"t.c"}, []string{"t", "c"}},
+		{"(t.c)", []string{"t.c"}, []string{"t", "c"}},
+		{"s.t.c", []string{"s.t.c"}, []string{"s", "t", "c"}},
+		{"t.c::int::int", []string{"t.c"}, nil},
+		{"t.*", []string{"t.*"}, nil},
+		{"(t).*", []string{"t.*"}, nil},
 		{"*", nil, nil},
+
+		// a call with one argument, and a field of a value: the column of a
+		// row, or a cast
+		{"(t).c", []string{"t.c", "t|c"}, nil},
+		{"(t.*).c", []string{"t.c", "t|c"}, nil},
+		{"(t::t).c", []string{"t.c", "t|c"}, nil},
+		{"c(t)", []string{"t.c", "t|c"}, nil},
+		{"c(t.*)", []string{"t.c", "t|c"}, nil},
+		{"c(VARIADIC t)", []string{"t.c", "t|c"}, nil},
+		{"date(t.c)", []string{"t.c.date", "t.c|date"}, nil},
+		{"(t.c).date", []string{"t.c.date", "t.c|date"}, nil},
+		{"date(t.c::date)::date", []string{"t.c.date", "t.c|date"}, nil},
+		{"s.f(t.c)", []string{"t.c|f"}, nil}, // a qualified name is no column
+		{"db.s.f(t.c)", []string{"t.c|f"}, nil},
+		{"TREAT(t.c AS integer)", []string{"t.c|int4"}, nil},
+		{"(t).c.d", []string{"t.c.d", "t.c|d", "t|c|d"}, nil},
+		{"((t).c).d", []string{"t.c.d", "t.c|d", "t|c|d"}, nil},
+		{"d(c(t))", []string{"t.c.d", "t.c|d", "t|c|d"}, nil},
+
+		// record keeps the row of a derived table
+		{"record(t)", []string{"t.record", "t|record"}, nil},
+		{"t.record", []string{"t.record", "t|record"}, []string{"t", "record"}},
+		{"(t.record).c", []string{"t.record.c", "t.c", "t.record|c", "t|record|c"}, nil},
+		{"(s.record(t)).c", []string{"t.c", "t|record|c"}, nil},
+		{"(s.record(s.record(t))).*", []string{"t.*"}, nil},
+
 		{"count(*)", nil, nil},
-		{"s.f(t)", nil, nil},
 		{"f(t, u)", nil, nil},
-		{"(t).c.d", nil, nil},
+		{"f(x => t.c)", nil, nil},
 		{"(t.a)[1]", nil, nil},
+		{"(t.a)[1].c", nil, nil},
 		{"t.c + 1", nil, nil},
+		{"+t.c", nil, nil},
+		{"t.c COLLATE \"C\"", nil, nil},
 		{"coalesce(t.c)", nil, nil},
 		{"(SELECT t.c)", nil, nil},
+		{"(ROW(t.c)).f1", nil, nil},
 		{"(f(1)).c", nil, nil},
 		{"1", nil, nil},
 	} {
@@ -40,8 +66,23 @@ func TestTargetItems_Origin(t *testing.T) {
 		if len(items) != 1 {
 			t.Fatalf("%s: %d items", tc.item, len(items))
 		}
-		if got := items[0]; !slices.Equal(got.Origin, tc.origin) || !slices.Equal(got.Column, tc.column) {
-			t.Errorf("%s: Origin = %q, Column = %q, want %q, %q", tc.item, got.Origin, got.Column, tc.origin, tc.column)
+		var got []string
+		for _, o := range items[0].Origins {
+			got = append(got, strings.Join(append([]string{strings.Join(o.Path, ".")}, o.Casts...), "|"))
+		}
+		if !slices.Equal(got, tc.origins) || !slices.Equal(items[0].Column, tc.column) {
+			t.Errorf("%s: Origins = %q, Column = %q, want %q, %q", tc.item, got, items[0].Column, tc.origins, tc.column)
+		}
+	}
+}
+
+// Both readings of each call must not double the origins of nested ones.
+func TestTargetItems_OriginsOfNestedCalls(t *testing.T) {
+	for _, name := range []string{"record", "int4"} {
+		const depth = 60
+		sql := "SELECT " + strings.Repeat(name+"(", depth) + "t.c" + strings.Repeat(")", depth) + " FROM t"
+		if n := len(mustParse(t, sql).TargetItems()[0].Origins); n == 0 || n > 3*depth {
+			t.Errorf("%s: %d origins", name, n)
 		}
 	}
 }

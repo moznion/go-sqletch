@@ -195,6 +195,15 @@ type ColRef struct {
 	ScopeAliases []string
 }
 
+// ColumnOrigin is one reading of a select item as a column (TargetItem.Origins).
+type ColumnOrigin struct {
+	// Path is the column's path; it ends in "*" for a star.
+	Path []string
+	// Casts are the names that the item calls as functions on the column. The
+	// reading holds only if each of them names the column's type.
+	Casts []string
+}
+
 // TargetItem is one projection entry.
 type TargetItem struct {
 	Name      string // output alias ("" if none)
@@ -223,14 +232,14 @@ type TargetItem struct {
 	// a query exposes columns of its FROM clause, and to name the outputs of a
 	// body.
 	Column []string
-	// Origin is the path of the column the engine may report as the item's
-	// source: a Column, also through a cast, the row of its relation
-	// (`(t).c`, `c(t)`), or, ending in "*", a qualified star. nil for an
-	// item that has no source or reads only the statement's own FROM. The
-	// nullability analyzer uses it to find the outer columns a LATERAL body
-	// returns. Only the PostgreSQL facade sets it: MySQL's reports need a
-	// confirmation that outer columns never get, and SQLite has no LATERAL.
-	Origin []string
+	// Origins are the columns the engine may report as the item's source, one
+	// per reading of the item: a Column, also through casts that keep its type,
+	// a field of a relation's row, or a qualified star. nil for an item that
+	// has no source or reads only the statement's own FROM. The nullability
+	// analyzer uses it to find the outer columns a LATERAL body returns. Only
+	// the PostgreSQL facade sets it: MySQL's reports need a confirmation that
+	// outer columns never get, and SQLite has no LATERAL.
+	Origins []ColumnOrigin
 	// Sublink marks a projection item that IS a scalar subquery
 	// (`(SELECT …)`). Such a column can be NULL when the subquery matches
 	// no rows, regardless of the subquery column's catalog nullability.

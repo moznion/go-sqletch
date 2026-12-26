@@ -202,8 +202,28 @@ distrusting the whole statement. Mechanics:
   LATERAL one (derived tables, CTEs, nested LATERAL items) and outer
   relations that are themselves derived tables, CTEs or LATERAL items. Only
   select items that PostgreSQL attributes to a column count
-  (`TargetItem.Origin`): `t.c`, `t.*`, `(t).c`, `c(t)` and casts of
-  these; an outer column in a filter or an expression poisons nothing.
+  (`TargetItem.Origins`), which are those its parser turns into a plain
+  column. An outer column in a filter or any other expression poisons
+  nothing. The forms, which can be nested in each other and in parentheses:
+
+  | Form | Attributed to a column |
+  |---|---|
+  | `t.c`, `c`, `s.t.c`, `t.*`, `(t).*` | always |
+  | `(t).c`, `c(t)`, `(t.*).c`, `c(t.*)` | when `c` is a column of `t` |
+  | `x::type`, `CAST(x AS type)` | when `x` already has the type and its modifier; the analyzer assumes it does |
+  | `type(x)`, `s.type(x)`, `(x).type`, `TREAT(x AS type)` | when `x` already has the type |
+  | `record(d)`, `(d).record`, `d.record` below one of the row forms | when `d` is a derived table or CTE, whose row has the type `record` |
+
+  `COLLATE`, subscripts, operators, `coalesce`, scalar subqueries and fields
+  of a composite column are never attributed.
+  - The parse tree cannot tell `c(t)`, `type(x)` and a function call apart, so
+    a call with one argument, and `(x).name`, has one origin per reading and
+    each is followed. The reading as a cast counts only if some column in the
+    catalog has a type of that name (`ColumnOrigin.Casts`): only a column
+    in the catalog can be judged non-null, and the cast keeps its source only
+    when it names the column's type. So `abs(t.c)` poisons nothing, unless a
+    column has a user-defined type `abs`; `text(t.c)` poisons t's table when
+    any column of the schema is a `text`, even if `t.c` is not.
   - A name is resolved from the inside out and stops at the first relation
     that must have it. A relation that only may have it is poisoned as well,
     and the search goes on. This is a relation whose names are not all known

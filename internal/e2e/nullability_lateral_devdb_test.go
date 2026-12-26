@@ -253,6 +253,104 @@ func TestLateralOuterColumn_Postgres(t *testing.T) {
 		})
 }
 
+const lateralCastSchemaSQL = `
+CREATE TYPE mood AS ENUM ('a', 'b');
+CREATE DOMAIN posint AS integer CHECK (VALUE > 0);
+CREATE DOMAIN lower AS text;
+CREATE TYPE pair AS (x integer, y integer);
+CREATE TABLE ty (
+  id integer NOT NULL, d date NOT NULL, s text NOT NULL, f float8 NOT NULL, b bool NOT NULL,
+  vc varchar NOT NULL, v5 varchar(5) NOT NULL, c3 char(3) NOT NULL, n5 numeric(5, 2) NOT NULL,
+  tz timestamptz NOT NULL, m mood NOT NULL, p posint NOT NULL, lo lower NOT NULL, arr integer[] NOT NULL,
+  j jsonb NOT NULL, pr pair NOT NULL
+);
+CREATE TABLE tb (id integer NOT NULL, k integer);
+INSERT INTO ty VALUES (1, '2020-01-01', 's', 1, true, 'v', 'v', 'c', 1, now(), 'a', 1, 'l', '{1}', '{"a": 1}', ROW(1, 2));
+INSERT INTO tb VALUES (1, 1);
+`
+
+// The items that PostgreSQL attributes to a column of the outer relation, and
+// the ones it does not, whatever it makes of them.
+func TestLateralAttributedForms_Postgres(t *testing.T) {
+	conn, ctx := acquireWithSchema(t, lateralCastSchemaSQL)
+	o := postgres.NewOracle(conn)
+	cat, err := o.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const row, record = "ty", "(SELECT * FROM ty) AS ty" // the type of ty's row
+	for _, tc := range []struct {
+		from       string
+		attributed bool
+		items      []string
+	}{
+		{row, true, []string{
+			"ty.id", "((ty.id))", "public.ty.id", "ty.id::integer", "CAST(ty.id AS integer)", "ty.id::anyelement", "ty.v5::varchar(5)", "ty.pr::pair",
+			"(ty).id", "(ty.*).id", "(public.ty.*).id", "(ty::ty).id", "(ty::record).id", "id(ty)", "id(ty.*)", "id(ty::ty)",
+			"date(ty.d)", "text(ty.s)", "float8(ty.f)", "bool(ty.b)", "int4(ty.id)", "timestamptz(ty.tz)", "jsonb(ty.j)", "_int4(ty.arr)",
+			`"varchar"(ty.vc)`, `"varchar"(ty.v5)`, "pg_catalog.varchar(ty.vc)", "bpchar(ty.c3)", `"numeric"(ty.n5)`,
+			"mood(ty.m)", "public.mood(ty.m)", "posint(ty.p)", "lower(ty.lo)",
+			"pg_catalog.int4(ty.id)", "int4(VARIADIC ty.id)", "TREAT(ty.id AS integer)", "int4(public.ty.id)",
+			"date(d)", "int4((ty).id)", "int4(id(ty))", "date(date(ty.d))", "date(ty.d)::date", "date(ty.d::date)",
+			"(ty.id).int4", "(id).int4", "(ty).id.int4", "(id(ty)).int4", "(int4(ty.id)).int4", "(ty.id).int4.int4", "(ty.m).mood",
+		}},
+		{record, true, []string{
+			"(ty::record).id", "(record(ty)).id", "(record(ty.*)).id", "(pg_catalog.record(ty)).id", "id(record(ty))", "(ty.record).id",
+			"id(ty.record)", "(ty).record.id", "(record(record(ty))).id", "int4((record(ty)).id)", "(record(ty)).id.int4",
+		}},
+		{row, false, []string{
+			"int8(ty.id)", "text(ty.vc)", "int4(ty.p)", "posint(ty.id)", "ty.p::integer", "ty.v5::varchar", "ty.vc::varchar(5)", "ty.c3::bpchar",
+			`"numeric"(ty.n5, 2)`, "lower(ty.s)", "abs(ty.id)", "+ty.id", `ty.s COLLATE "default"`, "(ty.arr)[1]", "(ty.j)['a']",
+			"coalesce(ty.id)", "greatest(ty.id)", "(SELECT ty.id)", "(ROW(ty.id)).f1", "(ROW(ty.*)::ty).id", "(ty.pr).x", "(ty).pr.x", "x(ty.pr)",
+		}},
+		{record, false, []string{"record(ty)", "(ty::ty).id"}},
+	} {
+		for _, item := range tc.items {
+			t.Run(item, func(t *testing.T) {
+				for _, sql := range []string{
+					"SELECT l.v FROM " + tc.from + " LEFT JOIN LATERAL (SELECT " + item + " AS v FROM tb AS x(a, k)) AS l ON false",
+					"SELECT l.v FROM " + tc.from + " JOIN LATERAL (SELECT " + item + " AS v FROM tb AS x(a, k) GROUP BY ROLLUP (" + item + ")) AS l ON true",
+				} {
+					desc, err := o.Describe(ctx, sql)
+					if err != nil {
+						t.Fatalf("%s: %v", sql, err)
+					}
+					if got := desc.Columns[0].SrcAtt > 0; got != tc.attributed {
+						t.Errorf("%s: attributed = %v, want %v", sql, got, tc.attributed)
+					}
+					var sawNull bool
+					if err := conn.QueryRow(ctx, "SELECT bool_or(q.v IS NULL) FROM ("+sql+") AS q").Scan(&sawNull); err != nil || !sawNull {
+						t.Fatalf("%s: saw NULL = %v, %v; the case proves nothing", sql, sawNull, err)
+					}
+					tree, err := postgres.Frontend{}.Parse(sql)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if v := nullability.AnalyzeVerdicts(postgres.Profile{}, tree, ast.Rendering{SQL: sql}, desc, cat, nil)[0]; !v.Nullable {
+						t.Errorf("SOUNDNESS VIOLATION: %s: claimed non-nullable (%s) but execution returned NULL", sql, v.Reason)
+					}
+				}
+			})
+		}
+	}
+
+	// The outer relation keeps its verdict beside a call that is no cast.
+	for item, want := range map[string]bool{"abs(ty.id)": false, "date_trunc('day', ty.tz)": false, "int4(ty.id)": true} {
+		sql := "SELECT ty.id FROM ty LEFT JOIN LATERAL (SELECT " + item + " AS v) AS l ON false"
+		desc, err := o.Describe(ctx, sql)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tree, err := postgres.Frontend{}.Parse(sql)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v := nullability.AnalyzeVerdicts(postgres.Profile{}, tree, ast.Rendering{SQL: sql}, desc, cat, nil)[0]; v.Nullable != want {
+			t.Errorf("%s: nullable = %v (%s), want %v", sql, v.Nullable, v.Reason, want)
+		}
+	}
+}
+
 func TestLateralOuterColumn_MySQL(t *testing.T) {
 	conn, _ := acquireMySQLWithSchema(t, lateralSchemaSQL)
 	for _, s := range lateralSeed {

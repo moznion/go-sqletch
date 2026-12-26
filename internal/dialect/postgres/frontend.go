@@ -1077,7 +1077,7 @@ func (t *tree) TargetItems() []dialect.TargetItem {
 		if ind := rt.Val.GetAIndirection().GetIndirection(); item.Star || len(ind) > 0 && ind[len(ind)-1].GetAStar() != nil {
 			item.Name = "" // the server ignores the alias of a star
 		}
-		item.Origin = originPath(rt.Val)
+		item.Origins = origins(rt.Val)
 		if fc := rt.Val.GetFuncCall(); fc != nil {
 			if name, ok := builtinFuncName(fc.Funcname); ok {
 				item.FuncName = name
@@ -1090,22 +1090,13 @@ func (t *tree) TargetItems() []dialect.TargetItem {
 	return out
 }
 
-// originPath returns TargetItem.Origin. PostgreSQL attributes an item that its
-// parser turns into a plain column (markTargetListOrigin): a cast to the
-// column's own type adds nothing, and `(t).c` and `c(t)` read the column of the
-// relation t. The parse tree cannot tell a function from `c(t)`, so any call
-// with one argument has a path, which then names no relation.
-func originPath(node *pgquery.Node) []string {
-	field := func(row *pgquery.Node, name string) []string {
-		path := originPath(row)
-		if n := len(path); n > 0 && path[n-1] == "*" { // (t.*).c
-			path = path[:n-1]
-		}
-		if len(path) == 0 {
-			return nil
-		}
-		return append(path, name)
-	}
+// rowType names the type of a derived table's row. Casting such a row to it adds
+// nothing, so its fields are still the columns of the relation.
+const rowType = "record"
+
+// origins returns TargetItem.Origins: PostgreSQL attributes an item that its
+// parser turns into a plain column (markTargetListOrigin).
+func origins(node *pgquery.Node) []dialect.ColumnOrigin {
 	switch {
 	case node.GetColumnRef() != nil:
 		var path []string
@@ -1116,27 +1107,87 @@ func originPath(node *pgquery.Node) []string {
 				path = append(path, "*")
 			}
 		}
-		return path
-	case node.GetTypeCast() != nil:
-		return originPath(node.GetTypeCast().Arg)
-	case node.GetAIndirection() != nil:
-		ind := node.GetAIndirection()
-		if len(ind.Indirection) != 1 {
+		if len(path) == 0 {
 			return nil
 		}
-		if ind.Indirection[0].GetAStar() != nil {
-			return field(ind.Arg, "*")
+		out := []dialect.ColumnOrigin{{Path: path}}
+		if n := len(path) - 1; n > 0 && path[n] == rowType { // t.record is record(t)
+			out = append(out, dialect.ColumnOrigin{Path: path[:n], Casts: path[n:]})
 		}
-		if s := ind.Indirection[0].GetString_(); s != nil {
-			return field(ind.Arg, s.Sval)
+		return out
+	case node.GetTypeCast() != nil: // to the column's own type, or not attributed
+		return origins(node.GetTypeCast().Arg)
+	case node.GetAIndirection() != nil:
+		ai := node.GetAIndirection()
+		out := origins(ai.Arg)
+		for _, ind := range ai.Indirection {
+			switch {
+			case ind.GetString_() != nil:
+				out = applied(out, ind.GetString_().Sval, true)
+			case ind.GetAStar() != nil:
+				out = fields(out, "*")
+			default: // a subscript
+				return nil
+			}
 		}
+		return out
 	case node.GetFuncCall() != nil:
-		if fc := node.GetFuncCall(); len(fc.Funcname) == 1 && len(fc.Args) == 1 {
-			return field(fc.Args[0], fc.Funcname[0].GetString_().GetSval())
+		if fc := node.GetFuncCall(); len(fc.Args) == 1 && len(fc.Funcname) > 0 {
+			name := fc.Funcname[len(fc.Funcname)-1].GetString_().GetSval()
+			return applied(origins(fc.Args[0]), name, len(fc.Funcname) == 1)
 		}
 	}
 	return nil
 }
+
+// applied returns the origins of `name(x)` and `(x).name`, where from has those
+// of x. Both mean the field name of the row x, if name is not qualified, or a
+// cast of x to the type name. The parse tree cannot tell these from a function.
+func applied(from []dialect.ColumnOrigin, name string, field bool) []dialect.ColumnOrigin {
+	var out []dialect.ColumnOrigin
+	add := func(o dialect.ColumnOrigin) {
+		if !slices.ContainsFunc(out, func(p dialect.ColumnOrigin) bool {
+			return slices.Equal(p.Path, o.Path) && slices.Equal(p.Casts, o.Casts)
+		}) {
+			out = append(out, o)
+		}
+	}
+	if field {
+		for _, o := range fields(from, name) {
+			add(o)
+		}
+	}
+	for _, o := range from {
+		o.Path = row(o.Path)
+		if name != rowType || !isRow(o) {
+			o.Casts = append(slices.Clip(o.Casts), name)
+		}
+		add(o)
+	}
+	return out
+}
+
+// fields returns the origins of the field name of a row with the origins from.
+func fields(from []dialect.ColumnOrigin, name string) []dialect.ColumnOrigin {
+	var out []dialect.ColumnOrigin
+	for _, o := range from {
+		if len(o.Casts) == 0 || isRow(o) {
+			out = append(out, dialect.ColumnOrigin{Path: append(slices.Clip(row(o.Path)), name)})
+		}
+	}
+	return out
+}
+
+// row returns the path of the relation in `(t.*).c` and `c(t.*)`.
+func row(path []string) []string {
+	if n := len(path) - 1; n > 0 && path[n] == "*" {
+		return path[:n]
+	}
+	return path
+}
+
+// isRow reports whether o was cast to rowType and nothing else.
+func isRow(o dialect.ColumnOrigin) bool { return len(o.Casts) == 1 && o.Casts[0] == rowType }
 
 // builtinFuncName returns the builtin name of a function
 // call ONLY when the call names a builtin unambiguously: an UNqualified
