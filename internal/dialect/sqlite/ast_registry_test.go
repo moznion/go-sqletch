@@ -199,6 +199,7 @@ var astFieldRules = map[string]walkerRules{
 var tableNamePositions = []string{
 	"SELECT 1 FROM tenants",
 	"SELECT 1 FROM main.tenants",
+	"SELECT 1 FROM (g JOIN tenants ON 1)",
 	"SELECT 1 FROM g WHERE g.id IN tenants",
 	"SELECT 1 FROM g WHERE g.id IN main.tenants",
 	"INSERT INTO tenants (id) VALUES (1)",
