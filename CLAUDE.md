@@ -292,6 +292,13 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   silent leak) or fails. The facade marks members
   `RelRef.JoinAliasHidden`; Weave refuses (125) and Enforce never
   credits (124) such an occurrence, at every level and slot.
+- Column alias lists (design 14 §11.12): PG `orders AS o(x, y)` and
+  `(a JOIN b) AS j(x, y)` rename columns in order, so the predicate's
+  column may name another one. `policy.columnAliasWhy` is the one check
+  Weave (125) and Enforce (124) share; it refuses EVERY list on a
+  designated occurrence, harmless ones and `{}`-less predicates included.
+  Lists on derived tables, CTEs and undesignated tables stay accepted
+  (except on a reference to a CTE named like a designated table).
 - Policy edits re-key only affected oracle entries (rendered SQL
   changes); the policy config must NEVER enter the cache fingerprint.
 

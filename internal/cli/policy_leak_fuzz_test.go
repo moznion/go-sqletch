@@ -160,11 +160,17 @@ type leakGen struct {
 	// policy variant). Such a query is judged by the tenant-2 influence
 	// oracle as well as by markers.
 	sub int
+	// lists picks the column alias lists on the FROM items and on the
+	// nested core's name (policy_leak_columnlist_test.go); nil for none.
+	lists []byte
 }
 
 // newLeakGen decodes raw: raw[0] picks the policy variant and the
 // lone-CR comment placement, the rest drives the productions.
 func newLeakGen(raw []byte, d leakDialect) *leakGen {
+	if raw[0]&0xFE == columnListSel && d.name == "postgres" {
+		return newColumnListGen(raw, d)
+	}
 	sel := raw[0] & 0xFE
 	nest := 0
 	if sel >= 0xE2 && sel <= 0xE8 {
@@ -430,6 +436,9 @@ type leakCase struct {
 }
 
 func (g *leakGen) generate() leakCase {
+	if g.lists != nil {
+		return g.withColumnLists()
+	}
 	hdr := "-- name: Q :many\n-- @param f: " + g.d.paramType + "\n"
 	if g.nest > 0 {
 		return leakCase{src: hdr + g.nested() + "\n"}

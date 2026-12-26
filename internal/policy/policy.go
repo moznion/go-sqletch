@@ -124,6 +124,34 @@ func joinAliasWhy(table, name string) string {
 // joinAliasHint is the compliant rewrite for joinAliasWhy.
 const joinAliasHint = "drop the join group's alias and qualify columns with the inner relations' own aliases"
 
+// columnAliasWhy states why no conjunct can be proved to scope a
+// designated occurrence whose columns a column alias list renames
+// (dialect.RelRef.ColumnAliases, JoinColumnsRenamed; design 14 §11.12),
+// or "" when there is no such list; shared by SQLETCH125 and SQLETCH124.
+// It holds for a predicate without a `{}` too, whose bare column name
+// goes through the same list. A list that keeps the policy's column is
+// refused as well: the names a table really has are in the catalog, which
+// neither pass reads.
+func columnAliasWhy(r dialect.RelRef) string {
+	switch {
+	case len(r.ColumnAliases) > 0:
+		return fmt.Sprintf("table %q has a column alias list (`%s AS %s(…)`), which renames its columns in order, so the predicate's column name may name another column", r.Table, r.Table, r.Alias)
+	case r.JoinColumnsRenamed:
+		return fmt.Sprintf("table %q sits inside a join group whose alias has a column alias list (`(… JOIN …) AS alias(…)`), which renames its columns in order, so the predicate's column name may name another column", r.Table)
+	}
+	return ""
+}
+
+// columnAliasHint is the compliant rewrite for columnAliasWhy. A join
+// group's alias is refused without a list too (joinAliasWhy), so there the
+// whole alias goes, not only its list.
+func columnAliasHint(r dialect.RelRef) string {
+	if r.JoinAliasHidden {
+		return "drop the join group's alias and every column alias list, qualify columns with the inner relations' own aliases, and rename the columns in the select list (e.g. `SELECT o.id AS order_id FROM (orders AS o JOIN users AS u ON …)`)"
+	}
+	return "drop the column alias list and rename the columns in the select list (e.g. `SELECT o.id AS order_id FROM orders AS o`)"
+}
+
 // lowerIdentRe is the shape required of policy names, table names,
 // and the parameter name in the config.
 var lowerIdentRe = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
