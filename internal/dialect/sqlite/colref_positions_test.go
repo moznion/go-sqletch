@@ -50,6 +50,9 @@ var colRefPositions = []colRefPosition{
 	{"insert select", "INSERT INTO t (a) SELECT g.secret FROM g", true},
 	{"values row subquery", "VALUES ((SELECT g.secret FROM g))", true},
 	{"join on", "SELECT 1 FROM users AS u JOIN g ON g.secret = u.id", false},
+	// A parenthesized join: ParenSource holds a join here and a SELECT in
+	// "paren derived", and the walkers read the two on separate paths.
+	{"paren join on", "SELECT 1 FROM (users AS u JOIN g ON g.secret = u.id)", false},
 	{"table function argument", "SELECT 1 FROM g, json_each(g.secret)", false},
 	{"over frame end", "SELECT sum(u.id) OVER (ORDER BY u.id ROWS BETWEEN 1 PRECEDING AND g.secret FOLLOWING) FROM users AS u, g", false},
 	{"update set", "UPDATE t SET a = g.secret FROM g", false},
