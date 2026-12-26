@@ -687,6 +687,31 @@ SELECT max(m.email) AS e, max(m.org_id) AS x FROM members AS m(k) GROUP BY m.k;
 		null:    "x",
 		notNull: "e",
 	},
+	{
+		name: "aggregate_beyond_a_column_list_without_group_by",
+		src: `-- name: ColumnListNoGroup :many
+SELECT max(m.email) AS e FROM members AS m(k) WHERE m.k = 99;
+`,
+		note: "no input row: max is NULL",
+		null: "e",
+	},
+	{
+		name: "aggregate_over_a_merged_name_from_a_column_list",
+		src: `-- name: ColumnListMergedAggregate :many
+SELECT max(id) AS v FROM members AS m(k, email, id) LEFT JOIN orgs AS o USING (id) GROUP BY m.k;
+`,
+		note: "the merged id is members.org_id",
+		null: "v",
+	},
+	{
+		name: "aggregate_beside_merged_column_lists",
+		src: `-- name: ColumnListMergedBeside :many
+SELECT max(email) AS e, max(org_id) AS x FROM members AS m(k) LEFT JOIN orgs AS o(k) USING (k) GROUP BY k;
+`,
+		note:    "positive: email is members.email",
+		null:    "x",
+		notNull: "e",
+	},
 }
 
 func TestNullabilitySoundnessAdversarial(t *testing.T) {
@@ -1746,7 +1771,12 @@ func TestNullabilitySoundness_ChooseBlocksCombine(t *testing.T) {
 	with := func(src, sets string) string { return strings.ReplaceAll(src, "ROLLUP (m.id)", sets) }
 	// The grand total of no rows is a row.
 	strict := strings.NewReplacer("m.id\n@end", "max(m.id)\n@end", "members AS m", "members AS m WHERE m.id = 99").Replace(cases[0].src)
+	listed := func(src string) string { return strings.ReplaceAll(src, "members AS m", "members AS m(k)") }
+	strictListed := listed(strings.NewReplacer("count(*)", "'x'", "max(m.id)", "max(m.email)", "m.id", "m.k").Replace(strict))
 	cases = append(cases,
+		chooseNullCase{"filter_beyond_a_column_list", listed(cases[2].src), "k", "c"},
+		chooseNullCase{"strict_aggregate_beyond_a_column_list", strictListed, "k", "c"},
+		chooseNullCase{"strict_aggregate_beyond_a_column_list_without_grouping_sets", strings.ReplaceAll(strictListed, "ROLLUP (m.k)", "m.k, m.email"), "", "k"},
 		chooseNullCase{"cube", with(cases[0].src, "CUBE (m.id)"), "k", "c"},
 		chooseNullCase{"grouping_sets", with(cases[0].src, "GROUPING SETS ((m.id), ())"), "k", "c"},
 		chooseNullCase{"strict_aggregate", strict, "k", "c"},
