@@ -138,7 +138,7 @@ func Weave(profile dialect.LexerProfile, fe dialect.Frontend, pols []Policy, q *
 	// §11.6): the predicate text is trusted config but not
 	// precedence-neutral — an unparenthesized `p OR q` would capture the
 	// query's own conjuncts under the OR's right arm (leak-shaped), and
-	// a predicate carrying a depth-0 AND (its own, or BETWEEN's) would
+	// a predicate carrying a depth-0 AND of its own would
 	// AND-split into several segments the enforcement matcher could
 	// never re-assemble. `(p OR q)` and `(a AND b)` are each exactly one
 	// depth-0 conjunct with fixed precedence.
@@ -910,6 +910,10 @@ func (w *weaver) applyActive(p *Policy, a applicability, over []string) (*WovenP
 					fmt.Sprintf("table %q sits on the null-extended side of an outer join, and its reference cannot be located in the template", r.Table)))
 			}
 			res := w.joinOnFor(relOff, r.Join)
+			if res.found && res.unreadable != "" {
+				return fail(w.unweavable(p, w.relSpan(r),
+					fmt.Sprintf("table %q sits on the null-extended side of an outer join, and the end of that join's ON expression cannot be determined: %s; a conjunct in the wrong place would leak other rows", r.Table, res.unreadable)))
+			}
 			if res.found && !res.cs.lexOK {
 				return fail(w.unweavable(p, w.relSpan(r),
 					fmt.Sprintf("table %q sits on the null-extended side of an outer join whose ON expression could not be read (an unbalanced CASE … END, a CASE arm keyword outside a CASE, or a construct inside a CASE arm), so its top-level conjuncts are unknown", r.Table)))
@@ -917,6 +921,11 @@ func (w *weaver) applyActive(p *Policy, a applicability, over []string) (*WovenP
 			if !res.found || !res.cs.lexOK || res.cs.start < 0 {
 				return fail(w.unweavable(p, w.relSpan(r),
 					fmt.Sprintf("table %q sits on the null-extended side of a join with no ON expression to extend (USING/NATURAL/comma join); rewrite it with an explicit ON", r.Table)))
+			}
+			if res.unprovable != "" {
+				return fail(w.unweavable(p, w.relSpan(r),
+					fmt.Sprintf("table %q sits on the null-extended side of an outer join, but the ON expression that scopes it cannot be determined: %s; a conjunct in the wrong ON would leak other rows or drop null-extended ones", r.Table, res.unprovable)).
+					WithHint("write every join with its own explicit ON (`JOIN … ON TRUE` in place of `CROSS JOIN`, `LEFT JOIN` in place of `RIGHT JOIN`), or opt out explicitly with `-- @policy-optout: %s (reason)`", p.Name))
 			}
 			if res.wrongJoin {
 				// The located ON does not belong to the join that

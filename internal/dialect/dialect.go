@@ -198,6 +198,40 @@ func PipesAreOr(profile LexerProfile) bool {
 	return ok && p.PipesOr()
 }
 
+// TrailingJoinQual is implemented by lexer profiles whose dialect allows
+// a join qualification (ON/USING) only directly after the join's right
+// operand, and allows EVERY join to have none — an outer join included
+// (SQLite). A join there is complete at the next join keyword, so an ON
+// that follows belongs to the later join. On PostgreSQL and MySQL an
+// outer join without a qualification so far is still open and takes a
+// later one (`a LEFT JOIN b JOIN c ON p ON q`), so they leave it
+// unimplemented.
+type TrailingJoinQual interface {
+	TrailingJoinQual() bool
+}
+
+// JoinQualIsTrailing reports whether profile's dialect has the
+// TrailingJoinQual property.
+func JoinQualIsTrailing(profile LexerProfile) bool {
+	p, ok := profile.(TrailingJoinQual)
+	return ok && p.TrailingJoinQual()
+}
+
+// ReservedClauseKeywords is implemented by lexer profiles to say which
+// words that can follow a WHERE or ON expression (GROUP, ORDER, LIMIT,
+// SET, …) are reserved, i.e. never an unquoted column. Such a word ends
+// the expression whatever stands before it. up is ASCII upper case.
+type ReservedClauseKeywords interface {
+	ReservedClauseKeyword(up string) bool
+}
+
+// ClauseKeywordIsReserved asks profile whether up is reserved; without
+// the interface nothing is.
+func ClauseKeywordIsReserved(profile LexerProfile, up string) bool {
+	p, ok := profile.(ReservedClauseKeywords)
+	return ok && p.ReservedClauseKeyword(up)
+}
+
 // LexError is returned for unterminated strings/comments; the scanner
 // converts it into a diagnostic at Pos.
 type LexError struct {

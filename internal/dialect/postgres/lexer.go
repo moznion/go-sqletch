@@ -11,9 +11,21 @@ import (
 type Profile struct{}
 
 var (
-	_ dialect.LexerProfile = Profile{}
-	_ dialect.Placeholders = Profile{}
+	_ dialect.LexerProfile           = Profile{}
+	_ dialect.Placeholders           = Profile{}
+	_ dialect.ReservedClauseKeywords = Profile{}
 )
+
+// ReservedClauseKeyword leaves out only SET, which PostgreSQL does not
+// reserve.
+func (Profile) ReservedClauseKeyword(up string) bool {
+	switch up {
+	case "GROUP", "HAVING", "ORDER", "LIMIT", "OFFSET", "FETCH", "FOR", "RETURNING",
+		"WINDOW", "UNION", "INTERSECT", "EXCEPT":
+		return true
+	}
+	return false
+}
 
 // PlaceholderStyle declares PostgreSQL's numbered-with-reuse binding.
 func (Profile) PlaceholderStyle() dialect.PlaceholderStyle { return dialect.PlaceholderDollar }

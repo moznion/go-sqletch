@@ -10,12 +10,25 @@ import (
 type Profile struct{}
 
 var (
-	_ dialect.LexerProfile          = Profile{}
-	_ dialect.Placeholders          = Profile{}
-	_ dialect.InEmpty               = Profile{}
-	_ dialect.CaseInsensitiveIdents = Profile{}
-	_ dialect.IdentFolds            = Profile{}
+	_ dialect.LexerProfile           = Profile{}
+	_ dialect.Placeholders           = Profile{}
+	_ dialect.InEmpty                = Profile{}
+	_ dialect.CaseInsensitiveIdents  = Profile{}
+	_ dialect.IdentFolds             = Profile{}
+	_ dialect.TrailingJoinQual       = Profile{}
+	_ dialect.ReservedClauseKeywords = Profile{}
 )
+
+// ReservedClauseKeyword leaves out OFFSET, FETCH, FOR and WINDOW, which
+// are legal bare columns in SQLite.
+func (Profile) ReservedClauseKeyword(up string) bool {
+	switch up {
+	case "GROUP", "HAVING", "ORDER", "LIMIT", "RETURNING", "UNION", "INTERSECT",
+		"EXCEPT", "SET":
+		return true
+	}
+	return false
+}
 
 // PlaceholderStyle declares SQLite's '?' per-occurrence binding.
 func (Profile) PlaceholderStyle() dialect.PlaceholderStyle { return dialect.PlaceholderQuestion }
@@ -35,6 +48,11 @@ func (Profile) FoldRelationMay(name string) string { return dialect.ASCIILower(n
 
 // FoldRelationMust is FoldColumn: there is no configuration to vary it.
 func (Profile) FoldRelationMust(name string) string { return dialect.ASCIILower(name) }
+
+// TrailingJoinQual reports that SQLite's join chain is strictly
+// left-associative with an optional qualification after each operand:
+// `a LEFT JOIN b JOIN c ON p` is `(a LEFT JOIN b) JOIN c ON p`.
+func (Profile) TrailingJoinQual() bool { return true }
 
 // InEmptySQL is the arity-0 @in emission (FALSE even for NULL
 // operands; SQLite allows a FROM-less SELECT with WHERE).

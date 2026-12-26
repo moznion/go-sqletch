@@ -120,7 +120,7 @@ breaks one is not done, whatever the unit suites say.
 | Generated-module full loop | real CLI generates cold, the generated package is compiled as its own module and run against the live database, scanning NULL-heavy seed data into generated structs | `TestGeneratedModuleEndToEnd` | `TestMySQLCLIAndGeneratedModule` | `TestSQLiteCLIAndGeneratedModule` |
 | Cold → warm offline round trip | after the cache is committed, `check`/`generate` succeed with an unreachable DSN | `TestCLIColdWarmRoundTrip` | inside the full loop | inside the full loop |
 | SQL-shape conformance | the exact SQL text and binds each generated call hands the driver, through the public API | `TestSQLShapesPostgres` | `TestSQLShapesMySQL` | `TestSQLShapesSQLite` |
-| Policy weaving | the woven query hides the other tenant; leak harness liveness + seeds | `TestPolicyWeavingEndToEnd`, `FuzzPolicyWeaveNoLeak_Postgres` | `TestMySQLPolicyWeaveCLI`, `FuzzPolicyWeaveNoLeak_MySQL` | `TestSQLitePolicyWeaveCLI`, `FuzzPolicyWeaveNoLeak_SQLite` |
+| Policy weaving | the woven query hides the other tenant and keeps every own row; leak harness liveness + seeds | `TestPolicyWeavingEndToEnd`, `FuzzPolicyWeaveNoLeak_Postgres` | `TestMySQLPolicyWeaveCLI`, `FuzzPolicyWeaveNoLeak_MySQL` | `TestSQLitePolicyWeaveCLI`, `FuzzPolicyWeaveNoLeak_SQLite` |
 
 Cross-cutting suites with the same standing: the oracle ground truth
 (`TestMySQLCorpusGroundTruth`, `TestNativeDifferential` — the ONLY
@@ -234,7 +234,8 @@ and template DoS is a known limitation).
    reading of the same AST (`FuzzProvenanceFlags`: facade vs protobuf
    reflection).
 4. Soundness properties an engine can decide
-   (`FuzzPolicyWeaveNoLeak_*`: woven SQL executed against two tenants;
+   (`FuzzPolicyWeaveNoLeak_*`: woven SQL executed against two tenants, and
+   against one tenant alone, where it must equal the unwoven SQL;
    `FuzzNullabilitySound_*`: a column judged non-null never returns NULL
    on generated queries over NULL-heavy data).
 5. Robustness/determinism of offline oracles (`FuzzNativeDescribe`).
