@@ -214,7 +214,7 @@ func Enforce(profile dialect.LexerProfile, fe dialect.Frontend, pols []Policy, q
 				diags = append(diags, diagnostics.Errorf(diagnostics.CodePolicyUnscoped, q.HeaderSpan,
 					"query touches policy-designated table %q, but policy %q cannot be proved to scope it: %s",
 					r.Table, p.Name, why).
-					WithHint("%s, or opt out with `-- @policy-optout: %s (reason)`", columnAliasHint, p.Name))
+					WithHint("%s, or opt out with `-- @policy-optout: %s (reason)`", columnAliasHint(r.RelRef), p.Name))
 				break
 			}
 			if hasPlaceholder && r.JoinAliasHidden {

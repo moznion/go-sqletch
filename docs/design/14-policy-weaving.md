@@ -1130,13 +1130,19 @@ a CTE body, a FROM subquery, a sublink, `UPDATE … FROM` and
   table, a CTE definition (`WITH c(x, y) AS (…)`), a CTE reference, a table
   function. A designated table read inside a derived table or CTE body
   is scoped in that body, where its own column names apply; the outer
-  list renames only the body's output.
+  list renames only the body's output. The one exception is a reference
+  to a CTE that has a designated table's name: such a reference counts as
+  touching the table, so a list on it is refused.
 - An occurrence the policy does not cover for the statement kind, or that
   the query opts out of, is not affected.
 
 The compliant rewrite drops the list and renames the columns in the
-select list: `SELECT o.id AS order_id FROM orders AS o`. The MySQL and
-SQLite parsers accept such a list on no table and no join group.
+select list: `SELECT o.id AS order_id FROM orders AS o`. Around a join
+group it drops the group's whole alias, because an alias without a list
+is refused by §11.11.
+
+The MySQL and SQLite parsers accept such a list on no table and no join
+group.
 
 Pinned by `weave_columnalias_test.go`, `TestFrontend_ColumnAliases`,
 `TestPolicyWeave_ColumnAlias_*` on a real server, and the

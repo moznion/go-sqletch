@@ -297,7 +297,8 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   column may name another one. `policy.columnAliasWhy` is the one check
   Weave (125) and Enforce (124) share; it refuses EVERY list on a
   designated occurrence, harmless ones and `{}`-less predicates included.
-  Lists on derived tables, CTEs and undesignated tables stay accepted.
+  Lists on derived tables, CTEs and undesignated tables stay accepted
+  (except on a reference to a CTE named like a designated table).
 - Policy edits re-key only affected oracle entries (rendered SQL
   changes); the policy config must NEVER enter the cache fingerprint.
 

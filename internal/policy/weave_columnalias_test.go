@@ -30,7 +30,8 @@ var columnAliasCases = []struct {
 	{name: "quoted names", body: "SELECT o.s FROM orders AS o(\"tenant_id\", \"R\", s) WHERE <C>"},
 	{name: "FROM ONLY", body: "SELECT o.s FROM ONLY orders AS o(tenant_id, r, s) WHERE <C>"},
 	{name: "TABLESAMPLE", body: "SELECT o.s FROM orders AS o(tenant_id, r, s) TABLESAMPLE SYSTEM (50) WHERE <C>"},
-	{name: "second relation of a self join", body: "SELECT o.id FROM users u JOIN orders AS o(tenant_id, r, s) ON o.r = u.id WHERE <C>"},
+	{name: "second relation of a join", body: "SELECT o.id FROM users u JOIN orders AS o(tenant_id, r, s) ON o.r = u.id WHERE <C>"},
+	{name: "second designated relation of a self join", body: "SELECT o.r FROM orders AS x JOIN orders AS o(tenant_id, r, s) ON o.r = x.id WHERE x.tenant_id = :tenant_id AND <C>"},
 	{name: "ON clause of a LEFT JOIN", body: "SELECT o.s FROM users u LEFT JOIN orders AS o(tenant_id, r, s) ON o.r = u.id AND <C>"},
 	{name: "ON clause of a RIGHT JOIN", body: "SELECT o.s FROM orders AS o(tenant_id, r, s) RIGHT JOIN users u ON o.r = u.id AND <C>"},
 	{name: "set-operation branch", body: "SELECT u.id FROM users u UNION ALL SELECT o.r FROM orders AS o(tenant_id, r, s) WHERE <C>"},
@@ -43,6 +44,7 @@ var columnAliasCases = []struct {
 	{name: "DELETE USING", body: "DELETE FROM users AS u USING orders AS o(tenant_id, r, s) WHERE <C>"},
 	{name: "join group with a list", body: "SELECT j.s FROM (orders AS o CROSS JOIN users AS u) AS j(tenant_id, r, s) WHERE <C>"},
 	{name: "list on a group around the group", body: "SELECT j.s FROM ((orders AS o CROSS JOIN users AS u) AS g CROSS JOIN acc AS a) AS j(tenant_id, r, s) WHERE <C>"},
+	{name: "reference to a CTE named like the table", body: "WITH orders AS (SELECT u.id, u.tenant_id FROM users AS u) SELECT o.r FROM orders AS o(tenant_id, r) WHERE <C>"},
 	{name: "no placeholder, table list", body: "SELECT o.s FROM orders AS o(tenant_id, r, s) WHERE <C>", bare: true},
 	{name: "no placeholder, join group list", body: "SELECT j.s FROM (orders AS o CROSS JOIN users AS u) AS j(tenant_id, r, s) WHERE <C>", bare: true},
 }
@@ -89,6 +91,55 @@ func checkColumnAliasText(t *testing.T, d diagnostics.Diagnostic) {
 	}
 	if !strings.Contains(d.Hint, "rename the columns in the select list") || !strings.Contains(d.Hint, "@policy-optout: tenant_scope") {
 		t.Errorf("hint %q does not show the rewrite and the opt-out", d.Hint)
+	}
+}
+
+// A join group's alias hides the inner names as well, so for a group the
+// hint has to drop the whole alias: dropping only its list would be
+// refused again (§11.11). The rewrites the hints name must pass.
+func TestColumnAlias_HintNamesAnAcceptedRewrite(t *testing.T) {
+	const dropAlias = "drop the join group's alias"
+	for _, tc := range []struct {
+		name, body, rewrite string
+		group               bool
+	}{
+		{
+			name:    "list on the table",
+			body:    "SELECT o.a FROM orders AS o(a, b)",
+			rewrite: "SELECT o.id AS a FROM orders AS o",
+		},
+		{
+			name:    "list on a join group",
+			body:    "SELECT j.a FROM (orders AS o CROSS JOIN users AS u) AS j(a, b)",
+			rewrite: "SELECT o.id AS a FROM (orders AS o CROSS JOIN users AS u)",
+			group:   true,
+		},
+		{
+			name:    "list on the table inside an aliased join group",
+			body:    "SELECT j.a FROM (orders AS o(a, b) CROSS JOIN users AS u) AS j",
+			rewrite: "SELECT o.id AS a FROM (orders AS o CROSS JOIN users AS u)",
+			group:   true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := "-- name: Q :many\n" + tc.body + "\n"
+			res := weaveOne(t, src, tenantPolicy())
+			diags := append(res.Diags, enforceOn(t, scanOne(t, src), tenantPolicy())...)
+			if len(diags) != 2 {
+				t.Fatalf("diags = %+v, want one SQLETCH125 and one SQLETCH124", diags)
+			}
+			for _, d := range diags {
+				checkColumnAliasText(t, d)
+				if got := strings.Contains(d.Hint, dropAlias); got != tc.group {
+					t.Errorf("%s: hint %q names the group's alias: %v, want %v", d.Code, d.Hint, got, tc.group)
+				}
+			}
+			res = weaveOne(t, "-- name: Q :many\n"+tc.rewrite+"\n", tenantPolicy())
+			noDiags(t, res)
+			if diags := enforceOn(t, res.Query, tenantPolicy()); len(diags) != 0 {
+				t.Errorf("enforcement rejects the rewrite: %+v", diags)
+			}
+		})
 	}
 }
 

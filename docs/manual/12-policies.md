@@ -167,9 +167,9 @@ SELECT o.id AS order_id FROM orders AS o                 -- accepted
 The list renames the columns in order, so the policy's column name may
 name another column. sqletch rejects every such list, also one that
 leaves the policy's column in place. Rename the columns in the select
-list instead. Lists on other tables, on derived tables
-(`(SELECT …) AS d(x, y)`) and on CTEs (`WITH c(x, y) AS (…)`) are
-accepted.
+list instead; for a join group, drop its alias as well. Lists on other
+tables, on derived tables (`(SELECT …) AS d(x, y)`) and on CTEs
+(`WITH c(x, y) AS (…)`) are accepted.
 
 ## Opting out
 

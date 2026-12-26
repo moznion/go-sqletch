@@ -142,8 +142,15 @@ func columnAliasWhy(r dialect.RelRef) string {
 	return ""
 }
 
-// columnAliasHint is the compliant rewrite for columnAliasWhy.
-const columnAliasHint = "drop the column alias list and rename the columns in the select list (e.g. `SELECT o.id AS order_id FROM orders AS o`)"
+// columnAliasHint is the compliant rewrite for columnAliasWhy. A join
+// group's alias is refused without a list too (joinAliasWhy), so there the
+// whole alias goes, not only its list.
+func columnAliasHint(r dialect.RelRef) string {
+	if r.JoinAliasHidden {
+		return "drop the join group's alias and every column alias list, qualify columns with the inner relations' own aliases, and rename the columns in the select list (e.g. `SELECT o.id AS order_id FROM (orders AS o JOIN users AS u ON …)`)"
+	}
+	return "drop the column alias list and rename the columns in the select list (e.g. `SELECT o.id AS order_id FROM orders AS o`)"
+}
 
 // lowerIdentRe is the shape required of policy names, table names,
 // and the parameter name in the config.
