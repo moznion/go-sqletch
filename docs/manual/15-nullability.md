@@ -133,8 +133,11 @@ SQLETCH1xx). That is what guarantees a guarded join can never
 null-extend a column you select.
 
 `@choose` projection cases are analyzed one by one, and the column is
-nullable if it is nullable in *any* case. A `GROUP BY` counts only if every
-case has one, and an aggregate in any case counts for all of them.
+nullable if it is nullable in *any* case. Other blocks matter, too, because
+their cases combine freely: a `GROUP BY` counts only if every case has one, and
+an aggregate or a `ROLLUP`/`CUBE`/`GROUPING SETS` in any case counts for all of
+them. If one block selects `count(*)` or `t.id`, and another groups by `t.id` or
+`ROLLUP (t.id)`, the column is nullable.
 
 ## Provenance: when sqletch stops trusting the database
 

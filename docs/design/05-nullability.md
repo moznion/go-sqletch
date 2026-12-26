@@ -428,12 +428,35 @@ from a stored function, and treating every such call as an aggregate would make
 ordinary queries nullable. A column selected beside one, without GROUP BY,
 needs `-- @nullable`.
 
-**`@choose`.** Renderings vary one block at a time, so the aggregate, the
-column and an empty GROUP BY case can come from three blocks that no rendering
-combines. `AnalyzeAll` therefore takes the rule over all renderings: it applies
-if any of them may aggregate and any has no GROUP BY, or if any has a stray
-aggregate. The strict aggregates of
-§3a need a GROUP BY in every rendering, on every engine.
+**`@choose`.** See §2d.
+
+## 2d. `@choose` blocks that combine
+
+Renderings vary one `@choose` block at a time, so cases other than the first
+from two blocks meet in a shape that is no rendering. A verdict on a select
+item must hold there, too. What makes an item NULL is its own expression, the
+rows it is computed from, and how they are grouped:
+
+- The expression comes from one case, and that case has a rendering.
+- The rows come from FROM and WHERE, where `@choose` has no slot: they are the
+  same in every rendering, and guarded fragments never narrow. The same holds
+  for set operations, derived tables and CTEs.
+- The grouping comes from other blocks. `AnalyzeAll` therefore judges it over
+  all renderings (`grouping`):
+  - Any rendering with grouping sets makes every column and expression except
+    `count` nullable (§2a). With `count(*)` or `t.id` in one block and
+    `GROUP BY t.id` or `GROUP BY ROLLUP (t.id)` in another, only the shape that
+    combines the second cases returns NULL.
+  - An aggregate in any rendering and a missing GROUP BY in any other apply §2c
+    together; a stray aggregate in any rendering applies it alone. An aggregate
+    can also stand in an ORDER BY case, an `@order-by` key or `@default`, or a
+    HAVING predicate.
+  - The strict aggregates of §3a need a GROUP BY in every rendering.
+
+A view or a database-qualified name that only a case mentions affects the
+renderings with that case: FROM decides what a column of another block reads.
+Blocks driven by one parameter are judged like independent ones, although not
+all of their combinations are reachable; that only costs an Option.
 
 ## 3. Column decision
 
