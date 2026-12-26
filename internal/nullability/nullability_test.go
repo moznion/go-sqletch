@@ -7,6 +7,7 @@ import (
 	"github.com/moznion/go-sqletch/internal/cache"
 	"github.com/moznion/go-sqletch/internal/dialect"
 	"github.com/moznion/go-sqletch/internal/dialect/postgres"
+	"github.com/moznion/go-sqletch/internal/dialect/sqlite"
 	"github.com/moznion/go-sqletch/internal/template"
 )
 
@@ -538,6 +539,38 @@ SELECT u.id FROM users AS u UNION ALL SELECT u2.org_id FROM users AS u2;
 		col("id", 100, 1),
 	}}, nil)
 	assertNullable(t, got, []bool{true})
+}
+
+// The first branch's total expressions say nothing about the other
+// branches' rows. Parsed with the SQLite frontend on purpose: it reports
+// the first branch's target items for a compound SELECT, while the
+// PostgreSQL one reports none and would pass without the set-operation
+// rule.
+func TestAnalyze_SetOperationNullsTotalExpressions(t *testing.T) {
+	src := `-- name: Q :many
+SELECT count(*) AS n, 1 AS lit, coalesce(u.org_id, 0) AS org FROM users AS u
+UNION ALL
+SELECT u2.org_id, u2.org_id, u2.org_id FROM users AS u2;
+`
+	f, diags := template.NewScanner(sqlite.Profile{}).ScanFile("t.sql", []byte(src))
+	if len(diags) != 0 {
+		t.Fatalf("scan: %+v", diags)
+	}
+	rs, err := ast.Renderings(sqlite.Profile{}, f.Queries[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, err := sqlite.Frontend{}.Parse(rs[0].SQL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(tree.TargetItems()); n != 3 {
+		t.Fatalf("TargetItems = %d, want the first branch's 3 (the test is vacuous otherwise)", n)
+	}
+	got := Analyze(tree, rs[0], dialect.Desc{Columns: []dialect.ColumnDesc{
+		{Name: "n"}, {Name: "lit"}, {Name: "org"},
+	}}, cat(), nil)
+	assertNullable(t, got, []bool{true, true, true})
 }
 
 // Grouping sets null out grouping columns in super-aggregate rows;

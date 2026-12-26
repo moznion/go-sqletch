@@ -190,9 +190,10 @@ func AnalyzeVerdicts(maxTree dialect.Tree, maxR ast.Rendering, desc dialect.Desc
 
 	// A target item's totality is a fact about ONE core's rows, before
 	// super-aggregation. A set operation adds the other branches' rows
-	// (the target items are the first branch's only), and grouping sets
-	// null any grouping EXPRESSION in super-aggregate rows, total or not
-	// — except count, which cannot be a grouping expression.
+	// (SQLite's target items are the first branch's only; PostgreSQL
+	// reports none), and grouping sets null any grouping EXPRESSION in
+	// super-aggregate rows, total or not — except count, which cannot be
+	// a grouping expression.
 	setOp, groupingSets := maxTree.HasSetOperation(), maxTree.HasGroupingSets()
 
 	out := make([]Verdict, len(desc.Columns))

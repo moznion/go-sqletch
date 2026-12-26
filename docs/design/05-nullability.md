@@ -190,9 +190,10 @@ Totality is a fact about the rows of ONE core, before
 super-aggregation, so two statement-level constructs also switch the
 expression rules off:
 
-- **Set operations**: every expression column is nullable. The target
-  items are the first branch's, and another branch can supply NULL in
-  the same position.
+- **Set operations**: every expression column is nullable, because
+  another branch can supply NULL in the same position. SQLite's target
+  items are the first branch's; PostgreSQL's facade reports none for a
+  set operation, so no expression rule applies there to begin with.
 - **Grouping sets**: every expression column except `count` is
   nullable. A grouping expression (`GROUP BY ROLLUP(coalesce(x, 0))`)
   is NULL in super-aggregate rows even though the expression itself is
