@@ -320,10 +320,10 @@ type Tree interface {
 	// those in its select list, HAVING, ORDER BY and window definitions, at
 	// any depth, subqueries included. One in a subquery belongs to the
 	// innermost query whose columns its arguments read, which only the
-	// catalog can tell (design 05 §2c); see also StrayAggregator. Window functions are not aggregates,
-	// but their arguments and windows may contain some. nil for any other
-	// statement and for a set operation, and always on PostgreSQL, which
-	// rejects a bare column beside an aggregate.
+	// catalog can tell (design 05 §2c); see also StrayAggregator. Window
+	// functions are not aggregates, but their arguments and windows may
+	// contain some. nil for any other statement and for a set operation, and
+	// always on PostgreSQL, which rejects a bare column beside an aggregate.
 	Aggregates() []AggregateCall
 	// NotNullConjuncts returns the bare column reference of every
 	// depth-0 statement-level WHERE conjunct of the exact form
