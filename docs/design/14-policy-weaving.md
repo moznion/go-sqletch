@@ -672,7 +672,7 @@ otherwise.
 | Code | Meaning |
 | --- | --- |
 | `SQLETCH124` | A query touches a policy-designated table without the scoping conjunct in every shape, and has no opt-out. |
-| `SQLETCH125` | A policy applies to this query but cannot be woven: the designated table is in a position sqletch cannot scope (subquery/CTE per D6, nullable outer-join side per D2, guarded-join relation per D5, a set-operation operand with no WHERE slot or a branch split the parser and the weaver do not agree on per §13), its bound name is not a bare identifier (§11.3), or the query already declares the policy's parameter name with a conflicting *type* (§11.4) or a conflicting *kind* — an optional `@if-present`/`@when` control parameter or a `@filter-tree` `@predicate` argument (§11.4). Opt out explicitly or restructure. |
+| `SQLETCH125` | A policy applies to this query but cannot be woven: the designated table is in a position sqletch cannot scope (subquery/CTE per D6, nullable outer-join side per D2, guarded-join relation per D5, a set-operation operand with no WHERE slot or a branch split the parser and the weaver do not agree on per §13), its bound name is not a bare identifier (§11.3), its columns are renamed by a column alias list (§11.12), or the query already declares the policy's parameter name with a conflicting *type* (§11.4) or a conflicting *kind* — an optional `@if-present`/`@when` control parameter or a `@filter-tree` `@predicate` argument (§11.4). Opt out explicitly or restructure. |
 | `SQLETCH126` | `-- @policy-optout` names an unknown policy, or one that does not apply to this query. |
 | `SQLETCH303` | A policy declaration in `sqletch.yaml` is malformed, or its predicate does not parse as one complete boolean node. |
 
@@ -1105,6 +1105,42 @@ alias a join group. The compliant rewrite drops the group's alias.
 Pinned by `weave_joinalias_test.go`, `TestFrontend_JoinAliasHidden`,
 and the devdb counterexample
 `TestPolicyWeave_JoinAliasHidden_Counterexample`.
+
+### 11.12 A column alias list renames the policy's column (PostgreSQL)
+
+PostgreSQL accepts a column list after a table alias,
+`orders AS o(x, y)`, and after the alias of a join group,
+`(a JOIN b) AS j(x, y)`. The list renames the columns in order, and
+columns beyond it keep their names. The predicate's column name may
+therefore name another column than the one the policy means.
+
+Rule: the PostgreSQL facade reports both forms
+(`RelRef.ColumnAliases`, `RelRef.JoinColumnsRenamed`), and a designated
+occurrence that has either is refused — SQLETCH125 in Weave, SQLETCH124
+(never credited) in Enforce, through the shared `columnAliasWhy` — at
+every level and slot: the statement, a join's ON, a set-operation branch,
+a CTE body, a FROM subquery, a sublink, `UPDATE … FROM` and
+`DELETE … USING`.
+
+- A list that keeps the policy's column is refused too. Which column a
+  position names is catalog knowledge, and neither pass reads the catalog.
+- A predicate without `{}` is refused too: its bare column name goes
+  through the same list.
+- A list on anything else is accepted: an undesignated table, a derived
+  table, a CTE definition (`WITH c(x, y) AS (…)`), a CTE reference, a table
+  function. A designated table read inside a derived table or CTE body
+  is scoped in that body, where its own column names apply; the outer
+  list renames only the body's output.
+- An occurrence the policy does not cover for the statement kind, or that
+  the query opts out of, is not affected.
+
+The compliant rewrite drops the list and renames the columns in the
+select list: `SELECT o.id AS order_id FROM orders AS o`. The MySQL and
+SQLite parsers accept such a list on no table and no join group.
+
+Pinned by `weave_columnalias_test.go`, `TestFrontend_ColumnAliases`,
+`TestPolicyWeave_ColumnAlias_*` on a real server, and the
+`columnListSeeds` of `FuzzPolicyWeaveNoLeak_Postgres`.
 
 ## 12. Mandatory acknowledgment (`require_annotation`)
 

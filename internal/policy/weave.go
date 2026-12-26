@@ -897,6 +897,9 @@ func (w *weaver) applyActive(p *Policy, a applicability, over []string) (*WovenP
 		case !bareIdentRe.MatchString(boundName(r)):
 			return fail(w.unweavable(p, w.relSpan(r),
 				fmt.Sprintf("the name bound to the predicate placeholder (%q) is not a bare identifier", boundName(r))))
+		case columnAliasWhy(r) != "":
+			return fail(w.unweavable(p, w.relSpan(r), columnAliasWhy(r)).
+				WithHint("%s, or opt out explicitly with `-- @policy-optout: %s (reason)`", columnAliasHint, p.Name))
 		case strings.Contains(p.Predicate, Placeholder) && r.JoinAliasHidden:
 			return fail(w.unweavable(p, w.relSpan(r), joinAliasWhy(r.Table, boundName(r))).
 				WithHint("%s, or opt out explicitly with `-- @policy-optout: %s (reason)`", joinAliasHint, p.Name))

@@ -156,6 +156,21 @@ alias hides `o`, so drop it); or bound to a name that is not a bare
 identifier. Restructure the query, or
 opt out.
 
+A designated table with a PostgreSQL column alias list is rejected too,
+and so is one inside a join group whose alias has such a list:
+
+```sql
+SELECT o.order_id FROM orders AS o(order_id, tenant_id)  -- SQLETCH125
+SELECT o.id AS order_id FROM orders AS o                 -- accepted
+```
+
+The list renames the columns in order, so the policy's column name may
+name another column. sqletch rejects every such list, also one that
+leaves the policy's column in place. Rename the columns in the select
+list instead. Lists on other tables, on derived tables
+(`(SELECT …) AS d(x, y)`) and on CTEs (`WITH c(x, y) AS (…)`) are
+accepted.
+
 ## Opting out
 
 ```sql
