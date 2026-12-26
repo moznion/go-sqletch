@@ -485,10 +485,10 @@ type applicability struct {
 // DO UPDATE) as an update — the M10 rule — and a plain nested INSERT
 // never (no rows are filtered).
 func (p *Policy) coversNested(d dialect.NestedDML) bool {
-	switch {
-	case d.Kind == dialect.StmtInsert:
+	switch d.Kind {
+	case dialect.StmtInsert:
 		return d.Upsert && p.appliesTo(dialect.StmtUpdate)
-	case d.Kind == dialect.StmtUpdate || d.Kind == dialect.StmtDelete:
+	case dialect.StmtUpdate, dialect.StmtDelete:
 		return p.appliesTo(d.Kind)
 	}
 	return false

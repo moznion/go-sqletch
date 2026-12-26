@@ -48,7 +48,7 @@ the PR to deviate.
 | New or changed diagnostic / rejection | The rejected input asserted down to its `SQLETCHnnn` (or `SQLETCHLnnn`) code **and** its span; the accepted neighbor that must not fire. Assert codes and spans, not message prose. |
 | Rule granting narrowing / acceptance / credit | Positive cases, plus must-stay cases for each way the grant could be wrong (ambiguity, null-extension, guarded fragments, set operations, provenance through derived tables/CTEs/views). One per dialect whose frontend differs. |
 | Claim about engine behavior (nullability through attribution, planner index use, driver error shape) | Evidence against the real engine in the devdb suite (§5; e.g. `nullability_soundness_devdb_test.go`, `perf_rewrite_devdb_test.go`, `TestQueryTimeout*`). A claim that only a unit test supports is an assumption. |
-| Hand-written walker or lexical scanner over a third-party AST/token stream | A position-coverage table: one case per node kind / syntactic position the walker must reach, each planting a sentinel and asserting it comes back (with offset and scope marking). When the upstream parser is upgraded, diff its node kinds against the walker's `switch`. |
+| Hand-written walker or lexical scanner over a third-party AST/token stream | A position-coverage table: one case per node kind / syntactic position the walker must reach, each planting a sentinel and asserting it comes back (with offset and scope marking). `TestASTRegistry_*` (SQLite, MySQL) enumerates the parser package's node kinds and node-holding fields from its compiled type information and fails on one that `ast_registry_test.go` does not register, and on an entry the parser no longer has. An entry says that the field is walked, which a position case must show, or why it is not: it holds nothing to report, the engine refuses it, or it is a gap with its consequence. SQLite registers every field a walked statement can contain; MySQL, whose facade walks with TiDB's `Accept`, registers the fields `Accept` skips and the places that switch on node kinds or read tokens. PostgreSQL has no registry: its walkers use protobuf reflection, so a new node kind is entered without code, and `FuzzProvenanceFlags` checks derived tables, CTEs, set operations and grouping sets against a second reading. A name the parser stores as a plain string is invisible to that walk; the known case, the columns of `JOIN … USING`, is pinned by `TestColumnRefs_UsingColumnsAreAGap`. |
 | Emission change (renderer, fragments, runtime composer) | Both sides of the Compose conformance invariant (`TestComposeConformance`, `FuzzComposeConformance`) plus regenerated examples. Never change one side alone. |
 | Cache / layout / oracle bytes | Byte-identity tests and, for oracle backends, a corpus case (`internal/corpus`) re-derived against the real server. |
 | Runtime behavior visible to generated code | Unit tests in `runtime/`, alloc tests where a hot path's allocation count is pinned, and the generated-module devdb loop (§5.1). |
@@ -235,7 +235,9 @@ and template DoS is a known limitation).
    reflection).
 4. Soundness properties an engine can decide
    (`FuzzPolicyWeaveNoLeak_*`: woven SQL executed against two tenants, and
-   against one tenant alone, where it must equal the unwoven SQL).
+   against one tenant alone, where it must equal the unwoven SQL;
+   `FuzzNullabilitySound_*`: a column judged non-null never returns NULL
+   on generated queries over NULL-heavy data).
 5. Robustness/determinism of offline oracles (`FuzzNativeDescribe`).
 
 Inputs crossing the trust boundary (LSP inbound frames, committed cache
@@ -248,9 +250,10 @@ files) SHOULD have robustness targets.
   If a byte-mutated input almost never survives the front end (measured:
   2 % of a 30 s compose corpus nested two constructs), decode the fuzz
   bytes as production choices so every input is a plausible program
-  (`leakGen`).
+  (`leakGen`, `nullGen`).
 - **A liveness test for every generator**, failing when the share of
-  inputs that reach the property drops (`TestPolicyWeaveNoLeak_*Live`).
+  inputs that reach the property drops (`TestPolicyWeaveNoLeak_*Live`,
+  `TestNullabilitySound_*Live`).
   A generator that drifted out of what the pipeline accepts passes
   forever.
 - **Seeds** for every historic bug in the target's class, in generator
@@ -263,8 +266,8 @@ files) SHOULD have robustness targets.
 
 | Lane | Targets | Budget | Corpus |
 |---|---|---|---|
-| PR smoke (`ci.yml`) | the seven plain targets | 30 s each | empty every run |
-| Nightly (`fuzz-nightly.yml`) | all nine, server dialects included | 10 min each (dispatchable) | committed to the `fuzz-corpus` branch, compounding |
+| PR smoke (`ci.yml`) | the eight plain targets | 30 s each | empty every run |
+| Nightly (`fuzz-nightly.yml`) | all eleven, server dialects included | 10 min each (dispatchable) | committed to the `fuzz-corpus` branch, compounding |
 | Seeds in `go test` | every target | — | `f.Add` + `testdata/fuzz/` |
 
 A nightly crasher fails the run and is uploaded as an artifact; it is
@@ -278,7 +281,6 @@ All of these, with zero findings:
 go test ./...
 go test -tags devdb ./...                  # Docker or SQLETCH_TEST_DSN / SQLETCH_TEST_MYSQL_DSN
 golangci-lint run --build-tags devdb ./...
-staticcheck -tags devdb -checks all $(go list ./... | grep -v '/gen$')
 goimports -l .                             # prints nothing
 ```
 

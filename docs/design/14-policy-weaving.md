@@ -873,7 +873,9 @@ and `ColumnRefs()`, matching the PostgreSQL (protoreflect) and MySQL
 `DeepTables()` but not `Relations()`, so the per-name count goes
 negative and the weaver raises `SQLETCH125` as intended; an
 `UPDATE … FROM t` occurrence is a top-level relation and is scoped
-normally.
+normally. SQLite's `x IN t` operand is a table read as well, also when
+spelled `x IN t()`: the engine ignores the empty parentheses, so
+`DeepTables()` reports `t` for both and the weaver refuses both.
 
 ### 11.2 D2 detection uses `RelRef.NullableSide`
 

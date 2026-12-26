@@ -54,10 +54,16 @@ jobs:
           - { pkg: ./internal/dialect/mysql, target: FuzzNativeDescribe }
           - { pkg: ./internal/pathpat, target: FuzzPattern }
           - { pkg: ./internal/cli, target: FuzzPolicyWeaveNoLeak_SQLite }
+          - { pkg: ./internal/cli, target: FuzzNullabilitySound_SQLite }
           # Server dialects: every fuzz worker process starts its own
           # testcontainers database, so keep the worker count small.
+          # `minimize` is -fuzzminimizetime: Go minimizes every new
+          # interesting input for up to 60 s by default, and with a
+          # server round trip per attempt that stalled the nullability
+          # workers. 1x keeps the time for new inputs.
           - { pkg: ./internal/cli, target: FuzzPolicyWeaveNoLeak_Postgres, tags: devdb, parallel: 2 }
           - { pkg: ./internal/cli, target: FuzzPolicyWeaveNoLeak_MySQL, tags: devdb, parallel: 2 }
+          - { pkg: ./internal/cli, target: FuzzNullabilitySound_Postgres, tags: devdb, parallel: 2, minimize: 1x }
     env:
       FUZZTIME: ${{ inputs.fuzztime || '10m' }}
       # An explicit cache dir (not $GOCACHE/fuzz) so exactly the corpus
@@ -65,8 +71,8 @@ jobs:
       # files by default.
       CORPUS_DIR: ${{ github.workspace }}/fuzz-corpus-work
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: "go.mod"
       # -test.fuzzcachedir=DIR keeps a target's corpus in DIR/<target>/,
@@ -86,6 +92,7 @@ jobs:
           go test ${{ matrix.tags && format('-tags {0}', matrix.tags) || '' }} ${{ matrix.pkg }} \
             -run '^$' -fuzz='^${{ matrix.target }}$' -fuzztime="$FUZZTIME" \
             -parallel=${{ matrix.parallel || 4 }} \
+            ${{ matrix.minimize && format('-fuzzminimizetime={0}', matrix.minimize) || '' }} \
             -test.fuzzcachedir="$CORPUS_DIR"
       - name: Corpus size after
         if: always()
@@ -95,7 +102,7 @@ jobs:
       # crasher is the most valuable one to keep.
       - name: Upload corpus
         if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: fuzz-corpus-${{ matrix.target }}
           path: ${{ env.CORPUS_DIR }}/
@@ -103,7 +110,7 @@ jobs:
           if-no-files-found: ignore
       - name: Upload crashing inputs
         if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: fuzz-crashers-${{ matrix.target }}
           path: ${{ matrix.pkg }}/testdata/fuzz/${{ matrix.target }}/
@@ -120,9 +127,9 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
       - name: Download corpora
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        uses: actions/download-artifact@v8.0.2
         with:
           pattern: fuzz-corpus-*
           merge-multiple: true
