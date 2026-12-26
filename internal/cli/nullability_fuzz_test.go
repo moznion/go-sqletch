@@ -1,0 +1,991 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/moznion/go-sqletch/internal/ast"
+	"github.com/moznion/go-sqletch/internal/cache"
+	"github.com/moznion/go-sqletch/internal/config"
+	"github.com/moznion/go-sqletch/internal/devdb"
+	"github.com/moznion/go-sqletch/internal/diagnostics"
+	"github.com/moznion/go-sqletch/internal/dialect"
+	"github.com/moznion/go-sqletch/internal/dialect/sqlite"
+	"github.com/moznion/go-sqletch/internal/nullability"
+	"github.com/moznion/go-sqletch/internal/rules"
+	"github.com/moznion/go-sqletch/internal/shape"
+	"github.com/moznion/go-sqletch/internal/template"
+)
+
+// The nullability verdict is checked here against its MEANING: a column
+// the analyzer calls non-null must never come back NULL. The verdict
+// property in internal/e2e quantifies over hand-written fixtures; this
+// harness generates the queries, so an unsound narrowing does not need
+// someone to have thought of the construct that exposes it.
+//
+// A generated template goes through the pipeline's own scan sequence
+// (scanChecks), the resolution rules and AnalyzeAllVerdicts over every
+// verification rendering; then every runtime shape is executed on
+// NULL-heavy data by a real engine, which is the oracle. A query the
+// pipeline or the engine refuses is not a finding, and neither is a
+// nullable verdict on a column that never returned NULL (it costs an
+// Option, not a wrong value).
+
+// nullDialect describes what the generator may emit on one dialect.
+type nullDialect struct {
+	name       string
+	rightJoin  bool
+	fullJoin   bool
+	lateral    bool
+	filterAgg  bool
+	rollup     string // "" = none; %s = the grouping columns
+	returning  bool
+	nestedWith bool // the frontend parses WITH below the statement level
+	dmlCTE     bool
+	inherit    bool // table th has a child that drops NOT NULL
+	sfx        string
+}
+
+var sqliteNullDialect = nullDialect{name: "sqlite", filterAgg: true, returning: true}
+
+type nullEngine struct {
+	leakEngine
+	oracle dialect.Oracle
+	cat    *cache.Catalog
+	// lost reports why the engine can no longer answer (nil func = it
+	// cannot be lost). A refused query is not a finding, so without this
+	// a dropped connection would turn every later input into a pass.
+	lost func() error
+}
+
+// requireAlive fails the test when err came from a lost engine rather
+// than from the query.
+func (e nullEngine) requireAlive(tb testing.TB, err error) {
+	tb.Helper()
+	if e.lost == nil {
+		return
+	}
+	if cause := e.lost(); cause != nil {
+		tb.Fatalf("the engine is gone (%v), so nothing is being checked; not a verdict finding: %v", cause, err)
+	}
+}
+
+// nullSchema: every base table has the same columns, so any table fits
+// any position. b is a BLOB because SQLite attributes an expression
+// column's origin through a scalar subquery only for some types.
+func nullSchema(d nullDialect) []string {
+	blob := map[string]string{"sqlite": "BLOB", "postgres": "BYTEA", "mysql": "BLOB"}[d.name]
+	var out []string
+	tables := []string{"ta", "tb", "tc", "te"}
+	if d.inherit {
+		tables = append(tables, "th")
+	}
+	for _, t := range tables {
+		out = append(out, fmt.Sprintf(
+			"CREATE TABLE %s%s (id INTEGER NOT NULL PRIMARY KEY, n INTEGER NOT NULL, r INTEGER, b %s NOT NULL)", t, d.sfx, blob))
+	}
+	if d.inherit {
+		out = append(out,
+			fmt.Sprintf("CREATE TABLE thc%s () INHERITS (th%s)", d.sfx, d.sfx),
+			fmt.Sprintf("ALTER TABLE thc%s ALTER COLUMN n DROP NOT NULL", d.sfx))
+	}
+	return append(out, fmt.Sprintf(
+		"CREATE VIEW vw%s AS SELECT x.id AS id, y.n AS n, x.r AS r, y.b AS b FROM ta%s AS x LEFT JOIN tb%s AS y ON y.id = x.r", d.sfx, d.sfx, d.sfx))
+}
+
+// nullData: ids overlap only partly and r dangles or is NULL, so every
+// outer join null-extends some row; te is empty.
+func nullData(d nullDialect) []string {
+	ins := func(t, rows string) string {
+		return fmt.Sprintf("INSERT INTO %s%s (id, n, r, b) VALUES %s", t, d.sfx, rows)
+	}
+	out := []string{
+		ins("ta", "(1, 0, 1, 'a'), (2, 1, NULL, 'b'), (3, 1, 9, 'c')"),
+		ins("tb", "(1, 1, NULL, 'd'), (4, 0, 2, 'e')"),
+		ins("tc", "(2, 0, 1, 'f'), (3, 1, NULL, 'g'), (5, 1, 4, 'h')"),
+	}
+	if d.inherit {
+		out = append(out, ins("th", "(1, 1, 1, 'i')"), ins("thc", "(2, NULL, 1, 'j')"))
+	}
+	return out
+}
+
+// nullCol is one column a FROM item exposes; blob columns are never
+// aggregated or compared.
+type nullCol struct {
+	name string
+	blob bool
+}
+
+type nullRel struct {
+	name string
+	cols []nullCol
+}
+
+// nullGen decodes fuzz bytes as production choices (see leakGen): an
+// exhausted input reads as zeros, and choice 0 always terminates.
+type nullGen struct {
+	b      []byte
+	i      int
+	d      nullDialect
+	alias  int
+	guards int
+	hints  []string
+	// ctes are the definitions visible at the current point.
+	ctes []nullRel
+}
+
+func (g *nullGen) pick(n int) int {
+	if g.i >= len(g.b) {
+		return 0
+	}
+	v := int(g.b[g.i]) % n
+	g.i++
+	return v
+}
+
+func (g *nullGen) fresh(prefix string) string {
+	g.alias++
+	return fmt.Sprintf("%s%d", prefix, g.alias)
+}
+
+func baseCols() []nullCol {
+	return []nullCol{{"id", false}, {"n", false}, {"r", false}, {"b", true}}
+}
+
+func (g *nullGen) baseTable() string {
+	// te is empty; keep it rare or most queries return no row.
+	t := []string{"ta", "tb", "tc", "ta", "tb", "tc", "ta", "te"}[g.pick(8)]
+	return t + g.d.sfx
+}
+
+// col picks a column of rels of the wanted kind, qualified except where
+// the bare name is unambiguous.
+func (g *nullGen) col(rels []nullRel, blob bool) (string, bool) {
+	type cand struct{ rel, col string }
+	var cs []cand
+	count := map[string]int{}
+	for _, r := range rels {
+		for _, c := range r.cols {
+			count[c.name]++
+			if c.blob == blob {
+				cs = append(cs, cand{r.name, c.name})
+			}
+		}
+	}
+	if len(cs) == 0 {
+		return "", false
+	}
+	c := cs[g.pick(len(cs))]
+	if c.rel == "" || (count[c.col] == 1 && g.pick(3) == 1) {
+		return c.col, true
+	}
+	return c.rel + "." + c.col, true
+}
+
+func (g *nullGen) intCol(rels []nullRel) string {
+	if c, ok := g.col(rels, false); ok {
+		return c
+	}
+	return "1"
+}
+
+// item emits one FROM item.
+func (g *nullGen) item(depth int, laterals []nullRel) (string, nullRel) {
+	a := g.fresh("t")
+	if len(g.ctes) > 0 && g.pick(3) == 2 {
+		c := g.ctes[g.pick(len(g.ctes))]
+		return c.name + " AS " + a, nullRel{a, c.cols}
+	}
+	n := 8
+	if depth >= 3 {
+		n = 5
+	}
+	switch k := g.pick(n); k {
+	case 3:
+		if g.pick(2) == 1 {
+			return "vw" + g.d.sfx + " AS " + a, nullRel{a, baseCols()}
+		}
+	case 4:
+		if g.d.inherit && g.pick(2) == 1 {
+			only := []string{"", "ONLY "}[g.pick(2)]
+			return only + "th" + g.d.sfx + " AS " + a, nullRel{a, baseCols()}
+		}
+	case 5, 6:
+		lat := ""
+		var outer []nullRel
+		if k == 6 && g.d.lateral && len(laterals) > 0 {
+			lat, outer = "LATERAL ", laterals
+		}
+		body, cols := g.query(depth+1, nil, outer)
+		return lat + "(" + body + ") AS " + a, nullRel{a, cols}
+	}
+	return g.baseTable() + " AS " + a, nullRel{a, baseCols()}
+}
+
+func (g *nullGen) on(rels []nullRel) string {
+	switch g.pick(5) {
+	case 1:
+		return "1 = 1"
+	case 2:
+		return g.intCol(rels) + " = " + g.intCol(rels) + " AND " + g.pred(rels, 2)
+	case 3:
+		return "1 = 0"
+	default:
+		return g.intCol(rels) + " = " + g.intCol(rels)
+	}
+}
+
+// from emits a join tree. The relations are returned with USING-merged
+// columns moved to a nameless relation (reachable only as a bare name).
+func (g *nullGen) from(depth int, outer []nullRel) (string, []nullRel) {
+	sql, first := g.item(depth, outer)
+	rels := []nullRel{first}
+	joins := g.pick(4)
+	if depth > 0 {
+		joins = min(joins, g.pick(3))
+	}
+	for range joins {
+		var right string
+		var rrels []nullRel
+		if g.pick(6) == 5 && depth < 3 {
+			// A parenthesized join group, null-extended as a whole.
+			l, lr := g.item(depth+1, nil)
+			r, rr := g.item(depth+1, nil)
+			kind := []string{" JOIN ", " LEFT JOIN "}[g.pick(2)]
+			rrels = []nullRel{lr, rr}
+			right = "(" + l + kind + r + " ON " + g.on(rrels) + ")"
+		} else {
+			var r nullRel
+			right, r = g.item(depth, rels)
+			rrels = []nullRel{r}
+		}
+		kinds := []string{" JOIN ", " LEFT JOIN ", " CROSS JOIN ", " LEFT JOIN "}
+		if g.d.rightJoin {
+			kinds = append(kinds, " RIGHT JOIN ")
+		}
+		if g.d.fullJoin {
+			kinds = append(kinds, " FULL JOIN ")
+		}
+		kind := kinds[g.pick(len(kinds))]
+		all := append(slices.Clone(rels), rrels...)
+		switch {
+		case kind == " CROSS JOIN ":
+			sql += kind + right
+		case g.pick(5) == 4 && len(rels) == 1 && len(rrels) == 1 && hasCol(rels[0], "id") && hasCol(rrels[0], "id"):
+			sql += kind + right + " USING (id)"
+		default:
+			sql += kind + right + " ON " + g.on(all)
+		}
+		rels = all
+	}
+	return sql, rels
+}
+
+func hasCol(r nullRel, name string) bool {
+	return slices.ContainsFunc(r.cols, func(c nullCol) bool { return c.name == name })
+}
+
+func (g *nullGen) pred(rels []nullRel, depth int) string {
+	c := g.intCol(rels)
+	n := 12
+	if depth >= 3 {
+		n = 7
+	}
+	switch g.pick(n) {
+	case 0:
+		return c + " IS NOT NULL"
+	case 1:
+		return c + " >= 0"
+	case 2:
+		return "NOT " + c + " IS NULL"
+	case 3:
+		return c + " IS NULL"
+	case 4:
+		return "coalesce(" + c + ", 1) >= 0"
+	case 5:
+		return "(" + c + ") IS NOT NULL"
+	case 6:
+		return "1 = 0"
+	case 7:
+		return "(" + g.pred(rels, depth+1) + " OR " + g.pred(rels, depth+1) + ")"
+	case 8:
+		return "NOT (" + g.pred(rels, depth+1) + ")"
+	case 9:
+		return "EXISTS (SELECT 1 FROM " + g.baseTable() + " AS e WHERE e.id = " + c + ")"
+	case 10:
+		return "(" + g.pred(rels, depth+1) + ")"
+	default:
+		return c + " IN (SELECT e.r FROM " + g.baseTable() + " AS e)"
+	}
+}
+
+func (g *nullGen) where(rels []nullRel, top bool) string {
+	n := max(0, g.pick(5)-2) // mostly unfiltered: a NULL needs a row to sit in
+	if n == 0 && (!top || g.pick(2) == 0) {
+		return ""
+	}
+	parts := make([]string, 0, n+1)
+	for range n {
+		parts = append(parts, g.pred(rels, 1))
+	}
+	if len(parts) == 0 {
+		parts = append(parts, "1 = 1")
+	}
+	sql := "\nWHERE " + strings.Join(parts, " AND ")
+	if top {
+		switch g.pick(4) {
+		case 1:
+			p := g.param()
+			sql += "\n@if-present(" + p + ")\n  AND " + g.intCol(rels) + " = :" + p + "\n@endif"
+		case 2:
+			sql += "\n@when(mode = 1)\n  AND " + g.pred(rels, 1) + "\n@end"
+		}
+	}
+	return sql
+}
+
+func (g *nullGen) param() string {
+	g.guards++
+	p := fmt.Sprintf("p%d", g.guards)
+	typ := "integer"
+	if g.d.name == "mysql" {
+		typ = "bigint"
+	}
+	g.hints = append(g.hints, "-- @param "+p+": "+typ)
+	return p
+}
+
+// expr emits a projection item of the wanted kind.
+func (g *nullGen) expr(rels []nullRel, blob bool, depth int) string {
+	if blob {
+		if g.pick(3) == 2 {
+			return g.scalarSub(rels, true, depth)
+		}
+		if c, ok := g.col(rels, true); ok {
+			return c
+		}
+		return g.scalarSub(rels, true, depth)
+	}
+	c := g.intCol(rels)
+	switch g.pick(18) {
+	case 6:
+		return "coalesce(" + c + ", 0)"
+	case 7:
+		return "coalesce(" + c + ", " + g.intCol(rels) + ")"
+	case 8:
+		return "1"
+	case 9:
+		return g.scalarSub(rels, false, depth)
+	case 10:
+		return "CASE WHEN " + g.pred(rels, 2) + " THEN " + c + " END"
+	case 11:
+		return c + " + 1"
+	case 12:
+		return "sum(" + c + ") OVER ()"
+	case 13:
+		return "count(" + c + ") OVER (PARTITION BY " + g.intCol(rels) + ")"
+	case 14:
+		return "lag(" + c + ") OVER (ORDER BY " + g.intCol(rels) + ")"
+	case 15:
+		return "nullif(" + c + ", 1)"
+	case 16:
+		return "NULL"
+	case 17:
+		return "(" + c + ")"
+	default:
+		return c
+	}
+}
+
+func (g *nullGen) scalarSub(rels []nullRel, blob bool, depth int) string {
+	col := []string{"id", "n", "r"}[g.pick(3)]
+	if blob {
+		col = "b"
+	}
+	if !blob && g.pick(3) == 2 {
+		agg := []string{"count", "max", "sum"}[g.pick(3)]
+		return "(SELECT " + agg + "(s." + col + ") FROM " + g.baseTable() + " AS s WHERE s.id = " + g.intCol(rels) + ")"
+	}
+	return "(SELECT s." + col + " FROM " + g.baseTable() + " AS s WHERE s.id = " + g.intCol(rels) + " ORDER BY s.id LIMIT 1)"
+}
+
+func (g *nullGen) agg(rels []nullRel) string {
+	c := g.intCol(rels)
+	filter := ""
+	if g.d.filterAgg && g.pick(4) == 3 {
+		filter = " FILTER (WHERE " + g.pred(rels, 2) + ")"
+	}
+	switch g.pick(6) {
+	case 1:
+		return "count(*)" + filter
+	case 2:
+		return "count(" + c + ")" + filter
+	case 3:
+		return "max(" + c + ")" + filter
+	case 4:
+		return "min(DISTINCT " + c + ")" + filter
+	case 5:
+		return "avg(" + c + ")" + filter
+	default:
+		return "sum(" + c + ")" + filter
+	}
+}
+
+// query emits a query expression. want fixes the output kinds (a
+// set-operation branch must match its sibling); nil chooses freely.
+// Output columns are named after base columns half the time, so the
+// analyzer's name-based resolution meets shadowed names.
+func (g *nullGen) query(depth int, want []nullCol, outer []nullRel) (string, []nullCol) {
+	saved := len(g.ctes)
+	defer func() { g.ctes = g.ctes[:saved:saved] }()
+	with := ""
+	if want == nil && g.pick(5) == 4 && depth < 3 && (depth == 0 || g.d.nestedWith) {
+		var defs []string
+		recursive := g.pick(6) == 5
+		for range 1 + g.pick(2) {
+			name := g.fresh("c")
+			if g.pick(5) == 4 { // a CTE named like a base table shadows it
+				name = g.baseTable()
+			}
+			if slices.ContainsFunc(g.ctes[saved:], func(r nullRel) bool { return r.name == name }) {
+				continue
+			}
+			var body string
+			var cols []nullCol
+			switch {
+			case recursive:
+				t := g.baseTable()
+				cols = []nullCol{{"id", false}, {"n", false}}
+				body = "SELECT s.id AS id, s.n AS n FROM " + t + " AS s UNION SELECT s.id + 1, CASE WHEN s.id > 2 THEN NULL ELSE s.n END FROM " + name + " AS s WHERE s.id < 4"
+			case g.d.dmlCTE && depth == 0 && g.pick(4) == 3:
+				t := g.baseTable()
+				cols = baseCols()
+				body = "UPDATE " + t + " AS u SET r = NULL FROM ta" + g.d.sfx + " AS x LEFT JOIN tb" + g.d.sfx + " AS y ON y.id = x.r WHERE u.id = x.id RETURNING u.id, y.n, u.r, y.b"
+			default:
+				body, cols = g.query(depth+1, nil, nil)
+			}
+			defs = append(defs, name+" AS ("+body+")")
+			g.ctes = append(g.ctes, nullRel{name, cols})
+		}
+		if len(defs) > 0 {
+			with = "WITH "
+			if recursive {
+				with = "WITH RECURSIVE "
+			}
+			with += strings.Join(defs, ", ") + "\n"
+		}
+	}
+	core, cols := g.core(depth, want, outer)
+	if g.pick(7) == 6 && depth < 3 {
+		op := []string{"\nUNION ALL ", "\nUNION ", "\nEXCEPT ", "\nINTERSECT "}[g.pick(4)]
+		rhs, _ := g.core(3, cols, nil)
+		return with + core + op + rhs, cols
+	}
+	return with + core, cols
+}
+
+func (g *nullGen) core(depth int, want []nullCol, outer []nullRel) (string, []nullCol) {
+	top := depth == 0
+	from, rels := g.from(depth, nil)
+	if top && g.pick(5) == 4 {
+		p := g.param()
+		a := g.fresh("g")
+		kind := []string{"JOIN ", "LEFT JOIN "}[g.pick(2)]
+		from += "\n@if-present(" + p + ")\n" + kind + g.baseTable() + " AS " + a + " ON " + a + ".id = " + g.intCol(rels) + " AND " + a + ".id = :" + p + "\n@endif"
+	}
+	vis := rels
+	if len(outer) > 0 {
+		vis = append(slices.Clone(rels), outer...)
+	}
+	where := g.where(vis, top)
+
+	if want == nil && g.pick(9) == 8 { // star
+		var cols []nullCol
+		seen := map[string]bool{}
+		dup := false
+		for _, r := range rels {
+			for _, c := range r.cols {
+				dup = dup || seen[c.name]
+				seen[c.name] = true
+				cols = append(cols, c)
+			}
+		}
+		proj := "*"
+		if len(rels) > 0 && rels[0].name != "" && (dup || g.pick(2) == 1) {
+			proj, cols = rels[0].name+".*", slices.Clone(rels[0].cols)
+		}
+		if g.pick(2) == 1 && !hasCol(nullRel{"", cols}, "sb") {
+			proj += ", " + g.scalarSub(rels, true, depth) + " AS sb"
+			cols = append(cols, nullCol{"sb", true})
+		}
+		return "SELECT " + proj + "\nFROM " + from + where, cols
+	}
+
+	kinds := want
+	if kinds == nil {
+		n := 1 + g.pick(3)
+		for i := range n {
+			c := nullCol{name: fmt.Sprintf("o%d", i), blob: g.pick(4) == 3}
+			if g.pick(2) == 1 {
+				names := []string{"id", "n", "r"}
+				c.name = names[i%3]
+				if c.blob {
+					c.name = "b"
+				}
+			}
+			if hasCol(nullRel{"", kinds}, c.name) {
+				c.name = fmt.Sprintf("o%d", i)
+			}
+			kinds = append(kinds, c)
+		}
+	}
+	items := make([]string, len(kinds))
+	tail := ""
+	mode := g.pick(6) // 4 = aggregate, 5 = GROUP BY
+	if slices.ContainsFunc(kinds, func(c nullCol) bool { return c.blob }) {
+		mode = 0
+	}
+	switch mode {
+	case 4:
+		for i := range kinds {
+			items[i] = g.agg(vis)
+		}
+	case 5:
+		gc := g.intCol(vis)
+		switch {
+		case gc == "1":
+			gc = "1 + 0"
+		case g.pick(4) == 3: // a total grouping expression
+			gc = "coalesce(" + gc + ", 0)"
+		}
+		for i := range kinds {
+			items[i] = gc
+			if g.pick(3) != 0 {
+				items[i] = g.agg(vis)
+			}
+		}
+		tail = "\nGROUP BY " + gc
+		if g.d.rollup != "" && g.pick(4) == 3 {
+			tail = "\nGROUP BY " + fmt.Sprintf(g.d.rollup, gc)
+		}
+		if g.pick(4) == 3 {
+			tail += "\nHAVING " + gc + " IS NOT NULL"
+		}
+	default:
+		for i, k := range kinds {
+			items[i] = g.expr(vis, k.blob, depth)
+		}
+	}
+	for i, k := range kinds {
+		items[i] += " AS " + k.name
+	}
+	distinct := ""
+	if g.pick(8) == 7 {
+		distinct = "DISTINCT "
+	}
+	return "SELECT " + distinct + strings.Join(items, ", ") + "\nFROM " + from + where + tail, kinds
+}
+
+func (g *nullGen) dml() string {
+	t := g.baseTable()
+	ret := "\nRETURNING id, n, r, b"
+	self := []nullRel{{"", baseCols()}}
+	switch g.pick(5) {
+	case 1:
+		return "DELETE FROM " + t + g.where(self, true) + ret
+	case 2:
+		return "INSERT INTO " + t + " (id, n, r, b) SELECT s.id + 100, s.n, s.r, s.b FROM " + g.baseTable() + " AS s" + g.where([]nullRel{{"s", baseCols()}}, false) + ret
+	case 3:
+		return "INSERT INTO " + t + " (id, n, r, b) VALUES (1, 1, 1, 'z') ON CONFLICT (id) DO UPDATE SET r = NULL" + ret
+	case 4:
+		from, rels := g.from(2, nil)
+		rels = append(rels, nullRel{"u", baseCols()})
+		return "UPDATE " + t + " AS u SET r = " + g.intCol(rels) + " FROM " + from + "\nWHERE " + g.pred(rels, 1) + " AND " + g.pred(rels, 1) +
+			"\nRETURNING u.id, u.r AS ur, " + g.expr(rels, false, 3) + " AS x, " + g.expr(rels, true, 3) + " AS y"
+	default:
+		return "UPDATE " + t + " SET r = NULL" + g.where(self, true) + ret
+	}
+}
+
+// generate returns a one-query template and whether it writes.
+func (g *nullGen) generate() (string, bool) {
+	dml := g.d.returning && g.pick(8) == 7
+	var body string
+	if dml {
+		body = g.dml()
+	} else {
+		body, _ = g.query(0, nil, nil)
+	}
+	head := "-- name: Q :many\n"
+	for _, h := range g.hints {
+		head += h + "\n"
+	}
+	return head + body + "\n", dml || strings.Contains(body, "RETURNING")
+}
+
+// nullCase is what one generated input established.
+type nullCase struct {
+	src      string
+	usable   bool // accepted, and at least one shape ran
+	nonNull  bool // some column was claimed non-null and a row was read
+	sawNulls bool // some column returned NULL
+	refusal  string
+}
+
+// checkVerdictSound is the property.
+func checkVerdictSound(t *testing.T, d nullDialect, eng nullEngine, raw []byte) nullCase {
+	t.Helper()
+	src, writes := (&nullGen{b: raw, d: d}).generate()
+	c := checkVerdictSoundSrc(t, d, eng, src, writes)
+	c.src = src
+	return c
+}
+
+func checkVerdictSoundSrc(t testing.TB, d nullDialect, eng nullEngine, src string, writes bool) nullCase {
+	t.Helper()
+	refuse := func(format string, a ...any) nullCase { return nullCase{refusal: fmt.Sprintf(format, a...)} }
+	drv := driverFor(config.Config{Dialect: d.name})
+	f, diags := template.NewScanner(drv.profile).ScanFile("q.sql", []byte(src))
+	if diagnostics.HasErrors(diags) || len(f.Queries) != 1 {
+		return refuse("scan: %+v", diags)
+	}
+	q := f.Queries[0]
+	_, rs, diags, err := scanChecks(drv, nil, q, 0, false)
+	if err != nil || diagnostics.HasErrors(diags) || len(rs) == 0 {
+		return refuse("checks: %v %+v", err, diags)
+	}
+	tree, err := drv.frontend.Parse(rs[0].SQL)
+	if err != nil {
+		return refuse("parse: %v", err)
+	}
+	if diags := rules.CheckResolved(drv.profile, q, rs[0], tree, eng.cat); diagnostics.HasErrors(diags) {
+		return refuse("resolve: %+v", diags)
+	}
+	descs := make([]dialect.Desc, len(rs))
+	for i := range rs {
+		if descs[i], err = eng.oracle.Describe(context.Background(), rs[i].SQL); err != nil {
+			eng.requireAlive(t, err)
+			return refuse("describe: %v", err)
+		}
+	}
+	verdicts, err := nullability.AnalyzeAllVerdicts(drv.frontend, rs, descs, eng.cat, nil)
+	if err != nil {
+		t.Fatalf("analyze: %v\n%s", err, src)
+	}
+
+	var out nullCase
+	keys, _ := shape.Enumerate(q, 64)
+	for _, k := range keys {
+		r, err := ast.RenderShape(drv.profile, q, k.Guards, k.Selection(), k.OrderSelection(), k.InSelection())
+		if err != nil {
+			t.Fatalf("shape %s: render: %v\n%s", k, err, src)
+		}
+		if writes {
+			if err := eng.exec("BEGIN", nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, rows, err := eng.query(r.SQL, leakArgsNull(r.ParamsSeq))
+		if writes {
+			if err := eng.exec("ROLLBACK", nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err != nil {
+			eng.requireAlive(t, err)
+			out.refusal = fmt.Sprintf("execute: %v", err)
+			continue // a data-dependent runtime error, e.g. a key collision
+		}
+		out.usable = true
+		for _, row := range rows {
+			if len(row) != len(verdicts) {
+				t.Fatalf("shape %s returned %d columns, the analyzer judged %d\n%s", k, len(row), len(verdicts), src)
+			}
+			for i, v := range verdicts {
+				out.nonNull = out.nonNull || !v.Nullable
+				if row[i] != nullCell {
+					continue
+				}
+				out.sawNulls = true
+				if !v.Nullable {
+					t.Fatalf("UNSOUND VERDICT: column %d %q is claimed non-null (%s) but %s returned NULL\ntemplate:\n%s\nshape %s:\n%s",
+						i, descs[0].Columns[i].Name, v.Reason, d.name, src, k, r.SQL)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// leakArgsNull binds every guard parameter to 1, an id every seeded
+// table but tc has.
+func leakArgsNull(seq []string) []any {
+	args := make([]any, len(seq))
+	for i := range seq {
+		args[i] = int64(1)
+	}
+	return args
+}
+
+// sqliteNullEngine bounds every statement. SQLite treats a CTE that
+// names itself as recursive even without RECURSIVE, so a generated body
+// over a same-named base table can run forever and stall a fuzz worker.
+type sqliteNullEngine struct{ sqliteLeakEngine }
+
+func (e sqliteNullEngine) query(sql string, args []any) ([]string, [][]string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	old := e.conn.SetInterrupt(ctx)
+	defer e.conn.SetInterrupt(old)
+	return e.sqliteLeakEngine.query(sql, args)
+}
+
+func (e sqliteNullEngine) exec(sql string, args []any) error {
+	// An interrupted write has already rolled its transaction back.
+	if sql == "ROLLBACK" && e.conn.GetAutocommit() {
+		return nil
+	}
+	return e.sqliteLeakEngine.exec(sql, args)
+}
+
+func newSQLiteNullEngine(tb testing.TB) nullEngine {
+	tb.Helper()
+	d := sqliteNullDialect
+	conn, cleanup, err := devdb.AcquireSQLite(context.Background(), devdb.Config{
+		SchemaSQL: []string{strings.Join(nullSchema(d), ";\n") + ";"},
+	})
+	if err != nil {
+		tb.Fatal(err)
+	}
+	tb.Cleanup(cleanup)
+	return seedNullEngine(tb, d, sqliteNullEngine{sqliteLeakEngine{conn}}, sqlite.NewOracle(conn))
+}
+
+func seedNullEngine(tb testing.TB, d nullDialect, eng leakEngine, oracle dialect.Oracle) nullEngine {
+	tb.Helper()
+	for _, s := range nullData(d) {
+		if err := eng.exec(s, nil); err != nil {
+			tb.Fatalf("%s: %v", s, err)
+		}
+	}
+	cat, err := oracle.Snapshot(context.Background())
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return nullEngine{leakEngine: eng, oracle: oracle, cat: cat}
+}
+
+// nullInput is the i-th pseudo-random input: fixed seed, so a failure
+// reproduces.
+func nullInput(i int) []byte {
+	r := rand.New(rand.NewPCG(uint64(i), 0x5e1f))
+	// Long enough that a CTE body does not starve the query around it.
+	b := make([]byte, 32+r.IntN(400))
+	for j := range b {
+		b[j] = byte(r.Uint32())
+	}
+	return b
+}
+
+// checkNullGeneratorLive runs n generated inputs through the property
+// and fails when too few reach it.
+func checkNullGeneratorLive(t *testing.T, d nullDialect, eng nullEngine, n int, constructs ...string) {
+	t.Helper()
+	usable, judged := 0, 0
+	refusals, seen := map[string]int{}, map[string]int{}
+	for i := range n {
+		c := checkVerdictSound(t, d, eng, nullInput(i))
+		if c.usable {
+			usable++
+		} else {
+			refusals[c.refusal[:min(len(c.refusal), 90)]]++
+		}
+		if c.nonNull && c.sawNulls {
+			judged++
+			for _, k := range constructs {
+				if strings.Contains(c.src, k) {
+					seen[k]++
+				}
+			}
+		}
+	}
+	for _, k := range constructs {
+		if seen[k] == 0 {
+			t.Errorf("no query with %q reached the property; the generator no longer covers it", k)
+		}
+	}
+	t.Logf("%s: constructs reaching the property: %v", d.name, seen)
+	t.Logf("%s: usable %d/%d, with a non-null claim beside a NULL %d", d.name, usable, n, judged)
+	if usable < n/2 {
+		t.Errorf("only %d/%d generated queries are usable; refusals: %v", usable, n, refusals)
+	}
+	if judged < n/20 {
+		t.Errorf("only %d/%d queries both claim a non-null column and return a NULL; the property is close to vacuous", judged, n)
+	}
+}
+
+// historicNull are the proven unsound narrowings, written out so that
+// they keep their meaning when the generator changes. "{}" is the
+// dialect's table suffix.
+var historicNull = []struct {
+	name   string
+	only   string // "" = every dialect
+	writes bool
+	src    string
+}{
+	{name: "guarded IS NOT NULL (F1a)", src: `-- name: Q :many
+SELECT x.id, x.r FROM ta{} AS x
+WHERE 1 = 1
+@when(mode = 1)
+  AND x.r IS NOT NULL
+@end
+`},
+	{name: "guarded inner join (F1b)", src: `-- name: Q :many
+-- @param p1: integer
+SELECT x.id, x.r FROM ta{} AS x
+@if-present(p1)
+JOIN tb{} AS g ON g.id = x.r AND g.id = :p1
+@endif
+`},
+	{name: "UPDATE RETURNING yields the new row", writes: true, src: `-- name: Q :many
+UPDATE ta{} SET r = NULL WHERE r IS NOT NULL RETURNING id, r
+`},
+	{name: "outer join", src: `-- name: Q :many
+SELECT x.id, y.n FROM ta{} AS x LEFT JOIN tb{} AS y ON y.id = x.r
+`},
+	{name: "outer join around a CTE", src: `-- name: Q :many
+WITH c AS (SELECT y.id AS id, y.n AS n FROM tb{} AS y)
+SELECT x.id, c.n FROM ta{} AS x LEFT JOIN c ON c.id = x.r
+`},
+	{name: "scalar subquery", src: `-- name: Q :many
+SELECT x.id, (SELECT s.b FROM ta{} AS s WHERE s.id = x.r) AS sb FROM ta{} AS x
+`},
+	{name: "star beside a scalar subquery", src: `-- name: Q :many
+SELECT x.*, (SELECT s.b FROM ta{} AS s WHERE s.id = x.r) AS sb FROM ta{} AS x
+`},
+	{name: "scalar subquery in a derived table", src: `-- name: Q :many
+SELECT q.id, q.sb FROM (SELECT x.id AS id, (SELECT s.b FROM ta{} AS s WHERE s.id = x.r) AS sb FROM ta{} AS x) AS q
+`},
+	{name: "view body with an outer join", src: `-- name: Q :many
+SELECT v.id, v.n FROM vw{} AS v JOIN tb{} AS y ON 1 = 1
+`},
+	{name: "set operation, column", src: `-- name: Q :many
+SELECT x.id AS v FROM ta{} AS x UNION ALL SELECT y.r FROM tb{} AS y
+`},
+	{name: "set operation, total expression", src: `-- name: Q :many
+SELECT count(*) AS v FROM ta{} AS x UNION ALL SELECT y.r FROM tb{} AS y
+`},
+	{name: "ROLLUP, column", only: "postgres", src: `-- name: Q :many
+SELECT x.n, count(*) AS c FROM ta{} AS x GROUP BY ROLLUP (x.n)
+`},
+	{name: "ROLLUP, total expression", only: "postgres", src: `-- name: Q :many
+SELECT coalesce(x.r, 0) AS v, count(*) AS c FROM ta{} AS x GROUP BY ROLLUP (coalesce(x.r, 0))
+`},
+	{name: "LATERAL under an outer join", only: "postgres", src: `-- name: Q :many
+SELECT x.id, l.n FROM ta{} AS x LEFT JOIN LATERAL (SELECT y.n AS n FROM tb{} AS y WHERE y.id = x.r) AS l ON 1 = 1
+`},
+	{name: "inheritance child without NOT NULL", only: "postgres", src: `-- name: Q :many
+SELECT h.id, h.n FROM th{} AS h
+`},
+}
+
+// checkHistoricNull runs the property on every historic counterexample
+// and requires each to return the NULL that makes it one.
+func checkHistoricNull(t *testing.T, d nullDialect, eng nullEngine) {
+	t.Helper()
+	for _, h := range historicNull {
+		if h.only != "" && h.only != d.name {
+			continue
+		}
+		t.Run(h.name, func(t *testing.T) {
+			c := checkVerdictSoundSrc(t, d, eng, strings.ReplaceAll(h.src, "{}", d.sfx), h.writes)
+			if !c.usable || !c.sawNulls {
+				t.Errorf("the counterexample is vacuous (usable %v, returned a NULL %v): %s", c.usable, c.sawNulls, c.refusal)
+			}
+		})
+	}
+}
+
+func TestNullabilitySound_SQLiteHistoric(t *testing.T) {
+	checkHistoricNull(t, sqliteNullDialect, newSQLiteNullEngine(t))
+}
+
+// A query that never ends is refused, and the engine stays usable.
+func TestNullabilitySound_SQLiteRunawayQueryIsRefused(t *testing.T) {
+	eng := newSQLiteNullEngine(t)
+	c := checkVerdictSoundSrc(t, sqliteNullDialect, eng, `-- name: Q :many
+WITH ta AS (SELECT y.n AS id FROM tb AS y UNION ALL SELECT x.id AS id FROM ta AS x)
+SELECT q.id FROM ta AS q
+`, false)
+	if c.usable || !strings.Contains(c.refusal, "interrupted") {
+		t.Errorf("want the endless query interrupted, got usable %v, refusal %q", c.usable, c.refusal)
+	}
+	if c := checkVerdictSoundSrc(t, sqliteNullDialect, eng, "-- name: Q :many\nSELECT x.id, x.r FROM ta AS x\n", false); !c.usable {
+		t.Errorf("the engine is unusable after an interrupt: %s", c.refusal)
+	}
+}
+
+// fatalTB records a Fatalf instead of failing the enclosing test.
+type fatalTB struct {
+	testing.TB
+	msg string
+}
+
+func (f *fatalTB) Fatalf(format string, args ...any) {
+	f.msg = fmt.Sprintf(format, args...)
+	runtime.Goexit()
+}
+
+// A lost engine must fail the run: refusals are skipped, so every later
+// input would otherwise pass without being checked.
+func TestNullabilitySound_LostEngineFails(t *testing.T) {
+	src := "-- name: Q :many\nSELECT x.nope FROM ta AS x\n" // the engine refuses it
+	run := func(eng nullEngine) string {
+		tb := &fatalTB{TB: t}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			checkVerdictSoundSrc(tb, sqliteNullDialect, eng, src, false)
+		}()
+		<-done
+		return tb.msg
+	}
+	eng := newSQLiteNullEngine(t)
+	if msg := run(eng); msg != "" {
+		t.Errorf("a refused query on a live engine must not fail: %s", msg)
+	}
+	eng.lost = func() error { return errors.New("connection closed") }
+	if msg := run(eng); !strings.Contains(msg, "connection closed") {
+		t.Errorf("a lost engine must fail the run, got %q", msg)
+	}
+}
+
+func FuzzNullabilitySound_SQLite(f *testing.F) {
+	for i := range 64 {
+		f.Add(nullInput(i))
+	}
+	// Generator-form seeds of historic bugs the first 64 miss: UPDATE …
+	// RETURNING, F1a, null extension into a CTE. A generator change
+	// re-decodes them; historicNull holds the durable form.
+	for _, i := range []int{3684, 13587, 25462} {
+		f.Add(nullInput(i))
+	}
+	eng := newSQLiteNullEngine(f)
+	f.Fuzz(func(t *testing.T, raw []byte) {
+		checkVerdictSound(t, sqliteNullDialect, eng, raw)
+	})
+}
+
+func TestNullabilitySound_SQLiteGeneratorIsLive(t *testing.T) {
+	checkNullGeneratorLive(t, sqliteNullDialect, newSQLiteNullEngine(t), 2000,
+		"@if-present", "@when", "LEFT JOIN", "WITH ", "FROM (SELECT", "UNION", "GROUP BY", "RETURNING", "FROM vw", "OVER (",
+		"WITH RECURSIVE", "USING (id)", "SELECT DISTINCT", "FILTER", "HAVING", "SELECT *", "INTERSECT", "ON CONFLICT", "DELETE FROM")
+}

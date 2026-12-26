@@ -36,13 +36,15 @@ go test ./internal/dialect/postgres -run '^$' -fuzz=FuzzLexerVsPgScan -fuzztime=
 go test ./internal/dialect/mysql -run '^$' -fuzz=FuzzNativeDescribe -fuzztime=15s
 go test ./internal/pathpat -run '^$' -fuzz=FuzzPattern -fuzztime=15s
 go test ./internal/cli -run '^$' -fuzz=FuzzPolicyWeaveNoLeak_SQLite -fuzztime=15s
+go test ./internal/cli -run '^$' -fuzz=FuzzNullabilitySound_SQLite -fuzztime=15s
 go test -tags devdb ./internal/cli -run '^$' -fuzz=FuzzPolicyWeaveNoLeak_Postgres -fuzztime=60s -parallel=4
 go test -tags devdb ./internal/cli -run '^$' -fuzz=FuzzPolicyWeaveNoLeak_MySQL -fuzztime=60s -parallel=4
+go test -tags devdb ./internal/cli -run '^$' -fuzz=FuzzNullabilitySound_Postgres -fuzztime=60s -parallel=4 -fuzzminimizetime=1x
 ```
 
-The seven plain fuzz targets run in CI for 30s per PR (smoke, empty
+The eight plain fuzz targets run in CI for 30s per PR (smoke, empty
 corpus). `.github/workflows/fuzz-nightly.yml` is the depth half: all
-nine targets (server dialects included) for 10m each, nightly and on
+eleven targets (server dialects included) for 10m each, nightly and on
 demand, with each target's corpus committed to the orphan branch
 `fuzz-corpus` (one directory per target, Go fuzz-cache format; restored
 via `-test.fuzzcachedir`), so coverage compounds and never expires. Only
