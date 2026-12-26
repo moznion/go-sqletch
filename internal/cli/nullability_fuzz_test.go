@@ -800,7 +800,7 @@ func (g *nullGen) where(rels []nullRel, top bool) string {
 		return ""
 	}
 	n := max(0, g.pick(5)-2) // mostly unfiltered: a NULL needs a row to sit in
-	if n == 0 && !(g.merges && top) && (!top || g.pick(2) == 0) {
+	if n == 0 && (!g.merges || !top) && (!top || g.pick(2) == 0) {
 		return ""
 	}
 	parts := make([]string, 0, n+1)
