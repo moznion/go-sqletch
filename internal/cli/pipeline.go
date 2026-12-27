@@ -491,21 +491,12 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 						cfg.Path))
 				continue
 			}
-			for _, k := range keys {
-				r, err := ast.RenderShape(profile, cq.q, k.Guards, k.Selection(), k.OrderSelection(), k.InSelection())
-				if err != nil {
-					return nil, err
-				}
-				if _, err := o.Describe(ctx, r.SQL); err != nil {
-					res.Diags = append(res.Diags, oracleDiag(cq.q, r, err))
-					continue
-				}
-				if err := o.Plan(ctx, r.SQL); err != nil {
-					res.Diags = append(res.Diags, oracleDiag(cq.q, r, err))
-					continue
-				}
-				res.ShapesTotal++
+			verified, d, err := verifyShapes(ctx, drv, o, cq.q, cq.rs, keys)
+			if err != nil {
+				return nil, err
 			}
+			res.Diags = append(res.Diags, d...)
+			res.ShapesTotal += verified
 		}
 		if diagnostics.HasErrors(res.Diags) {
 			return res, nil

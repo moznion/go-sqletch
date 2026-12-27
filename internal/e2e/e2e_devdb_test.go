@@ -306,9 +306,29 @@ func acquire(t *testing.T) (*pgx.Conn, context.Context) {
 	return conn, ctx
 }
 
+// pinShapeTypes describes q's verification renderings, whose types every
+// shape must reproduce.
+func pinShapeTypes(ctx context.Context, t *testing.T, profile dialect.LexerProfile,
+	oracle dialect.Oracle, q *template.QueryTemplate) *rules.ShapeTypes {
+
+	t.Helper()
+	rs, err := ast.Renderings(profile, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	descs := make([]dialect.Desc, len(rs))
+	for i, r := range rs {
+		if descs[i], err = oracle.Describe(ctx, r.SQL); err != nil {
+			t.Fatalf("rendering %s fails to prepare: %v\nSQL:\n%s", r.Shape, err, r.SQL)
+		}
+	}
+	return rules.NewShapeTypes(q, rs, descs, nil)
+}
+
 // TestPropertyAllShapesPrepareAndPlan is the mechanical backing of the
 // compositional-verification claim: enumerate every reachable shape
-// and let PostgreSQL prepare AND plan each one.
+// and let PostgreSQL prepare AND plan each one, with the types the
+// verified renderings have.
 func TestPropertyAllShapesPrepareAndPlan(t *testing.T) {
 	conn, ctx := acquire(t)
 	oracle := postgres.NewOracle(conn)
@@ -320,13 +340,18 @@ func TestPropertyAllShapesPrepareAndPlan(t *testing.T) {
 			if truncated {
 				t.Fatalf("corpus template exceeds the test cap")
 			}
+			types := pinShapeTypes(ctx, t, postgres.Profile{}, oracle, q)
 			for _, k := range keys {
 				r, err := ast.RenderShape(postgres.Profile{}, q, k.Guards, k.Selection(), k.OrderSelection(), k.InSelection())
 				if err != nil {
 					t.Fatalf("shape %s: render: %v", k, err)
 				}
-				if _, err := oracle.Describe(ctx, r.SQL); err != nil {
+				desc, err := oracle.Describe(ctx, r.SQL)
+				if err != nil {
 					t.Fatalf("shape %s fails to prepare: %v\nSQL:\n%s", k, err, r.SQL)
+				}
+				if diags, ok := types.Check(k.String(), r, desc); !ok {
+					t.Fatalf("shape %s has other types than the verified renderings: %+v\nSQL:\n%s", k, diags, r.SQL)
 				}
 				if err := oracle.Plan(ctx, r.SQL); err != nil {
 					t.Fatalf("shape %s fails to plan: %v\nSQL:\n%s", k, err, r.SQL)

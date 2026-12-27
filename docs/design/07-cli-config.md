@@ -191,8 +191,9 @@ prints `offline: yes|no (n misses)` in verbose mode so CI logs show
 when a container was needed. `--exhaustive`: after normal checks,
 enumerate every query's shapes (config `verification.max_shapes`,
 default 4096; exceeding it is `SQLETCH304` and leaves that query
-unverified, with the key named in the hint) and Describe+EXPLAIN each
-against the dev DB — always requires the DB by definition.
+unverified, with the key named in the hint), Describe+EXPLAIN each
+against the dev DB and compare its types with the verification
+renderings' (design 04 §6) — always requires the DB by definition.
 
 The **verification rendering set** every check builds up front (the
 maximal rendering plus one per additional `@choose` ordinal, per
