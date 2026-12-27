@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	sqlite3 "github.com/ncruces/go-sqlite3"
@@ -85,6 +86,11 @@ type leakDialect struct {
 	// may have no qualification at all.
 	crossOn bool
 	onless  []string
+	// rlsRole names a database role under which the engine itself
+	// scopes orders to tenant 1 (PostgreSQL row-level security), set up
+	// by the engine constructor. With it, judgeCase also compares every
+	// woven statement with the unwoven one run under that role (rlsDiff).
+	rlsRole string
 	// tableSuffix renames orders/acc (orders_<suffix>, …) where a
 	// fuzz worker process cannot get a schema of its own (MySQL test
 	// users cannot CREATE DATABASE).
@@ -1133,6 +1139,13 @@ func judgeCaseShapes(t *testing.T, d leakDialect, eng leakEngine, lc leakCase, v
 				return usable, finding
 			}
 			usable = usable || ok
+			// A key collision behaves alike with and without the
+			// filter only by accident of the data; see keyCollision.
+			if ok && d.rlsRole != "" && !lc.keyCollision {
+				if f := rlsDiff(t, d, eng, plain, woven, !lc.dml); f != "" {
+					return usable, fmt.Sprintf("%s\ntemplate:\n%s\nwoven shape %s:\n%s", f, lc.src, k, woven.SQL)
+				}
+			}
 			continue
 		}
 		if _, _, err := eng.query(plain.SQL, leakArgs(plain.ParamsSeq)); err != nil {
@@ -1153,6 +1166,11 @@ func judgeCaseShapes(t *testing.T, d leakDialect, eng leakEngine, lc leakCase, v
 		}
 		if f := bindOrderLeak(t, d, eng, woven); f != "" {
 			return usable, fmt.Sprintf("%s\ntemplate:\n%s\nwoven shape %s:\n%s", f, lc.src, k, woven.SQL)
+		}
+		if d.rlsRole != "" {
+			if f := rlsDiff(t, d, eng, plain, woven, true); f != "" {
+				return usable, fmt.Sprintf("%s\ntemplate:\n%s\nwoven shape %s:\n%s", f, lc.src, k, woven.SQL)
+			}
 		}
 		if f := ownRowsKept(t, d, eng, plain, woven); f != "" {
 			return usable, fmt.Sprintf("%s\ntemplate:\n%s\nwoven shape %s:\n%s", f, lc.src, k, woven.SQL)
@@ -1216,6 +1234,85 @@ func observe(t *testing.T, d leakDialect, eng leakEngine, state string, r ast.Re
 	})
 	return o, err
 }
+
+// observeRLS is observe for the unwoven statement under d.rlsRole: the
+// engine applies the tenant filter to every read and write of orders,
+// wherever the statement mentions it. The probes run as the session
+// user again, so they see every row.
+func observeRLS(t *testing.T, d leakDialect, eng leakEngine, state string, r ast.Rendering, args []any, rows bool) (leakObs, error) {
+	t.Helper()
+	var o leakObs
+	var err error
+	perturbed(t, eng, d.rename(state), func() {
+		if err = eng.exec("SET LOCAL ROLE "+d.rlsRole, nil); err != nil {
+			t.Fatal(err)
+		}
+		if rows {
+			o.cols, o.rows, err = eng.query(r.SQL, args)
+		} else {
+			err = eng.exec(r.SQL, args)
+		}
+		if err != nil {
+			return
+		}
+		if err = eng.exec("RESET ROLE", nil); err != nil {
+			return
+		}
+		for _, probe := range ownState {
+			var got [][]string
+			if _, got, err = eng.query(d.rename(probe), nil); err != nil {
+				return
+			}
+			o.own += fmt.Sprint(got) + "\n"
+		}
+		var got [][]string
+		if _, got, err = eng.query(d.rename(tenant2Rows), nil); err == nil {
+			o.t2 = fmt.Sprint(got)
+		}
+	})
+	return o, err
+}
+
+// rlsDiff is the property stated against the engine's own row filter
+// (design 14 §15.2: weaving scopes each read site, as row-level
+// security does). The unwoven statement under d.rlsRole is what tenant
+// 1 should get and change; the woven statement, run without that role
+// on the same data with tenant 2 present, must return the same rows and
+// leave the same data behind. One comparison covers a leak (a row too
+// many), an over-restriction (a row too few) and a write that reaches
+// another row, for any statement the pipeline accepts, with an oracle
+// that shares nothing with the weaver. A LIMIT that cuts compares row
+// counts only (see ownRowsKept). It returns "" when they agree, or when
+// the unwoven statement does not run under the role.
+func rlsDiff(t *testing.T, d leakDialect, eng leakEngine, plain, woven ast.Rendering, rows bool) string {
+	t.Helper()
+	want, err := observeRLS(t, d, eng, asIs, plain, leakArgs(plain.ParamsSeq), rows)
+	if err != nil {
+		rlsSkipped.Add(1)
+		return ""
+	}
+	rlsCompared.Add(1)
+	if len(want.rows) > 0 {
+		rlsWithRows.Add(1)
+	}
+	got, err := observe(t, d, eng, asIs, woven, leakArgs(woven.ParamsSeq), rows)
+	if err != nil {
+		return fmt.Sprintf("RLS MISMATCH: the unwoven statement runs under row-level security but the woven one fails: %v", err)
+	}
+	cut := len(want.rows) == leakLimit && strings.Contains(plain.SQL, "LIMIT")
+	if len(got.rows) != len(want.rows) || !cut && canonRows(got.rows) != canonRows(want.rows) {
+		return fmt.Sprintf("RLS MISMATCH: the woven statement returns %d rows, the unwoven one under row-level security %d", len(got.rows), len(want.rows))
+	}
+	if got.own != want.own || got.t2 != want.t2 {
+		return "RLS MISMATCH: the woven statement leaves other data behind than the unwoven one under row-level security"
+	}
+	return ""
+}
+
+// How often rlsDiff compared, compared a non-empty result, and could
+// not run the unwoven statement under the role: a comparison that never
+// happens, or only on empty results, proves nothing.
+var rlsCompared, rlsWithRows, rlsSkipped atomic.Int64
 
 // t2Marker names a result column that carries a tenant-2 marker.
 func t2Marker(o leakObs) string {

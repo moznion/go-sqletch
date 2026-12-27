@@ -281,6 +281,16 @@ files) SHOULD have robustness targets.
   (`checkMutatingShape`), and the oracle asserts after every case that
   its fixture is unchanged (`requireFixture`): on changed data every
   later case passes for the wrong reason.
+- **PostgreSQL's row-level security is a second, independent judge**
+  (`rlsDiff`). The harness creates a role for which the engine itself
+  scopes the designated table to tenant 1. For every shape, the unwoven
+  statement run under that role and the woven statement run without it
+  must return the same rows and leave the same data behind, with tenant
+  2's rows present. One comparison covers a leak, an over-restriction
+  and a write that reaches another row, and the expected result comes
+  from the engine, not from the harness. The PostgreSQL enumerations
+  assert how many statements were compared and that most of them
+  returned rows (`requireRLSComparisons`).
 - **Seeds** for every historic bug in the target's class, in generator
   form where the target has a generator.
 - **A demonstrated kill.** When a target is added, re-inject at least
