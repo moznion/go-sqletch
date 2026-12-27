@@ -259,9 +259,17 @@ a view (design 14 §16). These fields exist only in the catalog of a
 schema that has a view.
 
 On PostgreSQL an inheritance child or partition lists every table it
-inherits from (`Table.Parents`, from `pg_inherits`). The policy pass
-uses it to refuse a read of a designated table's rows under another
-table's name (design 14 §17). The field exists only for such tables.
+inherits from (`Table.Parents`, from `pg_inherits`), and
+`Catalog.Inheritance` states the version of that record, also when no
+table inherits. The policy pass uses both to refuse a read of a
+designated table's rows under another table's name (design 14 §17).
+`Parents` exists only for such tables; MySQL and SQLite catalogs carry
+neither field.
+
+A committed catalog that lacks a record the declared policies read
+(`ViewReads` with views present, `Inheritance` on PostgreSQL) counts as
+missing in the flow below: the run connects and takes the snapshot
+again (design 14 §17.3).
 
 ## 4. Pipeline flow (cache-aware)
 

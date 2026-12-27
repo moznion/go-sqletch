@@ -23,8 +23,8 @@ import (
 // view (design 14 §16). These run the real CLI on each dialect: the
 // snapshot records what every view reads, a query reading a view over a
 // designated table is SQLETCH134 until the view is designated or the
-// query opts out, and a committed catalog without the record refuses
-// every view.
+// query opts out, and a committed catalog without the record is
+// replaced by a new snapshot.
 
 func policyViewSchema(intType, textType string) string {
 	return `CREATE TABLE audit_logs (id ` + intType + ` PRIMARY KEY, tenant_id ` + intType + ` NOT NULL, action ` + textType + ` NOT NULL);
@@ -158,23 +158,43 @@ func runPolicyViewCLI(t *testing.T, ctx context.Context, dialectName, serverVers
 		t.Errorf("designated view not woven:\n%s", gen)
 	}
 
-	// 4. A committed catalog from before the record says nothing about
-	// its views: offline, every view read is refused, also the one over
-	// an undesignated table.
-	raw, err = os.ReadFile(catPath)
-	if err != nil {
-		t.Fatal(err)
+	// 4. A committed catalog from before a record says nothing about
+	// its views (or, on PostgreSQL, about inheritance). The policy check
+	// refuses on such a catalog and tells the author to run sqletch
+	// again, so the run must not stay offline on the warm cache: it
+	// takes the snapshot again, and the record is back.
+	records := []string{`"view_reads": ?true,`}
+	if dialectName == "postgres" {
+		records = append(records, `"inheritance": ?1,`)
 	}
-	stripped := regexp.MustCompile(`\s*"view_reads": ?true,`).ReplaceAll(raw, nil)
-	if bytes.Equal(stripped, raw) {
-		t.Fatalf("view_reads not found in catalog.json:\n%s", raw)
-	}
-	if err := os.WriteFile(catPath, stripped, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	code, text = run(func(o, e *bytes.Buffer) int { return cli.Check(ctx, configPath, false, false, opts, o, e) })
-	if code == cli.ExitOK || !strings.Contains(text, "SQLETCH134") || !strings.Contains(text, `"actor_names"`) {
-		t.Errorf("offline check with a catalog lacking view_reads: exit %d\n%s", code, text)
+	for _, rec := range records {
+		raw, err = os.ReadFile(catPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stripped := regexp.MustCompile(`\s*`+rec).ReplaceAll(raw, nil)
+		if bytes.Equal(stripped, raw) {
+			t.Fatalf("%s not found in catalog.json:\n%s", rec, raw)
+		}
+		if err := os.WriteFile(catPath, stripped, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if code, text := generate(); code != cli.ExitOK {
+			t.Fatalf("generate on a catalog without %s: exit %d\n%s", rec, code, text)
+		}
+		again, err := os.ReadFile(catPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Not a byte comparison: a reset PostgreSQL database assigns
+		// new OIDs.
+		var got cache.Catalog
+		if err := json.Unmarshal(again, &got); err != nil {
+			t.Fatal(err)
+		}
+		if !got.ViewReads || (dialectName == "postgres" && got.Inheritance != cache.InheritanceVersion) {
+			t.Errorf("generate did not restore %s:\n%s", rec, again)
+		}
 	}
 }
 
@@ -208,8 +228,12 @@ func TestPostgresPolicyViewCLI(t *testing.T) {
 	schema := policyViewSchema("BIGINT", "TEXT") +
 		"CREATE MATERIALIZED VIEW audit_snapshot AS SELECT id, action FROM audit_logs;\n" +
 		"CREATE TABLE audit_logs_archive () INHERITS (audit_logs);\n" +
-		"CREATE VIEW archived_audit AS SELECT id, action FROM audit_logs_archive;\n"
-	runPolicyViewCLI(t, ctx, "postgres", "16", dsn, "bigint", schema, "audit_snapshot", "audit_logs_archive", "archived_audit")
+		"CREATE VIEW archived_audit AS SELECT id, action FROM audit_logs_archive;\n" +
+		// Multiple inheritance: audit_both's rows are returned by a read
+		// of audit_logs and by a read of audit_notes.
+		"CREATE TABLE audit_notes (id BIGINT NOT NULL, action TEXT NOT NULL);\n" +
+		"CREATE TABLE audit_both () INHERITS (audit_logs, audit_notes);\n"
+	runPolicyViewCLI(t, ctx, "postgres", "16", dsn, "bigint", schema, "audit_snapshot", "audit_logs_archive", "archived_audit", "audit_notes", "audit_both")
 }
 
 func TestMySQLPolicyViewCLI(t *testing.T) {

@@ -89,12 +89,20 @@ func TestSetParents_Closure(t *testing.T) {
 	}
 }
 
-func TestSetParents_InheritanceFreeCatalogUnchanged(t *testing.T) {
+// The record is marked as taken also when no table inherits: that mark
+// is what tells such a catalog from one written before the record, and
+// it is the only byte an inheritance-free catalog gains. A catalog that
+// was never asked (MySQL, SQLite) carries nothing.
+func TestSetParents_MarksTheRecordAlsoWithoutInheritance(t *testing.T) {
 	c := &Catalog{Tables: []Table{{Schema: "public", Name: "a", OID: 1, Cols: []Column{}}}}
 	before, _ := json.Marshal(c)
+	if strings.Contains(string(before), "inheritance") {
+		t.Fatalf("a catalog that was not asked carries the mark: %s", before)
+	}
 	c.SetParents(nil)
 	after, _ := json.Marshal(c)
-	if string(before) != string(after) {
-		t.Errorf("an inheritance-free catalog changed:\n%s\n%s", before, after)
+	want := `{"format":0,"schema_fp":"","inheritance":1,"tables":[{"schema":"public","name":"a","oid":1,"cols":[]}]}`
+	if string(after) != want || c.Inheritance != InheritanceVersion {
+		t.Errorf("catalog after SetParents(nil):\n%s\nwant\n%s", after, want)
 	}
 }

@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
@@ -51,8 +52,11 @@ func Enforce(profile dialect.LexerProfile, fe dialect.Frontend, pols []Policy, q
 // view itself or the query opts out; it also makes the policy apply to
 // the query, so that opt-out is not SQLETCH126. A view whose reads the
 // catalog does not know (cache.Table.ReadsUnknown, or a catalog that
-// predates the record) is refused whatever it reads. A nil catalog
-// skips the check.
+// predates the record) is refused whatever it reads. The same check
+// refuses a table that shares rows with a designated one through
+// inheritance (§17), and, on a dialect with inheritance, every
+// undesignated table of a catalog without the inheritance record. A nil
+// catalog skips the check.
 func EnforceWithCatalog(profile dialect.LexerProfile, fe dialect.Frontend, pols []Policy, q *template.QueryTemplate,
 	tree dialect.Tree, maxR ast.Rendering, cat *cache.Catalog) []diagnostics.Diagnostic {
 
@@ -69,10 +73,11 @@ func EnforceWithCatalog(profile dialect.LexerProfile, fe dialect.Frontend, pols 
 	// the weaver regressed and let one through — the same
 	// catch-the-weaver role the conjunct re-derivation below plays.
 	may, _ := dialect.RelationFolds(profile)
+	inherits := dialect.TablesInherit(profile)
 	over, overNested := overreadDeep(profile, fe, q, deep)
 	nested := append(tree.NestedDML(), overNested...)
 	applies := func(p *Policy) bool {
-		if _, ok := viewReadFor(p, may, cat, kind, rels, deep, over, conflict, nested); ok {
+		if _, ok := viewReadFor(p, may, inherits, cat, kind, rels, deep, over, conflict, nested); ok {
 			return true
 		}
 		return analyzeApplicability(p, may, kind, rels, deep, conflict, nested).active || len(designatedOverread(p, may, over, kind)) > 0
@@ -156,28 +161,39 @@ func EnforceWithCatalog(profile dialect.LexerProfile, fe dialect.Frontend, pols 
 		if _, ok := optOutFor(q, p.Name); ok {
 			continue
 		}
-		if vr, ok := viewReadFor(p, may, cat, kind, rels, deep, over, conflict, nested); ok {
+		if vr, ok := viewReadFor(p, may, inherits, cat, kind, rels, deep, over, conflict, nested); ok {
 			d := diagnostics.Errorf(diagnostics.CodePolicyViewRead, q.HeaderSpan,
 				"query reads view %q, which reads policy-designated table %q: policy %q cannot scope a read through a view",
 				vr.view, vr.table, p.Name)
+			// name is the table that returns the designated table's rows:
+			// the one the query reads, or the one a view it reads reads.
+			name, what := vr.view, fmt.Sprintf("table %q", vr.view)
+			if vr.throughView {
+				name, what = vr.dep, fmt.Sprintf("view %q, which reads table %q", vr.view, vr.dep)
+			}
 			switch {
 			case vr.child:
 				d = diagnostics.Errorf(diagnostics.CodePolicyViewRead, q.HeaderSpan,
-					"query reads table %q, a child (inheritance or partition) of policy-designated table %q: policy %q scopes those rows only where the query names a designated table",
-					vr.view, vr.table, p.Name).
+					"query reads %s, a child (inheritance or partition) of policy-designated table %q: policy %q scopes those rows only where the query names a designated table",
+					what, vr.table, p.Name).
 					WithHint("read %q instead, add %q to the policy's `tables:`, or opt out with `-- @policy-optout: %s (reason)`", vr.table, vr.view, p.Name)
 			case vr.parent:
 				d = diagnostics.Errorf(diagnostics.CodePolicyViewRead, q.HeaderSpan,
-					"query reads table %q, and policy-designated table %q inherits from it: reading %[1]q returns the rows of %[2]q, which policy %[3]q cannot scope there",
-					vr.view, vr.table, p.Name).
+					"query reads %s, and policy-designated table %q inherits from %q: reading %[3]q returns the rows of %[2]q, which policy %[4]q cannot scope there",
+					what, vr.table, name, p.Name).
+					WithHint("add %q to the policy's `tables:`, or opt out with `-- @policy-optout: %s (reason)`", vr.view, p.Name)
+			case vr.shared:
+				d = diagnostics.Errorf(diagnostics.CodePolicyViewRead, q.HeaderSpan,
+					"query reads %s, and table %q inherits from both %q and policy-designated table %q: reading %[3]q returns rows of %[4]q, which policy %[5]q cannot scope there",
+					what, vr.via, name, vr.table, p.Name).
 					WithHint("add %q to the policy's `tables:`, or opt out with `-- @policy-optout: %s (reason)`", vr.view, p.Name)
 			case vr.unrecorded:
 				d = diagnostics.Errorf(diagnostics.CodePolicyViewRead, q.HeaderSpan,
-					"query reads table %q, and the schema snapshot does not say which tables inherit from a table policy %q designates: %[1]q may be a child of one",
-					vr.view, p.Name).
+					"query reads %s, and the schema snapshot does not record which tables inherit from which: %q may return rows of a table policy %q designates",
+					what, name, p.Name).
 					WithHint("run `sqletch generate` against the dev database to record the inheritance; or opt out with `-- @policy-optout: %s (reason)`", p.Name)
 			}
-			if vr.child || vr.parent || vr.unrecorded {
+			if vr.inheritance() {
 				diags = append(diags, d)
 				continue
 			}
@@ -353,11 +369,22 @@ func onScanFor(profile dialect.LexerProfile, q *template.QueryTemplate, maxR ast
 type viewRead struct {
 	view, table string
 	unknown     bool
-	// child / parent: view is not a view but an inheritance child (or
-	// partition) of the designated table, or a parent of it.
-	// unrecorded: the catalog predates the record of parents.
-	child, parent, unrecorded bool
+	// The remaining kinds are about inheritance (design 14 §17). When
+	// throughView is false, view names a table, not a view.
+	// child: view inherits from the designated table. parent: the
+	// designated table inherits from view. shared: table `via` inherits
+	// from both. unrecorded: the catalog does not carry the inheritance
+	// record, so any of these may hold. throughView: a view (view) reads
+	// such a table (dep).
+	child, parent, shared, unrecorded bool
+	via                               string
+	throughView                       bool
+	dep                               string
 }
+
+// inheritance reports whether the refusal is one of the inheritance
+// kinds.
+func (v viewRead) inheritance() bool { return v.child || v.parent || v.shared || v.unrecorded }
 
 // viewReadFor reports the first view among the query's relations that
 // policy p governs without designating it. A view counts when it is
@@ -370,55 +397,59 @@ type viewRead struct {
 // matched to every catalog view sharing its "may" key, whatever its
 // schema, and a CTE of the same name does not hide the view: both err
 // towards refusing.
-func viewReadFor(p *Policy, may func(string) string, cat *cache.Catalog, kind dialect.StmtKind,
+func viewReadFor(p *Policy, may func(string) string, inherits bool, cat *cache.Catalog, kind dialect.StmtKind,
 	rels []topRel, deep []dialect.TableRef, over map[string]bool, conflict conflictArm, nested []dialect.NestedDML) (viewRead, bool) {
 
 	if cat == nil {
 		return viewRead{}, false
 	}
 	// Inheritance (design 14 §17): a child's rows are also the rows of
-	// each table it inherits from. designatedParent names a designated
-	// table among t's parents, designatedChild a designated table that
-	// inherits from t.
+	// every table it inherits from, so two tables return common rows when
+	// one inherits from the other or a third table inherits from both.
+	// Parents is the closure, so the tables that inherit from t are those
+	// that list it.
 	byName := map[cache.RelName]*cache.Table{}
-	children := map[cache.RelName][]*cache.Table{}
-	recorded, unrecorded := false, false
+	descendants := map[cache.RelName][]*cache.Table{}
 	for i := range cat.Tables {
 		t := &cat.Tables[i]
 		byName[cache.RelName{Schema: t.Schema, Name: t.Name}] = t
-		recorded = recorded || len(t.Parents) > 0
 		for _, par := range t.Parents {
-			children[par] = append(children[par], t)
+			descendants[par] = append(descendants[par], t)
 		}
 	}
-	for i := range cat.Tables {
-		// A parent without any recorded child: the catalog predates the
-		// record, and any table may be a child of a designated one.
-		if t := &cat.Tables[i]; !recorded && t.HasChildren && p.designates(may, t.Name) {
-			unrecorded = true
-		}
-	}
-	designatedParent := func(t *cache.Table) (string, bool) {
+	// On a dialect with inheritance, a catalog without the record says
+	// nothing about it: every table may share rows with a designated one.
+	unrecorded := inherits && cat.Inheritance < cache.InheritanceVersion
+	// shares reports how t returns rows of a table the policy designates.
+	shares := func(t *cache.Table) (viewRead, bool) {
 		for _, par := range t.Parents {
 			if p.designates(may, par.Name) {
-				return par.Name, true
+				return viewRead{view: t.Name, table: par.Name, child: true}, true
 			}
 		}
-		return "", false
-	}
-	designatedChild := func(t *cache.Table) (string, bool) {
-		for _, c := range children[cache.RelName{Schema: t.Schema, Name: t.Name}] {
-			if p.designates(may, c.Name) {
-				return c.Name, true
+		own := cache.RelName{Schema: t.Schema, Name: t.Name}
+		for _, d := range descendants[own] {
+			if p.designates(may, d.Name) {
+				return viewRead{view: t.Name, table: d.Name, parent: true}, true
 			}
 		}
-		return "", false
+		for _, d := range descendants[own] {
+			for _, par := range d.Parents {
+				if par != own && p.designates(may, par.Name) {
+					return viewRead{view: t.Name, table: par.Name, shared: true, via: d.Name}, true
+				}
+			}
+		}
+		if unrecorded {
+			return viewRead{view: t.Name, unrecorded: true}, true
+		}
+		return viewRead{}, false
 	}
 	views := map[string][]*cache.Table{}
 	for i := range cat.Tables {
 		t := &cat.Tables[i]
-		_, isParent := designatedChild(t)
-		if t.IsView || len(t.Parents) > 0 || isParent || unrecorded {
+		_, sharing := shares(t)
+		if t.IsView || sharing {
 			views[may(t.Name)] = append(views[may(t.Name)], t)
 		}
 	}
@@ -478,14 +509,8 @@ func viewReadFor(p *Policy, may func(string) string, cat *cache.Catalog, kind di
 				continue
 			}
 			if !v.IsView {
-				if name, ok := designatedParent(v); ok {
-					return viewRead{view: v.Name, table: name, child: true}, true
-				}
-				if name, ok := designatedChild(v); ok {
-					return viewRead{view: v.Name, table: name, parent: true}, true
-				}
-				if unrecorded {
-					return viewRead{view: v.Name, unrecorded: true}, true
+				if vr, ok := shares(v); ok {
+					return vr, true
 				}
 				continue
 			}
@@ -496,15 +521,17 @@ func viewReadFor(p *Policy, may func(string) string, cat *cache.Catalog, kind di
 				if p.designates(may, r.Name) {
 					return viewRead{view: v.Name, table: r.Name}, true
 				}
-				// The view reads a child or a parent of a designated
-				// table: the same rows.
-				if t := byName[r]; t != nil {
-					if name, ok := designatedParent(t); ok {
-						return viewRead{view: v.Name, table: name}, true
-					}
-					if name, ok := designatedChild(t); ok {
-						return viewRead{view: v.Name, table: name}, true
-					}
+			}
+			// The view reads a table that returns rows of a designated
+			// one, or (no inheritance record) one that may.
+			for _, r := range v.Reads {
+				t := byName[r]
+				if t == nil || t.IsView {
+					continue
+				}
+				if vr, ok := shares(t); ok {
+					vr.throughView, vr.dep, vr.view = true, t.Name, v.Name
+					return vr, true
 				}
 			}
 		}

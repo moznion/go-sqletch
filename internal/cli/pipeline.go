@@ -279,6 +279,12 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 
 	// ---- oracle (cache-aware) -------------------------------------------
 	cat, haveCat := store.LoadCatalog(fp)
+	if haveCat && catalogPredatesPolicyRecords(drv.profile, pols, cat) {
+		// The snapshot is taken again, as for a missing catalog: the
+		// refusal this catalog causes (SQLETCH134) tells the author to
+		// run generate, and a warm cache would otherwise never connect.
+		haveCat = false
+	}
 	type miss struct {
 		cq *compiledQuery
 		ri int
@@ -980,4 +986,27 @@ func sameCatalog(a, b *cache.Catalog) bool {
 	ab, errA := cache.EncodeCatalog(a)
 	bb, errB := cache.EncodeCatalog(b)
 	return errA == nil && errB == nil && bytes.Equal(ab, bb)
+}
+
+// catalogPredatesPolicyRecords reports whether a committed catalog lacks
+// a record the policy checks read (design 14 §16, §17): what its views
+// read, or, on a dialect whose tables can inherit, which tables inherit
+// from which. Such a catalog was written by a release that did not take
+// the record. Without policies nothing reads these records, and the
+// catalog stays as good as it was.
+func catalogPredatesPolicyRecords(profile dialect.LexerProfile, pols []policy.Policy, cat *cache.Catalog) bool {
+	if len(pols) == 0 {
+		return false
+	}
+	if dialect.TablesInherit(profile) && cat.Inheritance < cache.InheritanceVersion {
+		return true
+	}
+	if !cat.ViewReads {
+		for i := range cat.Tables {
+			if cat.Tables[i].IsView {
+				return true
+			}
+		}
+	}
+	return false
 }

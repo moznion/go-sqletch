@@ -6,14 +6,17 @@ import (
 
 	"github.com/moznion/go-sqletch/internal/cache"
 	"github.com/moznion/go-sqletch/internal/diagnostics"
+	"github.com/moznion/go-sqletch/internal/dialect"
 )
 
 // childCatalog holds orders (designated by tenantPolicy) with a child, a
 // grandchild and a view over the child; a partitioned table events with
-// one partition; and an unrelated inheritance pair.
+// one partition; an unrelated inheritance pair; and audit_records, which
+// shares the child orders_audit with orders (multiple inheritance), with
+// a view over it.
 func childCatalog() *cache.Catalog {
 	pub := func(n string) cache.RelName { return cache.RelName{Schema: "public", Name: n} }
-	return &cache.Catalog{ViewReads: true, Tables: []cache.Table{
+	return &cache.Catalog{ViewReads: true, Inheritance: cache.InheritanceVersion, Tables: []cache.Table{
 		{Schema: "public", Name: "orders", OID: 1, HasChildren: true},
 		{Schema: "public", Name: "orders_eu", OID: 2, HasChildren: true, Parents: []cache.RelName{pub("orders")}},
 		{Schema: "public", Name: "orders_eu_old", OID: 3, Parents: []cache.RelName{pub("orders"), pub("orders_eu")}},
@@ -22,6 +25,9 @@ func childCatalog() *cache.Catalog {
 		{Schema: "public", Name: "accounts_old", OID: 6, Parents: []cache.RelName{pub("accounts")}},
 		{Schema: "public", Name: "events", OID: 7},
 		{Schema: "public", Name: "events_1", OID: 8, Parents: []cache.RelName{pub("events")}},
+		{Schema: "public", Name: "audit_records", OID: 9, HasChildren: true},
+		{Schema: "public", Name: "orders_audit", OID: 10, Parents: []cache.RelName{pub("audit_records"), pub("orders")}},
+		{Schema: "public", Name: "audit_view", OID: 11, IsView: true, Reads: []cache.RelName{pub("audit_records")}},
 	}}
 }
 
@@ -89,26 +95,93 @@ func TestEnforceChildren_Accepted(t *testing.T) {
 	}
 }
 
-// A catalog written before parents were recorded shows an inheritance
-// parent (HasChildren) and no child: which table is a child is unknown,
-// so any other table read beside a designated parent's policy is refused.
-func TestEnforceChildren_UnrecordedParents(t *testing.T) {
+// Multiple inheritance: orders_audit inherits from orders and from
+// audit_records, so a read of audit_records returns rows that are also
+// rows of orders. Neither table is the other's parent or child.
+func TestEnforceChildren_SharedChildRefused(t *testing.T) {
+	for _, src := range []string{
+		"-- name: Q :many\nSELECT r.id FROM audit_records AS r\n",
+		"-- name: Q :many\nSELECT a.id FROM accounts AS a WHERE a.id IN (SELECT r.id FROM audit_records AS r)\n",
+		"-- name: Q :many\nSELECT v.id FROM audit_view AS v\n", // a view over it
+		"-- name: Q :exec\nDELETE FROM audit_records\n",
+	} {
+		diags := enforceViews(t, src, childCatalog(), tenantPolicy())
+		wantCodes(t, src, diags, diagnostics.CodePolicyViewRead)
+		if len(diags) == 1 && (!strings.Contains(diags[0].Message, `"orders"`) || !strings.Contains(diags[0].Message, `"orders_audit"`)) {
+			t.Errorf("%s\nthe message does not name the designated table and the shared child: %s", src, diags[0].Message)
+		}
+	}
+	// The other direction: a policy on audit_records refuses orders.
+	audit := tenantPolicy()
+	audit.Tables = []string{"audit_records"}
+	src := "-- name: Q :many\nSELECT o.id FROM orders AS o\n"
+	wantCodes(t, src, enforceViews(t, src, childCatalog(), audit), diagnostics.CodePolicyViewRead)
+	// Designating both leaves nothing unscoped but the shared child.
+	both := tenantPolicy()
+	both.Tables = []string{"orders", "audit_records", "orders_audit"}
+	for _, src := range []string{
+		"-- name: Q :many\nSELECT r.id FROM audit_records AS r\n",
+		"-- name: Q :many\nSELECT c.id FROM orders_audit AS c\n",
+	} {
+		wantCodes(t, src, enforceViews(t, src, childCatalog(), both))
+	}
+}
+
+// A PostgreSQL catalog without the inheritance record (written before
+// it existed) says nothing about which tables share rows: a partitioned
+// parent carries no mark at all, and a designated child does not show
+// its parent. Every read of a table the policy does not designate is
+// refused, directly or through a view, until the snapshot is taken again.
+func TestEnforceChildren_CatalogWithoutInheritanceRecord(t *testing.T) {
 	cat := childCatalog()
+	cat.Inheritance = 0
 	for i := range cat.Tables {
 		cat.Tables[i].Parents = nil
 	}
-	src := "-- name: Q :many\nSELECT c.id FROM orders_eu AS c\n"
-	diags := enforceViews(t, src, cat, tenantPolicy())
-	wantCodes(t, src, diags, diagnostics.CodePolicyViewRead)
-	if len(diags) == 1 && !strings.Contains(diags[0].Hint, "sqletch generate") {
-		t.Errorf("the hint does not say how to record the parents: %q", diags[0].Hint)
-	}
-	// The designated parent itself stays readable.
-	src = "-- name: Q :many\nSELECT o.id FROM orders AS o\n"
-	wantCodes(t, src, enforceViews(t, src, cat, tenantPolicy()))
-	// A policy on a table without children refuses nothing.
+	child := tenantPolicy()
+	child.Tables = []string{"orders_eu_old"}
 	events := tenantPolicy()
 	events.Tables = []string{"events"}
-	src = "-- name: Q :many\nSELECT a.id FROM accounts_old AS a\n"
-	wantCodes(t, src, enforceViews(t, src, cat, events))
+	for _, tc := range []struct {
+		src string
+		pol Policy
+	}{
+		{"-- name: Q :many\nSELECT c.id FROM orders_eu AS c\n", tenantPolicy()},
+		{"-- name: Q :many\nSELECT v.id FROM eu_view AS v\n", tenantPolicy()},       // through a view
+		{"-- name: Q :many\nSELECT r.id FROM audit_records AS r\n", tenantPolicy()}, // shared child
+		{"-- name: Q :many\nSELECT e.id FROM events_1 AS e\n", events},              // a partitioned parent has no mark
+		{"-- name: Q :many\nSELECT o.id FROM orders AS o\n", child},                 // only the child is designated
+	} {
+		diags := enforceViews(t, tc.src, cat, tc.pol)
+		wantCodes(t, tc.src, diags, diagnostics.CodePolicyViewRead)
+		if len(diags) == 1 && !strings.Contains(diags[0].Hint, "sqletch generate") {
+			t.Errorf("%s\nthe hint does not say how to record the inheritance: %q", tc.src, diags[0].Hint)
+		}
+	}
+	// The designated table itself stays readable: it is woven.
+	src := "-- name: Q :many\nSELECT o.id FROM orders AS o\n"
+	wantCodes(t, src, enforceViews(t, src, cat, tenantPolicy()))
+	// A query the policy does not govern is not refused.
+	sel := tenantPolicy()
+	sel.Kinds = []dialect.StmtKind{dialect.StmtSelect}
+	src = "-- name: Q :exec\nDELETE FROM accounts\n"
+	wantCodes(t, src, enforceViews(t, src, cat, sel))
+}
+
+// MySQL and SQLite have no table inheritance: their catalogs never carry
+// the record, and nothing is refused for its absence.
+func TestEnforceChildren_DialectWithoutInheritance(t *testing.T) {
+	cat := &cache.Catalog{Tables: []cache.Table{
+		{Schema: "main", Name: "orders", OID: 1},
+		{Schema: "main", Name: "accounts", OID: 2},
+	}}
+	q := sqliteKit.scan(t, "SELECT a.id FROM accounts AS a")
+	_, r := sqliteKit.render(t, q)
+	tree, err := sqliteKit.fe.Parse(r.SQL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diags := EnforceWithCatalog(sqliteKit.profile, sqliteKit.fe, []Policy{literalTenant()}, q, tree, r, cat); len(diags) != 0 {
+		t.Fatalf("unexpected diagnostics: %+v", diags)
+	}
 }

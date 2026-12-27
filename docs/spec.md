@@ -1356,10 +1356,13 @@ writes such a view, directly or through other views, is rejected
 case the view is scoped like a table, or the query opts out. What a
 view reads comes from the schema snapshot; a view whose reads the
 snapshot does not state is rejected whatever it reads. The same
-rejection applies to a PostgreSQL inheritance child or partition of a
-designated table, and to a parent of one: each returns rows of the
-other, so a policy scopes them only when it designates every table of
-the hierarchy that queries name. A function, whether a view or the
+rejection applies on PostgreSQL to every table that shares rows with a
+designated table through inheritance or partitioning: a child or
+partition of it, a parent of it, and a table that has a child in common
+with it. A policy scopes such rows only when it designates every table
+of the hierarchy that queries name. A snapshot that does not state
+which tables inherit from which is treated like one that does not state
+what a view reads. A function, whether a view or the
 query calls it, is outside these rules: what it reads is not visible to
 the snapshot.
 

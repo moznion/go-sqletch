@@ -20,9 +20,20 @@ type Catalog struct {
 	// it (design 14 §16). A catalog that holds views without it predates
 	// the record, and what its views read is unknown. omitempty, and set
 	// only when a view exists, keeps view-free catalogs byte-identical.
-	ViewReads bool    `json:"view_reads,omitempty"`
-	Tables    []Table `json:"tables"`
+	ViewReads bool `json:"view_reads,omitempty"`
+	// Inheritance is the version of the inheritance record
+	// (Table.Parents) this snapshot carries: InheritanceVersion when the
+	// engine was asked which tables inherit from which, also when the
+	// answer was "none"; 0 when it was not asked. Only a dialect whose
+	// tables can inherit (dialect.TableInheritance) sets it. On such a
+	// dialect a catalog without it predates the record, and any two of
+	// its tables may share rows (design 14 §17).
+	Inheritance int     `json:"inheritance,omitempty"`
+	Tables      []Table `json:"tables"`
 }
+
+// InheritanceVersion is the current version of the inheritance record.
+const InheritanceVersion = 1
 
 // RelName names a relation the way the engine's catalog reports it.
 type RelName struct {
@@ -68,7 +79,8 @@ type Table struct {
 	// table it inherits from, directly or through other children,
 	// sorted by (schema, name). The child's rows are returned by a read
 	// of each of them, so a policy on one must govern the other (design
-	// 14 §17). omitempty keeps inheritance-free catalogs byte-identical.
+	// 14 §17). omitempty: only a table that inherits carries it. Whether the
+	// record was taken at all is Catalog.Inheritance.
 	Parents []RelName `json:"parents,omitempty"`
 	Cols    []Column  `json:"cols"`
 }
@@ -147,9 +159,11 @@ func (t *Table) ColByAtt(att int16) *Column {
 	return nil
 }
 
-// SetParents records the tables each child inherits from. direct maps a
-// child's OID to its direct parents; Parents becomes the closure.
+// SetParents records the tables each child inherits from, and that the
+// record was taken (Inheritance), also when no table inherits. direct
+// maps a child's OID to its direct parents; Parents becomes the closure.
 func (c *Catalog) SetParents(direct map[uint32][]RelName) {
+	c.Inheritance = InheritanceVersion
 	if len(direct) == 0 {
 		return
 	}

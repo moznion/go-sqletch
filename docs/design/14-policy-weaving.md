@@ -2017,9 +2017,7 @@ states mean "unknown" and are refused: a view marked `ReadsUnknown`
 (SQLite: the frontend cannot parse the body; MySQL: the view names a
 relation of another database, which the snapshot does not hold) and a
 catalog that holds views without `ViewReads` (written before the record
-existed). A
-connected run replaces such a catalog, because its bytes differ from
-the live snapshot.
+existed). The next run replaces such a catalog (§17.3).
 
 All three fields are `omitempty` and set only when the schema has a
 view, so the catalog of a view-free schema keeps its bytes. The native
@@ -2049,54 +2047,87 @@ unchanged; `policy.Enforce` is the same pass without the view rule.
 
 PostgreSQL returns the rows of a child table (table inheritance) and of
 a partition when a query reads the parent, and a query can also name
-the child itself. A policy on one of the two names therefore leaves the
-other one unscoped: `SELECT … FROM orders_2026` reads rows of the
-designated `orders` with no conjunct, and with only `orders_2026`
-designated, `SELECT … FROM orders` returns its rows unscoped.
+the child itself. A child can inherit from several tables, and then a
+read of each of them returns its rows. A policy on one name therefore
+leaves the other names unscoped: `SELECT … FROM orders_2026` reads rows
+of the designated `orders` with no conjunct, and with only
+`orders_2026` designated, `SELECT … FROM orders` returns its rows
+unscoped.
 
 ### 17.1 The rule
 
-For a policy P and a relation name N of the query that resolves to a
-table T that P does not designate:
+Two tables share rows when one inherits from the other, directly or
+through other children, or when a third table inherits from both. For
+a policy P and a relation name N of the query that resolves to a table
+T that P does not designate:
 
 | T and P | Result |
 |---|---|
-| T inherits, directly or through other children, from a table P designates | `SQLETCH134` |
-| a table P designates inherits from T | `SQLETCH134` |
-| P designates an inheritance parent and the snapshot records no child at all | `SQLETCH134` |
+| T shares rows with a table P designates | `SQLETCH134` |
+| the catalog carries no inheritance record (§17.2) | `SQLETCH134` |
 | otherwise | nothing |
 
-A view that reads such a table is refused by §16 as a view over the
-designated table. Which occurrences P governs, the opt-out, and the
-name matching are those of §16.1. A child that P designates as well is
-woven like any table, so a hierarchy is scoped by listing every level
-in `tables:`. `FROM ONLY` on a parent is not taken into account: the
-rule refuses it too.
+The same holds for a view that reads such a T: the view is refused.
+Which occurrences P governs, the opt-out, and the name matching are
+those of §16.1. A table that P designates as well is woven like any
+table, so a hierarchy is scoped by listing in `tables:` every table of
+it that queries name. `FROM ONLY` on a parent is not taken into
+account: the rule refuses it too.
+
+```
+            orders (designated)      audit_records
+              │        │                  │
+        orders_2026    └──── orders_audit ┘
+              │
+      orders_2026_q1
+
+refused unless designated: orders_2026, orders_2026_q1, orders_audit
+                           (they inherit from orders)
+                           audit_records (orders_audit inherits from both)
+```
 
 ### 17.2 Where the parents come from
 
 The PostgreSQL snapshot reads `pg_inherits`, which holds inheritance
 children and partitions alike, and records for every child all the
 tables it inherits from (`cache.Table.Parents`, closed by
-`Catalog.SetParents`). The field is `omitempty`, so the catalog of a
-schema without inheritance keeps its bytes. MySQL partitions and SQLite
-have no separately named child relation.
+`Catalog.SetParents`). It also records that it asked:
+`Catalog.Inheritance` holds the version of this record
+(`cache.InheritanceVersion`), in the catalog of a schema without
+inheritance too. MySQL partitions and SQLite have no separately named
+child relation; their profiles do not implement
+`dialect.TableInheritance`, and their catalogs carry neither field.
 
-A catalog written before the record shows an inheritance parent
-(`Table.HasChildren`) and no `Parents` anywhere. Which table is a child
-is then unknown, and the third row of §17.1 refuses every undesignated
-table read by a query the policy governs. A connected run replaces such
-a catalog. A partitioned parent carries no such mark.
+A PostgreSQL catalog without `Inheritance` was written before the
+record existed. Nothing in it tells whether two tables share rows (a
+partitioned parent carries no mark of its own), so the second row of
+§17.1 refuses every read of an undesignated table by a query the
+policy governs.
 
-### 17.3 Tests
+### 17.3 Replacing a catalog without a record
 
-- `internal/cache`: closure over several levels, inheritance-free
-  bytes.
+The refusals for a missing record (§16.2, §17.2) tell the author to run
+sqletch against the dev database. A run whose cache is warm does not
+connect, so `pipeline.Run` treats a committed catalog that lacks a
+record the declared policies read as missing
+(`cli.catalogPredatesPolicyRecords`): the run connects, takes the
+snapshot again and re-describes every rendering. Without policies the
+catalog is used as it is. The LSP never connects and reports the
+refusal.
+
+### 17.4 Tests
+
+- `internal/cache`: closure over several levels; the record's mark with
+  and without inheritance.
 - `internal/policy` (`enforce_child_test.go`): child, grandchild,
-  partition, view over a child, parent of a designated child, designated
-  hierarchy, opt-out, catalog without the record.
-- `internal/e2e` (`TestPostgresPolicyViewCLI`, devdb): a child table
-  and a view over it through the CLI.
+  partition, view over a child, parent of a designated child, a child
+  shared by two parents, designated hierarchy, opt-out, a catalog
+  without the record (table, view, partitioned parent, designated
+  child), a dialect without inheritance.
+- `internal/cli`: which catalogs count as missing.
+- `internal/e2e` (`TestPostgresPolicyViewCLI`, devdb): a child table, a
+  view over it and a child of two parents through the CLI; a catalog
+  stripped of a record is replaced by the next run.
 
 ## 18. Functions
 

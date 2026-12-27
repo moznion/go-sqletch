@@ -30,6 +30,10 @@ func (Profile) ReservedClauseKeyword(up string) bool {
 // PlaceholderStyle declares PostgreSQL's numbered-with-reuse binding.
 func (Profile) PlaceholderStyle() dialect.PlaceholderStyle { return dialect.PlaceholderDollar }
 
+// TableInheritance reports that PostgreSQL has inheritance children and
+// partitions (dialect.TableInheritance).
+func (Profile) TableInheritance() bool { return true }
+
 // isSpace is scan.l's {space} class, [ \t\n\r\f\v] (scansup.c's
 // scanner_isspace must match it): form feed and vertical tab separate
 // tokens exactly like a blank.

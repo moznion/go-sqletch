@@ -329,9 +329,18 @@ A child table (table inheritance) and a partition hold rows that a read
 of the parent returns, and a query can name either. A policy on
 `orders` alone does not scope `SELECT … FROM orders_2026`, and a policy
 on `orders_2026` alone does not scope its rows in `SELECT … FROM
-orders`. sqletch refuses both with `SQLETCH134`. List every table of
-the hierarchy that queries name in the policy's `tables:`, read the
-designated table, or opt out.
+orders`. A child of two parents (`CREATE TABLE c () INHERITS (orders,
+audit_records)`) puts its rows into reads of both, so a policy on
+`orders` does not scope them in `SELECT … FROM audit_records`. sqletch
+refuses all three with `SQLETCH134`. List every table of the hierarchy
+that queries name in the policy's `tables:`, read the designated table,
+or opt out.
+
+The schema snapshot records which tables inherit from which. A
+committed catalog written before sqletch took that record is refused
+in the editor for every table the policy does not designate; `sqletch
+generate` or `sqletch check` with a reachable dev database takes the
+snapshot again.
 
 `sqletch explain` reports per-query coverage — which policies apply,
 whether each is woven or opted out (with the reason) — and carries the
