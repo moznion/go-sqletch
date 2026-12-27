@@ -1,0 +1,2 @@
+go test fuzz v1
+string("-- name: AAAAAAAAAAAAA :00\n-- @param a000000: 000000\nA a a A a A a A a.a = a A a.a @in a) A A a.a;")

@@ -1,0 +1,2 @@
+go test fuzz v1
+string("0Baa\xa4A\xbd0")

@@ -1,0 +1,2 @@
+go test fuzz v1
+string("-- name:A00000000000000000 :one\n((A A A)A:a0000@if-present(a0000000)0:a0000000@endifA A:a0 A A,A,A,A;")

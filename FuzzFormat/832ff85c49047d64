@@ -1,0 +1,2 @@
+go test fuzz v1
+string("-- name:A :many\nA FROM A @order-by(A) @key(A) 0 @default ORDER \xaaA 0 @end; -- name:A :one\n")

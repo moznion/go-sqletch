@@ -1,0 +1,2 @@
+go test fuzz v1
+string("--0\xe9\x8400000000\n0")

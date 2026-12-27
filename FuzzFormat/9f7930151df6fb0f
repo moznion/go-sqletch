@@ -1,0 +1,2 @@
+go test fuzz v1
+string("-- name:A :many\nSELECT A A0a0000, a00(A A00000) A0 a0000 FROM A WHERE A000 GROUP A0 A a000000 HAVING A000 @a0 a000000(A00000000) A00 a00(A A00000)0!0:a @endif ; ")

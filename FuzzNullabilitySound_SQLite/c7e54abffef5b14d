@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("merg00000200001009A100000010010X")

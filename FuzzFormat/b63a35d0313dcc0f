@@ -1,0 +1,2 @@
+go test fuzz v1
+string("--na\xd8\xd8\xd8000000\n@if-present")

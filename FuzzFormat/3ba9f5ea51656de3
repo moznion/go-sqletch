@@ -1,0 +1,2 @@
+go test fuzz v1
+string("-- name:A :exec\nUPDATE A SET A! 0 0a\xe9a A00@if-present(a),0!0/**/@endif A0000 A 0 0!")

@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("pair\xf9tq\xf3{\xaa8v4-i\a\xfdj)\xd9\x06\"\x90\\_ \xe6p\xfd\xc6\xc2Tݰ\xceփ\x01\x85s\x06\xb1\xaa\xa0\xab\xae'y\xa5E\xeb\xeb\xeb\xeb\xeb\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\";\"\"\"\"\"\"\"\"\"\xff\xff\x80\x00\"\"\"\"\"\"\"\"\"\"\"\"^^^^^^^^^^^^^^^^^^^^^^^^^\b}kK\xe6p\\")

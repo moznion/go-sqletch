@@ -1,0 +1,2 @@
+go test fuzz v1
+string("-- name:A00000000000000000 :one\nUPDATE aaaaa SET aaaaaaaaa 0 aaa()0@if-present(e0000), e:a0000@endif0@if-present(a0000000)0:a0000000@endif WHERE aa 0 :a0 RETURNING aa, eaaaa, aaaaaaaa, aaaaaaaaa; ")

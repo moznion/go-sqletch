@@ -1,0 +1,2 @@
+go test fuzz v1
+string("-- name: A :exec\nUPDATE a SET a ! 1 @a!a00000(a) , a ! :a /*000*/ @endif WHERE aA ! :aa;")

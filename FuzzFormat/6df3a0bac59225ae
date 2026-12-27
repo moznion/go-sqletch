@@ -1,0 +1,2 @@
+go test fuzz v1
+string("-- name:A0 :many\nSELECT 0 FROM a @order-by(a) @key(a) a 0 @aaaaaa 0 A a 0 @end;-- name:aA :o00\nA 0;")

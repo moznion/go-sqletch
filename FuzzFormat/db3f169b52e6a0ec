@@ -1,0 +1,2 @@
+go test fuzz v1
+string("-- name:A :many\nSET A WHERE@if-present(a,b)\n A @endif; ")

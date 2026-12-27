@@ -1,0 +1,2 @@
+go test fuzz v1
+string("-- name: A :many\nSELECT 1 FROM a WHERE A000 AND@filter-tree!(a) @predicate(a)\na x ! :a  a")

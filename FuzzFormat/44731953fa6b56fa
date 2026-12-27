@@ -1,0 +1,2 @@
+go test fuzz v1
+string("-- name:A :many\nA00000 0 A000 a WHERE aaaa !0 aaa\n@if-present(a) AND A!A 0 0\n@endif\nA0000 A0 a!aa HAVING TRUE\n@if-present(a)\nAND A0000(0! 0 0\n@endif!")

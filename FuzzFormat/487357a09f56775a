@@ -1,0 +1,2 @@
+go test fuzz v1
+string("-- name:A :many\nA00000 0 A A0 a WHERE --A00a\n@when( a   =fAlse )AND A!A@end!")

@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("\xd8\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\a\x9b\xe4\f\xd8\xf3\xa3\xd5\xd2\xf1\xb6F\xe7\xb3a\xf2\r\xa4\xf1\f\xd8\xf3\a-\xa7\xcb6\xf1\t\xd0\x11r\x01\v3\x96|\xd7d:Vv\x11\xf1\t\v3\x96|\x85\f\v2A\xfdK\x1cP\xa6n\xf5\xe2?5\b\xd0\xff\xb49\xe0\x88\xb5\x86\x97\xc6\xfa\xec\x1f\xcb\xd6-\xa7\xcb6Z\t\xf6\x00\x03")

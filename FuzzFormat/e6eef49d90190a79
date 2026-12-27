@@ -1,0 +1,2 @@
+go test fuzz v1
+string("-####\xd8n-\xd8\xd8@if-present")

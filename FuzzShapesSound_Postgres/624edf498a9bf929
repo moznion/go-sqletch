@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("j\xc4\xdcż\x00\x99NSnnnnnnnn\xf8[\x04\xdcŁ@.Ł\xaa")

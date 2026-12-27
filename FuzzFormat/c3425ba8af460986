@@ -1,0 +1,2 @@
+go test fuzz v1
+string("-- name:X8 :many\nCC 0 FROM Y\x7fB\xffC0c@if-present( x,a )\nX2 az)x%!229X B8.a A y @endif\n19")

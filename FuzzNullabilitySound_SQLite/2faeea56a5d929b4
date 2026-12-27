@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("pair0C0000000000000000100000X00000X")

@@ -1,0 +1,2 @@
+go test fuzz v1
+string("0#\xe3\xb50000000000")

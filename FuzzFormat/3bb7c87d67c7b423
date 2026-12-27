@@ -1,0 +1,2 @@
+go test fuzz v1
+string("-- name:A000000000 :many\nSELECT A!A FROM A\nWHERE A\n@when(a00000000000000 = false)\n  AND A!A A A\n@end\n@when(a000 = '000000')\n  AND A!A\n@end\n@when(a00000!A A 0)\n  A A!A A :aaaaaaaa\n@end\n;\n")

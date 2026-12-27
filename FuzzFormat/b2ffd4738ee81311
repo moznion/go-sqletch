@@ -1,0 +1,2 @@
+go test fuzz v1
+string("-- name:A000000000 :many\n1 A!1 1 1\nWHERE 1\n@when(a00000000000000 = false)\n1 1 1!1 1 1 @end\n@when(a000 = '000000')\n1 1 1!1 @end\n@when(a0A000 != 0)\n1 1 1!1 1 :a0000000 1\n1\n")
