@@ -176,6 +176,15 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   intentionally ignores guarded joins/predicates (review
   counterexamples F1a/F1b are permanent must-stay-nullable tests).
   "Guarded INNER join implies non-null FK" is per-shape UNSOUND.
+- **An aggregate without GROUP BY nulls every bare column** (design 05
+  §2c): on SQLite and MySQL it returns a row even for no input, so it
+  switches narrowing off (statement) or poisons (body exposing a column).
+  `Tree.Aggregates` finds the calls wherever they stand;
+  `nameKeys.aggregates` decides whether one in a subquery is the outer
+  query's: crediting it to the subquery is a GRANT. MySQL moves `count(*)`
+  out of a subquery's WHERE/ON/VALUES (`dialect.StrayAggregator`): whole
+  statement off. `AnalyzeAll` judges this over ALL renderings, because
+  @choose blocks combine in shapes no rendering has.
 - **Nullability narrows only under provenance trust** (design 05
   §2a/§2b): a SrcRel OID must be accounted for by a
   schema-aware-resolved FROM relation — engines attribute columns

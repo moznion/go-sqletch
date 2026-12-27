@@ -148,6 +148,30 @@ func TestNullabilitySound_PostgresGeneratorIsLive(t *testing.T) {
 		"AS (UPDATE", "ONLY th", "ROLLUP (coalesce")
 }
 
+// Each block has a verified rendering with the other's first case only: none
+// has max without GROUP BY, which on an empty table is NULL.
+func TestNullabilitySound_PostgresAggregateAcrossChooseCases(t *testing.T) {
+	d := postgresNullDialect()
+	c := checkVerdictSoundSrc(t, d, newPostgresNullEngine(t), `-- name: Q :many
+SELECT
+@choose(v)
+@case(one)
+1
+@default
+max(t.n)
+@end AS k
+FROM te`+d.sfx+` AS t
+@choose(g)
+@case(id)
+GROUP BY t.id
+@default
+@end
+`, false)
+	if !c.sawNulls {
+		t.Errorf("no NULL was returned; the case proves nothing: %+v", c)
+	}
+}
+
 func TestNullabilitySound_PostgresCTEReadsAreLive(t *testing.T) {
 	checkNullGeneratorLive(t, postgresNullDialect(), newPostgresNullEngine(t), nullCTEInput, 1500,
 		append([]string{"WITH RECURSIVE"}, nullCTEReadKinds...)...)
@@ -160,6 +184,13 @@ func FuzzNullabilitySound_MySQL(f *testing.F) {
 		f.Add(nullInput(i))
 		f.Add(nullCTEInput(i))
 		f.Add(nullNamedInput(i))
+		f.Add(nullImplicitInput(i))
+	}
+	// See FuzzNullabilitySound_SQLite; 0 is any place. 938 reads a column of the
+	// outer query under the alias of a subquery's star body, 2611 has
+	// count(*) in WHERE below a CTE that a subquery reads.
+	for _, i := range []int{470, 626, 1598, 938, 2611} {
+		f.Add(nullImplicitInput(i))
 	}
 	f.Add(nullNamedInput(864))   // the reported table is only an alias, the column name is right
 	f.Add(nullNamedInput(28954)) // RIGHT JOIN USING lists its right side first
@@ -177,6 +208,11 @@ func TestNullabilitySound_MySQLGeneratorIsLive(t *testing.T) {
 
 func TestNullabilitySound_MySQLCTEReadsAreLive(t *testing.T) {
 	checkNullGeneratorLive(t, mysqlNullDialect(), newMySQLNullEngine(t), nullCTEInput, 1500, nullCTEReadKinds...)
+}
+
+func TestNullabilitySound_MySQLImplicitAggregatesAreLive(t *testing.T) {
+	checkNullGeneratorLive(t, mysqlNullDialect(), newMySQLNullEngine(t), nullImplicitInput, 1500,
+		append([]string{"aggregate in HAVING", "aggregate where a subquery cannot aggregate"}, nullImplicitKinds...)...)
 }
 
 func TestNullabilitySound_MySQLNamesAreLive(t *testing.T) {

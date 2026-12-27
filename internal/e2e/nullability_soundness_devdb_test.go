@@ -502,6 +502,30 @@ func TestNullabilitySoundnessAdversarial(t *testing.T) {
 	}
 }
 
+// PostgreSQL needs no rule for an aggregate without GROUP BY: it rejects any
+// column beside one (postgres facade, Aggregates).
+func TestPostgresRejectsColumnBesideImplicitAggregate(t *testing.T) {
+	conn, ctx := acquireWithSchema(t, nullSoundSchemaSQL)
+	oracle := postgres.NewOracle(conn)
+	for _, sql := range []string{
+		"SELECT m.email, count(*) AS k FROM members AS m",
+		"SELECT m.id, count(*) AS k FROM members AS m WHERE m.id = 99",
+		"SELECT m.id FROM members AS m HAVING count(*) >= 0",
+		"SELECT m.id FROM members AS m HAVING true",
+		"SELECT m.id FROM members AS m ORDER BY count(*)",
+		"SELECT m.id, sum(count(*)) OVER () AS k FROM members AS m",
+		"SELECT m.id, row_number() OVER (ORDER BY count(*)) AS k FROM members AS m",
+		"SELECT m.id, (SELECT count(m.org_id) FROM orgs AS o) AS k FROM members AS m",
+		"SELECT d.id FROM (SELECT m.id FROM members AS m HAVING count(*) >= 0) AS d",
+		"WITH d AS (SELECT m.id, count(*) AS k FROM members AS m) SELECT d.id FROM d",
+	} {
+		_, err := oracle.Describe(ctx, sql)
+		if err == nil || !strings.Contains(err.Error(), "42803") {
+			t.Errorf("%s: error %v, want SQLSTATE 42803", sql, err)
+		}
+	}
+}
+
 // requireNull fails unless execution returned NULL in the named column.
 func requireNull(t *testing.T, column string, desc dialect.Desc, sawNull []bool) {
 	t.Helper()
@@ -559,6 +583,8 @@ var mysqlNullSoundCases = []struct {
 	null string // a column that must come back NULL, or the case proves nothing
 	// notNull is a column that must be judged non-nullable.
 	notNull string
+	// anyColumn runs the case without ONLY_FULL_GROUP_BY.
+	anyColumn bool
 }{
 	{
 		name: "control_plain_left_join",
@@ -894,6 +920,251 @@ SELECT d.* FROM (SELECT DISTINCT * FROM members) AS d;
 		null:    "org_id",
 		notNull: "email",
 	},
+	{
+		name: "implicit_aggregate",
+		src: `-- name: ImplicitAggregate :many
+SELECT m.email, count(*) AS k FROM members AS m WHERE m.id > 99;
+`,
+		note:      "no row matches, yet an aggregate without GROUP BY returns one",
+		null:      "email",
+		notNull:   "k",
+		anyColumn: true,
+	},
+	{
+		name: "implicit_aggregate_is_not_null",
+		src: `-- name: ImplicitAggregateFiltered :many
+SELECT m.org_id, max(m.id) + 1 AS k FROM members AS m WHERE m.org_id IS NOT NULL AND m.id > 99;
+`,
+		note:      "the filter says nothing about a row that comes from no input row",
+		null:      "org_id",
+		anyColumn: true,
+	},
+	{
+		name: "implicit_aggregate_star",
+		src: `-- name: ImplicitAggregateStar :many
+SELECT m.*, count(*) AS k FROM members AS m WHERE m.id > 99;
+`,
+		note:      "a star is a list of bare columns",
+		null:      "email",
+		anyColumn: true,
+	},
+	{
+		name: "implicit_aggregate_in_window",
+		src: `-- name: ImplicitAggregateWindow :many
+SELECT m.email, row_number() OVER (ORDER BY count(*)) AS k FROM members AS m WHERE m.id > 99;
+`,
+		note:      "the aggregate stands only in a window definition",
+		null:      "email",
+		anyColumn: true,
+	},
+	{
+		name: "implicit_aggregate_derived_table",
+		src: `-- name: ImplicitAggregateDerived :many
+SELECT d.email FROM (SELECT m.email, count(*) AS k FROM members AS m WHERE m.id > 99) AS d JOIN members AS z ON 1 = 1;
+`,
+		note:      "a clean instance of members must not vouch for the one in the body",
+		null:      "email",
+		anyColumn: true,
+	},
+	{
+		name: "implicit_aggregate_cte",
+		src: `-- name: ImplicitAggregateCTE :many
+WITH d AS (SELECT m.email, count(*) AS k FROM members AS m WHERE m.id > 99) SELECT d.email FROM d;
+`,
+		note:      "the same in a CTE",
+		null:      "email",
+		anyColumn: true,
+	},
+	{
+		name: "implicit_aggregate_in_subquery",
+		src: `-- name: ImplicitAggregateSubquery :many
+SELECT m.email, (SELECT count(m.id) FROM orgs AS o) AS k FROM members AS m WHERE m.id > 99;
+`,
+		note:      "count(m.id) reads only outer columns, so it is an aggregate of the outer query",
+		null:      "email",
+		anyColumn: true,
+	},
+	{
+		name: "implicit_aggregate_two_subqueries_down",
+		src: `-- name: ImplicitAggregateDeep :many
+SELECT m.email, (SELECT (SELECT max(m.id) FROM orgs AS p) FROM orgs AS o) AS k FROM members AS m WHERE m.id > 99;
+`,
+		note:      "it belongs to the outer query from any depth",
+		null:      "email",
+		anyColumn: true,
+	},
+	{
+		name: "implicit_aggregate_beside_a_local_subquery",
+		src: `-- name: ImplicitAggregateArgument :many
+SELECT m.email, (SELECT count((SELECT o.id FROM orgs AS o LIMIT 1) + m.id) FROM orgs AS p) AS k FROM members AS m WHERE m.id > 99;
+`,
+		note:      "a column of a subquery in the argument does not bind the aggregate",
+		null:      "email",
+		anyColumn: true,
+	},
+	{
+		name: "implicit_aggregate_shadowed_table",
+		src: `-- name: ImplicitAggregateShadowed :many
+WITH orgs AS (SELECT 1 AS q) SELECT m.id, (SELECT max(email) FROM orgs) AS k FROM members AS m WHERE m.id > 99;
+`,
+		note:      "the CTE has no column email, so the name is the outer one",
+		null:      "id",
+		anyColumn: true,
+	},
+	{
+		name: "subquery_aggregates_its_own_columns",
+		src: `-- name: SubqueryAggregate :many
+SELECT m.org_id, m.email, (SELECT max(name) FROM orgs) AS k FROM members AS m;
+`,
+		note:    "positive: max(name) belongs to the subquery",
+		null:    "org_id",
+		notNull: "email",
+	},
+	{
+		name: "derived_table_of_aggregates",
+		src: `-- name: DerivedAggregates :many
+SELECT m.org_id, m.email, d.k FROM members AS m JOIN (SELECT count(*) AS k FROM members AS z WHERE z.id > 99) AS d ON 1 = 1;
+`,
+		note:    "positive: the body exposes no column of members",
+		null:    "org_id",
+		notNull: "email",
+	},
+	{
+		name: "grouped_by_a_constant",
+		src: `-- name: GroupedByConstant :many
+SELECT m.org_id, m.email, count(*) AS k FROM members AS m GROUP BY m.id + 0;
+`,
+		note:      "positive: any GROUP BY gives no row without input",
+		null:      "org_id",
+		notNull:   "email",
+		anyColumn: true,
+	},
+	{
+		name: "implicit_aggregate_constant_column",
+		src: `-- name: ImplicitAggregateConstant :many
+SELECT m.id, count(*) AS k FROM members AS m WHERE m.id = 99;
+`,
+		note:    "ONLY_FULL_GROUP_BY accepts a column that the filter fixes",
+		null:    "id",
+		notNull: "k",
+	},
+	{
+		name: "implicit_aggregate_dependent_column",
+		src: `-- name: ImplicitAggregateDependent :many
+SELECT m.email, count(*) AS k FROM members AS m WHERE m.id = 99;
+`,
+		note:    "and one that depends on such a column",
+		null:    "email",
+		notNull: "k",
+	},
+	{
+		name: "implicit_aggregate_having",
+		src: `-- name: ImplicitAggregateHaving :many
+SELECT m.id FROM members AS m WHERE m.id = 99 HAVING count(*) >= 0;
+`,
+		note: "an aggregate in HAVING is enough",
+		null: "id",
+	},
+	{
+		name: "implicit_aggregate_having_derived_table",
+		src: `-- name: ImplicitAggregateHavingDerived :many
+SELECT d.id FROM (SELECT m.id FROM members AS m WHERE 1 = 0 HAVING count(*) >= 0) AS d;
+`,
+		note:      "the same in a derived table",
+		null:      "id",
+		anyColumn: true,
+	},
+	{
+		name: "implicit_aggregate_having_subquery",
+		src: `-- name: ImplicitAggregateHavingSubquery :many
+SELECT m.id FROM members AS m WHERE m.id = 99 HAVING EXISTS (SELECT count(m.org_id));
+`,
+		note: "the aggregate of the outer query stands in a subquery of HAVING",
+		null: "id",
+	},
+	{
+		name: "implicit_aggregate_st_collect",
+		src: `-- name: ImplicitAggregateCollect :many
+SELECT m.id, ST_AsText(ST_Collect(ST_GeomFromText('POINT(1 1)'))) AS k FROM members AS m WHERE m.id = 99;
+`,
+		note: "ST_COLLECT is an aggregate",
+		null: "id",
+	},
+	{
+		name: "subquery_aggregates_a_star_column",
+		src: `-- name: SubqueryAggregateStar :many
+WITH c AS (SELECT * FROM orgs) SELECT m.org_id, m.email, (SELECT max(c.name) FROM c) AS k FROM members AS m;
+`,
+		note:    "positive: only the subquery has a relation c",
+		null:    "org_id",
+		notNull: "email",
+	},
+	{
+		name: "implicit_aggregate_in_subquery_where",
+		src: `-- name: ImplicitAggregateInSubqueryWhere :many
+SELECT m.id, (SELECT 1 FROM orgs AS o WHERE count(*) >= 0 LIMIT 1) AS k FROM members AS m WHERE m.id = 99;
+`,
+		note: "a WHERE clause cannot aggregate, so count(*) belongs to the outer query",
+		null: "id",
+	},
+	{
+		name: "implicit_aggregate_in_subquery_on",
+		src: `-- name: ImplicitAggregateInSubqueryOn :many
+SELECT m.id, (SELECT 1 FROM orgs AS o JOIN orgs AS p ON count(*) >= 0 LIMIT 1) AS k FROM members AS m WHERE m.id = 99;
+`,
+		note: "nor can an ON condition",
+		null: "id",
+	},
+	{
+		name: "implicit_aggregate_in_subquery_values",
+		src: `-- name: ImplicitAggregateInSubqueryValues :many
+SELECT m.id, (VALUES ROW(count(*))) AS k FROM members AS m WHERE m.id = 99;
+`,
+		note: "nor can VALUES",
+		null: "id",
+	},
+	{
+		name: "implicit_aggregate_in_where_under_having",
+		src: `-- name: ImplicitAggregateInWhereUnderHaving :many
+SELECT m.id FROM members AS m WHERE m.id = 99 HAVING EXISTS (SELECT 1 FROM orgs AS o WHERE count(*) = 0);
+`,
+		note: "the same in a subquery of HAVING",
+		null: "id",
+	},
+	{
+		name: "implicit_aggregate_in_where_two_subqueries_down",
+		src: `-- name: ImplicitAggregateInWhereTwoSubqueriesDown :many
+SELECT m.id, (SELECT 1 FROM orgs AS o WHERE EXISTS (SELECT 1 FROM orgs AS p WHERE count(*) >= 0) LIMIT 1) AS k FROM members AS m WHERE m.id = 99;
+`,
+		note: "the query between the two cannot aggregate there either",
+		null: "id",
+	},
+	{
+		name: "implicit_aggregate_in_cte_where",
+		src: `-- name: ImplicitAggregateInCteWhere :many
+WITH c AS (SELECT 1 AS q FROM orgs WHERE count(*) >= 0) SELECT m.id, (SELECT q FROM c LIMIT 1) AS k FROM members AS m WHERE m.id = 99;
+`,
+		note: "count(*) moves from the CTE to the query around the subquery that reads it",
+		null: "id",
+	},
+	{
+		name: "having_without_aggregate",
+		src: `-- name: HavingAlone :many
+SELECT m.org_id, m.email FROM members AS m HAVING m.email > '';
+`,
+		note:    "positive: HAVING alone does not aggregate",
+		null:    "org_id",
+		notNull: "email",
+	},
+	{
+		name: "any_value",
+		src: `-- name: AnyValue :many
+SELECT m.org_id, m.email, any_value(m.id) AS k FROM members AS m;
+`,
+		note:    "positive: ANY_VALUE is no aggregate",
+		null:    "org_id",
+		notNull: "email",
+	},
 }
 
 func TestMySQLNullabilitySoundnessAdversarial(t *testing.T) {
@@ -919,6 +1190,13 @@ func TestMySQLNullabilitySoundnessAdversarial(t *testing.T) {
 			q := compileMySQL(t, tc.src)
 			rs, err := ast.Renderings(mysql.Profile{}, q)
 			if err != nil {
+				t.Fatal(err)
+			}
+			mode := "DEFAULT"
+			if tc.anyColumn {
+				mode = "''"
+			}
+			if _, err := conn.Execute("SET SESSION sql_mode = " + mode); err != nil {
 				t.Fatal(err)
 			}
 			desc, err := oracle.Describe(ctx, rs[0].SQL)
@@ -1059,6 +1337,8 @@ var sqliteNullSoundCases = []struct {
 	src  string
 	note string
 	null string // a column that must come back NULL, or the case proves nothing
+	// notNull is a column that must be judged non-nullable.
+	notNull string
 }{
 	{
 		name: "control_plain_left_join",
@@ -1321,6 +1601,164 @@ UPDATE upd_members SET org_id = NULL WHERE org_id IS NOT NULL RETURNING org_id;
 `,
 		note: "the WHERE tests the OLD row, RETURNING yields the NEW (NULL) row, so a skeleton `org_id IS NOT NULL` must NOT narrow the returned org_id (UPDATE is exempt, design 05 §3a.3)",
 	},
+	{
+		name: "implicit_aggregate",
+		src: `-- name: ImplicitAggregate :many
+SELECT m.email, count(*) AS k FROM members AS m WHERE m.id > 99;
+`,
+		note:    "no row matches, yet an aggregate without GROUP BY returns one",
+		null:    "email",
+		notNull: "k",
+	},
+	{
+		name: "implicit_aggregate_is_not_null",
+		src: `-- name: ImplicitAggregateFiltered :many
+SELECT m.org_id, max(m.id) + 1 AS k FROM members AS m WHERE m.org_id IS NOT NULL AND m.id > 99;
+`,
+		note: "the filter says nothing about a row that comes from no input row",
+		null: "org_id",
+	},
+	{
+		name: "implicit_aggregate_star",
+		src: `-- name: ImplicitAggregateStar :many
+SELECT m.*, count(*) AS k FROM members AS m WHERE m.id > 99;
+`,
+		note: "a star is a list of bare columns",
+		null: "email",
+	},
+	{
+		name: "implicit_aggregate_in_window",
+		src: `-- name: ImplicitAggregateWindow :many
+SELECT m.email, row_number() OVER (ORDER BY count(*)) AS k FROM members AS m WHERE m.id > 99;
+`,
+		note: "the aggregate stands only in a window definition",
+		null: "email",
+	},
+	{
+		name: "implicit_aggregate_derived_table",
+		src: `-- name: ImplicitAggregateDerived :many
+SELECT d.email FROM (SELECT m.email, count(*) AS k FROM members AS m WHERE m.id > 99) AS d JOIN members AS z ON 1 = 1;
+`,
+		note: "a clean instance of members must not vouch for the one in the body",
+		null: "email",
+	},
+	{
+		name: "implicit_aggregate_cte",
+		src: `-- name: ImplicitAggregateCTE :many
+WITH d AS (SELECT m.email, count(*) AS k FROM members AS m WHERE m.id > 99) SELECT d.email FROM d;
+`,
+		note: "the same in a CTE",
+		null: "email",
+	},
+	{
+		name: "implicit_aggregate_in_subquery",
+		src: `-- name: ImplicitAggregateSubquery :many
+SELECT m.email, (SELECT count(m.id) FROM orgs AS o) AS k FROM members AS m WHERE m.id > 99;
+`,
+		note: "count(m.id) reads only outer columns, so it is an aggregate of the outer query",
+		null: "email",
+	},
+	{
+		name: "implicit_aggregate_two_subqueries_down",
+		src: `-- name: ImplicitAggregateDeep :many
+SELECT m.email, (SELECT (SELECT max(m.id) FROM orgs AS p) FROM orgs AS o) AS k FROM members AS m WHERE m.id > 99;
+`,
+		note: "it belongs to the outer query from any depth",
+		null: "email",
+	},
+	{
+		name: "implicit_aggregate_beside_a_local_subquery",
+		src: `-- name: ImplicitAggregateArgument :many
+SELECT m.email, (SELECT count((SELECT o.id FROM orgs AS o LIMIT 1) + m.id) FROM orgs AS p) AS k FROM members AS m WHERE m.id > 99;
+`,
+		note: "a column of a subquery in the argument does not bind the aggregate",
+		null: "email",
+	},
+	{
+		name: "implicit_aggregate_shadowed_table",
+		src: `-- name: ImplicitAggregateShadowed :many
+WITH orgs AS (SELECT 1 AS q) SELECT m.id, (SELECT max(email) FROM orgs) AS k FROM members AS m WHERE m.id > 99;
+`,
+		note: "the CTE has no column email, so the name is the outer one",
+		null: "id",
+	},
+	{
+		name: "subquery_aggregates_its_own_columns",
+		src: `-- name: SubqueryAggregate :many
+SELECT m.org_id, m.email, (SELECT max(name) FROM orgs) AS k FROM members AS m;
+`,
+		note:    "positive: max(name) belongs to the subquery",
+		null:    "org_id",
+		notNull: "email",
+	},
+	{
+		name: "derived_table_of_aggregates",
+		src: `-- name: DerivedAggregates :many
+SELECT m.org_id, m.email, d.k FROM members AS m JOIN (SELECT count(*) AS k FROM members AS z WHERE z.id > 99) AS d ON 1 = 1;
+`,
+		note:    "positive: the body exposes no column of members",
+		null:    "org_id",
+		notNull: "email",
+	},
+	{
+		name: "subquery_aggregates_a_star_column",
+		src: `-- name: SubqueryAggregateStar :many
+WITH c AS (SELECT * FROM orgs) SELECT m.org_id, m.email, (SELECT max(c.name) FROM c) AS k FROM members AS m;
+`,
+		note:    "positive: only the subquery has a relation c",
+		null:    "org_id",
+		notNull: "email",
+	},
+	{
+		name: "subquery_aggregates_a_table_function",
+		src: `-- name: SubqueryAggregateFunction :many
+SELECT m.org_id, m.email, (SELECT group_concat(j.value) FROM json_each('[1,2]') AS j WHERE j.value <> m.id) AS k FROM members AS m;
+`,
+		note:    "positive: only the subquery has a relation j",
+		null:    "org_id",
+		notNull: "email",
+	},
+	{
+		name: "implicit_aggregate_in_like_escape",
+		src: `-- name: ImplicitAggregateEscape :many
+SELECT m.email, coalesce('a' LIKE 'b' ESCAPE max(m.email), 0) AS k FROM members AS m WHERE m.id > 99;
+`,
+		note: "the ESCAPE operand is an expression, too",
+		null: "email",
+	},
+	{
+		name: "implicit_aggregate_join_alias",
+		src: `-- name: ImplicitAggregateJoinAlias :many
+SELECT q.email, (SELECT count(q.org_id) FROM json_each('[1]') AS q) AS k FROM (members JOIN orgs ON 1 = 0) AS q;
+`,
+		note: "json_each has no org_id, so q is the alias of the outer join",
+		null: "email",
+	},
+	{
+		name: "implicit_aggregate_parenthesized_table",
+		src: `-- name: ImplicitAggregateParenthesizedTable :many
+SELECT members.email, (SELECT count(members.id) FROM (members) AS q) AS k FROM members WHERE members.id > 99;
+`,
+		note: "(members) AS q hides the name members, so the column is the outer one",
+		null: "email",
+	},
+	{
+		name: "implicit_aggregate_unnamed_table_function",
+		src: `-- name: ImplicitAggregateUnnamedTableFunction :many
+SELECT m.email, (SELECT count(json_each.value) FROM (SELECT * FROM orgs) AS json_each) AS k FROM members AS m, json_each('[]');
+`,
+		note: "a table function without an alias goes by its own name",
+		null: "email",
+	},
+	{
+		name: "grouped_by_a_constant",
+		src: `-- name: GroupedByConstant :many
+SELECT m.org_id, m.email, count(*) AS k FROM members AS m GROUP BY m.id + 0;
+`,
+		note:    "positive: any GROUP BY gives no row without input",
+		null:    "org_id",
+		notNull: "email",
+	},
 }
 
 func TestSQLiteNullabilitySoundnessAdversarial(t *testing.T) {
@@ -1388,6 +1826,9 @@ INSERT INTO tags VALUES (1, 100, x'aa');
 				if !verdict[i] && sawNull[i] {
 					t.Errorf("SOUNDNESS VIOLATION: column %d %q claimed non-nullable but execution returned NULL (%s)",
 						i, desc.Columns[i].Name, tc.note)
+				}
+				if verdict[i] && desc.Columns[i].Name == tc.notNull {
+					t.Errorf("column %d %q is judged nullable (%s)", i, tc.notNull, tc.note)
 				}
 			}
 		})

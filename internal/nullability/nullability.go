@@ -97,13 +97,36 @@ type Verdict struct {
 func AnalyzeVerdicts(profile dialect.LexerProfile, maxTree dialect.Tree, maxR ast.Rendering, desc dialect.Desc,
 	cat *cache.Catalog, overrides map[string]Verdict) []Verdict {
 
+	return analyzeShape(profile, maxTree, maxR, desc, cat, overrides, groupingOf(profile, maxTree, cat))
+}
+
+// grouping is what the shapes of a statement have in common: whether any may
+// aggregate, whether all have a GROUP BY, and whether any has a stray
+// aggregate (dialect.StrayAggregator).
+type grouping struct {
+	aggregates, grouped, stray bool
+}
+
+func groupingOf(profile dialect.LexerProfile, t dialect.Tree, cat *cache.Catalog) grouping {
+	names := newNameKeys(profile, cat)
+	s, ok := t.(dialect.StrayAggregator)
+	return grouping{grouped: t.HasGroupBy(), stray: ok && s.HasStrayAggregate(),
+		aggregates: cat != nil && names.aggregates(t, names.scope(t, cteEnv{}))}
+}
+
+func analyzeShape(profile dialect.LexerProfile, maxTree dialect.Tree, maxR ast.Rendering, desc dialect.Desc,
+	cat *cache.Catalog, overrides map[string]Verdict, shapes grouping) []Verdict {
+
 	names := newNameKeys(profile, cat)
 
 	// Statement-wide kill-switches no recursion can lift: a top-level
 	// set operation (engines may attribute the output to a branch's
 	// base table — SQLite: the FIRST branch), top-level grouping sets
-	// (super-aggregate rows null grouping columns), and name-keyed
-	// attribution defeated by database qualifiers (MySQL/SQLite).
+	// (super-aggregate rows null grouping columns), name-keyed
+	// attribution defeated by database qualifiers (MySQL/SQLite), and an
+	// aggregate without GROUP BY (its one row exists without any input row,
+	// so not even a WHERE filter says anything about it). A stray aggregate
+	// can make any query around it such a one, a derived table's included.
 	untrusted := ""
 	switch {
 	case maxTree.HasSetOperation():
@@ -114,6 +137,10 @@ func AnalyzeVerdicts(profile dialect.LexerProfile, maxTree dialect.Tree, maxR as
 		untrusted = "narrowing disabled: database-qualified names defeat name-keyed column attribution"
 	case touchesView(maxTree, names):
 		untrusted = "narrowing disabled: a view in the statement attributes result columns through to base tables whose NOT NULL its (invisible, possibly null-extending) body need not preserve"
+	case shapes.aggregates && !shapes.grouped:
+		untrusted = "narrowing disabled: an aggregate without GROUP BY returns a row even when no input row matches, and columns are NULL in it"
+	case shapes.stray:
+		untrusted = "narrowing disabled: MySQL moves an aggregate without a column out of a subquery's WHERE, ON or VALUES to a query around it, which then returns a row even when no input row matches"
 	}
 	trustSrc := untrusted == ""
 
@@ -191,9 +218,9 @@ func AnalyzeVerdicts(profile dialect.LexerProfile, maxTree dialect.Tree, maxR as
 	}
 
 	// Strict aggregates narrow only when every output row's group is
-	// non-empty: a statement-level GROUP BY with no grouping sets
-	// (trustSrc already excludes the latter).
-	groupedAggs := trustSrc && maxTree.HasGroupBy()
+	// non-empty: a statement-level GROUP BY in every shape, with no
+	// grouping sets (trustSrc already excludes the latter).
+	groupedAggs := trustSrc && shapes.grouped
 
 	// A target item's totality is a fact about ONE core's rows, before
 	// super-aggregation. A set operation adds the other branches' rows
@@ -437,7 +464,7 @@ func srcVerdict(col dialect.ColumnDesc, cat *cache.Catalog,
 	}
 	if p.poisoned {
 		return Verdict{Nullable: true,
-			Reason: qual + " is exposed through a hazardous subquery (set operation, grouping sets, a recursive or data-modifying CTE, a CTE read before its definition or redefined where it is read, or on SQLite a selected scalar subquery)"}
+			Reason: qual + " is exposed through a hazardous subquery (set operation, grouping sets, an aggregate without GROUP BY, a recursive or data-modifying CTE, a CTE read before its definition or redefined where it is read, or on SQLite a selected scalar subquery)"}
 	}
 	if p.inherited {
 		return Verdict{Nullable: true,
@@ -557,7 +584,7 @@ type cteEnv struct {
 	// within holds the definitions whose bodies enclose this point.
 	within []*cteBinding
 	// lateral: inside a LATERAL body, where a name may denote a column of
-	// an enclosing level (tracer).
+	// an enclosing level.
 	lateral bool
 }
 
@@ -787,7 +814,9 @@ func collectPresence(t dialect.Tree, env cteEnv,
 	}
 
 	for _, d := range t.DerivedRels() {
-		descend(d.Tree, false, env, maxR, names, nullExt || d.NullableSide, true, present, res, memo)
+		inner := env
+		inner.lateral = env.lateral || d.Lateral
+		descend(d.Tree, false, inner, maxR, names, nullExt || d.NullableSide, true, present, res, memo)
 	}
 }
 
@@ -828,6 +857,14 @@ func mergePresence(dst map[uint32]*presence, delta map[uint32]presence, grants b
 	}
 }
 
+// exposesColumns reports whether any of a body's projection items is a
+// column of its FROM clause: only those keep a table's attribution.
+func exposesColumns(sub dialect.Tree) bool {
+	return slices.ContainsFunc(sub.TargetItems(), func(ti dialect.TargetItem) bool {
+		return ti.Star || ti.Column != nil
+	})
+}
+
 // hasSublinkProjection reports whether any of a body's projection items
 // is a scalar subquery (TargetItem.Sublink). Only the SQLite frontend
 // sets that flag — the dialect whose column-origin attribution resolves
@@ -846,10 +883,10 @@ func hasSublinkProjection(sub dialect.Tree) bool {
 // data-modifying CTE never reaches descend (its poisoning is handled
 // at the reference site in collectPresence, where its PoisonTables are
 // in scope). A hazardous body (recursive CTE, set operation, grouping
-// sets) poisons every table it mentions: its output can carry those
-// tables' attribution while breaking their declared constraints
-// (SQLite attributes compound output to the FIRST branch's table;
-// grouping sets null grouping columns).
+// sets, columns beside an aggregate without GROUP BY) poisons every table
+// it mentions: its output can carry those tables' attribution while
+// breaking their declared constraints (SQLite attributes compound output
+// to the FIRST branch's table; grouping sets null grouping columns).
 func descend(sub dialect.Tree, recursive bool, env cteEnv,
 	maxR ast.Rendering, names nameKeys, nullExt, grants bool,
 	present map[uint32]*presence, res *instanceResolver,
@@ -875,7 +912,8 @@ func descend(sub dialect.Tree, recursive bool, env cteEnv,
 	// bodies poison without descending), so no key is re-entered before it
 	// is stored.
 	scratch := map[uint32]*presence{}
-	if recursive || sub.HasSetOperation() || sub.HasGroupingSets() || hasSublinkProjection(sub) {
+	implicitGroup := !sub.HasGroupBy() && exposesColumns(sub) && names.aggregates(sub, names.scope(sub, env))
+	if recursive || sub.HasSetOperation() || sub.HasGroupingSets() || hasSublinkProjection(sub) || implicitGroup {
 		// A body whose projection is a scalar subquery is a hazard on
 		// SQLite: sqlite3_column_origin_name resolves the outer column
 		// THROUGH the derived table / CTE and through the sublink to the
@@ -968,19 +1006,27 @@ func AnalyzeAll(profile dialect.LexerProfile, fe dialect.Frontend, rs []ast.Rend
 // AnalyzeAllVerdicts is AnalyzeAll with reasons: the union keeps the
 // first rendering's reason while a column stays non-nullable and
 // adopts the flipping rendering's reason when one turns it nullable.
+// Renderings vary one @choose block at a time, so an aggregate, a column and
+// a missing GROUP BY that come from different blocks meet in no rendering:
+// their grouping is taken over all of them.
 func AnalyzeAllVerdicts(profile dialect.LexerProfile, fe dialect.Frontend, rs []ast.Rendering, descs []dialect.Desc,
 	cat *cache.Catalog, overrides map[string]Verdict) ([]Verdict, error) {
 
-	var out []Verdict
+	rs = rs[:min(len(rs), len(descs))]
+	trees := make([]dialect.Tree, len(rs))
+	shapes := grouping{grouped: true}
 	for i, r := range rs {
-		if i >= len(descs) {
-			break
-		}
 		tree, err := fe.Parse(r.SQL)
 		if err != nil {
 			return nil, err
 		}
-		n := AnalyzeVerdicts(profile, tree, r, descs[i], cat, overrides)
+		trees[i] = tree
+		g := groupingOf(profile, tree, cat)
+		shapes = grouping{aggregates: shapes.aggregates || g.aggregates, grouped: shapes.grouped && g.grouped, stray: shapes.stray || g.stray}
+	}
+	var out []Verdict
+	for i, r := range rs {
+		n := analyzeShape(profile, trees[i], r, descs[i], cat, overrides, shapes)
 		if out == nil {
 			out = n
 			continue
