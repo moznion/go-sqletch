@@ -9,17 +9,18 @@ package mysql
 const NativeTestDDL = nativeTestDDL
 
 // NativeGap is a statement the native oracle accepts and the server
-// refuses with ServerErr.
+// refuses with ServerErr, for a parse error at ServerNear.
 type NativeGap struct {
 	Field, SQL string
 	ServerErr  uint16
+	ServerNear string
 }
 
 func NativeGaps() []NativeGap {
 	var out []NativeGap
 	for _, field := range sortedKeys(nativeFields) {
 		if tc := nativeFields[field]; tc.serverErr != 0 {
-			out = append(out, NativeGap{Field: field, SQL: tc.sql, ServerErr: tc.serverErr})
+			out = append(out, NativeGap{Field: field, SQL: tc.sql, ServerErr: tc.serverErr, ServerNear: tc.serverNear})
 		}
 	}
 	return out

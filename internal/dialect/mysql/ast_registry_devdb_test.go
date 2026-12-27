@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -46,8 +47,13 @@ func TestASTRegistry_ServerRefusesNativeGaps(t *testing.T) {
 	}
 	for _, gap := range gaps {
 		err := prepare(gap.SQL)
-		if myErr, ok := errors.AsType[*gomysql.MyError](err); !ok || myErr.Code != gap.ServerErr {
+		myErr, ok := errors.AsType[*gomysql.MyError](err)
+		if !ok || myErr.Code != gap.ServerErr {
 			t.Errorf("%s: the server answers %q with %v, want error %d", gap.Field, gap.SQL, err, gap.ServerErr)
+			continue
+		}
+		if near := "near '" + gap.ServerNear + "'"; gap.ServerNear != "" && !strings.Contains(myErr.Message, near) {
+			t.Errorf("%s: the server answers %q with %v, want it to stop %s", gap.Field, gap.SQL, err, near)
 		}
 	}
 }
