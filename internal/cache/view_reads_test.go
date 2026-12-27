@@ -1,0 +1,71 @@
+package cache
+
+import (
+	"encoding/json"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func viewCatalog() *Catalog {
+	return &Catalog{Tables: []Table{
+		{Schema: "s", Name: "orders", OID: 1},
+		{Schema: "s", Name: "acc", OID: 2},
+		{Schema: "s", Name: "v1", OID: 3, IsView: true},
+		{Schema: "s", Name: "v2", OID: 4, IsView: true},
+		{Schema: "s", Name: "v3", OID: 5, IsView: true},
+		{Schema: "s", Name: "v4", OID: 6, IsView: true},
+	}}
+}
+
+func TestSetViewReads_ClosureThroughViews(t *testing.T) {
+	c := viewCatalog()
+	c.SetViewReads(map[uint32][]RelName{
+		3: {{"s", "orders"}},
+		4: {{"s", "v1"}, {"s", "acc"}},
+		5: {{"s", "v4"}}, // v3 and v4 name each other
+		6: {{"s", "v3"}, {"other", "t"}},
+	}, nil)
+	if !c.ViewReads {
+		t.Fatal("ViewReads not set")
+	}
+	want := map[string][]RelName{
+		"v1": {{"s", "orders"}},
+		"v2": {{"s", "acc"}, {"s", "orders"}, {"s", "v1"}},
+		"v3": {{"other", "t"}, {"s", "v3"}, {"s", "v4"}},
+		"v4": {{"other", "t"}, {"s", "v3"}, {"s", "v4"}},
+	}
+	for _, tbl := range c.Tables {
+		if w, ok := want[tbl.Name]; ok {
+			if !reflect.DeepEqual(tbl.Reads, w) {
+				t.Errorf("%s reads %v, want %v", tbl.Name, tbl.Reads, w)
+			}
+		} else if tbl.Reads != nil || tbl.ReadsUnknown {
+			t.Errorf("base table %s carries view data", tbl.Name)
+		}
+	}
+}
+
+func TestSetViewReads_UnknownPropagates(t *testing.T) {
+	c := viewCatalog()
+	c.SetViewReads(map[uint32][]RelName{4: {{"s", "v1"}}, 5: {{"s", "acc"}}}, map[uint32]bool{3: true})
+	got := map[string]bool{}
+	for _, tbl := range c.Tables {
+		got[tbl.Name] = tbl.ReadsUnknown
+	}
+	if !got["v1"] || !got["v2"] || got["v3"] || got["v4"] {
+		t.Errorf("unknown = %v, want v1 and v2 only", got)
+	}
+}
+
+// A catalog without views must keep its bytes: the committed caches of
+// every view-free project stay valid.
+func TestSetViewReads_ViewFreeCatalogUnchanged(t *testing.T) {
+	c := &Catalog{Tables: []Table{{Schema: "s", Name: "orders", OID: 1, Cols: []Column{}}}}
+	before, _ := json.Marshal(c)
+	c.SetViewReads(nil, nil)
+	after, _ := json.Marshal(c)
+	if string(before) != string(after) || strings.Contains(string(after), "view_reads") {
+		t.Errorf("view-free catalog changed:\n%s\n%s", before, after)
+	}
+}

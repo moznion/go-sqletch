@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/moznion/go-sqletch/internal/config"
 	"github.com/moznion/go-sqletch/internal/diagnostics"
 	"github.com/moznion/go-sqletch/internal/dialect"
+	"github.com/moznion/go-sqletch/internal/policy"
 	"github.com/moznion/go-sqletch/internal/template"
 )
 
@@ -241,6 +243,26 @@ func TestResolvedChecks_PolicyEnforcement(t *testing.T) {
 	}
 	if found := findCode(d, diagnostics.CodePolicyUnscoped); found == nil {
 		t.Errorf("no SQLETCH124 from the shared pass: %+v", d)
+	}
+}
+
+// An opt-out for a policy that applies only through a view is not in
+// the weaver's record (the weaver has no catalog); the explain report
+// must still list it, or a CI check of the opt-out set misses it.
+func TestPolicyCoverageOf_ViewOptOut(t *testing.T) {
+	cq := &compiledQuery{
+		q: &template.QueryTemplate{PolicyOptOuts: []template.PolicyOptOut{
+			{Policy: "soft_delete", Reason: "recorded by the weaver"},
+			{Policy: "tenant_scope", Reason: "all-tenant report"},
+		}},
+		woven: []policy.WovenPolicy{{Policy: &policy.Policy{Name: "soft_delete"}, OptedOut: true, OptOutReason: "recorded by the weaver"}},
+	}
+	want := []policyCoverage{
+		{Name: "soft_delete", Status: "opted_out", Reason: "recorded by the weaver"},
+		{Name: "tenant_scope", Status: "opted_out", Reason: "all-tenant report"},
+	}
+	if got := policyCoverageOf(cq); !reflect.DeepEqual(got, want) {
+		t.Errorf("coverage %+v, want %+v", got, want)
 	}
 }
 

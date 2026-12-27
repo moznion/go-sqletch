@@ -140,7 +140,52 @@ func (o *Oracle) Snapshot(ctx context.Context) (*cache.Catalog, error) {
 			NotNull: notNull, HasDefault: hasDef,
 		})
 	}
-	return cat, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := o.viewReads(ctx, cat); err != nil {
+		return nil, err
+	}
+	return cat, nil
+}
+
+// viewReadsQuery lists, per view (and materialized view), the relations
+// its rewrite rule depends on: what the view's body reads, sublinks and
+// CTE bodies included. A view always depends on itself through its own
+// columns; that row is left out.
+const viewReadsQuery = `
+SELECT DISTINCT r.ev_class::oid, n.nspname, c.relname
+FROM pg_rewrite r
+JOIN pg_depend d ON d.classid = 'pg_rewrite'::regclass AND d.objid = r.oid
+                AND d.refclassid = 'pg_class'::regclass
+JOIN pg_class c ON c.oid = d.refobjid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE d.refobjid <> r.ev_class
+ORDER BY 1, 2, 3`
+
+// viewReads records what each view of cat reads (cache.Table.Reads).
+// What a function called by a view reads is not a dependency of the
+// view and stays invisible.
+func (o *Oracle) viewReads(ctx context.Context, cat *cache.Catalog) error {
+	rows, err := o.conn.Query(ctx, viewReadsQuery)
+	if err != nil {
+		return mapOracleErr(err)
+	}
+	defer rows.Close()
+	direct := map[uint32][]cache.RelName{}
+	for rows.Next() {
+		var view uint32
+		var schema, rel string
+		if err := rows.Scan(&view, &schema, &rel); err != nil {
+			return err
+		}
+		direct[view] = append(direct[view], cache.RelName{Schema: schema, Name: rel})
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	cat.SetViewReads(direct, nil)
+	return nil
 }
 
 func (o *Oracle) ServerVersion(ctx context.Context) (string, error) {

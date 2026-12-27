@@ -289,6 +289,40 @@ WHERE/HAVING subquery, its own WHERE clause — **in every reachable shape**
 (`SQLETCH124` otherwise). It runs in the same pass the LSP uses, so a
 violation appears live in your editor.
 
+### Views
+
+A policy names tables, and a query names whatever it reads. A view over
+a designated table is therefore a second name for the same rows, and
+the conjunct cannot be woven into the view's body. sqletch refuses such
+a query (`SQLETCH134`), whether it reads the view directly, through
+another view, or in a subquery:
+
+```sql
+CREATE VIEW recent_orders AS SELECT id, tenant_id, total FROM orders;
+```
+
+```sql
+-- name: ListRecent :many
+SELECT v.id, v.total FROM recent_orders AS v;   -- SQLETCH134
+```
+
+Three ways out:
+
+- **Designate the view.** Add it to the policy's `tables:`. It is then
+  scoped like a table, so it must expose the columns the predicate
+  names (`tenant_id` above).
+- **Read the table.** Write the view's body into the query.
+- **Opt out**, when the query is meant to cross the boundary.
+
+What each view reads is recorded in `.sqletch/cache/catalog.json` by a
+run that connects to the dev database. Two cases are refused without
+looking further: a view whose reads sqletch could not determine
+(SQLite: the body uses syntax the SQLite frontend does not parse;
+MySQL: the view names a table or view of another database), and a
+committed catalog written before sqletch recorded views (run `sqletch
+generate` once against the dev database). A function called by a view
+is not followed: if it reads a designated table, nothing reports it.
+
 `sqletch explain` reports per-query coverage — which policies apply,
 whether each is woven or opted out (with the reason) — and carries the
 same data as a `policies` array under `--format json`, so CI can

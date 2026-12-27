@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -790,6 +791,16 @@ func policyCoverageOf(cq *compiledQuery) []policyCoverage {
 			pc.Conjuncts = wp.Conjuncts
 		}
 		out = append(out, pc)
+	}
+	// An opt-out the weaver did not record still exempts the query: the
+	// policy applies through a view over one of its tables (design 14
+	// §16), which only the catalog-aware enforcement pass can see. That
+	// pass has already refused an opt-out naming an inapplicable policy
+	// (SQLETCH126), so what is left here is honored.
+	for _, o := range cq.q.PolicyOptOuts {
+		if !slices.ContainsFunc(out, func(pc policyCoverage) bool { return pc.Name == o.Policy }) {
+			out = append(out, policyCoverage{Name: o.Policy, Status: "opted_out", Reason: o.Reason})
+		}
 	}
 	return out
 }

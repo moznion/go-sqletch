@@ -198,7 +198,76 @@ func (o *Oracle) Snapshot(ctx context.Context) (*cache.Catalog, error) {
 			NotNull: notNull != 0, HasDefault: hasDef != 0,
 		})
 	}
+	if err := o.viewReads(cat); err != nil {
+		return nil, err
+	}
 	return cat, nil
+}
+
+// viewReadsQuery lists the tables and views each view of the current
+// database names (information_schema.VIEW_TABLE_USAGE, MySQL 8.0.13+).
+const viewReadsQuery = `
+SELECT view_name, table_schema, table_name, table_schema = DATABASE()
+FROM information_schema.view_table_usage
+WHERE view_schema = DATABASE()
+ORDER BY BINARY view_name, BINARY table_schema, BINARY table_name`
+
+// viewReads records what each view of cat reads (cache.Table.Reads).
+// A catalog without views asks the server nothing.
+func (o *Oracle) viewReads(cat *cache.Catalog) error {
+	views := map[string]uint32{}
+	for _, t := range cat.Tables {
+		if t.IsView {
+			views[t.Name] = t.OID
+		}
+	}
+	if len(views) == 0 {
+		return nil
+	}
+	res, err := o.conn.Execute(viewReadsQuery)
+	if err != nil {
+		return toOracleError(err)
+	}
+	defer res.Close()
+	var usage []viewUsage
+	for i := range res.Values {
+		view, err1 := res.GetString(i, 0)
+		schema, err2 := res.GetString(i, 1)
+		name, err3 := res.GetString(i, 2)
+		local, err4 := res.GetInt(i, 3)
+		if err := errors.Join(err1, err2, err3, err4); err != nil {
+			return fmt.Errorf("view reads row %d: %w", i, err)
+		}
+		// GetString aliases pooled buffers (see Snapshot).
+		usage = append(usage, viewUsage{view: strings.Clone(view), schema: strings.Clone(schema), name: strings.Clone(name), local: local != 0})
+	}
+	cat.SetViewReads(viewReadsOf(views, usage))
+	return nil
+}
+
+// viewUsage is one VIEW_TABLE_USAGE row; local says the relation is in
+// the snapshot's own database.
+type viewUsage struct {
+	view, schema, name string
+	local              bool
+}
+
+// viewReadsOf turns the usage rows into SetViewReads' arguments. A
+// relation of another database is not in the catalog: if it is a view,
+// nothing here says what it reads, so the view naming it is unknown.
+func viewReadsOf(views map[string]uint32, usage []viewUsage) (direct map[uint32][]cache.RelName, unknown map[uint32]bool) {
+	direct, unknown = map[uint32][]cache.RelName{}, map[uint32]bool{}
+	for _, u := range usage {
+		oid, ok := views[u.view]
+		if !ok {
+			continue
+		}
+		direct[oid] = append(direct[oid], cache.RelName{Schema: u.schema, Name: u.name})
+		if !u.local {
+			unknown[oid] = true
+		}
+	}
+	return direct, unknown
 }
 
 // snapshotAtt narrows an information_schema ordinal_position to the

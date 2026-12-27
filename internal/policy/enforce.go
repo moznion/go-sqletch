@@ -1,9 +1,11 @@
 package policy
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/moznion/go-sqletch/internal/ast"
+	"github.com/moznion/go-sqletch/internal/cache"
 	"github.com/moznion/go-sqletch/internal/diagnostics"
 	"github.com/moznion/go-sqletch/internal/dialect"
 	"github.com/moznion/go-sqletch/internal/template"
@@ -39,6 +41,21 @@ import (
 func Enforce(profile dialect.LexerProfile, fe dialect.Frontend, pols []Policy, q *template.QueryTemplate,
 	tree dialect.Tree, maxR ast.Rendering) []diagnostics.Diagnostic {
 
+	return EnforceWithCatalog(profile, fe, pols, q, tree, maxR, nil)
+}
+
+// EnforceWithCatalog is Enforce plus the one check that needs the
+// schema (design 14 §16): a policy designates tables by the name a
+// query writes, so a view over a designated table would be read
+// unscoped. Such a read is SQLETCH134 unless the policy designates the
+// view itself or the query opts out; it also makes the policy apply to
+// the query, so that opt-out is not SQLETCH126. A view whose reads the
+// catalog does not know (cache.Table.ReadsUnknown, or a catalog that
+// predates the record) is refused whatever it reads. A nil catalog
+// skips the check.
+func EnforceWithCatalog(profile dialect.LexerProfile, fe dialect.Frontend, pols []Policy, q *template.QueryTemplate,
+	tree dialect.Tree, maxR ast.Rendering, cat *cache.Catalog) []diagnostics.Diagnostic {
+
 	var diags []diagnostics.Diagnostic
 
 	kind := tree.Kind()
@@ -55,6 +72,9 @@ func Enforce(profile dialect.LexerProfile, fe dialect.Frontend, pols []Policy, q
 	over, overNested := overreadDeep(profile, fe, q, deep)
 	nested := append(tree.NestedDML(), overNested...)
 	applies := func(p *Policy) bool {
+		if _, ok := viewReadFor(p, may, cat, kind, rels, deep, over, conflict, nested); ok {
+			return true
+		}
 		return analyzeApplicability(p, may, kind, rels, deep, conflict, nested).active || len(designatedOverread(p, may, over, kind)) > 0
 	}
 
@@ -134,6 +154,21 @@ func Enforce(profile dialect.LexerProfile, fe dialect.Frontend, pols []Policy, q
 		p := &pols[i]
 		a := analyzeApplicability(p, may, kind, rels, deep, conflict, nested)
 		if _, ok := optOutFor(q, p.Name); ok {
+			continue
+		}
+		if vr, ok := viewReadFor(p, may, cat, kind, rels, deep, over, conflict, nested); ok {
+			d := diagnostics.Errorf(diagnostics.CodePolicyViewRead, q.HeaderSpan,
+				"query reads view %q, which reads policy-designated table %q: policy %q cannot scope a read through a view",
+				vr.view, vr.table, p.Name)
+			if vr.unknown {
+				d = diagnostics.Errorf(diagnostics.CodePolicyViewRead, q.HeaderSpan,
+					"query reads view %q, and the schema snapshot does not say which tables it reads: policy %q cannot rule out a designated table behind it",
+					vr.view, p.Name).
+					WithHint("run `sqletch generate` against the dev database to record what the view reads; if the record stays unknown, add %q to the policy's `tables:` or opt out with `-- @policy-optout: %s (reason)`", vr.view, p.Name)
+			} else {
+				d = d.WithHint("add %q to the policy's `tables:` (the view must expose the columns the predicate names), read %q directly, or opt out with `-- @policy-optout: %s (reason)`", vr.view, vr.table, p.Name)
+			}
+			diags = append(diags, d)
 			continue
 		}
 		// Weaver-regression backstop: a designated read confined to a
@@ -290,4 +325,102 @@ func onScanFor(profile dialect.LexerProfile, q *template.QueryTemplate, maxR ast
 	res := joinOn(profile, q, tOff, r.Join)
 	memo[tOff] = &res
 	return &res
+}
+
+// viewRead is a view the query reads that the policy cannot scope: it
+// reads the designated table, or (unknown) nothing says what it reads.
+type viewRead struct {
+	view, table string
+	unknown     bool
+}
+
+// viewReadFor reports the first view among the query's relations that
+// policy p governs without designating it. A view counts when it is
+// read and the policy governs reads of this statement kind, or written
+// and the policy covers the kind (an INSERT target only through a
+// row-modifying conflict arm; the target of a data-modifying CTE under
+// that CTE's kind), the rules analyzeApplicability applies to a
+// designated table. over is the non-maximal overread set
+// (overreadDeep): a view read only there is a read too. A name is
+// matched to every catalog view sharing its "may" key, whatever its
+// schema, and a CTE of the same name does not hide the view: both err
+// towards refusing.
+func viewReadFor(p *Policy, may func(string) string, cat *cache.Catalog, kind dialect.StmtKind,
+	rels []topRel, deep []dialect.TableRef, over map[string]bool, conflict conflictArm, nested []dialect.NestedDML) (viewRead, bool) {
+
+	if cat == nil {
+		return viewRead{}, false
+	}
+	views := map[string][]*cache.Table{}
+	for i := range cat.Tables {
+		if t := &cat.Tables[i]; t.IsView {
+			views[may(t.Name)] = append(views[may(t.Name)], t)
+		}
+	}
+	if len(views) == 0 {
+		return viewRead{}, false
+	}
+	written := map[string]int{}
+	for _, r := range rels {
+		if r.Table != "" && (r.DMLTarget || kind == dialect.StmtInsert) {
+			written[may(r.Table)]++
+		}
+	}
+	// The kinds under which the statement's target is modified: its own
+	// kind; for an INSERT only a row-modifying conflict arm; for an
+	// UPDATE also a conflict arm that deletes other rows (SQLite UPDATE
+	// OR REPLACE) — updateConflictTarget's rule.
+	writes := p.appliesTo(kind)
+	switch kind {
+	case dialect.StmtInsert:
+		writes = conflict.governedBy(p)
+	case dialect.StmtUpdate:
+		writes = writes || conflict.del && conflict.governedBy(p)
+	}
+	// A data-modifying CTE writes under its own kind, whatever the
+	// outer statement is.
+	nestedWrite := map[string]bool{}
+	for _, d := range nested {
+		if d.Table != "" && p.coversNested(d) {
+			nestedWrite[may(d.Table)] = true
+		}
+	}
+	reads := p.governsReads(kind)
+	total := map[string]int{}
+	var order []string
+	for _, tr := range deep {
+		k := may(tr.Name)
+		if total[k] == 0 {
+			order = append(order, k)
+		}
+		total[k]++
+	}
+	overKeys := make([]string, 0, len(over))
+	for k := range over {
+		if total[k] == 0 {
+			overKeys = append(overKeys, k)
+		}
+		total[k]++
+	}
+	slices.Sort(overKeys)
+	for _, k := range append(order, overKeys...) {
+		governed := (written[k] > 0 && writes) || (total[k] > written[k] && reads) || nestedWrite[k]
+		if !governed {
+			continue
+		}
+		for _, v := range views[k] {
+			if p.designates(may, v.Name) {
+				continue
+			}
+			if !cat.ViewReads || v.ReadsUnknown {
+				return viewRead{view: v.Name, unknown: true}, true
+			}
+			for _, r := range v.Reads {
+				if p.designates(may, r.Name) {
+					return viewRead{view: v.Name, table: r.Name}, true
+				}
+			}
+		}
+	}
+	return viewRead{}, false
 }
