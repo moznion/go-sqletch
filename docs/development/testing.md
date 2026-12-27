@@ -115,6 +115,7 @@ breaks one is not done, whatever the unit suites say.
 | Suite | Property | PostgreSQL | MySQL | SQLite |
 |---|---|---|---|---|
 | Shape property | every enumerable shape of the fixture templates PREPAREs and EXPLAINs, with the types of the verified renderings | `TestPropertyAllShapesPrepareAndPlan` | `TestMySQLPropertyAllShapesPrepareAndPlan` | `TestSQLitePropertyAllShapesPrepareAndPlan` |
+| Accepted ⇒ every shape sound | generated templates that `check` accepts have no shape that fails to PREPARE or EXPLAIN or that changes a type, and templates that only the interaction renderings reject have such a shape; without those renderings the same inputs must yield findings | `TestShapesSound_Postgres*`, `FuzzShapesSound_Postgres` | — | — |
 | Verdict soundness property | every shape runs on NULL-heavy data; no column judged non-null returns NULL | `TestPropertyVerdictSoundness` | `TestMySQLPropertyVerdictSoundness` | `TestSQLitePropertyVerdictSoundness` |
 | Nullability counterexamples | the proven unsound narrowings stay nullable against the real engine | `TestNullabilitySoundnessAdversarial` | `TestMySQLNullabilitySoundnessAdversarial`, `TestNullabilityNameFold_MySQL*` | `TestSQLiteNullabilitySoundnessAdversarial`, `TestNullabilityNameFold_SQLite` |
 | Generated-module full loop | real CLI generates cold, the generated package is compiled as its own module and run against the live database, scanning NULL-heavy seed data into generated structs | `TestGeneratedModuleEndToEnd` | `TestMySQLCLIAndGeneratedModule` | `TestSQLiteCLIAndGeneratedModule` |
@@ -236,6 +237,8 @@ and template DoS is a known limitation).
 4. Soundness properties an engine can decide
    (`FuzzPolicyWeaveNoLeak_*`: woven SQL executed against two tenants, and
    against one tenant alone, where it must equal the unwoven SQL;
+   `FuzzShapesSound_*`: every shape of an accepted template prepares, with
+   the verified types, and
    `FuzzNullabilitySound_*`: a column judged non-null never returns NULL
    on generated queries over NULL-heavy data).
 5. Robustness/determinism of offline oracles (`FuzzNativeDescribe`).
@@ -267,7 +270,7 @@ files) SHOULD have robustness targets.
 | Lane | Targets | Budget | Corpus |
 |---|---|---|---|
 | PR smoke (`ci.yml`) | the eight plain targets | 30 s each | empty every run |
-| Nightly (`fuzz-nightly.yml`) | all twelve, server dialects included | 10 min each (dispatchable) | committed to the `fuzz-corpus` branch, compounding |
+| Nightly (`fuzz-nightly.yml`) | all thirteen, server dialects included | 10 min each (dispatchable) | committed to the `fuzz-corpus` branch, compounding |
 | Seeds in `go test` | every target | — | `f.Add` + `testdata/fuzz/` |
 
 A nightly crasher fails the run and is uploaded as an artifact; it is

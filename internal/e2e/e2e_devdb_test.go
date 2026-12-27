@@ -350,7 +350,7 @@ func TestPropertyAllShapesPrepareAndPlan(t *testing.T) {
 				if err != nil {
 					t.Fatalf("shape %s fails to prepare: %v\nSQL:\n%s", k, err, r.SQL)
 				}
-				if diags, ok := types.Check(k.String(), r, desc); !ok {
+				if diags, ok := types.Check("shape "+k.String(), r, desc); !ok {
 					t.Fatalf("shape %s has other types than the verified renderings: %+v\nSQL:\n%s", k, diags, r.SQL)
 				}
 				if err := oracle.Plan(ctx, r.SQL); err != nil {

@@ -100,10 +100,13 @@ Structural rules confine the constructs to positions where that
 argument holds, so verifying
 
 1. the *maximal* rendering (all fragments on), plus
-2. each `@choose` case,
+2. each `@choose` case, and
+3. the few shapes in which parts of the query affect each other (two
+   `@choose` blocks, or a parameter whose type depends on which
+   fragments are present),
 
-guarantees every reachable shape parses, resolves, and type-checks —
-at cost linear in template size, not shape count. Types come from
+guarantees every reachable shape parses, resolves, and type-checks,
+without enumerating the shapes. Types come from
 PostgreSQL itself (`PREPARE`/`Describe` against a dev database), so
 there is no hand-written inference engine to disagree with your server.
 

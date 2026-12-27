@@ -33,9 +33,10 @@ CREATE TABLE organization_users (
 `
 
 // shapeTypeCases are templates in which PostgreSQL infers a parameter's
-// type from whichever fragments are present. codes is what
-// check --exhaustive must report; the cast variants are the fix the
-// hint gives.
+// type from whichever fragments are present, or in which two blocks only
+// fit together in some combinations. codes is what plain generate must
+// report; the variants without codes are the fix, and check --exhaustive
+// must agree with them.
 var shapeTypeCases = []struct {
 	name, sql string
 	codes     []diagnostics.Code
@@ -90,6 +91,78 @@ WHERE u.id >= :min
   AND (u.id = :min OR u.status = :status)
 @endif
 ORDER BY u.id;`, nil},
+	{"parameter without a type", `SELECT u.id FROM users AS u
+WHERE TRUE
+@if-present(status)
+  AND (u.id >= :min OR u.status = :status)
+@endif
+  AND :min IS NOT NULL
+ORDER BY u.id;`, []diagnostics.Code{diagnostics.CodeIndeterminateParam}},
+	{"projection case outside a GROUP BY case", `SELECT
+@choose(proj)
+@case(status)
+u.status
+@case(email)
+u.email
+@end
+ AS v, count(*) AS n
+FROM users AS u
+@choose(grp)
+@case(both)
+GROUP BY u.status, u.email
+@case(status_only)
+GROUP BY u.status
+@end
+;`, []diagnostics.Code{diagnostics.CodeOracleFailure}},
+	{"projection cases inside every GROUP BY case", `SELECT
+@choose(proj)
+@case(status)
+u.status
+@case(email)
+u.email
+@end
+ AS v, count(*) AS n
+FROM users AS u
+@choose(grp)
+@case(both)
+GROUP BY u.status, u.email
+@case(more)
+GROUP BY u.status, u.email, u.due_on
+@end
+;`, nil},
+	{"ORDER BY default outside a GROUP BY case", `SELECT count(*) AS n
+FROM users AS u
+@choose(grp)
+@case(both)
+GROUP BY u.status, u.email
+@case(status_only)
+GROUP BY u.status
+@end
+@order-by(sort)
+@key(status)
+u.status
+@default
+ORDER BY u.email
+@end
+;`, []diagnostics.Code{diagnostics.CodeOracleFailure}},
+	{"DISTINCT projection cases sorted by the output column", `SELECT DISTINCT
+@choose(proj)
+@case(status)
+u.status
+@case(email)
+u.email
+@case(both)
+u.status || u.email
+@end
+ AS v
+FROM users AS u
+@choose(sort)
+@case(v)
+ORDER BY v
+@case(status)
+ORDER BY 1
+@end
+;`, nil},
 	// One of the two joins is always there, so :at always is a
 	// timestamptz; no call reaches the shape without both.
 	{"complementary @when joins", `SELECT u.id FROM users AS u
@@ -120,7 +193,7 @@ WHERE TRUE
 ORDER BY u.id;`, nil},
 }
 
-func TestCheckExhaustive_ShapeTypes(t *testing.T) {
+func TestCheck_InteractingShapes(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	dsn, cleanup, err := devdb.AcquireDSN(ctx, devdb.Config{DSN: os.Getenv("SQLETCH_TEST_DSN"), ServerVersion: "16"})
@@ -152,21 +225,22 @@ cache:
 			configPath := filepath.Join(dir, "sqletch.yaml")
 			opts := cli.RunOptions{AllowDestructive: true}
 			var out, errW bytes.Buffer
-			if code := cli.Generate(ctx, configPath, false, opts, &out, &errW); code != cli.ExitOK {
-				t.Fatalf("generate: exit %d\n%s", code, errW.String())
-			}
-			out.Reset()
-			errW.Reset()
-			code := cli.Check(ctx, configPath, true, false, opts, &out, &errW)
+			code := cli.Generate(ctx, configPath, false, opts, &out, &errW)
 			if len(tc.codes) == 0 {
 				if code != cli.ExitOK {
+					t.Fatalf("generate: exit %d\n%s", code, errW.String())
+				}
+				out.Reset()
+				errW.Reset()
+				if code := cli.Check(ctx, configPath, true, false, opts, &out, &errW); code != cli.ExitOK {
 					t.Fatalf("check --exhaustive: exit %d\n%s", code, errW.String())
 				}
 				return
 			}
 			if code != cli.ExitDiagnostics {
-				t.Fatalf("check --exhaustive: exit %d, want %d\n%s%s", code, cli.ExitDiagnostics, out.String(), errW.String())
+				t.Fatalf("generate: exit %d, want %d\n%s%s", code, cli.ExitDiagnostics, out.String(), errW.String())
 			}
+			t.Log(errW.String())
 			for _, want := range tc.codes {
 				if !strings.Contains(errW.String(), string(want)) {
 					t.Errorf("missing %s:\n%s", want, errW.String())

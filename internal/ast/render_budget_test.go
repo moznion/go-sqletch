@@ -54,10 +54,10 @@ SELECT u.id FROM users AS u
 WHERE u.status @in(:statuses);
 `
 	qIn := scanOne(t, inTmpl)
-	if got, rs := RenderingCount(mysql.Profile{}, qIn), mustRenderings(t, mysql.Profile{}, qIn); got != len(rs) || got != 2 {
+	if got, rs := countOnly(t, mysql.Profile{}, qIn, 0), mustRenderings(t, mysql.Profile{}, qIn); got != len(rs) || got != 2 {
 		t.Fatalf("inTmpl (mysql): RenderingCount=%d len=%d, want 2", got, len(rs))
 	}
-	if got, rs := RenderingCount(postgres.Profile{}, qIn), mustRenderings(t, postgres.Profile{}, qIn); got != len(rs) || got != 1 {
+	if got, rs := countOnly(t, postgres.Profile{}, qIn, 0), mustRenderings(t, postgres.Profile{}, qIn); got != len(rs) || got != 1 {
 		t.Fatalf("inTmpl (postgres): RenderingCount=%d len=%d, want 1", got, len(rs))
 	}
 }
@@ -77,7 +77,7 @@ func TestRenderingCount_ManyCases(t *testing.T) {
 
 	// maximal(1) + ((cases named + default) - 1) = 1 + cases.
 	want := 1 + cases
-	if got := RenderingCount(postgres.Profile{}, q); got != want {
+	if got := countOnly(t, postgres.Profile{}, q, 0); got != want {
 		t.Fatalf("RenderingCount = %d, want %d", got, want)
 	}
 	if rs := mustRenderings(t, postgres.Profile{}, q); len(rs) != want {
@@ -88,5 +88,14 @@ func TestRenderingCount_ManyCases(t *testing.T) {
 func count(t *testing.T, prof dialect.LexerProfile, src string) (int, []Rendering) {
 	t.Helper()
 	q := scanOne(t, src)
-	return RenderingCount(prof, q), mustRenderings(t, prof, q)
+	return countOnly(t, prof, q, 0), mustRenderings(t, prof, q)
+}
+
+func countOnly(t *testing.T, prof dialect.LexerProfile, q *template.QueryTemplate, limit int) int {
+	t.Helper()
+	n, err := RenderingCount(prof, q, limit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
 }

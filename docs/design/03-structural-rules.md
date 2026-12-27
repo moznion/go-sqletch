@@ -199,6 +199,9 @@ an alias defined in *another* case is impossible in v0.1 (no
 alias-defining slots) — the full R8 machinery (name-definition
 tracking per case) is specified in 08 for the v0.2 projection slot.
 
+R8 covers names only. Clauses also depend on each other through
+`GROUP BY` and `DISTINCT`; the pair renderings of 02 §1 cover that.
+
 ## 9. Shape enumeration (`internal/shape`)
 
 Not a rule, but delivered in this phase for `explain`/`--exhaustive`:
