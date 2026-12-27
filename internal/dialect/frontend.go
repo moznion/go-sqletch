@@ -58,6 +58,15 @@ type RelRef struct {
 	// subquery) — or fails. MySQL cannot alias a join group; SQLite sets
 	// JoinAliased instead.
 	JoinAliasHidden bool
+	// ColumnAliases is the column list after the alias (PostgreSQL
+	// `orgs AS o(x, y)`): it renames the relation's columns in order, and
+	// the columns beyond it keep their names. nil without one. MySQL and
+	// SQLite accept such a list on no table.
+	ColumnAliases []string
+	// JoinColumnsRenamed reports that the relation sits inside a join group
+	// whose alias has a column list (`(a JOIN b) AS j(x, y)`), so a bare name
+	// can mean another column than the relation's.
+	JoinColumnsRenamed bool
 	// JoinAliased reports that the relation sits inside parentheses that
 	// carry an alias (SQLite `(a JOIN b) AS j`, `(a) AS j`). Relations does
 	// not report that alias, and the relation's own name may not be visible.
