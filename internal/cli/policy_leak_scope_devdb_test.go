@@ -2,7 +2,11 @@
 
 package cli
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/moznion/go-sqletch/runtime"
+)
 
 // The server dialects of the deterministic leak enumerations
 // (policy_leak_scope_test.go). The name enumeration is thinned: its
@@ -46,4 +50,16 @@ func TestPolicyWeaveNoLeak_Statements_MySQL(t *testing.T) {
 	if n := checkStatements(t, d, newMySQLLeakEngine(t), hiddenReadsCommon, hiddenReadsMySQL, ineffectiveConjuncts, constructCases); n < 80 {
 		t.Errorf("only %d statements were woven: the lists no longer exercise the weaver", n)
 	}
+}
+
+func TestPolicyWeaveNoLeak_FilterTrees_Postgres(t *testing.T) {
+	eng := newPostgresLeakEngine(t)
+	requireFilterTreeRows(t, checkFilterTrees(t, postgresLeakDialect, eng, runtime.StyleDollar))
+	checkFilterTreeBindOrder(t, postgresLeakDialect, eng, runtime.StyleDollar)
+}
+
+func TestPolicyWeaveNoLeak_FilterTrees_MySQL(t *testing.T) {
+	d, eng := mysqlLeakDialectFor(), newMySQLLeakEngine(t)
+	requireFilterTreeRows(t, checkFilterTrees(t, d, eng, runtime.StyleQuestion))
+	checkFilterTreeBindOrder(t, d, eng, runtime.StyleQuestion)
 }

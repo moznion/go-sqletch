@@ -269,10 +269,17 @@ files) SHOULD have robustness targets.
   (`TestPolicyWeaveNoLeak_NameCollisions_*`,
   `TestPolicyWeaveNoLeak_Statements_*`). The server dialects run a
   thinned enumeration; `SQLETCH_LEAK_FULL=1` runs all of it.
+- **Execution of what the runtime composes, for every dimension the
+  reference renderer cannot produce.** A `@filter-tree` value is built by
+  the caller, so no enumerated shape contains it: the leak property runs
+  each tree a caller can build from a template's predicates through
+  `runtime.ComposeTreeStyle` over the woven template's fragments
+  (`TestPolicyWeaveNoLeak_FilterTrees_*`).
 - **Distinct values for distinct parameters** wherever the property
   depends on bind order: with one value for all of them, a rendering
   whose placeholders and bind order disagree runs as intended
-  (`bindOrderLeak`, `mutatingBindOrderLeak`).
+  (`bindOrderLeak`, `mutatingBindOrderLeak`,
+  `checkFilterTreeBindOrder`).
 - **No execution outside a rolled-back transaction for a statement that
   can modify rows**, decided from the statement (its kind, a
   data-modifying CTE), never from whether it returns rows: `DELETE …
