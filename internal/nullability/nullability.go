@@ -375,7 +375,7 @@ func (k nameKeys) column(t *cache.Table, name string) *cache.Column {
 
 // instance is one named, non-guarded skeleton FROM relation resolved
 // against the catalog (nameKeys.tables): table is nil when the name only
-// may denote the tables in may, or a column list renames its columns.
+// may denote the tables in may.
 type instance struct {
 	dialect.RelRef
 	table *cache.Table
@@ -441,12 +441,20 @@ func (r *instanceResolver) elsewhere(inst instance, column string) bool {
 	return first != inst.item || inst.NullableSide && slices.Contains(r.items[first+1:], name)
 }
 
-// add records the relation whose name was appended to items last. Behind a
-// column list a name need not be the catalog column of that name.
-func (r *instanceResolver) add(rel dialect.RelRef, certain *cache.Table, may []*cache.Table) {
-	if len(rel.ColumnAliases) > 0 || rel.JoinColumnsRenamed {
-		certain = nil
+// renamed reports whether a column alias list gives c, a column of inst's
+// table, another name. Its catalog name then means another column. The
+// catalog omits dropped and system columns, as the list does. A join
+// group's list counts as renaming every column in the group.
+func (r *instanceResolver) renamed(inst instance, c *cache.Column) bool {
+	if inst.JoinColumnsRenamed {
+		return true
 	}
+	i := slices.IndexFunc(inst.table.Cols, func(o cache.Column) bool { return o.Att == c.Att })
+	return i < len(inst.ColumnAliases) && r.names.col(inst.ColumnAliases[i]) != r.names.col(c.Name)
+}
+
+// add records the relation whose name was appended to items last.
+func (r *instanceResolver) add(rel dialect.RelRef, certain *cache.Table, may []*cache.Table) {
 	r.rels = append(r.rels, instance{RelRef: rel, table: certain, may: may, item: len(r.items) - 1})
 }
 
@@ -472,7 +480,7 @@ func (r *instanceResolver) resolve(fields []string) (instance, *cache.Column, bo
 		// Beside an opaque relation the folds must not credit more names
 		// than the exact comparison of table and column does.
 		if n == 1 && found.table != nil {
-			if c := r.names.column(found.table, fields[0]); c != nil &&
+			if c := r.names.column(found.table, fields[0]); c != nil && !r.renamed(found, c) &&
 				(!r.opaque || c.Name == fields[0] && found.Table == found.table.Name) {
 				return found, c, true
 			}
@@ -483,7 +491,7 @@ func (r *instanceResolver) resolve(fields []string) (instance, *cache.Column, bo
 				continue
 			}
 			if inst.table != nil && !r.elsewhere(inst, fields[1]) {
-				if c := r.names.column(inst.table, fields[1]); c != nil {
+				if c := r.names.column(inst.table, fields[1]); c != nil && !r.renamed(inst, c) {
 					return inst, c, true
 				}
 			}

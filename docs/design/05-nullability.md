@@ -550,12 +550,20 @@ escape hatches pinned by the adversarial suite:
    only the first item, and only if that is not null-extended. The same
    cases apply to the arguments of strict aggregates: in
    `orgs AS o LEFT JOIN (…) AS g USING (id) JOIN members AS g USING (id)`,
-   `max(g.id)` reads the null-extended derived table. On PostgreSQL a
-   column list (`orgs AS o(id, x)`, also after the alias of a join group;
-   `RelRef.ColumnAliases`, `RelRef.JoinColumnsRenamed`) gives columns other
-   names than the catalog's, so neither a filter nor an aggregate argument
-   that names a column of such a relation narrows anything. A column with a source reported by the server
-   keeps its verdict there.
+   `max(g.id)` reads the null-extended derived table. **A column alias
+   list** (PostgreSQL `orgs AS o(x, y)`; `RelRef.ColumnAliases`) renames the
+   table's columns in order, and those beyond it keep their names. Dropped
+   and system columns take no position, and the catalog omits them, too. In
+   `FROM members AS m(org_id, email, x)`, `m.org_id` is the column `id` of
+   the catalog and `m.x` is its `org_id`. A name therefore resolves to a
+   catalog column only if that column keeps the name, qualified or not, in
+   filters and in the arguments of strict aggregates; a new name never
+   narrows anything. A list on a join group (`(a JOIN b) AS j(x, y)`;
+   `RelRef.JoinColumnsRenamed`) counts as renaming every column of the
+   tables in the group. A column with a source reported by the server keeps
+   its verdict whatever its name. MySQL and SQLite accept such lists on no
+   table or join group. Lists on derived tables, CTEs and table functions
+   need no rule here: no column of theirs is resolved by name.
    **UPDATE … RETURNING is EXEMPT wholesale**: the "WHERE
    runs after the joins" premise fails there — the WHERE tests the OLD
    row while RETURNING yields the NEW one, so

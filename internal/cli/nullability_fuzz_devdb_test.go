@@ -28,7 +28,7 @@ func postgresNullDialect() nullDialect {
 	return nullDialect{
 		name: "postgres", rightJoin: true, fullJoin: true, lateral: true, rowField: true, nestedWith: true,
 		filterAgg: true, rollup: "ROLLUP (%s)", returning: true,
-		dmlCTE: true, inherit: true, sfx: fmt.Sprintf("_p%d", os.Getpid()),
+		dmlCTE: true, inherit: true, tableLists: true, sfx: fmt.Sprintf("_p%d", os.Getpid()),
 	}
 }
 
@@ -133,19 +133,28 @@ func FuzzNullabilitySound_Postgres(f *testing.F) {
 		f.Add(nullCastInput(i))
 		// 1, among others, has a column and ROLLUP in cases of two blocks.
 		f.Add(nullBlocksInput(i))
+		f.Add(nullListInput(i))
+		f.Add(nullListOuterInput(i))
+		f.Add(nullListBlocksInput(i))
 	}
 	// Null extension into a CTE, F1a, UPDATE … RETURNING (see the SQLite
 	// target).
 	for _, i := range []int{1834, 2781, 3684} {
 		f.Add(nullInput(i))
 	}
-	f.Add(nullMergedInput(652))  // IS NOT NULL on a name USING merges with the null-extended column
-	f.Add(nullSharedInput(6084)) // IS NOT NULL on an item named like a relation that a join group's alias hides
-	f.Add(nullCTEInput(32011))   // a WITH RECURSIVE body reading another CTE, null-extended outside
-	f.Add(nullOuterInput(1104))  // an outer column returned by a null-extended LATERAL body
-	f.Add(nullOuterInput(44912)) // the same below grouping sets
-	f.Add(nullCastInput(5256))   // an outer column under casts to its own type
-	f.Add(nullCastInput(11473))  // the same over a field of the row
+	f.Add(nullMergedInput(652))      // IS NOT NULL on a name USING merges with the null-extended column
+	f.Add(nullSharedInput(6084))     // IS NOT NULL on an item named like a relation that a join group's alias hides
+	f.Add(nullListInput(330))        // IS NOT NULL on a name that a table's column list gives to another column
+	f.Add(nullListInput(273))        // the same with a join group's column list
+	f.Add(nullListInput(85333))      // a strict aggregate over a name that a table's column list gives to another column
+	f.Add(nullListOuterInput(4788))  // a filter on a name that a column list moved, with nullGen.outerReads
+	f.Add(nullListOuterInput(3435))  // an outer column under the name that a column list gives it
+	f.Add(nullListBlocksInput(4653)) // a filter on a name that a column list moved, with nullGen.blocks
+	f.Add(nullCTEInput(32011))       // a WITH RECURSIVE body reading another CTE, null-extended outside
+	f.Add(nullOuterInput(1104))      // an outer column returned by a null-extended LATERAL body
+	f.Add(nullOuterInput(44912))     // the same below grouping sets
+	f.Add(nullCastInput(5256))       // an outer column under casts to its own type
+	f.Add(nullCastInput(11473))      // the same over a field of the row
 	eng := newPostgresNullEngine(f)
 	f.Fuzz(func(t *testing.T, raw []byte) {
 		checkVerdictSound(t, postgresNullDialect(), eng, raw)
@@ -266,6 +275,21 @@ func TestNullabilitySound_PostgresMergedColumnsAreLive(t *testing.T) {
 
 func TestNullabilitySound_PostgresSharedNamesAreLive(t *testing.T) {
 	checkNullGeneratorLive(t, postgresNullDialect(), newPostgresNullEngine(t), nullSharedInput, 1500, "item named like a hidden relation")
+}
+
+func TestNullabilitySound_PostgresColumnListsAreLive(t *testing.T) {
+	checkNullGeneratorLive(t, postgresNullDialect(), newPostgresNullEngine(t), nullListInput, 1500,
+		nullListKinds...)
+}
+
+func TestNullabilitySound_PostgresColumnListsWithOuterReadsAreLive(t *testing.T) {
+	checkNullGeneratorLive(t, postgresNullDialect(), newPostgresNullEngine(t), nullListOuterInput, 1500,
+		append([]string{"JOIN LATERAL"}, nullListKinds...)...)
+}
+
+func TestNullabilitySound_PostgresColumnListsWithChooseBlocksAreLive(t *testing.T) {
+	checkNullGeneratorLive(t, postgresNullDialect(), newPostgresNullEngine(t), nullListBlocksInput, 1500,
+		append([]string{"a column and grouping sets from two blocks"}, nullListKinds...)...)
 }
 
 func TestNullabilitySound_MySQLMergedColumnsAreLive(t *testing.T) {
