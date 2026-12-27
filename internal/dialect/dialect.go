@@ -198,6 +198,73 @@ func PipesAreOr(profile LexerProfile) bool {
 	return ok && p.PipesOr()
 }
 
+// TrailingJoinQual is implemented by lexer profiles whose dialect allows
+// a join qualification (ON/USING) only directly after the join's right
+// operand, and allows EVERY join to have none — an outer join included
+// (SQLite). A join there is complete at the next join keyword, so an ON
+// that follows belongs to the later join. On PostgreSQL and MySQL an
+// outer join without a qualification so far is still open and takes a
+// later one (`a LEFT JOIN b JOIN c ON p ON q`), so they leave it
+// unimplemented.
+type TrailingJoinQual interface {
+	TrailingJoinQual() bool
+}
+
+// JoinQualIsTrailing reports whether profile's dialect has the
+// TrailingJoinQual property.
+func JoinQualIsTrailing(profile LexerProfile) bool {
+	p, ok := profile.(TrailingJoinQual)
+	return ok && p.TrailingJoinQual()
+}
+
+// ReservedClauseKeywords is implemented by lexer profiles to say which
+// words that can follow a WHERE or ON expression (GROUP, ORDER, LIMIT,
+// SET, …) are reserved, i.e. never an unquoted column. Such a word ends
+// the expression whatever stands before it. up is ASCII upper case.
+type ReservedClauseKeywords interface {
+	ReservedClauseKeyword(up string) bool
+}
+
+// ClauseKeywordIsReserved asks profile whether up is reserved; without
+// the interface nothing is.
+func ClauseKeywordIsReserved(profile LexerProfile, up string) bool {
+	p, ok := profile.(ReservedClauseKeywords)
+	return ok && p.ReservedClauseKeyword(up)
+}
+
+// CTEReferenceScope is implemented by lexer profiles whose engine resolves
+// the names in a CTE's body again at each reference, in the scope of the
+// reference: a WITH nested there can redefine a table or CTE the body
+// reads. MySQL does; PostgreSQL and SQLite bind the body where it is
+// defined, so they leave it unimplemented.
+type CTEReferenceScope interface {
+	CTEReferenceScope() bool
+}
+
+// CTEBodiesUseReferenceScope reports whether profile's engine resolves CTE
+// bodies in the scope of each reference.
+func CTEBodiesUseReferenceScope(profile LexerProfile) bool {
+	p, ok := profile.(CTEReferenceScope)
+	return ok && p.CTEReferenceScope()
+}
+
+// NamedProvenance is implemented by lexer profiles whose engine reports the
+// source of a column read through a derived table or CTE by names the query
+// chose, not by the column that supplies the value. MySQL does: the column
+// is the subquery's output name, and the table can be the name of a CTE or
+// an alias inside the subquery. PostgreSQL and SQLite report the column
+// itself, so they leave it unimplemented.
+type NamedProvenance interface {
+	NamedProvenance() bool
+}
+
+// ProvenanceIsNamed reports whether profile's engine reports such sources
+// by names the query chose.
+func ProvenanceIsNamed(profile LexerProfile) bool {
+	p, ok := profile.(NamedProvenance)
+	return ok && p.NamedProvenance()
+}
+
 // LexError is returned for unterminated strings/comments; the scanner
 // converts it into a diagnostic at Pos.
 type LexError struct {

@@ -400,10 +400,15 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 			res.OracleMiss += res.OracleHits
 			res.OracleHits = 0
 		}
+		rejected := map[*compiledQuery]bool{}
 		for _, m := range misses {
 			r := m.cq.rs[m.ri]
+			if r.Kind == ast.RenderInteraction && rejected[m.cq] {
+				continue // most likely the same cause once more
+			}
 			desc, err := o.Describe(ctx, r.SQL)
 			if err != nil {
+				rejected[m.cq] = true
 				res.Diags = append(res.Diags, oracleDiag(m.cq.q, r, err))
 				continue
 			}
@@ -438,7 +443,7 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 			return nil, fmt.Errorf("internal: maximal rendering re-parse: %w", err)
 		}
 		cq.nullableParams = rules.DeriveNullableParams(profile, cq.q, cq.rs[0], maxTree, cat)
-		verdicts, err := nullability.AnalyzeAllVerdicts(frontend, cq.rs, cq.descs, cat, effectiveNullOverrides(cfg, cq.q))
+		verdicts, err := nullability.AnalyzeAllVerdicts(profile, frontend, cq.rs, cq.descs, cat, effectiveNullOverrides(cfg, cq.q))
 		if err != nil {
 			return nil, err
 		}
@@ -491,21 +496,12 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 						cfg.Path))
 				continue
 			}
-			for _, k := range keys {
-				r, err := ast.RenderShape(profile, cq.q, k.Guards, k.Selection(), k.OrderSelection(), k.InSelection())
-				if err != nil {
-					return nil, err
-				}
-				if _, err := o.Describe(ctx, r.SQL); err != nil {
-					res.Diags = append(res.Diags, oracleDiag(cq.q, r, err))
-					continue
-				}
-				if err := o.Plan(ctx, r.SQL); err != nil {
-					res.Diags = append(res.Diags, oracleDiag(cq.q, r, err))
-					continue
-				}
-				res.ShapesTotal++
+			verified, d, err := verifyShapes(ctx, drv, o, cq.q, cq.rs, keys)
+			if err != nil {
+				return nil, err
 			}
+			res.Diags = append(res.Diags, d...)
+			res.ShapesTotal += verified
 		}
 		if diagnostics.HasErrors(res.Diags) {
 			return res, nil
@@ -687,6 +683,9 @@ func oracleDiag(q *template.QueryTemplate, r ast.Rendering, err error) diagnosti
 		}
 		code := diagnostics.CodeOracleFailure
 		d := diagnostics.Errorf(code, span, "database rejects this query: %s", oe.Msg)
+		if r.About != "" {
+			d.Message = "database rejects " + r.About + ": " + oe.Msg
+		}
 		if oe.Indeterminate {
 			d.Code = diagnostics.CodeIndeterminateParam
 			d = d.WithHint("pin the parameter's type with an explicit cast, e.g. :param::text")

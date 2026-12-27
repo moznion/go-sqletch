@@ -49,6 +49,30 @@ what the runtime composes for a nil/`Unscoped` tree — verified so the
 fallback is never unchecked, and the R1 conjunct-membership test runs
 on it).
 
+The set ends with the **interactions** (`RenderInteraction`,
+`internal/ast/interact.go`): shapes that no single substitution stands
+for.
+
+- *Pairs of alternatives.* One non-first case or `@order-by` `@default`
+  from each of two blocks, with every fragment active. `GROUP BY` and
+  `DISTINCT` restrict what the projection and `ORDER BY` may contain.
+  As in the maximal query, `@when` conditions may contradict each other
+  here.
+- *Shared parameters* (numbered placeholders only, i.e. PostgreSQL,
+  which infers a parameter's type from its first deciding occurrence).
+  For a parameter bound by parts that are not always present together —
+  the skeleton, a guard set, a case, a sort key — each part gets a shape
+  that contains it and as few of the others as possible. A block whose
+  every case binds the parameter contributes each of its cases. These
+  are shapes a call can reach: a `@when` parameter always has a value, so
+  with `f = true` and `f = false` one of the two fragments is present
+  (`whenParams`). Judging an impossible shape would reject working
+  templates.
+
+A query without a shared parameter and with at most one block has no
+interactions. Selections are compared before rendering, so a shape is
+never rendered twice.
+
 Renderings are deterministic; `Rendering.SQL` for the maximal query is
 also the input to the oracle cache key (04).
 

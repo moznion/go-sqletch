@@ -11,13 +11,13 @@ import (
 	"github.com/moznion/go-sqletch/internal/dialect"
 )
 
-// rqlite/sql's scanner accepts only [A-Za-z0-9_] in an unquoted
-// identifier: it ends one at `$` (lexing the rest as a `$name` bind)
-// and reads any non-ASCII byte as ILLEGAL, so it refuses
-// `SELECT a$b FROM café`. SQLite's IdChar admits `$` after the first
+// Which bytes rqlite/sql's scanner accepts in an unquoted identifier
+// depends on its version (older ones took only [A-Za-z0-9_] and refused
+// `SELECT a$b FROM café`), so the parse only ever sees [A-Za-z0-9_].
+// SQLite's IdChar admits `$` after the first
 // character and EVERY byte >= 0x80 (accented letters, CJK, U+3000, even
 // invalid UTF-8), and the engine runs those statements. The frontend
-// bridges the gap without touching rqlite:
+// bridges the difference without touching rqlite:
 //
 //  1. rewriteIdents finds every unquoted identifier the PROFILE lexes
 //     (the profile matches the engine) that contains `$` or a non-ASCII
@@ -95,8 +95,8 @@ func rewriteIdents(sqlText string) (string, []rewrittenWord, error) {
 	return out.String(), words, nil
 }
 
-// needsRewrite reports whether an identifier holds a byte rqlite's
-// scanner cannot take: `$` or anything >= 0x80.
+// needsRewrite reports whether an identifier holds a byte the parse
+// must not see: `$` or anything >= 0x80.
 func needsRewrite(ident string) bool {
 	for i := 0; i < len(ident); i++ {
 		if ident[i] == '$' || ident[i] >= utf8.RuneSelf {

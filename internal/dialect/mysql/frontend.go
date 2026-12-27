@@ -382,10 +382,22 @@ func (t *tree) Relations() []dialect.RelRef {
 		if s.TableRefs != nil {
 			collectJoin(s.TableRefs.TableRefs, dialect.JoinBase, false, &out)
 		}
+		written := make([]writtenName, len(s.List))
+		for i, a := range s.List {
+			written[i] = writtenName{schema: a.Column.Schema.O, name: a.Column.Table.O}
+		}
+		markDMLTarget(out, written)
 	case *ast.DeleteStmt:
 		if s.TableRefs != nil {
 			collectJoin(s.TableRefs.TableRefs, dialect.JoinBase, false, &out)
 		}
+		var written []writtenName
+		if s.Tables != nil {
+			for _, tn := range s.Tables.Tables {
+				written = append(written, writtenName{schema: tn.Schema.O, name: tn.Name.O})
+			}
+		}
+		markDMLTarget(out, written)
 	case *ast.InsertStmt:
 		if s.Table != nil {
 			collectJoin(s.Table.TableRefs, dialect.JoinBase, false, &out)
@@ -393,6 +405,52 @@ func (t *tree) Relations() []dialect.RelRef {
 	}
 	locateRelations(t.sql, out)
 	return out
+}
+
+// writtenName is a relation name as an UPDATE's SET column or a
+// multi-table DELETE's target list spells it; name is "" for an
+// unqualified SET column.
+type writtenName struct{ schema, name string }
+
+// markDMLTarget sets DMLTarget on the one relation the statement writes:
+// its only base table, or the one every written name means. It marks
+// nothing when the names mean several relations or one cannot be told from
+// the text, which callers read as "every relation is read". Names compare
+// exactly, since alias case can be significant.
+func markDMLTarget(rels []dialect.RelRef, written []writtenName) {
+	target, bases := -1, 0
+	for i, r := range rels {
+		if r.Table != "" {
+			target = i
+			bases++
+		}
+	}
+	if bases != 1 {
+		target = -1
+		for _, w := range written {
+			at := -1
+			for i, r := range rels {
+				bound := r.Alias
+				if bound == "" {
+					bound = r.Table
+				}
+				if bound != w.name || w.schema != "" && w.schema != r.Schema {
+					continue
+				}
+				if at >= 0 {
+					return // ambiguous
+				}
+				at = i
+			}
+			if at < 0 || target >= 0 && at != target {
+				return
+			}
+			target = at
+		}
+	}
+	if target >= 0 {
+		rels[target].DMLTarget = true
+	}
 }
 
 func mapJoin(j *ast.Join) dialect.JoinType {
@@ -586,10 +644,88 @@ func collectDerived(node ast.ResultSetNode, nullable bool, out *[]dialect.SubRel
 			collectDerived(s, nullable, out)
 		case ast.StmtNode: // derived table (SELECT …/set op) AS alias
 			*out = append(*out, dialect.SubRel{
-				Alias: v.AsName.O, NullableSide: nullable, Tree: subTree(s),
+				Alias: v.AsName.O, NullableSide: nullable, Lateral: v.Lateral,
+				Columns: identNames(v.ColumnNames), Tree: subTree(s),
 			})
 		}
 	}
+}
+
+func (t *tree) MergedColumns() (using []string, natural bool) {
+	var walk func(ast.ResultSetNode)
+	walk = func(node ast.ResultSetNode) {
+		j, ok := node.(*ast.Join) // parenthesized or not
+		if !ok {
+			return
+		}
+		natural = natural || j.NaturalJoin
+		for _, c := range j.Using {
+			using = append(using, c.Name.O)
+		}
+		walk(j.Left)
+		walk(j.Right)
+	}
+	switch s := t.first().(type) {
+	case *ast.SelectStmt:
+		if s.From != nil {
+			walk(s.From.TableRefs)
+		}
+	case *ast.UpdateStmt:
+		if s.TableRefs != nil {
+			walk(s.TableRefs.TableRefs)
+		}
+	case *ast.DeleteStmt:
+		if s.TableRefs != nil {
+			walk(s.TableRefs.TableRefs)
+		}
+	}
+	return using, natural
+}
+
+// StarMerges reports how the FROM joins merge a star's columns. MySQL puts
+// the right side of a merging RIGHT JOIN first and moves the relations of
+// any RIGHT JOIN below a merging one, so ok is false when both are present.
+// It is false for a NATURAL join too: which columns that merges depends on
+// INVISIBLE ones, which the catalog does not tell apart.
+func (t *tree) StarMerges() (using [][]string, ok bool) {
+	s := t.sel()
+	if s == nil || s.From == nil {
+		return nil, false
+	}
+	var merges, natural, reorders bool
+	var walk func(ast.ResultSetNode)
+	walk = func(node ast.ResultSetNode) {
+		switch v := node.(type) {
+		case *ast.Join:
+			walk(v.Left)
+			if v.Right == nil {
+				return
+			}
+			right := len(using)
+			walk(v.Right)
+			natural = natural || v.NaturalJoin
+			reorders = reorders || v.Tp == ast.RightJoin || len(using) != right+1
+			if len(v.Using) > 0 {
+				merges = true
+				for _, c := range v.Using {
+					using[right] = append(using[right], c.Name.O)
+				}
+			}
+		case *ast.TableSource:
+			if j, isJoin := v.Source.(*ast.Join); isJoin { // parenthesized join
+				walk(j)
+				return
+			}
+			using = append(using, nil)
+		case *ast.TableName:
+			using = append(using, nil)
+		}
+	}
+	walk(s.From.TableRefs)
+	if natural || merges && reorders {
+		return nil, false
+	}
+	return using, true
 }
 
 // CTEs returns the statement's WITH-list definitions. MySQL CTE
@@ -611,13 +747,22 @@ func (t *tree) CTEs() []dialect.CTEDef {
 	}
 	var out []dialect.CTEDef
 	for _, c := range wc.CTEs {
-		def := dialect.CTEDef{Name: c.Name.O, Recursive: wc.IsRecursive || c.IsRecursive}
+		def := dialect.CTEDef{Name: c.Name.O, Recursive: wc.IsRecursive || c.IsRecursive,
+			Columns: identNames(c.ColNameList)}
 		if c.Query != nil {
 			if body, ok := c.Query.Query.(ast.StmtNode); ok {
 				def.Tree = subTree(body)
 			}
 		}
 		out = append(out, def)
+	}
+	return out
+}
+
+func identNames(ids []ast.CIStr) []string {
+	var out []string
+	for _, id := range ids {
+		out = append(out, id.O)
 	}
 	return out
 }
@@ -826,7 +971,7 @@ func locateRelationsIn(sql string, rels []dialect.RelRef, setOp bool) {
 						if !inPos {
 							if isFromOpener(u) {
 								inFrom = true
-							} else if isFromCloser(u) && !(curAlias && isAliasCapableCloser(u)) {
+							} else if isFromCloser(u) && (!curAlias || !isAliasCapableCloser(u)) {
 								inFrom = false
 							}
 						}
@@ -1139,10 +1284,26 @@ func (t *tree) TargetItems() []dialect.TargetItem {
 				}
 			}
 		}
+		item.Column = bareColumn(f.Expr)
 		item.Total = totalExpr(f.Expr)
 		out = append(out, item)
 	}
 	return out
+}
+
+// bareColumn returns the column path of a column reference, looking through
+// parentheses only: MySQL reports `(x.n)` like `x.n`.
+func bareColumn(e ast.ExprNode) []string {
+	for {
+		switch v := e.(type) {
+		case *ast.ParenthesesExpr:
+			e = v.Expr
+		case *ast.ColumnNameExpr:
+			return columnPath(v.Name)
+		default:
+			return nil
+		}
+	}
 }
 
 func columnPath(n *ast.ColumnName) []string {

@@ -12,9 +12,9 @@ Catalog).
 
 ```go
 // internal/nullability
-func Analyze(t *template.QueryTemplate, max ast.Rendering,
-    tree dialect.Tree, desc dialect.Desc, cat *cache.Catalog,
-    overrides config.NullOverrides) []bool // per result column: nullable?
+func Analyze(profile dialect.LexerProfile, maxTree dialect.Tree,
+    maxR ast.Rendering, desc dialect.Desc, cat *cache.Catalog,
+    overrides map[string]Verdict) []bool // per result column: nullable?
 ```
 
 Correctness invariant (enforced by the property test, §5): if
@@ -66,8 +66,9 @@ SrcRel narrowing is therefore gated on **provenance trust**:
   also covers FROM constructs the frontend does not model
   (e.g. an unrecognized range item simply never becomes present).
 - **Kill-switches** (`Tree.HasSetOperation`, `Tree.HasGroupingSets`,
-  `Tree.HasUnresolvableProvenance`, plus a SQLite view referenced
-  anywhere in the statement): a statement-level set operation
+  `Tree.HasUnresolvableProvenance`, an aggregate without GROUP BY (§2c),
+  plus a SQLite view referenced anywhere in the statement): a
+  statement-level set operation
   or grouping set disables SrcRel narrowing for the whole statement,
   as does any database-qualified table reference on MySQL/SQLite
   (their wire attribution is name-based and database-blind — deep,
@@ -77,6 +78,58 @@ SrcRel narrowing is therefore gated on **provenance trust**:
   RECURSION instead (§2b). INSERT is exempt on PostgreSQL (RETURNING
   columns are attributed to the target relation only); sublinks are
   not FROM-reachable and stay transparent.
+
+**Sources reported by name (MySQL).** PostgreSQL and SQLite report the
+column that supplies a value. MySQL does so only for a column of a table in
+the statement's own FROM; for one read through a derived table or CTE it
+reports names (observed on 8.4 with `COM_STMT_PREPARE`):
+
+| How the value is read | `org_name` | `org_table` |
+|---|---|---|
+| a column, through a body MySQL materializes (`DISTINCT`, `LIMIT`, `GROUP BY`, a window function, a scalar subquery in the select list) | the body's output name, or the column list's | the table that supplies the value |
+| through a body MySQL merges into the outer query | the body's output name | the alias, inside the body, of the table, materialized derived table or materialized CTE it reads |
+| an expression of a materialized CTE, through another materialized body | that body's output name | the CTE's name |
+| any other expression | the output name | empty |
+
+So `SELECT d.n FROM (SELECT DISTINCT x.r AS n FROM ta AS x) AS d` is
+reported as `ta.n`, whatever `ta.n` is, and a CTE or alias named `tb` is
+reported as the table `tb`. Parentheses, a unary plus and
+`(SELECT d.n)` keep the report of their operand. A scalar subquery can also
+have a source of its own: in a grouped query, `(SELECT tb.n)` over
+`ta AS tb` is reported as the table `tb`, and with
+`optimizer_switch='subquery_to_derived=on'`, which a query can set in a
+hint, a subquery is reported as the column it selects.
+
+Where the profile declares this (`dialect.NamedProvenance`), a column is
+non-null only when the parse tree **confirms** the report
+(`internal/nullability/named.go`), in addition to every other rule here:
+
+- The analyzer follows the column's name through the derived tables and CTEs
+  to a table column, resolving aliases, column lists and stars. The report is
+  confirmed when that column is the reported one. A column that keeps its
+  name through every level therefore keeps its verdict; a renamed one does
+  not, nor does a name that leads to an expression, to the outer column of a
+  `LATERAL` body, or to a name whose meaning depends on the server's
+  identifier case sensitivity. Inside a `LATERAL` body, a name that only a
+  star lists does not count: the column may be `INVISIBLE`, and the name then
+  is the outer column.
+- A bare column, or a star's column, of a table in the statement's own FROM
+  needs no confirmation. An expression in the statement's select list is
+  never confirmed.
+- A bare name that several relations have is a column `USING` or `NATURAL`
+  merges. The merged value is non-null if any of the merged columns is NOT
+  NULL and not null-extended, so one of them suffices, provided it certainly
+  exists in every shape: a column that only a star lists does not count
+  (the catalog lists `INVISIBLE` columns, a star omits them), nor does one
+  from a guarded join.
+- The columns of a star, at the statement or under a column list, are matched
+  by position. `USING` puts the merged columns first
+  (`dialect.StarMerger`). The order is not modelled for a `NATURAL` join
+  (whether it merges an `INVISIBLE` column is unknown), for a `USING` join
+  combined with any `RIGHT JOIN` (MySQL moves the right side first), or for
+  a `USING` join beside a parenthesized join on the right. For these, and for
+  a relation whose columns are unknown, a column list has no sources, and
+  every relation that has a statement column's name must confirm the report.
 
 **Plain inheritance** (2026-08): a PostgreSQL inheritance child can
 DROP an inherited NOT NULL (proven on PG 16), so a parent scan can
@@ -113,10 +166,20 @@ distrusting the whole statement. Mechanics:
   instance of the base table (e.g. a schema-qualified `public.orgs`)
   would then unsoundly narrow the column
   (`forward_cte_reference_base_table`). SQLite makes a whole WITH list
-  visible within each body, but analyzing a forward reference as a base
-  relation only ever ADDS a presence instance or SKIPS a descent —
-  both conservative for narrowing — so positional scoping stays sound
-  there too.
+  visible within each body, so there the same name means the LATER CTE.
+  The analyzer takes both readings on every dialect: the name is resolved
+  positionally, and every table the later definition's body
+  mentions is poisoned (`later_cte_*`). A visible definition of the name
+  between the reference and the later one hides it. A name read inside its
+  own body is not a later one, so `WITH orgs AS (SELECT … FROM orgs)` keeps its
+  verdicts.
+- MySQL resolves the names in a CTE's body again at each reference, in the
+  scope of the reference (`dialect.CTEReferenceScope`). A WITH nested
+  between the definition and the reference can therefore redefine a table
+  or CTE that the body, or a CTE the body reads, names. Such a reference
+  poisons every table that either reading reaches
+  (`nameKeys.rebound`, `TestNullabilityNameFold_MySQL*`). PostgreSQL and
+  SQLite bind the body where it is defined, so their verdicts do not change.
 - Null-extension compounds: a table inside a derived body is
   null-extended if ITS side is, or if ANY enclosing derived/CTE
   reference sits on a null-extended side.
@@ -126,10 +189,74 @@ distrusting the whole statement. Mechanics:
   union_in_derived_with_direct_instance), grouping sets, or a WITH
   RECURSIVE definition marks every table its body mentions
   (schema-aware, via `DeepTables`) as poisoned; a poisoned OID never
-  narrows, even when another path exposes it cleanly.
-- A data-modifying CTE (nil sub-tree) grants nothing and poisons
-  nothing: it exposes only RETURNING rows of its target table, whose
-  constraints were enforced at write time.
+  narrows, even when another path exposes it cleanly. On SQLite a body
+  that projects a scalar subquery is hazardous too: the engine attributes
+  the column through the subquery, which yields NULL when no row matches.
+  So is a body that selects columns beside an aggregate without GROUP BY
+  (§2c).
+- A LATERAL body can return a column of an OUTER relation, and PostgreSQL
+  attributes it to that relation's table, which the body does not mention.
+  If such a body is null-extended or hazardous, the tables behind the outer
+  relations it returns columns of are poisoned
+  (`internal/nullability/lateral.go`). This covers every body inside a
+  LATERAL one (derived tables, CTEs, nested LATERAL items) and outer
+  relations that are themselves derived tables, CTEs or LATERAL items. Only
+  select items that PostgreSQL attributes to a column count
+  (`TargetItem.Origins`), which are those its parser turns into a plain
+  column. An outer column in a filter or any other expression poisons
+  nothing. The forms, which can be nested in each other and in parentheses:
+
+  | Form | Attributed to a column |
+  |---|---|
+  | `t.c`, `c`, `s.t.c`, `t.*`, `(t).*` | always |
+  | `(t).c`, `c(t)`, `(t.*).c`, `c(t.*)` | when `c` is a column of `t` |
+  | `x::type`, `CAST(x AS type)` | when `x` already has the type and its modifier; the analyzer assumes it does |
+  | `type(x)`, `s.type(x)`, `(x).type`, `TREAT(x AS type)` | when `x` already has the type |
+  | `anyelement(x)`, `(x).anyelement` and the other polymorphic types | when `x` is a string (`text`, `varchar`, …) |
+  | `record(d)`, `(d).record`, `d.record` below one of the row forms | when `d` is a derived table or CTE, whose row has the type `record` |
+
+  `COLLATE`, subscripts, operators, `coalesce`, scalar subqueries and fields
+  of a composite column are never attributed.
+  - The parse tree cannot tell `c(t)`, `type(x)` and a function call apart, so
+    a call with one argument, and `(x).name`, has one origin per reading and
+    each is followed. The reading as a cast to a polymorphic type always
+    counts. That to another type counts only if some column in the
+    catalog has a type of that name (`ColumnOrigin.Casts`): only a column
+    in the catalog can be judged non-null, and the cast keeps its source only
+    when it names the column's type. So `abs(t.c)` poisons nothing, unless a
+    column has a user-defined type `abs`; `text(t.c)` poisons t's table when
+    any column of the schema is a `text`, even if `t.c` is not.
+  - A name is resolved from the inside out and stops at the first relation
+    that must have it. A relation that only may have it is poisoned as well,
+    and the search goes on. This is a relation whose names are not all known
+    (a function, a body with a star or an unnamed item, a name that a later
+    CTE of a `WITH RECURSIVE` list may take), one with other names
+    (`RelRef.Renamed`: a column list, a join alias or a `USING` alias), and
+    any relation with the table's name when the item names a schema. A table
+    named without a schema must have the column only if every catalog table
+    of that name has it and the name does not start with `pg_`: the server's
+    `search_path`, which starts with `pg_catalog`, decides which one it is.
+  - The relations that a LATERAL item sees are those before it. The item is
+    found by `RelRef.Derived`, not by its alias, which can be missing or
+    repeated.
+  - An outer column that a clean, inner-joined LATERAL body returns keeps
+    its verdict, also under an `IS NOT NULL` filter on the outer relation.
+  - On MySQL an outer column never confirms the reported name (§2a), so it
+    is nullable and the outer relation keeps its verdicts. SQLite has no
+    LATERAL.
+- A data-modifying CTE (nil sub-tree) grants nothing and poisons every
+  table its body mentions (`CTEDef.PoisonTables`): PostgreSQL attributes
+  RETURNING columns to base tables that a join inside the DML can
+  null-extend.
+- Poisoning follows CTE names, because engines attribute columns through
+  CTEs. An unqualified name in a hazardous body that may denote a CTE
+  poisons everything that CTE's body mentions, transitively. The mentioned
+  names carry no scope, so `poison` takes every reading: all definitions
+  of the name in the enclosing WITH lists, later ones included
+  (`WITH RECURSIVE`, and any WITH list on SQLite, make them visible), and
+  every base table it may denote (a DML target is the table even when a
+  CTE has its name). A CTE that a hazardous body does not reach keeps its
+  verdicts.
 - Hazard merging over ALL paths resolves the dual-instance case: the
   same table joined directly and wrapped in a null-extended derived
   table is null-extended, period.
@@ -145,6 +272,39 @@ distrusting the whole statement. Mechanics:
 independent reflection scan of each level (same boundaries — sublinks
 skipped, subquery bodies counted but not entered) must agree with the
 facade's enumeration, recursing exactly where the analyzer recurses.
+
+**Names compare the way the engine compares them**
+(`dialect.IdentFolds`, design 01 "Identifier comparison keys"). The
+analyzer takes the dialect profile as a parameter and looks every
+relation, CTE, view, qualifier and column name up through its keys
+(`nameKeys`):
+
+- A **hazard** lands on everything the name MAY denote ("may" key):
+  null extension, inheritance, poisoning, the view kill-switch, the
+  instance count and the ambiguity of a bare column. Two catalog tables or
+  two CTEs can share a "may" key (MySQL `ta` and `TA`); each receives the
+  hazard. So does each CTE that poisoning follows and each later CTE that a
+  body may read.
+- A **grant** needs the one thing the name MUST denote ("must" key):
+  presence, an `IS NOT NULL` filter and a strict aggregate's argument.
+  Hiding needs it too: a CTE hides the catalog, and a visible CTE hides a
+  later one, only when the reference must denote it.
+- A reference that only may denote a CTE contributes the CTE body's
+  hazards and the catalog table's, and grants nothing. An inner CTE
+  replaces an outer one only when both have the same "must" key.
+- Column names have one key, used for hazards and grants alike. The
+  exception is a bare column name beside a relation whose columns the
+  analyzer does not know (derived table, CTE, table-valued function):
+  `USING` may have merged that relation's column into the name, so it
+  grants only when it and its table are both written in the catalog's
+  exact spelling.
+
+On SQLite both relation keys are the ASCII fold, so a case variant
+behaves like the declared spelling, apart from that exception. On MySQL a variant spelling
+(`FROM Users` for `users`) grants nothing by itself: it names the table
+only under some `lower_case_table_names` settings. On PostgreSQL every key is
+the name the facade reports. `overrides` and `-- @nullable` match the
+result column's name exactly.
 
 Views are safe on PostgreSQL and MySQL, but need an explicit
 kill-switch on SQLite. PostgreSQL and MySQL report the *view's own*
@@ -186,6 +346,19 @@ exact alignment: any star target item, or a length mismatch between
 target items and described columns, disables it — a `count(*)` target
 must never vouch for a differently-indexed column.
 
+Totality is a fact about the rows of ONE core, before
+super-aggregation, so two statement-level constructs also switch the
+expression rules off:
+
+- **Set operations**: every expression column is nullable, because
+  another branch can supply NULL in the same position. SQLite's target
+  items are the first branch's; PostgreSQL's facade reports none for a
+  set operation, so no expression rule applies there to begin with.
+- **Grouping sets**: every expression column except `count` is
+  nullable. A grouping expression (`GROUP BY ROLLUP(coalesce(x, 0))`)
+  is NULL in super-aggregate rows even though the expression itself is
+  total; `count` is an aggregate and cannot be a grouping expression.
+
 The whitelist keys on `TargetItem.FuncName`, which each facade spells
 the way its ENGINE matches builtin names (owner decision 2026-11-17
 "engine keys", applied to function names 2026-11-19): PostgreSQL exact
@@ -195,6 +368,98 @@ d.İFNULL does not exist"). A Go fold made the user functions `"COUNT"`
 and `mİn` impersonate count/min on PostgreSQL — NULL results narrowed,
 pinned in `nullability_soundness_devdb_test.go`
 (`quoted_uppercase_function_is_not_count`, `non_ascii_function_is_not_min`).
+
+## 2c. Aggregates without GROUP BY
+
+A SELECT that aggregates without GROUP BY returns one row even when no input
+row matches. A column outside the aggregates is NULL in that row, whatever its
+declaration or a WHERE filter says:
+`SELECT count(*), x.id FROM ta AS x WHERE x.id > 99` returns `(0, NULL)`.
+
+| Engine | A column beside such an aggregate |
+|---|---|
+| SQLite | accepted |
+| MySQL | accepted without `ONLY_FULL_GROUP_BY`; with it, only a column that the WHERE clause fixes (`x.id = 5`) or that depends on one |
+| PostgreSQL | rejected (42803), so `Tree.Aggregates` returns nothing |
+
+At the statement, narrowing is off for every column with a source. In a
+derived table or CTE, the body is hazardous (§2b), unless its select list has
+no column of its own FROM clause: `(SELECT count(*) AS n FROM ta)` leaves
+another instance of `ta` alone. `count` and other total expressions (§3) stay
+non-null. Any GROUP BY, also by a constant, gives no row without input, so it
+lifts the rule. DISTINCT, LIMIT and a HAVING without an aggregate do not
+trigger it.
+
+**Where the aggregate stands.** `Tree.Aggregates` returns the calls in the
+select list, HAVING, ORDER BY and window definitions, at any depth of an
+expression. A window function is not an aggregate, but its arguments and
+window may contain one (`sum(count(*)) OVER ()`).
+
+**Whose aggregate it is.** An aggregate in a subquery belongs to the innermost
+query whose columns its arguments read. `(SELECT count(x.n) FROM tb AS y)`
+over an outer `ta AS x` therefore makes the outer query aggregate, while
+`(SELECT max(n) FROM tb)` does not. The facade reports the columns read and
+the queries between the statement and the call; the analyzer
+(`internal/nullability/aggregate.go`) looks the columns up there. An
+aggregate without a column belongs to the subquery it stands in, with the
+exception below. Assigning one to a subquery is a grant (§2b, names): the
+subquery must certainly have the column. A bare column that only a star lists
+does not count, nor does one of a relation whose columns are unknown or whose
+name may denote a later CTE. A qualified column (`d.n`, `j.value`) needs no
+known column list if the subquery certainly has a relation of that name and
+the outer FROM clause cannot have one; this does not hold in a LATERAL body,
+nor where an outer relation has a name that `Tree.Relations` does not report
+(SQLite: an alias on a parenthesized join, a table function without an alias).
+Columns of a subquery inside the argument decide nothing.
+
+**Stray aggregates (MySQL).** WHERE, ON and VALUES cannot aggregate. MySQL
+moves an aggregate that stands there and reads no column to a query further
+out that can: `SELECT x.id, (SELECT 1 FROM tb WHERE count(*) >= 0 LIMIT 1) FROM
+ta AS x` aggregates over `ta`. For one in a CTE body, that query depends on
+where the CTE is read. `StrayAggregator.HasStrayAggregate` reports such a call
+anywhere in the statement, and narrowing is then off for the whole statement.
+SQLite and PostgreSQL reject these calls.
+
+**Which calls are aggregates.** On SQLite, a list that a test compares with the
+bundled engine; `min` and `max` only with one argument. On MySQL, the calls
+that TiDB parses as aggregates, and `ST_COLLECT`. A loadable aggregate function
+(`CREATE AGGREGATE FUNCTION`) is not recognized: the statement does not tell it
+from a stored function, and treating every such call as an aggregate would make
+ordinary queries nullable. A column selected beside one, without GROUP BY,
+needs `-- @nullable`.
+
+**`@choose`.** See §2d.
+
+## 2d. `@choose` blocks that combine
+
+The renderings combine cases other than the first from at most two blocks (the
+interactions, 02 §1). Such cases from three blocks meet in a shape that is no
+rendering, and a verdict on a select item must hold there, too. What makes an
+item NULL is its own expression, the rows it is computed from, and how they are
+grouped:
+
+- The expression comes from one case, and that case has a rendering.
+- The rows come from FROM and WHERE, where `@choose` has no slot: they are the
+  same in every rendering, and guarded fragments never narrow. The same holds
+  for set operations, derived tables and CTEs.
+- The grouping comes from other blocks. `AnalyzeAll` therefore judges it over
+  all renderings (`grouping`):
+  - Any rendering with grouping sets makes every column and expression except
+    `count` nullable (§2a). With `count(*)` or `t.id` in one block and
+    `GROUP BY t.id` or `GROUP BY ROLLUP (t.id)` in another, only the shape that
+    combines the second cases returns NULL. An interaction has that shape, but
+    the verdict does not depend on it.
+  - An aggregate in any rendering and a missing GROUP BY in any other apply §2c
+    together, since the column, the aggregate and the GROUP BY clause can come
+    from three blocks; a stray aggregate in any rendering applies it alone. An
+    aggregate can also stand in an ORDER BY case, an `@order-by` key or
+    `@default`, or a HAVING predicate.
+  - The strict aggregates of §3a need a GROUP BY in every rendering.
+
+A view or a database-qualified name that only a case mentions affects the
+renderings with that case: FROM decides what a column of another block reads.
+Blocks driven by one parameter are judged like independent ones, although not
+all of their combinations are reachable; that only costs an Option.
 
 ## 3. Column decision
 
@@ -247,7 +512,7 @@ escape hatches pinned by the adversarial suite:
    below plus argument-position analysis for marginal gain).
 2. **Strict aggregates under GROUP BY**: `sum`/`min`/`max`/`avg` over
    a single bare-column argument are non-null when (a) the statement
-   has a GROUP BY (every output row's group is non-empty) with no
+   has a GROUP BY in every shape (every output row's group is non-empty) with no
    grouping sets (the `()` set aggregates a possibly-empty input),
    (b) there is no FILTER clause (empties a group's aggregated input)
    and no OVER clause, and (c) the argument resolves — alias-first,
@@ -265,7 +530,41 @@ escape hatches pinned by the adversarial suite:
    nullable); `trustSrc` must hold; and the filtered table must have
    exactly ONE skeleton instance, because the described column's
    (SrcRel, SrcAtt) cannot tell `u1.org_id` from `u2.org_id` in a
-   self join. **UPDATE … RETURNING is EXEMPT wholesale**: the "WHERE
+   self join. **A bare name that a join merges** (`USING`, `NATURAL`;
+   `Tree.MergedColumns`) reads the preserved side of the join, or either
+   side of a `FULL JOIN`. In
+   `FROM (…) AS d LEFT JOIN orgs AS o USING (id) WHERE id IS NOT NULL`
+   the filter tests `d.id`, so `o.id` can still be NULL. Such a filter
+   therefore narrows nothing when the one catalog relation that has the
+   column is null-extended. When that relation is not null-extended, its
+   column is the merged value or equals it (inner join), and the filter
+   narrows it. Under a `NATURAL` join every bare name counts as merged.
+   A qualified name reads the relation it names, except in these cases,
+   where the filter narrows nothing: the alias of a join group hides the
+   relation (`RelRef.JoinAliasHidden`), so on PostgreSQL its name can be
+   another item or the alias of a `USING` clause; on SQLite, which accepts
+   several FROM items of one name, the qualifier names a join group, a
+   relation hidden by one or an unaliased table function
+   (`dialect.UnsettledQualifiers`), or it names several items and the
+   column is merged: it is then the first item's, so the filter narrows
+   only the first item, and only if that is not null-extended. The same
+   cases apply to the arguments of strict aggregates: in
+   `orgs AS o LEFT JOIN (…) AS g USING (id) JOIN members AS g USING (id)`,
+   `max(g.id)` reads the null-extended derived table. **A column alias
+   list** (PostgreSQL `orgs AS o(x, y)`; `RelRef.ColumnAliases`) renames the
+   table's columns in order, and those beyond it keep their names. Dropped
+   and system columns take no position, and the catalog omits them, too. In
+   `FROM members AS m(org_id, email, x)`, `m.org_id` is the column `id` of
+   the catalog and `m.x` is its `org_id`. A name therefore resolves to a
+   catalog column only if that column keeps the name, qualified or not, in
+   filters and in the arguments of strict aggregates; a new name never
+   narrows anything. A list on a join group (`(a JOIN b) AS j(x, y)`;
+   `RelRef.JoinColumnsRenamed`) counts as renaming every column of the
+   tables in the group. A column with a source reported by the server keeps
+   its verdict whatever its name. MySQL and SQLite accept such lists on no
+   table or join group. Lists on derived tables, CTEs and table functions
+   need no rule here: no column of theirs is resolved by name.
+   **UPDATE … RETURNING is EXEMPT wholesale**: the "WHERE
    runs after the joins" premise fails there — the WHERE tests the OLD
    row while RETURNING yields the NEW one, so
    `UPDATE t SET c=NULL WHERE c IS NOT NULL RETURNING c` narrows `c`

@@ -73,7 +73,17 @@ For each result column, in order:
    also appear only once in the query (in a self join the database
    cannot tell `u1.org_id` from `u2.org_id`), and `UPDATE … RETURNING`
    never narrows this way (WHERE tests the old row, RETURNING returns
-   the new one).
+   the new one). Qualify the column when a `USING` or `NATURAL` join
+   merges it: after `d LEFT JOIN orgs AS o USING (id)`, a bare
+   `id IS NOT NULL` tests `d.id` and does not make `o.id` non-null, while
+   `o.id IS NOT NULL` does. Under a `NATURAL` join this applies to every
+   bare column name. Give each table, subquery and join group its own
+   alias: a filter on, or an aggregate over, a column of an alias that is
+   used twice may not count. On PostgreSQL, a filter on a column that an
+   alias list renames does not count (`m.org IS NOT NULL` with
+   `members AS m(k, mail, org)`), and neither does a filter on a bare column
+   of a join group with such a list. Rename the column in the select list
+   instead (`m.org_id AS org`).
 4. **An expression column** (`count(*)`, `lower(email)`,
    `a + b`, …) is nullable unless it is *provably total* — non-null
    regardless of the data:
@@ -88,7 +98,8 @@ For each result column, in order:
    - `sum`/`min`/`max`/`avg` over a single `NOT NULL` column of a
      non-null-extended table, under a `GROUP BY` without grouping
      sets, `FILTER`, or `OVER` (every group is non-empty, so the
-     aggregate has an input).
+     aggregate has an input). As in 3, a column that an alias list renames
+     does not count.
 
    Anything else — any other function call, arithmetic, `CASE`, a
    scalar subquery — is nullable. Add a `coalesce` or an override
@@ -126,7 +137,11 @@ SQLETCH1xx). That is what guarantees a guarded join can never
 null-extend a column you select.
 
 `@choose` projection cases are analyzed one by one, and the column is
-nullable if it is nullable in *any* case.
+nullable if it is nullable in *any* case. Other blocks matter, too, because
+their cases combine freely: a `GROUP BY` counts only if every case has one, and
+an aggregate or a `ROLLUP`/`CUBE`/`GROUPING SETS` in any case counts for all of
+them. If one block selects `count(*)` or `t.id`, and another groups by `t.id` or
+`ROLLUP (t.id)`, the column is nullable.
 
 ## Provenance: when sqletch stops trusting the database
 
@@ -145,18 +160,64 @@ What this means in practice:
   reached by several paths and any path can null it, it is nullable.
 - **These disable narrowing for the whole statement** (every column
   sourced from a table becomes nullable; total expressions are
-  unaffected):
-  - a statement-level `UNION`/`INTERSECT`/`EXCEPT`;
+  unaffected unless noted):
+  - a statement-level `UNION`/`INTERSECT`/`EXCEPT` (total expressions
+    become nullable too: another branch can supply NULL);
   - `GROUP BY ROLLUP`/`CUBE`/`GROUPING SETS` (super-aggregate rows put
-    NULL in grouping columns regardless of `NOT NULL`);
+    NULL in grouping columns and grouping expressions, so every total
+    expression except `count(…)` becomes nullable too);
+  - on MySQL and SQLite, an aggregate without `GROUP BY`
+    ([below](#columns-beside-an-aggregate-without-group-by));
   - on MySQL and SQLite, a database-qualified table name
     (`otherdb.users`);
   - on SQLite, any view referenced anywhere in the statement (SQLite
     reports a view's columns as its base table's and hides the view
     body).
 - **These disable narrowing for the tables they mention**: a set
-  operation, grouping sets, or `WITH RECURSIVE` *inside* a derived
-  table or CTE.
+  operation, grouping sets, columns beside an aggregate without `GROUP BY`,
+  or `WITH RECURSIVE` *inside* a derived table or CTE; a data-modifying CTE; and, on SQLite, a derived table or
+  CTE whose select list contains a scalar subquery. Mentioning a CTE
+  counts as mentioning the tables that CTE reads. A CTE that an earlier
+  definition of the same `WITH` list reads by name also disables
+  narrowing for the tables it mentions. On MySQL, so does a nested `WITH`
+  that redefines a name read by a CTE it uses. On SQLite and MySQL a CTE name
+  spelled in another case counts as the same name here.
+- **An outer column returned by a `LATERAL` subquery** is NULL when the
+  subquery is on the null-extended side of a join, or when its
+  `GROUP BY ROLLUP`/`CUBE`/`GROUPING SETS` nulls it. On PostgreSQL this
+  disables narrowing for the table the column comes from: in
+  `SELECT u.id, l.id AS lid FROM users AS u LEFT JOIN LATERAL (SELECT u.id FROM orders AS o WHERE o.user_id = u.id) AS l ON true`
+  both columns are nullable. Select `u.id` from `users` only, and it stays
+  non-null; using it in the subquery's `WHERE` or in an expression has no
+  effect on it. A cast (`u.id::bigint`) counts as the column itself, and so
+  does a one-argument call named after the type of any column in your schema
+  (`date(u.created_on)`) or after a polymorphic type (`anyelement(u.name)`);
+  `abs(u.id)` or `u.id + 0` does not. On MySQL an outer column returned by a
+  `LATERAL` subquery is always nullable, and the table keeps its verdicts.
+- **A column renamed inside a derived table or CTE is nullable on MySQL.**
+  MySQL reports such a column under its new name, so sqletch cannot rely on
+  the report: in
+  `SELECT d.id FROM (SELECT DISTINCT org_id AS id FROM members) AS d` the
+  column is reported as `members.id`. A column that keeps its name
+  (`SELECT DISTINCT id FROM members`) keeps its verdict. The same holds for
+  names given by a column list (`WITH d(id) AS …`). To get a non-null
+  column, select it under its own name inside, and rename it in the
+  outermost select list. Do not alias the table inside a plain subquery
+  either: MySQL then reports the alias (`x` in
+  `SELECT d.id FROM (SELECT x.id FROM members AS x) AS d`), and the column is
+  nullable.
+- **List the columns instead of `SELECT *` over a `NATURAL` join with a
+  derived table or CTE on MySQL**, and over a `USING` join when the `FROM`
+  clause also has a `RIGHT JOIN` or a parenthesized join. sqletch does not
+  know the order of such a star's columns, so a column whose name several of
+  the joined relations have can come out nullable. `SELECT d.id, t.name`
+  keeps the verdicts.
+- **An expression over a column is nullable on MySQL** even where MySQL
+  reports the column as its source, as for `+t.id` or `(SELECT t.id)`.
+- **MySQL table names spelled in another case** (`FROM Users` for a
+  table `users`) name the table only under some
+  `lower_case_table_names` settings, so that spelling never makes a
+  column non-null. Spell table, CTE and alias names as declared.
 - **PostgreSQL inheritance**: a child table can drop an inherited
   `NOT NULL`, so a parent with children narrows only under `FROM ONLY`.
   (Partitioned tables are unaffected; partitions cannot drop it.)
@@ -168,6 +229,35 @@ What this means in practice:
 
 `explain` names the gate in each case ("narrowing disabled: statement
 is a set operation", "… is exposed through a hazardous subquery", …).
+
+### Columns beside an aggregate without GROUP BY
+
+A query that aggregates without `GROUP BY` returns one row even when no row
+matches, and every plain column is NULL in it:
+
+```sql
+SELECT count(*) AS n, m.email FROM members AS m WHERE m.id = :id;
+-- no such member: n = 0, email = NULL
+```
+
+SQLite accepts such a query, and so does MySQL when `ONLY_FULL_GROUP_BY` is off
+or the filter fixes the column, as here. `email` is therefore nullable, even
+with `m.email IS NOT NULL` in the WHERE clause; `n` is not. It makes no
+difference whether the aggregate stands in the select list, in `HAVING`, inside
+a larger expression or a window definition, or in a subquery that applies it to
+a column of the outer query, as in `(SELECT count(m.id) FROM orgs)`. With a
+`GROUP BY` the row does not appear, and the columns keep their verdicts:
+`GROUP BY m.id, m.email` returns no row for an unknown member.
+
+On MySQL, an aggregate that reads no column, in the WHERE, ON or VALUES of a
+subquery, belongs to a query around the subquery, as in
+`(SELECT 1 FROM orgs WHERE count(*) > 0)`. sqletch does not determine which
+one, and makes every plain column of the statement nullable.
+
+sqletch does not recognize a loadable aggregate function on MySQL
+(`CREATE AGGREGATE FUNCTION`). Mark a column beside one with
+`-- @nullable <column>: true`. PostgreSQL rejects plain columns beside such an
+aggregate.
 
 ## Overriding a verdict
 

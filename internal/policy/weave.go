@@ -138,7 +138,7 @@ func Weave(profile dialect.LexerProfile, fe dialect.Frontend, pols []Policy, q *
 	// §11.6): the predicate text is trusted config but not
 	// precedence-neutral — an unparenthesized `p OR q` would capture the
 	// query's own conjuncts under the OR's right arm (leak-shaped), and
-	// a predicate carrying a depth-0 AND (its own, or BETWEEN's) would
+	// a predicate carrying a depth-0 AND of its own would
 	// AND-split into several segments the enforcement matcher could
 	// never re-assemble. `(p OR q)` and `(a AND b)` are each exactly one
 	// depth-0 conjunct with fixed precedence.
@@ -469,7 +469,7 @@ type weaver struct {
 // query?" — computed identically by the weaver and the enforcement
 // pass so they can never disagree.
 type applicability struct {
-	topOcc []topRel // designated top-level occurrences, document order
+	topOcc []topRel // designated top-level occurrences the policy governs, document order
 	hidden bool     // designated occurrences beyond the top level
 	active bool     // the policy applies to this query at all
 	// nestedHit is the first nested data-modifying statement (a
@@ -485,10 +485,10 @@ type applicability struct {
 // DO UPDATE) as an update — the M10 rule — and a plain nested INSERT
 // never (no rows are filtered).
 func (p *Policy) coversNested(d dialect.NestedDML) bool {
-	switch {
-	case d.Kind == dialect.StmtInsert:
+	switch d.Kind {
+	case dialect.StmtInsert:
 		return d.Upsert && p.appliesTo(dialect.StmtUpdate)
-	case d.Kind == dialect.StmtUpdate || d.Kind == dialect.StmtDelete:
+	case dialect.StmtUpdate, dialect.StmtDelete:
 		return p.appliesTo(d.Kind)
 	}
 	return false
@@ -562,7 +562,10 @@ func analyzeApplicability(p *Policy, may func(string) string, kind dialect.StmtK
 	topCount := map[string]int{}
 	for _, r := range rels {
 		if r.Table != "" && p.designates(may, r.Table) {
-			a.topOcc = append(a.topOcc, r)
+			// An INSERT's only occurrence is its target, judged below.
+			if kind == dialect.StmtInsert || p.appliesTo(kind) || !r.DMLTarget && p.governsReads(kind) {
+				a.topOcc = append(a.topOcc, r)
+			}
 			topCount[may(r.Table)]++
 		}
 	}
@@ -587,13 +590,13 @@ func analyzeApplicability(p *Policy, may func(string) string, kind dialect.StmtK
 		// designated. MySQL REPLACE (F10) and SQLite's REPLACE algorithm
 		// (F17) delete the colliding row, so they are also governed by
 		// delete coverage (conflictArm.governedBy).
-		a.active = (a.hidden && p.coversSelect()) ||
+		a.active = (a.hidden && p.governsReads(kind)) ||
 			(len(a.topOcc) > 0 && conflict.governedBy(p))
 	} else {
 		// UPDATE OR REPLACE on a designated target is active (to be
 		// REFUSED) under delete coverage alone, too (F17).
 		_, conflictTarget := updateConflictTarget(p, may, kind, rels, conflict)
-		a.active = (p.appliesTo(kind) && (len(a.topOcc) > 0 || a.hidden)) || conflictTarget
+		a.active = len(a.topOcc) > 0 || (a.hidden && p.governsReads(kind)) || conflictTarget
 	}
 	if a.nestedHit != nil {
 		a.active = true
@@ -690,18 +693,13 @@ func overreadDeep(profile dialect.LexerProfile, fe dialect.Frontend, q *template
 
 // designatedOverread returns, in sorted order, the overread table names
 // a policy designates — the designated reads that live only in a
-// non-maximal rendering. It is empty unless the policy covers the
-// statement's kind (an INSERT's overread is a read in an INSERT … SELECT
-// case body, gated on coversSelect like every other read).
+// non-maximal rendering. It is empty unless the policy governs the
+// statement's reads (governsReads).
 func designatedOverread(p *Policy, may func(string) string, over map[string]bool, kind dialect.StmtKind) []string {
 	if len(over) == 0 {
 		return nil
 	}
-	applies := p.appliesTo(kind)
-	if kind == dialect.StmtInsert {
-		applies = p.coversSelect()
-	}
-	if !applies {
+	if !p.governsReads(kind) {
 		return nil
 	}
 	var out []string
@@ -897,6 +895,9 @@ func (w *weaver) applyActive(p *Policy, a applicability, over []string) (*WovenP
 		case !bareIdentRe.MatchString(boundName(r)):
 			return fail(w.unweavable(p, w.relSpan(r),
 				fmt.Sprintf("the name bound to the predicate placeholder (%q) is not a bare identifier", boundName(r))))
+		case columnAliasWhy(r) != "":
+			return fail(w.unweavable(p, w.relSpan(r), columnAliasWhy(r)).
+				WithHint("%s, or opt out explicitly with `-- @policy-optout: %s (reason)`", columnAliasHint(r), p.Name))
 		case strings.Contains(p.Predicate, Placeholder) && r.JoinAliasHidden:
 			return fail(w.unweavable(p, w.relSpan(r), joinAliasWhy(r.Table, boundName(r))).
 				WithHint("%s, or opt out explicitly with `-- @policy-optout: %s (reason)`", joinAliasHint, p.Name))
@@ -910,6 +911,10 @@ func (w *weaver) applyActive(p *Policy, a applicability, over []string) (*WovenP
 					fmt.Sprintf("table %q sits on the null-extended side of an outer join, and its reference cannot be located in the template", r.Table)))
 			}
 			res := w.joinOnFor(relOff, r.Join)
+			if res.found && res.unreadable != "" {
+				return fail(w.unweavable(p, w.relSpan(r),
+					fmt.Sprintf("table %q sits on the null-extended side of an outer join, and the end of that join's ON expression cannot be determined: %s; a conjunct in the wrong place would leak other rows", r.Table, res.unreadable)))
+			}
 			if res.found && !res.cs.lexOK {
 				return fail(w.unweavable(p, w.relSpan(r),
 					fmt.Sprintf("table %q sits on the null-extended side of an outer join whose ON expression could not be read (an unbalanced CASE … END, a CASE arm keyword outside a CASE, or a construct inside a CASE arm), so its top-level conjuncts are unknown", r.Table)))
@@ -917,6 +922,11 @@ func (w *weaver) applyActive(p *Policy, a applicability, over []string) (*WovenP
 			if !res.found || !res.cs.lexOK || res.cs.start < 0 {
 				return fail(w.unweavable(p, w.relSpan(r),
 					fmt.Sprintf("table %q sits on the null-extended side of a join with no ON expression to extend (USING/NATURAL/comma join); rewrite it with an explicit ON", r.Table)))
+			}
+			if res.unprovable != "" {
+				return fail(w.unweavable(p, w.relSpan(r),
+					fmt.Sprintf("table %q sits on the null-extended side of an outer join, but the ON expression that scopes it cannot be determined: %s; a conjunct in the wrong ON would leak other rows or drop null-extended ones", r.Table, res.unprovable)).
+					WithHint("write every join with its own explicit ON (`JOIN … ON TRUE` in place of `CROSS JOIN`, `LEFT JOIN` in place of `RIGHT JOIN`), or opt out explicitly with `-- @policy-optout: %s (reason)`", p.Name))
 			}
 			if res.wrongJoin {
 				// The located ON does not belong to the join that

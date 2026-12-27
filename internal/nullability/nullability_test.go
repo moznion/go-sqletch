@@ -7,6 +7,7 @@ import (
 	"github.com/moznion/go-sqletch/internal/cache"
 	"github.com/moznion/go-sqletch/internal/dialect"
 	"github.com/moznion/go-sqletch/internal/dialect/postgres"
+	"github.com/moznion/go-sqletch/internal/dialect/sqlite"
 	"github.com/moznion/go-sqletch/internal/template"
 )
 
@@ -42,7 +43,7 @@ func analyze(t *testing.T, src string, desc dialect.Desc, overrides map[string]V
 	if err != nil {
 		t.Fatal(err)
 	}
-	return Analyze(tree, rs[0], desc, cat(), overrides)
+	return Analyze(postgres.Profile{}, tree, rs[0], desc, cat(), overrides)
 }
 
 func col(name string, rel uint32, att int16) dialect.ColumnDesc {
@@ -464,7 +465,7 @@ FROM members_orgs AS v JOIN orgs AS o2 ON o2.id = 1;
 	// v.org_name attributes through the view to orgs.name; o2.name is the
 	// direct base-table column. Both must stay nullable: the view poisons
 	// the statement wholesale.
-	got := Analyze(tree, rs[0], dialect.Desc{Columns: []dialect.ColumnDesc{
+	got := Analyze(postgres.Profile{}, tree, rs[0], dialect.Desc{Columns: []dialect.ColumnDesc{
 		col("org_name", 200, 2), col("name", 200, 2),
 	}}, viewCat, nil)
 	assertNullable(t, got, []bool{true, true})
@@ -540,6 +541,38 @@ SELECT u.id FROM users AS u UNION ALL SELECT u2.org_id FROM users AS u2;
 	assertNullable(t, got, []bool{true})
 }
 
+// The first branch's total expressions say nothing about the other
+// branches' rows. Parsed with the SQLite frontend on purpose: it reports
+// the first branch's target items for a compound SELECT, while the
+// PostgreSQL one reports none and would pass without the set-operation
+// rule.
+func TestAnalyze_SetOperationNullsTotalExpressions(t *testing.T) {
+	src := `-- name: Q :many
+SELECT count(*) AS n, 1 AS lit, coalesce(u.org_id, 0) AS org FROM users AS u
+UNION ALL
+SELECT u2.org_id, u2.org_id, u2.org_id FROM users AS u2;
+`
+	f, diags := template.NewScanner(sqlite.Profile{}).ScanFile("t.sql", []byte(src))
+	if len(diags) != 0 {
+		t.Fatalf("scan: %+v", diags)
+	}
+	rs, err := ast.Renderings(sqlite.Profile{}, f.Queries[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, err := sqlite.Frontend{}.Parse(rs[0].SQL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(tree.TargetItems()); n != 3 {
+		t.Fatalf("TargetItems = %d, want the first branch's 3 (the test is vacuous otherwise)", n)
+	}
+	got := Analyze(sqlite.Profile{}, tree, rs[0], dialect.Desc{Columns: []dialect.ColumnDesc{
+		{Name: "n"}, {Name: "lit"}, {Name: "org"},
+	}}, cat(), nil)
+	assertNullable(t, got, []bool{true, true, true})
+}
+
 // Grouping sets null out grouping columns in super-aggregate rows;
 // catalog NOT NULL must not narrow them. count(*) stays total.
 func TestAnalyze_GroupingSetsNeverNarrow(t *testing.T) {
@@ -555,6 +588,20 @@ func TestAnalyze_GroupingSetsNeverNarrow(t *testing.T) {
 		}}, nil)
 		assertNullable(t, got, []bool{true, false})
 	}
+}
+
+// A grouping expression is nulled in super-aggregate rows however total
+// it is; count cannot be a grouping expression and stays non-null.
+func TestAnalyze_GroupingSetsNullTotalExpressions(t *testing.T) {
+	src := `-- name: Q :many
+SELECT coalesce(u.org_id, 0) AS org, now() AS at, count(*) AS n
+FROM users AS u
+GROUP BY ROLLUP(coalesce(u.org_id, 0), now());
+`
+	got := analyze(t, src, dialect.Desc{Columns: []dialect.ColumnDesc{
+		{Name: "org"}, {Name: "at"}, {Name: "n"},
+	}}, nil)
+	assertNullable(t, got, []bool{true, true, false})
 }
 
 // An explicitly schema-qualified relation must resolve against that
@@ -584,7 +631,7 @@ SELECT u.id, o.name FROM users AS u LEFT JOIN aux.orgs AS o ON o.id = u.org_id;
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := Analyze(tree, rs[0], dialect.Desc{Columns: []dialect.ColumnDesc{
+	got := Analyze(postgres.Profile{}, tree, rs[0], dialect.Desc{Columns: []dialect.ColumnDesc{
 		col("id", 100, 1), col("name", 900, 2), // the wire reports aux.orgs' true identity
 	}}, auxCat, nil)
 	assertNullable(t, got, []bool{false, true})
@@ -734,7 +781,7 @@ func TestAnalyze_InheritanceParentNeverNarrows(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return Analyze(tree, rs[0], dialect.Desc{Columns: []dialect.ColumnDesc{
+		return Analyze(postgres.Profile{}, tree, rs[0], dialect.Desc{Columns: []dialect.ColumnDesc{
 			col("x", 300, 1),
 		}}, inhCat, nil)
 	}
@@ -766,7 +813,7 @@ FROM users AS u LEFT JOIN orgs AS o ON o.id = u.org_id;
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := AnalyzeVerdicts(tree, rs[0], dialect.Desc{Columns: []dialect.ColumnDesc{
+	got := AnalyzeVerdicts(postgres.Profile{}, tree, rs[0], dialect.Desc{Columns: []dialect.ColumnDesc{
 		col("id", 100, 1), col("name", 200, 2), col("org_id", 100, 3),
 		{Name: "e"}, {Name: "n"},
 	}}, cat(), map[string]Verdict{"e": {Nullable: false, Reason: "forced by -- @nullable"}})
@@ -820,7 +867,7 @@ JOIN (SELECT o.id FROM orgs AS o UNION ALL SELECT u.org_id FROM users AS u) AS s
 	got = analyzeVerdictsOf(t, src, dialect.Desc{Columns: []dialect.ColumnDesc{
 		col("name", 200, 2),
 	}})
-	wantReason = "orgs.name is exposed through a hazardous subquery (set operation, grouping sets, or a recursive CTE)"
+	wantReason = "orgs.name is exposed through a hazardous subquery (set operation, grouping sets, an aggregate without GROUP BY, a recursive or data-modifying CTE, a CTE read before its definition or redefined where it is read, a null-extended LATERAL body that returns it, or on SQLite a selected scalar subquery)"
 	if !got[0].Nullable || got[0].Reason != wantReason {
 		t.Errorf("verdict = %+v, want nullable with reason %q", got[0], wantReason)
 	}
@@ -840,7 +887,7 @@ func analyzeVerdictsOf(t *testing.T, src string, desc dialect.Desc) []Verdict {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return AnalyzeVerdicts(tree, rs[0], desc, cat(), nil)
+	return AnalyzeVerdicts(postgres.Profile{}, tree, rs[0], desc, cat(), nil)
 }
 
 func assertNullable(t *testing.T, got, want []bool) {

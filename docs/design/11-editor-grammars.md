@@ -42,14 +42,14 @@ over SQL highlighting instead of re-implementing it**:
 ## 3. Testing
 
 Grammar bugs are regressions like any other, so both grammars carry
-executable tests, run via npx (Node is a dev-only dependency; nothing
-lands in the Go module):
+executable tests. Each directory pins its tools in `package-lock.json`;
+run `npm ci` there first (Node is a dev-only dependency; nothing lands in
+the Go module):
 
-- tree-sitter: `npx tree-sitter-cli generate && npx tree-sitter-cli
-  test` over `test/corpus/*.txt` — the standard corpus format pins the
+- tree-sitter: `npx tree-sitter generate && npx tree-sitter test` over `test/corpus/*.txt` — the standard corpus format pins the
   parse tree of representative templates (every construct, adversarial
   strings/comments containing `@` and `:`).
-- TextMate: `npx vscode-tmgrammar-test` over `tests/*.sql` with inline
+- TextMate: `npm test` (vscode-tmgrammar-test) over `tests/*.sql` with inline
   scope assertions.
 
 CI gets a `grammars` job running both. The generated tree-sitter

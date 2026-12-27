@@ -23,6 +23,9 @@ func TestHasConflictUpdate(t *testing.T) {
 	}{
 		{"do update", "INSERT INTO orders (id, v) VALUES (1, 2) ON CONFLICT (id) DO UPDATE SET v = 3", true},
 		{"do nothing", "INSERT INTO orders (id, v) VALUES (1, 2) ON CONFLICT (id) DO NOTHING", false},
+		{"do nothing then do update", "INSERT INTO orders (id, v) VALUES (1, 2) ON CONFLICT (id) DO NOTHING ON CONFLICT (v) DO UPDATE SET v = 3", true},
+		{"do update then do nothing", "INSERT INTO orders (id, v) VALUES (1, 2) ON CONFLICT (id) DO UPDATE SET v = 3 ON CONFLICT DO NOTHING", true},
+		{"two do nothing", "INSERT INTO orders (id, v) VALUES (1, 2) ON CONFLICT (id) DO NOTHING ON CONFLICT (v) DO NOTHING", false},
 		{"plain insert values", "INSERT INTO orders (id, v) VALUES (1, 2)", false},
 		{"select", "SELECT id FROM orders", false},
 		{"update", "UPDATE orders SET v = 1 WHERE id = 2", false},

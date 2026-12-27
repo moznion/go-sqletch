@@ -14,12 +14,26 @@ import (
 type Profile struct{}
 
 var (
-	_ dialect.LexerProfile          = Profile{}
-	_ dialect.Placeholders          = Profile{}
-	_ dialect.InEmpty               = Profile{}
-	_ dialect.CaseInsensitiveIdents = Profile{}
-	_ dialect.PipesOr               = Profile{}
+	_ dialect.LexerProfile           = Profile{}
+	_ dialect.Placeholders           = Profile{}
+	_ dialect.InEmpty                = Profile{}
+	_ dialect.CaseInsensitiveIdents  = Profile{}
+	_ dialect.PipesOr                = Profile{}
+	_ dialect.ReservedClauseKeywords = Profile{}
+	_ dialect.CTEReferenceScope      = Profile{}
+	_ dialect.NamedProvenance        = Profile{}
 )
+
+// ReservedClauseKeyword leaves out OFFSET and RETURNING, which are
+// unreserved, and INTERSECT, which is so before 8.0.31.
+func (Profile) ReservedClauseKeyword(up string) bool {
+	switch up {
+	case "GROUP", "HAVING", "ORDER", "LIMIT", "FETCH", "FOR", "WINDOW", "UNION",
+		"EXCEPT", "SET":
+		return true
+	}
+	return false
+}
 
 // PlaceholderStyle declares MySQL's '?' per-occurrence binding.
 func (Profile) PlaceholderStyle() dialect.PlaceholderStyle { return dialect.PlaceholderQuestion }
@@ -33,6 +47,17 @@ func (Profile) CaseInsensitiveIdents() bool { return true }
 // looser than AND. With PIPES_AS_CONCAT it is concatenation instead;
 // treating it as OR-class then costs only a redundant wrap.
 func (Profile) PipesOr() bool { return true }
+
+// CTEReferenceScope reports that MySQL resolves a CTE's body in the scope
+// of each reference (TestNullabilityNameFold_MySQL*).
+func (Profile) CTEReferenceScope() bool { return true }
+
+// NamedProvenance reports that MySQL's result metadata names the source of
+// a column read through a derived table or CTE (design 05 §2a):
+// org_name is the subquery's output name, and org_table the table's name, a
+// CTE's name or an alias inside the subquery
+// (TestMySQLNullabilitySoundnessAdversarial).
+func (Profile) NamedProvenance() bool { return true }
 
 // InEmptySQL is the arity-0 @in emission (FALSE even for NULL
 // operands; MySQL needs FROM DUAL to attach a WHERE).

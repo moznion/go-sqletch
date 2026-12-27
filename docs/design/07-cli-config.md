@@ -191,18 +191,20 @@ prints `offline: yes|no (n misses)` in verbose mode so CI logs show
 when a container was needed. `--exhaustive`: after normal checks,
 enumerate every query's shapes (config `verification.max_shapes`,
 default 4096; exceeding it is `SQLETCH304` and leaves that query
-unverified, with the key named in the hint) and Describe+EXPLAIN each
-against the dev DB — always requires the DB by definition.
+unverified, with the key named in the hint), Describe+EXPLAIN each
+against the dev DB and compare its types with the verification
+renderings' (design 04 §6) — always requires the DB by definition.
 
 The **verification rendering set** every check builds up front (the
 maximal rendering plus one per additional `@choose` ordinal, per
 `@order-by` `@default`, per `@in` on expanding dialects, and per
-`@filter-tree`) is bounded by the same `verification.max_shapes`
+`@filter-tree`, and the interactions of 02 §1) is bounded by the same `verification.max_shapes`
 before it is materialised: each rendering is a full copy of the query,
 so a template with thousands of `@choose` cases over a large skeleton
 would otherwise exhaust memory in `scanChecks` — the shared seam for
 both `pipeline.Run` and the LSP — before any cap downstream had a say.
-`ast.RenderingCount` projects the count without allocating; over budget
+`ast.RenderingCount` projects the count without rendering and stops
+counting soon after the budget; over budget
 is `SQLETCH302` (a plain error diagnostic, so the LSP degrades rather
 than crashing) and the renderings are never built. The rendering count
 never exceeds the shape space, so a template inside the verification

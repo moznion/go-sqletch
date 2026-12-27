@@ -73,8 +73,8 @@ database:
 The discipline, relative to the server backend:
 
 - **Schema files must be plain DDL**: `CREATE TABLE`, `DROP TABLE`,
-  and `SET` statements only. `ALTER TABLE`, views, and generated
-  columns are refused (`SQLETCH215`) — consolidate migrations into a
+  and `SET` statements only. `ALTER TABLE`, views, generated columns,
+  and spatial columns are refused (`SQLETCH215`) — consolidate migrations into a
   dump, or use the server backend.
 - **Expression result columns** (`count(*)`, arithmetic, `concat`)
   need an `AS` alias *and* a `-- @column alias: type` annotation
@@ -123,7 +123,8 @@ EXPLAIN-grade exhaustive pass) against one committed cache.
 - Grammar frontend is rqlite/sql. Known gaps versus the newest SQLite
   grammar surface as parse diagnostics: `RIGHT`/`FULL JOIN` (3.39+)
   are unsupported, and a few non-reserved keywords (e.g. `ACTION`)
-  must be quoted (`a."action"`) to use as identifiers.
+  must be quoted (`"action"`) to use as identifiers, except as a
+  column name after a dot (`a.action`).
 - Generated code uses `database/sql`; the tested driver is
   `github.com/ncruces/go-sqlite3/driver` (pure Go), but any SQLite
   driver works.

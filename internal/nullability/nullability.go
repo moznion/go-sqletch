@@ -9,6 +9,9 @@
 package nullability
 
 import (
+	"maps"
+	"slices"
+
 	"github.com/moznion/go-sqletch/internal/ast"
 	"github.com/moznion/go-sqletch/internal/cache"
 	"github.com/moznion/go-sqletch/internal/dialect"
@@ -64,10 +67,12 @@ var strictAggs = map[string]bool{
 //     NULL-into-value counterexample before this check — see
 //     TestNullabilitySoundnessAdversarial. An unrecognized or
 //     unresolvable source OID therefore fails SAFE to nullable.
-func Analyze(maxTree dialect.Tree, maxR ast.Rendering, desc dialect.Desc,
+//   - Names compare through the profile's keys (see nameKeys): hazards on
+//     "may", grants on "must".
+func Analyze(profile dialect.LexerProfile, maxTree dialect.Tree, maxR ast.Rendering, desc dialect.Desc,
 	cat *cache.Catalog, overrides map[string]Verdict) []bool {
 
-	vs := AnalyzeVerdicts(maxTree, maxR, desc, cat, overrides)
+	vs := AnalyzeVerdicts(profile, maxTree, maxR, desc, cat, overrides)
 	out := make([]bool, len(vs))
 	for i, v := range vs {
 		out[i] = v.Nullable
@@ -89,24 +94,58 @@ type Verdict struct {
 // that name, adopted verbatim: its Reason names where it was declared
 // (sqletch.yaml `overrides` or a `-- @nullable` directive, design 25),
 // which only the caller knows.
-func AnalyzeVerdicts(maxTree dialect.Tree, maxR ast.Rendering, desc dialect.Desc,
+func AnalyzeVerdicts(profile dialect.LexerProfile, maxTree dialect.Tree, maxR ast.Rendering, desc dialect.Desc,
 	cat *cache.Catalog, overrides map[string]Verdict) []Verdict {
+
+	return analyzeShape(profile, maxTree, maxR, desc, cat, overrides, groupingOf(profile, maxTree, cat))
+}
+
+// grouping is what the shapes of a statement have in common: whether any may
+// aggregate, whether all have a GROUP BY, whether any has grouping sets, and
+// whether any has a stray aggregate (dialect.StrayAggregator).
+type grouping struct {
+	aggregates, grouped, sets, stray bool
+}
+
+// combine judges the shapes behind g and o together.
+func (g grouping) combine(o grouping) grouping {
+	return grouping{aggregates: g.aggregates || o.aggregates, grouped: g.grouped && o.grouped, sets: g.sets || o.sets, stray: g.stray || o.stray}
+}
+
+func groupingOf(profile dialect.LexerProfile, t dialect.Tree, cat *cache.Catalog) grouping {
+	names := newNameKeys(profile, cat)
+	s, ok := t.(dialect.StrayAggregator)
+	return grouping{grouped: t.HasGroupBy(), sets: t.HasGroupingSets(), stray: ok && s.HasStrayAggregate(),
+		aggregates: cat != nil && names.aggregates(t, names.scope(t, cteEnv{}))}
+}
+
+func analyzeShape(profile dialect.LexerProfile, maxTree dialect.Tree, maxR ast.Rendering, desc dialect.Desc,
+	cat *cache.Catalog, overrides map[string]Verdict, shapes grouping) []Verdict {
+
+	names := newNameKeys(profile, cat)
 
 	// Statement-wide kill-switches no recursion can lift: a top-level
 	// set operation (engines may attribute the output to a branch's
 	// base table — SQLite: the FIRST branch), top-level grouping sets
-	// (super-aggregate rows null grouping columns), and name-keyed
-	// attribution defeated by database qualifiers (MySQL/SQLite).
+	// (super-aggregate rows null grouping columns), name-keyed
+	// attribution defeated by database qualifiers (MySQL/SQLite), and an
+	// aggregate without GROUP BY (its one row exists without any input row,
+	// so not even a WHERE filter says anything about it). A stray aggregate
+	// can make any query around it such a one, a derived table's included.
 	untrusted := ""
 	switch {
 	case maxTree.HasSetOperation():
 		untrusted = "narrowing disabled: statement is a set operation"
-	case maxTree.HasGroupingSets():
+	case shapes.sets:
 		untrusted = "narrowing disabled: ROLLUP/CUBE/GROUPING SETS nulls grouping columns"
 	case maxTree.HasUnresolvableProvenance():
 		untrusted = "narrowing disabled: database-qualified names defeat name-keyed column attribution"
-	case touchesView(maxTree, cat):
+	case touchesView(maxTree, names):
 		untrusted = "narrowing disabled: a view in the statement attributes result columns through to base tables whose NOT NULL its (invisible, possibly null-extending) body need not preserve"
+	case shapes.aggregates && !shapes.grouped:
+		untrusted = "narrowing disabled: an aggregate without GROUP BY returns a row even when no input row matches, and columns are NULL in it"
+	case shapes.stray:
+		untrusted = "narrowing disabled: MySQL moves an aggregate without a column out of a subquery's WHERE, ON or VALUES to a query around it, which then returns a row even when no input row matches"
 	}
 	trustSrc := untrusted == ""
 
@@ -121,14 +160,19 @@ func AnalyzeVerdicts(maxTree dialect.Tree, maxR ast.Rendering, desc dialect.Desc
 	// instance of the same table must not inherit a guarded instance's
 	// properties.
 	present := map[uint32]*presence{}
-	res := &instanceResolver{}
+	res := &instanceResolver{names: names, merged: mergedNames(maxTree, names)}
 	if trustSrc && cat != nil {
 		// memo caches each descended sub-level's presence contribution so a
 		// CTE body referenced N times is analyzed once, not re-descended per
 		// reference (which is exponential for chained CTEs — a DoS). See
 		// descend / mergePresence for why the cache is result-preserving.
 		memo := map[memoKey]map[uint32]presence{}
-		collectPresence(maxTree, nil, maxR, cat, false, present, res, true, memo)
+		collectPresence(maxTree, cteEnv{}, maxR, names, false, present, res, true, memo)
+		if u, ok := maxTree.(dialect.UnsettledQualifiers); ok {
+			for _, name := range u.UnsettledQualifiers() {
+				res.unsettled = append(res.unsettled, names.relMay(name))
+			}
+		}
 	}
 
 	// Skeleton `col IS NOT NULL` conjuncts narrow the filtered column
@@ -184,9 +228,24 @@ func AnalyzeVerdicts(maxTree dialect.Tree, maxR ast.Rendering, desc dialect.Desc
 	}
 
 	// Strict aggregates narrow only when every output row's group is
-	// non-empty: a statement-level GROUP BY with no grouping sets
-	// (trustSrc already excludes the latter).
-	groupedAggs := trustSrc && maxTree.HasGroupBy()
+	// non-empty: a statement-level GROUP BY in every shape, with no
+	// grouping sets (trustSrc already excludes the latter).
+	groupedAggs := trustSrc && shapes.grouped
+
+	// A target item's totality is a fact about ONE core's rows, before
+	// super-aggregation. A set operation adds the other branches' rows
+	// (SQLite's target items are the first branch's only; PostgreSQL
+	// reports none), and grouping sets null any grouping EXPRESSION in
+	// super-aggregate rows, total or not — except count, which cannot be
+	// a grouping expression.
+	setOp := maxTree.HasSetOperation()
+
+	// Where the engine reports names, a non-null verdict also needs the
+	// parse tree to confirm the reported source.
+	var confirmed []bool
+	if cat != nil && dialect.ProvenanceIsNamed(profile) {
+		confirmed = namedSources(maxTree, maxR, desc, names)
+	}
 
 	out := make([]Verdict, len(desc.Columns))
 	for i, col := range desc.Columns {
@@ -210,12 +269,21 @@ func AnalyzeVerdicts(maxTree dialect.Tree, maxR ast.Rendering, desc dialect.Desc
 			(!aligned && hasSublinkTarget)
 		if col.SrcRel != 0 && cat != nil && !suppressSrc {
 			out[i] = srcVerdict(col, cat, trustSrc, untrusted, present, filtered)
+			if !out[i].Nullable && confirmed != nil && !confirmed[i] {
+				t := cat.LookupOID(col.SrcRel)
+				out[i] = Verdict{Nullable: true,
+					Reason: t.Name + "." + t.ColByAtt(col.SrcAtt).Name +
+						" is only the name MySQL reports: an expression, a derived table or a CTE may supply another value under it"}
+			}
 			continue
 		}
 		// Expression column: nullable unless provably total.
 		if aligned {
 			ti := targets[i]
 			switch {
+			case setOp, shapes.sets && ti.FuncName != "count":
+				out[i] = Verdict{Nullable: true, Reason: untrusted}
+				continue
 			case funcWhitelist[ti.FuncName]:
 				out[i] = Verdict{Nullable: false,
 					Reason: "total function " + ti.FuncName + "()"}
@@ -227,7 +295,7 @@ func AnalyzeVerdicts(maxTree dialect.Tree, maxR ast.Rendering, desc dialect.Desc
 			case groupedAggs && strictAggs[ti.FuncName] && ti.AggArg != nil:
 				if inst, c, ok := res.resolve(ti.AggArg); ok &&
 					!inst.NullableSide && c.NotNull &&
-					!(inst.table.HasChildren && !inst.Only) {
+					(!inst.table.HasChildren || inst.Only) {
 					out[i] = Verdict{Nullable: false,
 						Reason: ti.FuncName + "(" + inst.table.Name + "." + c.Name +
 							") over a non-null column with GROUP BY"}
@@ -248,11 +316,71 @@ type srcKey struct {
 	att int16
 }
 
+// nameKeys compares names the way the profile's engine does
+// (dialect.IdentFolds, design 01). A relation or CTE name has two keys:
+// what makes a column nullable or withdraws trust (null extension,
+// inheritance, poison, views, a second instance, an ambiguous bare name)
+// applies to everything the name MAY denote; what lets a column be
+// non-null, and what hides a relation behind a CTE, needs the one thing
+// it MUST denote. Column names have a single key.
+type nameKeys struct {
+	cat                  *cache.Catalog
+	col, relMay, relMust func(string) string
+	// refScope: a CTE's body is resolved in the scope of each reference.
+	refScope bool
+}
+
+func newNameKeys(profile dialect.LexerProfile, cat *cache.Catalog) nameKeys {
+	may, must := dialect.RelationFolds(profile)
+	return nameKeys{cat: cat, col: dialect.ColumnFold(profile), relMay: may, relMust: must,
+		refScope: dialect.CTEBodiesUseReferenceScope(profile)}
+}
+
+// tables resolves a written relation name: every catalog table it may
+// denote, and the one among them it must denote (nil when that depends on
+// server configuration). An unqualified name follows Catalog.Lookup's
+// schema preference per spelling.
+func (k nameKeys) tables(schema, name string) (certain *cache.Table, may []*cache.Table) {
+	key, schemaKey := k.relMay(name), k.relMay(schema)
+	for i := range k.cat.Tables {
+		t := &k.cat.Tables[i]
+		if k.relMay(t.Name) != key {
+			continue
+		}
+		if schema == "" {
+			if k.cat.Lookup(t.Name) != t {
+				continue
+			}
+		} else if k.relMay(t.Schema) != schemaKey {
+			continue
+		}
+		may = append(may, t)
+		if k.relMust(t.Name) == k.relMust(name) &&
+			(schema == "" || k.relMust(t.Schema) == k.relMust(schema)) {
+			certain = t
+		}
+	}
+	return certain, may
+}
+
+func (k nameKeys) column(t *cache.Table, name string) *cache.Column {
+	key := k.col(name)
+	for i := range t.Cols {
+		if k.col(t.Cols[i].Name) == key {
+			return &t.Cols[i]
+		}
+	}
+	return nil
+}
+
 // instance is one named, non-guarded skeleton FROM relation resolved
-// against the catalog.
+// against the catalog (nameKeys.tables): table is nil when the name only
+// may denote the tables in may.
 type instance struct {
 	dialect.RelRef
 	table *cache.Table
+	may   []*cache.Table
+	item  int // index in instanceResolver.items
 }
 
 // instanceResolver answers "which TOP-LEVEL relation instance and
@@ -261,40 +389,111 @@ type instance struct {
 // Only top-level relations enter it: aggregate arguments and WHERE
 // conjuncts belong to the outer scope. Cross-level instance COUNTS
 // live in the presence map instead.
+//
+// A resolution is a grant: it succeeds only for a relation whose table is
+// certain. A bare name still counts every relation that may have the
+// column, so an uncertain one makes it ambiguous. opaque records a
+// relation whose columns are not known (a derived table, a CTE, a
+// table-valued function): USING may merge its column into the bare name.
 type instanceResolver struct {
-	rels []instance
+	names  nameKeys
+	rels   []instance
+	opaque bool
+	merged func(column string) bool // a join merges columns of this name
+	// items are the names of all FROM items, guarded and opaque ones
+	// included; unsettled is dialect.UnsettledQualifiers. Both on the may key.
+	items, unsettled []string
 }
 
-func (r *instanceResolver) add(rel dialect.RelRef, t *cache.Table) {
-	r.rels = append(r.rels, instance{RelRef: rel, table: t})
+// mergedNames returns the predicate for the names that the statement's joins
+// merge; every name may be one under a NATURAL join.
+func mergedNames(t dialect.Tree, names nameKeys) func(string) bool {
+	using, natural := t.MergedColumns()
+	return func(column string) bool {
+		return natural || slices.ContainsFunc(using, func(u string) bool { return names.col(u) == names.col(column) })
+	}
+}
+
+// itemName is the name that qualifies a FROM item's columns.
+func itemName(rel dialect.RelRef) string {
+	if rel.Alias != "" {
+		return rel.Alias
+	}
+	return rel.Table
+}
+
+// elsewhere reports whether a column qualified with inst's name may be read
+// from something else. The alias of a join group hides the relations in it,
+// so their names can mean another item, a USING alias or the group. SQLite
+// also accepts several items of one name: a merged column is the first one's,
+// any other must be unambiguous. inst is therefore credited with a merged
+// column of a shared name only if it is the first item and, conservatively,
+// not null-extended.
+func (r *instanceResolver) elsewhere(inst instance, column string) bool {
+	name := r.names.relMay(itemName(inst.RelRef))
+	if inst.JoinAliasHidden || slices.Contains(r.unsettled, name) {
+		return true
+	}
+	if !r.merged(column) {
+		return false
+	}
+	first := slices.Index(r.items, name)
+	return first != inst.item || inst.NullableSide && slices.Contains(r.items[first+1:], name)
+}
+
+// renamed reports whether a column alias list gives c, a column of inst's
+// table, another name. Its catalog name then means another column. The
+// catalog omits dropped and system columns, as the list does. A join
+// group's list counts as renaming every column in the group.
+func (r *instanceResolver) renamed(inst instance, c *cache.Column) bool {
+	if inst.JoinColumnsRenamed {
+		return true
+	}
+	i := slices.IndexFunc(inst.table.Cols, func(o cache.Column) bool { return o.Att == c.Att })
+	return i < len(inst.ColumnAliases) && r.names.col(inst.ColumnAliases[i]) != r.names.col(c.Name)
+}
+
+// add records the relation whose name was appended to items last.
+func (r *instanceResolver) add(rel dialect.RelRef, certain *cache.Table, may []*cache.Table) {
+	r.rels = append(r.rels, instance{RelRef: rel, table: certain, may: may, item: len(r.items) - 1})
 }
 
 func (r *instanceResolver) resolve(fields []string) (instance, *cache.Column, bool) {
 	switch len(fields) {
 	case 1:
 		var found instance
-		var col *cache.Column
 		n := 0
 		for _, inst := range r.rels {
-			if c := inst.table.Col(fields[0]); c != nil {
-				found, col = inst, c
+			if slices.ContainsFunc(inst.may, func(t *cache.Table) bool { return r.names.column(t, fields[0]) != nil }) {
+				found = inst
 				n++
 			}
 		}
-		if n == 1 {
-			return found, col, true
+		// A merged name reads the preserved side of the join, or either side
+		// of a FULL JOIN. The other relation may be opaque, or its column
+		// missing from the catalog (generated columns on SQLite), so one
+		// candidate does not prove that the value is its column's. For a
+		// relation nothing null-extends it is, or equals it (INNER JOIN).
+		if found.NullableSide && r.merged(fields[0]) {
+			return instance{}, nil, false
+		}
+		// Beside an opaque relation the folds must not credit more names
+		// than the exact comparison of table and column does.
+		if n == 1 && found.table != nil {
+			if c := r.names.column(found.table, fields[0]); c != nil && !r.renamed(found, c) &&
+				(!r.opaque || c.Name == fields[0] && found.Table == found.table.Name) {
+				return found, c, true
+			}
 		}
 	case 2:
 		for _, inst := range r.rels {
-			name := inst.Alias
-			if name == "" {
-				name = inst.Table
-			}
-			if name != fields[0] {
+			if r.names.relMust(itemName(inst.RelRef)) != r.names.relMust(fields[0]) {
 				continue
 			}
-			if c := inst.table.Col(fields[1]); c != nil {
-				return inst, c, true
+			if inst.table != nil && !r.elsewhere(inst, fields[1]) {
+				if c := r.names.column(inst.table, fields[1]); c != nil && !r.renamed(inst, c) {
+					return inst, c, true
+				}
 			}
 			return instance{}, nil, false
 		}
@@ -333,7 +532,7 @@ func srcVerdict(col dialect.ColumnDesc, cat *cache.Catalog,
 	}
 	if p.poisoned {
 		return Verdict{Nullable: true,
-			Reason: qual + " is exposed through a hazardous subquery (set operation, grouping sets, or a recursive CTE)"}
+			Reason: qual + " is exposed through a hazardous subquery (set operation, grouping sets, an aggregate without GROUP BY, a recursive or data-modifying CTE, a CTE read before its definition or redefined where it is read, a null-extended LATERAL body that returns it, or on SQLite a selected scalar subquery)"}
 	}
 	if p.inherited {
 		return Verdict{Nullable: true,
@@ -342,6 +541,10 @@ func srcVerdict(col dialect.ColumnDesc, cat *cache.Catalog,
 	if p.nullExtended {
 		return Verdict{Nullable: true,
 			Reason: qual + " is null-extended by an outer join"}
+	}
+	if !p.granted {
+		return Verdict{Nullable: true,
+			Reason: qual + "'s table, or a CTE it is read through, is named only in a spelling whose meaning depends on the server's identifier case sensitivity"}
 	}
 	if !c.NotNull {
 		return Verdict{Nullable: true, Reason: qual + " is nullable in the catalog"}
@@ -365,12 +568,12 @@ func srcVerdict(col dialect.ColumnDesc, cat *cache.Catalog,
 // snapshot (information_schema.tables.table_type = 'VIEW'). A base table
 // present in FROM alongside a view that exposes it is exactly the
 // unsound case this kill-switch closes.
-func touchesView(t dialect.Tree, cat *cache.Catalog) bool {
-	if cat == nil {
+func touchesView(t dialect.Tree, names nameKeys) bool {
+	if names.cat == nil {
 		return false
 	}
 	for _, tr := range t.DeepTables() {
-		if tbl := cat.LookupQualified(tr.Schema, tr.Name); tbl != nil && tbl.IsView {
+		if _, may := names.tables(tr.Schema, tr.Name); slices.ContainsFunc(may, func(tbl *cache.Table) bool { return tbl.IsView }) {
 			return true
 		}
 	}
@@ -398,8 +601,11 @@ func inSkeleton(maxR ast.Rendering, loc int) bool {
 // hazards across every path that exposes it: null-extension (its own
 // side OR any enclosing derived/CTE's side), a non-ONLY scan of a
 // plain-inheritance parent, and poisoning by a hazardous subquery.
-// count is the number of relation instances across all levels.
+// count is the number of relation instances across all levels, granted
+// whether one of them certainly names the table: hazards alone never let
+// a column be non-null.
 type presence struct {
+	granted      bool
 	nullExtended bool
 	inherited    bool
 	poisoned     bool
@@ -412,24 +618,180 @@ type presence struct {
 // body env with the definition is what lets a reference resolve the
 // body correctly no matter how deeply nested the reference site is — a
 // definition's body scope is a property of where it was WRITTEN, never
-// of where it is USED. Reconstructing the body scope from the
+// of where it is USED (MySQL deviates; see rebound). Reconstructing the body scope from the
 // referencing level (the old fallback) leaked later same-level
 // definitions into a body they cannot see, dropping a base relation's
 // null-extension hazard when a deeper reference bound a base table to a
 // forward CTE name.
 type cteBinding struct {
 	def     dialect.CTEDef
-	bodyEnv map[string]cteBinding
+	bodyEnv cteEnv
 }
 
-// cloneEnv copies a CTE environment, reserving room for extra entries
-// the caller will add. A nil source yields a fresh empty map.
-func cloneEnv(src map[string]cteBinding, extra int) map[string]cteBinding {
-	dst := make(map[string]cteBinding, len(src)+extra)
-	for k, v := range src {
-		dst[k] = v
+// tables returns every relation name the body mentions, at any depth.
+func (b *cteBinding) tables() []dialect.TableRef {
+	if b.def.Tree == nil {
+		return b.def.PoisonTables
 	}
-	return dst
+	return b.def.Tree.DeepTables()
+}
+
+// cteEnv is the CTE names in scope at one point of the statement, by
+// "may" key.
+type cteEnv struct {
+	// visible is what collectPresence resolves a FROM reference with: the
+	// definitions a name may denote, positional within a WITH list. A
+	// definition replaces an outer one only when they are one name under
+	// every configuration.
+	visible map[string][]*cteBinding
+	// named holds EVERY definition of a name in the enclosing WITH lists,
+	// whatever its position. poison follows them all: the name lists it
+	// gets carry no scope, and the bodies it covers may see later
+	// definitions (WITH RECURSIVE; on SQLite, any WITH list).
+	named map[string][]*cteBinding
+	// within holds the definitions whose bodies enclose this point.
+	within []*cteBinding
+	// lateral: inside a LATERAL body, where a name may denote a column of
+	// an enclosing level.
+	lateral bool
+	// outer is the innermost level whose columns are visible to a LATERAL
+	// body here, nil outside one (outerReads).
+	outer *level
+}
+
+// bind makes b visible in env. Slices are never appended in place: cloned
+// environments share them.
+func (k nameKeys) bind(env cteEnv, b *cteBinding) {
+	key := k.relMay(b.def.Name)
+	bs := []*cteBinding{b}
+	for _, o := range env.visible[key] {
+		if k.relMust(o.def.Name) != k.relMust(b.def.Name) {
+			bs = append(bs, o)
+		}
+	}
+	env.visible[key] = bs
+}
+
+// ctes resolves a relation reference against env: every visible CTE it may
+// denote, and whether it must denote one, which hides the catalog.
+func (k nameKeys) ctes(env cteEnv, rel dialect.RelRef) (bs []*cteBinding, hidden bool) {
+	if rel.Schema != "" {
+		return nil, false
+	}
+	bs = env.visible[k.relMay(rel.Table)]
+	return bs, slices.ContainsFunc(bs, func(b *cteBinding) bool {
+		return k.relMust(b.def.Name) == k.relMust(rel.Table)
+	})
+}
+
+// later returns the definitions a relation reference may denote that follow
+// it in an enclosing WITH list. SQLite binds the name to such a definition;
+// PostgreSQL and MySQL do not see it. A name read inside its own body is
+// not a later one. A visible definition hides the ones outside it when the
+// reference must denote it.
+func (k nameKeys) later(env cteEnv, rel dialect.RelRef) []*cteBinding {
+	if rel.Schema != "" {
+		return nil
+	}
+	key := k.relMay(rel.Table)
+	var out []*cteBinding
+	for _, b := range slices.Backward(env.named[key]) { // innermost first
+		if slices.Contains(env.visible[key], b) {
+			if k.relMust(b.def.Name) == k.relMust(rel.Table) {
+				break
+			}
+			continue
+		}
+		if !slices.Contains(env.within, b) {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+// rebound reports whether a reference to b at env can give a name read by
+// b's body, or by a CTE that body reads, a meaning it does not have where
+// the body is defined. On MySQL a WITH nested between the two does that by
+// defining the name; elsewhere bodies are bound where they are defined.
+func (k nameKeys) rebound(b *cteBinding, env cteEnv) bool {
+	if !k.refScope {
+		return false
+	}
+	seen := map[*cteBinding]bool{}
+	var visit func(b *cteBinding) bool
+	visit = func(b *cteBinding) bool {
+		if seen[b] {
+			return false
+		}
+		seen[b] = true
+		for _, tr := range b.tables() {
+			if tr.Schema != "" {
+				continue
+			}
+			key := k.relMay(tr.Name)
+			atDef := b.bodyEnv.named[key]
+			for _, v := range env.visible[key] {
+				if !slices.Contains(atDef, v) {
+					return true
+				}
+			}
+			if slices.ContainsFunc(atDef, visit) {
+				return true
+			}
+		}
+		return false
+	}
+	return visit(b)
+}
+
+// clone copies the environment, so that additions stay invisible to the
+// holders of the original.
+func (e cteEnv) clone() cteEnv {
+	out := cteEnv{
+		visible: make(map[string][]*cteBinding, len(e.visible)),
+		named:   make(map[string][]*cteBinding, len(e.named)),
+		within:  e.within,
+		lateral: e.lateral,
+		outer:   e.outer,
+	}
+	maps.Copy(out.visible, e.visible)
+	maps.Copy(out.named, e.named)
+	return out
+}
+
+// scope returns the environment inside t: env plus t's own WITH list.
+func (k nameKeys) scope(t dialect.Tree, env cteEnv) cteEnv {
+	// A WITH list is visible to the enclosing SELECT/DML FROM (and to
+	// derived tables) in full — every definition, regardless of order —
+	// so env ends up with them all. A definition's OWN body sees a narrower
+	// scope: the outer environment plus only the definitions that
+	// PRECEDE it in the list. PostgreSQL (and MySQL) resolve a name
+	// inside a non-recursive CTE body against earlier definitions only,
+	// so a forward reference binds to an outer/base relation, never to
+	// the later same-named CTE; keying the body scope positionally is
+	// what keeps that base relation's null-extension hazard from being
+	// dropped. (WITH RECURSIVE is poisoned before recursion, so a
+	// definition's self-visibility never matters here.) SQLite makes a
+	// whole WITH list visible within each body, so a name with a later
+	// definition can mean that CTE instead: it is resolved positionally
+	// AND everything the later body mentions is poisoned (nameKeys.later).
+	if ctes := t.CTEs(); len(ctes) > 0 {
+		env = env.clone()
+		for _, def := range ctes {
+			// A definition's body sees the enclosing scope plus only the
+			// definitions preceding it — captured here, at definition
+			// time, and carried with the binding so a reference from any
+			// depth resolves the body against the same scope. named is
+			// shared, and complete before any body is entered.
+			b := &cteBinding{def: def, bodyEnv: cteEnv{visible: maps.Clone(env.visible), named: env.named, lateral: env.lateral, outer: env.outer}}
+			// Clip: sibling scopes must not append into one backing array.
+			b.bodyEnv.within = append(slices.Clip(env.within), b)
+			k.bind(env, b)
+			key := k.relMay(def.Name)
+			env.named[key] = append(slices.Clip(env.named[key]), b)
+		}
+	}
+	return env
 }
 
 // collectPresence walks one statement level: catalog relations join
@@ -440,48 +802,40 @@ func cloneEnv(src map[string]cteBinding, extra int) map[string]cteBinding {
 // this level's own definitions are added with positional visibility (a
 // definition's body sees only the definitions preceding it, matching
 // engine name resolution — see the body of this function).
-func collectPresence(t dialect.Tree, env map[string]cteBinding,
-	maxR ast.Rendering, cat *cache.Catalog, nullExt bool,
+func collectPresence(t dialect.Tree, env cteEnv,
+	maxR ast.Rendering, names nameKeys, nullExt bool,
 	present map[uint32]*presence, res *instanceResolver, top bool,
 	memo map[memoKey]map[uint32]presence) {
 
-	// A WITH list is visible to the enclosing SELECT/DML FROM (and to
-	// derived tables) in full — every definition, regardless of order —
-	// so stmtEnv adds them all. A definition's OWN body sees a narrower
-	// scope: the outer environment plus only the definitions that
-	// PRECEDE it in the list. PostgreSQL (and MySQL) resolve a name
-	// inside a non-recursive CTE body against earlier definitions only,
-	// so a forward reference binds to an outer/base relation, never to
-	// the later same-named CTE; keying the body scope positionally is
-	// what keeps that base relation's null-extension hazard from being
-	// dropped. (WITH RECURSIVE is poisoned before recursion, so a
-	// definition's self-visibility never matters here.) SQLite makes a
-	// whole WITH list visible within each body, but analyzing a forward
-	// reference as a base relation only ever ADDS a presence instance or
-	// SKIPS a descent — both conservative for narrowing — so positional
-	// scoping stays sound there too.
-	outer := env
-	stmtEnv := env
-	if ctes := t.CTEs(); len(ctes) > 0 {
-		stmtEnv = cloneEnv(outer, len(ctes))
-		preceding := cloneEnv(outer, len(ctes))
-		for _, def := range ctes {
-			// A definition's body sees the enclosing scope plus only the
-			// definitions preceding it — captured here, at definition
-			// time, and carried with the binding so a reference from any
-			// depth resolves the body against the same scope.
-			b := cteBinding{def: def, bodyEnv: cloneEnv(preceding, 0)}
-			preceding[def.Name] = b
-			stmtEnv[def.Name] = b
-		}
+	env = names.scope(t, env)
+	here := &level{env: env, rels: t.Relations(), derived: t.DerivedRels()}
+	if nullExt {
+		newOuterReads(names, present).selected(t, here)
 	}
-	env = stmtEnv
-
-	for _, rel := range t.Relations() {
-		if isGuarded(maxR, rel.Loc) || rel.Table == "" {
+	for _, rel := range here.rels {
+		if top {
+			res.items = append(res.items, names.relMay(itemName(rel)))
+		}
+		if isGuarded(maxR, rel.Loc) {
 			continue
 		}
-		if b, ok := env[rel.Table]; ok && rel.Schema == "" {
+		if rel.Table == "" {
+			res.opaque = res.opaque || top
+			continue
+		}
+		ctes, hidden := names.ctes(env, rel)
+		if top && len(ctes) > 0 {
+			res.opaque = true
+		}
+		for _, b := range names.later(env, rel) {
+			poison(b.tables(), b.bodyEnv, names, present)
+		}
+		for _, b := range ctes {
+			if names.rebound(b, env) {
+				// The descent below resolves the body where it is defined, so
+				// its verdicts do not hold for what the body reads here.
+				poison(b.tables(), env, names, present)
+			}
 			if b.def.Tree == nil {
 				// A data-modifying CTE (DELETE/UPDATE/INSERT … RETURNING).
 				// The engine attributes its RETURNING columns to the base
@@ -491,7 +845,7 @@ func collectPresence(t dialect.Tree, env map[string]cteBinding,
 				// OTHER clean instance of that table in the outer FROM would
 				// vouch for the OID. Poison every table the body mentions so
 				// no path narrows it (design 05 §2b).
-				poison(b.def.PoisonTables, cat, present)
+				poison(b.tables(), b.bodyEnv, names, present)
 				continue
 			}
 			// Always descend with the definition's OWN captured body env,
@@ -500,37 +854,46 @@ func collectPresence(t dialect.Tree, env map[string]cteBinding,
 			// own name by construction (bodyEnv is the PRECEDING set), so
 			// no self-reference loop is possible; a recursive body is
 			// poisoned in descend before any recursion.
-			descend(b.def.Tree, b.def.Recursive, b.bodyEnv, maxR, cat,
-				nullExt || rel.NullableSide, present, res, memo)
+			// It grants only when the reference can be nothing else.
+			descend(b.def.Tree, b.def.Recursive, b.bodyEnv, maxR, names,
+				nullExt || rel.NullableSide, hidden && len(ctes) == 1, present, res, memo)
+		}
+		if hidden {
 			continue
 		}
-		tbl := cat.LookupQualified(rel.Schema, rel.Table)
-		if tbl == nil {
-			continue
+		certain, may := names.tables(rel.Schema, rel.Table)
+		if len(ctes) > 0 {
+			certain = nil
 		}
-		p := present[tbl.OID]
-		if p == nil {
-			p = &presence{}
-			present[tbl.OID] = p
-		}
-		p.count++
-		if nullExt || rel.NullableSide {
-			p.nullExtended = true
-		}
-		// A plain-inheritance parent's NOT NULL is not enforced on
-		// its children (PG 16, proven by the adversarial suite) —
-		// unless the reference is FROM ONLY, its scan can return NULL
-		// where the catalog says otherwise.
-		if tbl.HasChildren && !rel.Only {
-			p.inherited = true
+		for _, tbl := range may {
+			p := present[tbl.OID]
+			if p == nil {
+				p = &presence{}
+				present[tbl.OID] = p
+			}
+			p.count++
+			if tbl == certain {
+				p.granted = true
+			}
+			if nullExt || rel.NullableSide {
+				p.nullExtended = true
+			}
+			// A plain-inheritance parent's NOT NULL is not enforced on
+			// its children (PG 16, proven by the adversarial suite) —
+			// unless the reference is FROM ONLY, its scan can return NULL
+			// where the catalog says otherwise.
+			if tbl.HasChildren && !rel.Only {
+				p.inherited = true
+			}
 		}
 		if top {
-			res.add(rel, tbl)
+			res.add(rel, certain, may)
+			res.opaque = res.opaque || len(may) == 0
 		}
 	}
 
-	for _, d := range t.DerivedRels() {
-		descend(d.Tree, false, env, maxR, cat, nullExt || d.NullableSide, present, res, memo)
+	for i, d := range here.derived {
+		descend(d.Tree, false, here.inside(i), maxR, names, nullExt || d.NullableSide, true, present, res, memo)
 	}
 }
 
@@ -553,19 +916,30 @@ type memoKey struct {
 // directly, so a merged delta is byte-for-byte equivalent to
 // re-descending — the memoization changes performance, never verdicts.
 // Additivity is also why the merge order over the delta map is
-// irrelevant to the result (determinism preserved).
-func mergePresence(dst map[uint32]*presence, delta map[uint32]presence) {
+// irrelevant to the result (determinism preserved). Without grants, only
+// the hazards count: the delta sits behind a name that may denote
+// something else.
+func mergePresence(dst map[uint32]*presence, delta map[uint32]presence, grants bool) {
 	for oid, d := range delta {
 		p := dst[oid]
 		if p == nil {
 			p = &presence{}
 			dst[oid] = p
 		}
+		p.granted = p.granted || (d.granted && grants)
 		p.count += d.count
 		p.nullExtended = p.nullExtended || d.nullExtended
 		p.inherited = p.inherited || d.inherited
 		p.poisoned = p.poisoned || d.poisoned
 	}
+}
+
+// exposesColumns reports whether any of a body's projection items is a
+// column of its FROM clause: only those keep a table's attribution.
+func exposesColumns(sub dialect.Tree) bool {
+	return slices.ContainsFunc(sub.TargetItems(), func(ti dialect.TargetItem) bool {
+		return ti.Star || ti.Column != nil
+	})
 }
 
 // hasSublinkProjection reports whether any of a body's projection items
@@ -586,12 +960,12 @@ func hasSublinkProjection(sub dialect.Tree) bool {
 // data-modifying CTE never reaches descend (its poisoning is handled
 // at the reference site in collectPresence, where its PoisonTables are
 // in scope). A hazardous body (recursive CTE, set operation, grouping
-// sets) poisons every table it mentions: its output can carry those
-// tables' attribution while breaking their declared constraints
-// (SQLite attributes compound output to the FIRST branch's table;
-// grouping sets null grouping columns).
-func descend(sub dialect.Tree, recursive bool, env map[string]cteBinding,
-	maxR ast.Rendering, cat *cache.Catalog, nullExt bool,
+// sets, columns beside an aggregate without GROUP BY) poisons every table
+// it mentions: its output can carry those tables' attribution while
+// breaking their declared constraints (SQLite attributes compound output
+// to the FIRST branch's table; grouping sets null grouping columns).
+func descend(sub dialect.Tree, recursive bool, env cteEnv,
+	maxR ast.Rendering, names nameKeys, nullExt, grants bool,
 	present map[uint32]*presence, res *instanceResolver,
 	memo map[memoKey]map[uint32]presence) {
 
@@ -604,7 +978,7 @@ func descend(sub dialect.Tree, recursive bool, env map[string]cteBinding,
 	// the cached delta captures the whole effect.
 	key := memoKey{tree: sub, nullExt: nullExt}
 	if delta, ok := memo[key]; ok {
-		mergePresence(present, delta)
+		mergePresence(present, delta, grants)
 		return
 	}
 	// Compute this sub-level's contribution into a fresh scratch map, then
@@ -615,7 +989,8 @@ func descend(sub dialect.Tree, recursive bool, env map[string]cteBinding,
 	// bodies poison without descending), so no key is re-entered before it
 	// is stored.
 	scratch := map[uint32]*presence{}
-	if recursive || sub.HasSetOperation() || sub.HasGroupingSets() || hasSublinkProjection(sub) {
+	implicitGroup := !sub.HasGroupBy() && exposesColumns(sub) && names.aggregates(sub, names.scope(sub, env))
+	if recursive || sub.HasSetOperation() || sub.HasGroupingSets() || hasSublinkProjection(sub) || implicitGroup {
 		// A body whose projection is a scalar subquery is a hazard on
 		// SQLite: sqlite3_column_origin_name resolves the outer column
 		// THROUGH the derived table / CTE and through the sublink to the
@@ -626,35 +1001,65 @@ func descend(sub dialect.Tree, recursive bool, env map[string]cteBinding,
 		// projection; poisoning every table this body mentions closes the
 		// nested case (audit-20; PG/MySQL never set Sublink and report no
 		// through-provenance, so this is a no-op there).
-		poison(sub.DeepTables(), cat, scratch)
+		poison(sub.DeepTables(), env, names, scratch)
+		newOuterReads(names, scratch).body(sub, env)
 	} else {
-		collectPresence(sub, env, maxR, cat, nullExt, scratch, res, false, memo)
+		collectPresence(sub, env, maxR, names, nullExt, scratch, res, false, memo)
 	}
 	delta := make(map[uint32]presence, len(scratch))
 	for oid, p := range scratch {
 		delta[oid] = *p
 	}
 	memo[key] = delta
-	mergePresence(present, delta)
+	mergePresence(present, delta, grants)
 }
 
-// poison marks every catalog-resolvable table in refs as poisoned: a
+// poison marks every table refs may name as poisoned: a
 // poisoned OID never narrows, on ANY exposing path, because a
 // hazardous or data-modifying subquery can carry that table's column
 // attribution while breaking its declared NOT NULL (a set operation's
 // branch attribution, grouping-set nulling, or a DML body's RETURNING
 // of a null-extended join side).
-func poison(refs []dialect.TableRef, cat *cache.Catalog, present map[uint32]*presence) {
-	for _, tr := range refs {
-		if tbl := cat.LookupQualified(tr.Schema, tr.Name); tbl != nil {
-			p := present[tbl.OID]
-			if p == nil {
-				p = &presence{}
-				present[tbl.OID] = p
+//
+// refs are the relation names the subquery mentions and env the CTEs in
+// scope there. Engines attribute columns through CTEs too, so a name that
+// may mean a CTE also poisons everything that CTE's body mentions,
+// transitively. The base tables the name may mean are poisoned either way:
+// refs do not say which one is meant (a DML target is the table even
+// under a CTE of its name), and an extra poisoned table only costs an
+// Option. Where bodies are resolved in the scope of their reference, the
+// names in a CTE's body are looked up in env too, which holds every
+// definition the body's own environment has.
+func poison(refs []dialect.TableRef, env cteEnv, names nameKeys, present map[uint32]*presence) {
+	seen := map[*cteBinding]bool{}
+	var visit func(refs []dialect.TableRef, env cteEnv)
+	visit = func(refs []dialect.TableRef, env cteEnv) {
+		for _, tr := range refs {
+			_, may := names.tables(tr.Schema, tr.Name)
+			for _, tbl := range may {
+				p := present[tbl.OID]
+				if p == nil {
+					p = &presence{}
+					present[tbl.OID] = p
+				}
+				p.poisoned = true
 			}
-			p.poisoned = true
+			if tr.Schema != "" {
+				continue
+			}
+			for _, b := range env.named[names.relMay(tr.Name)] {
+				if !seen[b] { // a body can name itself, directly or in a cycle
+					seen[b] = true
+					next := b.bodyEnv
+					if names.refScope {
+						next = env
+					}
+					visit(b.tables(), next)
+				}
+			}
 		}
 	}
+	visit(refs, env)
 }
 
 // AnalyzeAll runs Analyze over every verified rendering and unions the
@@ -662,10 +1067,10 @@ func poison(refs []dialect.TableRef, cat *cache.Catalog, present map[uint32]*pre
 // projection cases (a case may be nullable where another is not;
 // review counterexample F1c). Renderings must already have passed the
 // column-agreement check (equal lengths).
-func AnalyzeAll(fe dialect.Frontend, rs []ast.Rendering, descs []dialect.Desc,
+func AnalyzeAll(profile dialect.LexerProfile, fe dialect.Frontend, rs []ast.Rendering, descs []dialect.Desc,
 	cat *cache.Catalog, overrides map[string]Verdict) ([]bool, error) {
 
-	vs, err := AnalyzeAllVerdicts(fe, rs, descs, cat, overrides)
+	vs, err := AnalyzeAllVerdicts(profile, fe, rs, descs, cat, overrides)
 	if err != nil {
 		return nil, err
 	}
@@ -679,19 +1084,31 @@ func AnalyzeAll(fe dialect.Frontend, rs []ast.Rendering, descs []dialect.Desc,
 // AnalyzeAllVerdicts is AnalyzeAll with reasons: the union keeps the
 // first rendering's reason while a column stays non-nullable and
 // adopts the flipping rendering's reason when one turns it nullable.
-func AnalyzeAllVerdicts(fe dialect.Frontend, rs []ast.Rendering, descs []dialect.Desc,
+// A column, an aggregate and a GROUP BY clause (none, or one with grouping
+// sets) can come from different @choose blocks. Renderings combine the cases of
+// at most two blocks, so all three may meet in none: their grouping is taken
+// over all of them, whichever shapes the enumeration has. It is the only
+// property of a shape outside a select item that decides whether the item is
+// NULL and that a @choose case can change: FROM, WHERE filters and set
+// operations are the same in every rendering, up to guarded fragments, which
+// never narrow.
+func AnalyzeAllVerdicts(profile dialect.LexerProfile, fe dialect.Frontend, rs []ast.Rendering, descs []dialect.Desc,
 	cat *cache.Catalog, overrides map[string]Verdict) ([]Verdict, error) {
 
-	var out []Verdict
+	rs = rs[:min(len(rs), len(descs))]
+	trees := make([]dialect.Tree, len(rs))
+	shapes := grouping{grouped: true}
 	for i, r := range rs {
-		if i >= len(descs) {
-			break
-		}
 		tree, err := fe.Parse(r.SQL)
 		if err != nil {
 			return nil, err
 		}
-		n := AnalyzeVerdicts(tree, r, descs[i], cat, overrides)
+		trees[i] = tree
+		shapes = shapes.combine(groupingOf(profile, tree, cat))
+	}
+	var out []Verdict
+	for i, r := range rs {
+		n := analyzeShape(profile, trees[i], r, descs[i], cat, overrides, shapes)
 		if out == nil {
 			out = n
 			continue
