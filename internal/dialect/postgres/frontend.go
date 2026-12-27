@@ -444,11 +444,15 @@ func placeholderLoc(node *pgquery.Node) (int, bool) {
 
 func relFromRangeVar(rv *pgquery.RangeVar, join dialect.JoinType, nullable bool) dialect.RelRef {
 	alias := ""
+	var columns []string
 	if rv.Alias != nil {
 		alias = rv.Alias.Aliasname
+		for _, c := range rv.Alias.Colnames {
+			columns = append(columns, c.GetString_().GetSval())
+		}
 	}
 	return dialect.RelRef{
-		Alias: alias, Table: rv.Relname, Schema: rv.Schemaname,
+		Alias: alias, ColumnAliases: columns, Table: rv.Relname, Schema: rv.Schemaname,
 		Only: !rv.Inh, Loc: int(rv.Location),
 		Join: join, NullableSide: nullable,
 	}
@@ -501,6 +505,9 @@ func collectFromItem(node *pgquery.Node, join dialect.JoinType, nullable bool, o
 			// nothing).
 			for i := first; i < len(*out); i++ {
 				(*out)[i].JoinAliasHidden = true
+				if len(je.Alias.Colnames) > 0 {
+					(*out)[i].JoinColumnsRenamed = true
+				}
 			}
 		}
 	case node.GetRangeSubselect() != nil:
@@ -725,6 +732,26 @@ func (t *tree) DerivedRels() []dialect.SubRel {
 		collectDerived(item, false, &out)
 	}
 	return out
+}
+
+func (t *tree) MergedColumns() (using []string, natural bool) {
+	var walk func(*pgquery.Node)
+	walk = func(node *pgquery.Node) {
+		je := node.GetJoinExpr()
+		if je == nil {
+			return
+		}
+		natural = natural || je.IsNatural
+		for _, c := range je.UsingClause {
+			using = append(using, c.GetString_().GetSval())
+		}
+		walk(je.Larg)
+		walk(je.Rarg)
+	}
+	for _, item := range t.fromItems() {
+		walk(item)
+	}
+	return using, natural
 }
 
 func collectDerived(node *pgquery.Node, nullable bool, out *[]dialect.SubRel) {
@@ -1144,6 +1171,11 @@ func (t *tree) HasGroupBy() bool {
 	sel := t.sel()
 	return sel != nil && len(sel.GroupClause) > 0
 }
+
+// Aggregates returns nil: PostgreSQL rejects a column that is neither
+// grouped nor aggregated (42803), so no output column can be null because
+// an aggregate found no rows.
+func (t *tree) Aggregates() []dialect.AggregateCall { return nil }
 
 // NotNullConjuncts finds depth-0 WHERE conjuncts of the exact form
 // `col IS NOT NULL`.

@@ -11,11 +11,12 @@ import (
 	"time"
 
 	"github.com/moznion/go-sqletch/internal/devdb"
+	"github.com/moznion/go-sqletch/internal/dialect/mysql"
 	"github.com/moznion/go-sqletch/internal/dialect/postgres"
 )
 
-// The PostgreSQL side of FuzzNullabilitySound_SQLite (see
-// nullability_fuzz_test.go). It reaches what SQLite's frontend refuses:
+// The server dialects of FuzzNullabilitySound_SQLite (see
+// nullability_fuzz_test.go). They reach what SQLite's frontend refuses:
 // RIGHT/FULL joins, LATERAL, grouping sets, data-modifying CTEs and table
 // inheritance.
 //
@@ -28,6 +29,13 @@ func postgresNullDialect() nullDialect {
 		name: "postgres", rightJoin: true, fullJoin: true, lateral: true, nestedWith: true,
 		filterAgg: true, rollup: "ROLLUP (%s)", returning: true,
 		dmlCTE: true, inherit: true, sfx: fmt.Sprintf("_p%d", os.Getpid()),
+	}
+}
+
+func mysqlNullDialect() nullDialect {
+	return nullDialect{
+		name: "mysql", rightJoin: true, lateral: true, nestedWith: true,
+		rollup: "%s WITH ROLLUP", sfx: fmt.Sprintf("_p%d", os.Getpid()),
 	}
 }
 
@@ -85,15 +93,51 @@ func TestNullabilitySound_PostgresReportsLostConnection(t *testing.T) {
 	}
 }
 
+func newMySQLNullEngine(tb testing.TB) nullEngine {
+	tb.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	tb.Cleanup(cancel)
+	conn, cleanup, err := devdb.AcquireMySQL(ctx, devdb.Config{
+		DSN:           os.Getenv("SQLETCH_TEST_MYSQL_DSN"),
+		ServerVersion: "8.4",
+	})
+	if err != nil {
+		tb.Fatalf("acquire MySQL: %v", err)
+	}
+	tb.Cleanup(cleanup)
+	d := mysqlNullDialect()
+	eng := mysqlLeakEngine{conn: conn}
+	drop := func() {
+		_ = eng.exec("DROP VIEW IF EXISTS vw"+d.sfx, nil)
+		for _, t := range []string{"ta", "tb", "tc", "te"} {
+			_ = eng.exec("DROP TABLE IF EXISTS "+t+d.sfx, nil)
+		}
+	}
+	drop()
+	tb.Cleanup(drop)
+	// A generated cross product must not stall a fuzz worker.
+	for _, s := range append([]string{"SET SESSION max_execution_time = 2000"}, nullSchema(d)...) {
+		if err := eng.exec(s, nil); err != nil {
+			tb.Fatalf("%s: %v", s, err)
+		}
+	}
+	return seedNullEngine(tb, d, eng, mysql.NewOracle(conn))
+}
+
 func FuzzNullabilitySound_Postgres(f *testing.F) {
 	for i := range 64 {
 		f.Add(nullInput(i))
+		f.Add(nullCTEInput(i))
+		f.Add(nullMergedInput(i))
 	}
 	// Null extension into a CTE, F1a, UPDATE … RETURNING (see the SQLite
 	// target).
 	for _, i := range []int{1834, 2781, 3684} {
 		f.Add(nullInput(i))
 	}
+	f.Add(nullMergedInput(652))  // IS NOT NULL on a name USING merges with the null-extended column
+	f.Add(nullSharedInput(6084)) // IS NOT NULL on an item named like a relation that a join group's alias hides
+	f.Add(nullCTEInput(32011))   // a WITH RECURSIVE body reading another CTE, null-extended outside
 	eng := newPostgresNullEngine(f)
 	f.Fuzz(func(t *testing.T, raw []byte) {
 		checkVerdictSound(t, postgresNullDialect(), eng, raw)
@@ -101,8 +145,94 @@ func FuzzNullabilitySound_Postgres(f *testing.F) {
 }
 
 func TestNullabilitySound_PostgresGeneratorIsLive(t *testing.T) {
-	checkNullGeneratorLive(t, postgresNullDialect(), newPostgresNullEngine(t), 1500,
+	checkNullGeneratorLive(t, postgresNullDialect(), newPostgresNullEngine(t), nullInput, 1500,
 		"@if-present", "@when", "RIGHT JOIN", "FULL JOIN", "LATERAL", "ROLLUP", "UNION", "RETURNING", "UPDATE", "th_",
 		"WITH RECURSIVE", "USING (id)", "SELECT DISTINCT", "FILTER", "HAVING", "SELECT *", "INTERSECT", "ON CONFLICT", "DELETE FROM",
 		"AS (UPDATE", "ONLY th", "ROLLUP (coalesce")
+}
+
+// Each block has a verified rendering with the other's first case only: none
+// has max without GROUP BY, which on an empty table is NULL.
+func TestNullabilitySound_PostgresAggregateAcrossChooseCases(t *testing.T) {
+	d := postgresNullDialect()
+	c := checkVerdictSoundSrc(t, d, newPostgresNullEngine(t), `-- name: Q :many
+SELECT
+@choose(v)
+@case(one)
+1
+@default
+max(t.n)
+@end AS k
+FROM te`+d.sfx+` AS t
+@choose(g)
+@case(id)
+GROUP BY t.id
+@default
+@end
+`, false)
+	if !c.sawNulls {
+		t.Errorf("no NULL was returned; the case proves nothing: %+v", c)
+	}
+}
+
+func TestNullabilitySound_PostgresCTEReadsAreLive(t *testing.T) {
+	checkNullGeneratorLive(t, postgresNullDialect(), newPostgresNullEngine(t), nullCTEInput, 1500,
+		append([]string{"WITH RECURSIVE"}, nullCTEReadKinds...)...)
+}
+
+// FuzzNullabilitySound_MySQL also decodes nullGen.named: MySQL reports the
+// source of a derived table's column by names the query chose.
+func FuzzNullabilitySound_MySQL(f *testing.F) {
+	for i := range 64 {
+		f.Add(nullInput(i))
+		f.Add(nullCTEInput(i))
+		f.Add(nullNamedInput(i))
+		f.Add(nullImplicitInput(i))
+		f.Add(nullMergedInput(i))
+	}
+	// See FuzzNullabilitySound_SQLite; 0 is any place. 938 reads a column of the
+	// outer query under the alias of a subquery's star body, 2611 has
+	// count(*) in WHERE below a CTE that a subquery reads.
+	for _, i := range []int{470, 626, 1598, 938, 2611} {
+		f.Add(nullImplicitInput(i))
+	}
+	f.Add(nullMergedInput(1597)) // IS NOT NULL on a name NATURAL merges with the null-extended column
+	f.Add(nullNamedInput(864))   // the reported table is only an alias, the column name is right
+	f.Add(nullNamedInput(28954)) // RIGHT JOIN USING lists its right side first
+	f.Add(nullNamedInput(67656)) // so does NATURAL RIGHT JOIN
+	eng := newMySQLNullEngine(f)
+	f.Fuzz(func(t *testing.T, raw []byte) {
+		checkVerdictSound(t, mysqlNullDialect(), eng, raw)
+	})
+}
+
+func TestNullabilitySound_MySQLGeneratorIsLive(t *testing.T) {
+	checkNullGeneratorLive(t, mysqlNullDialect(), newMySQLNullEngine(t), nullInput, 1500,
+		"@if-present", "@when", "RIGHT JOIN", "LATERAL", "ROLLUP", "GROUP BY", "WITH ", "DISTINCT")
+}
+
+func TestNullabilitySound_MySQLCTEReadsAreLive(t *testing.T) {
+	checkNullGeneratorLive(t, mysqlNullDialect(), newMySQLNullEngine(t), nullCTEInput, 1500, nullCTEReadKinds...)
+}
+
+func TestNullabilitySound_MySQLImplicitAggregatesAreLive(t *testing.T) {
+	checkNullGeneratorLive(t, mysqlNullDialect(), newMySQLNullEngine(t), nullImplicitInput, 1500,
+		append([]string{"aggregate in HAVING", "aggregate where a subquery cannot aggregate"}, nullImplicitKinds...)...)
+}
+
+func TestNullabilitySound_MySQLNamesAreLive(t *testing.T) {
+	checkNullGeneratorLive(t, mysqlNullDialect(), newMySQLNullEngine(t), nullNamedInput, 1500,
+		"alias named like a table", "CTE column list", "LATERAL column list", "star over USING", "star over NATURAL")
+}
+
+func TestNullabilitySound_PostgresMergedColumnsAreLive(t *testing.T) {
+	checkNullGeneratorLive(t, postgresNullDialect(), newPostgresNullEngine(t), nullMergedInput, 1500, nullMergedKinds...)
+}
+
+func TestNullabilitySound_PostgresSharedNamesAreLive(t *testing.T) {
+	checkNullGeneratorLive(t, postgresNullDialect(), newPostgresNullEngine(t), nullSharedInput, 1500, "item named like a hidden relation")
+}
+
+func TestNullabilitySound_MySQLMergedColumnsAreLive(t *testing.T) {
+	checkNullGeneratorLive(t, mysqlNullDialect(), newMySQLNullEngine(t), nullMergedInput, 1500, nullMergedKinds...)
 }

@@ -1,10 +1,13 @@
 package cli
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -140,6 +143,416 @@ type nullGen struct {
 	hints  []string
 	// ctes are the definitions visible at the current point.
 	ctes []nullRel
+	// cteReads makes the statement open with a WITH list and lets sublinks
+	// read it. Off, no byte is decoded for it, so other inputs keep their
+	// meaning.
+	cteReads bool
+	reads    map[string]bool // the kinds of CTE read (cteRead) and of name (named) emitted
+	chained  map[string]bool // CTEs whose body reads another CTE
+	fromCTE  int             // CTE reads emitted so far
+	level    int             // query nesting; 1 is the statement
+	// named makes outputs and aliases collide with base table and column
+	// names more often and in more ways (column lists, aliases named like a
+	// base table, stars over merging joins), below more nested bodies. Off, no byte is decoded for it.
+	named   bool
+	aliases []string // the FROM aliases of the current query, with named
+	// implicit makes most queries aggregate without GROUP BY, beside columns
+	// and in every position, over inputs that are often empty. Off, no byte
+	// is decoded for it.
+	implicit bool
+	// merges joins derived tables with USING or NATURAL on every shared
+	// column and filters the merged names. Off, no byte is decoded for it.
+	merges   bool
+	filtered string // the merged column the current query filters, with merges
+	// shares adds to merges the FROM names that denote two things: SQLite
+	// accepts two items of one name (twin), and on PostgreSQL another item can
+	// take (twin) a name that the alias of a join group (group) hides (hidden).
+	shares              bool
+	twin, group, hidden string
+	// later gives a twin on SQLite the name of an item that is not the first,
+	// so that both may follow an outer join, and aggregates their merged columns.
+	later bool
+	// spell holds the spelling choices of a marked input (nullSpellMark).
+	spell []byte
+}
+
+// nullSpellMark opens an input whose next nullSpellLen bytes choose the
+// letter case of every name occurrence; the rest decodes like an unmarked
+// input, in which every name is lower-case.
+const (
+	nullSpellMark = "case"
+	nullSpellLen  = 48
+)
+
+func newNullGen(raw []byte, d nullDialect) *nullGen {
+	if rest, ok := bytes.CutPrefix(raw, []byte(nullSpellMark)); ok {
+		n := min(len(rest), nullSpellLen)
+		return &nullGen{b: rest[n:], d: d, spell: rest[:n]}
+	}
+	return &nullGen{b: raw, d: d}
+}
+
+// nullNameRe matches what respell must skip — string literals, bind
+// parameters and directive lines — or a lower-case word. The generator
+// writes keywords in upper case and calls without a space before the
+// parenthesis, so any other word is a relation, CTE, alias or column.
+var nullNameRe = regexp.MustCompile(`'[^']*'|:\w+|(?m:^@.*$)|\b[a-z][a-z0-9_]*\b\(?`)
+
+func isNullName(tok string) bool {
+	return tok[0] >= 'a' && tok[0] <= 'z' && !strings.HasSuffix(tok, "(")
+}
+
+// respell varies the case of each name occurrence on its own.
+func (g *nullGen) respell(sql string) string {
+	if len(g.spell) == 0 {
+		return sql
+	}
+	i := 0
+	return nullNameRe.ReplaceAllStringFunc(sql, func(tok string) string {
+		if !isNullName(tok) {
+			return tok
+		}
+		choice := g.spell[(i/4)%len(g.spell)] >> (i % 4 * 2) & 3
+		i++
+		switch choice {
+		case 2:
+			return strings.ToUpper(tok)
+		case 3:
+			return strings.ToUpper(tok[:1]) + tok[1:]
+		default:
+			return tok
+		}
+	})
+}
+
+// cteReadsPrefix opens an input decoded with nullGen.cteReads.
+var cteReadsPrefix = []byte{0xC7, 0xE5}
+
+// namedPrefix opens an input decoded with nullGen.named; cteReadsPrefix may
+// follow it.
+var namedPrefix = []byte("name")
+
+// implicitPrefix opens an input decoded with nullGen.implicit; namedPrefix
+// and cteReadsPrefix may follow it.
+var implicitPrefix = []byte("aggr")
+
+// implicitAgg emits an integer expression with an aggregate that belongs to
+// the query over rels, or to a subquery if that has the column it reads.
+func (g *nullGen) implicitAgg(rels []nullRel) string {
+	sub := func(sel string) string { // a FROM clause the aggregate may belong to instead
+		a := g.fresh("t")
+		if r := rels[g.pick(len(rels))].name; r != "" && g.pick(4) == 3 {
+			a = r
+		}
+		return "(SELECT " + sel + " FROM " + g.baseTable() + " AS " + a + " LIMIT 1)"
+	}
+	fn := func(arg string) string { return []string{"count", "max", "sum"}[g.pick(3)] + "(" + arg + ")" }
+	c := g.intCol(rels)
+	switch g.pick(9) {
+	case 1:
+		return "coalesce(" + g.agg(rels) + ", 0)"
+	case 2:
+		g.reads["aggregate in a window"] = true
+		return "sum(count(" + c + ")) OVER ()"
+	case 3:
+		g.reads["aggregate in a window"] = true
+		return "row_number() OVER (ORDER BY " + g.agg(rels) + ")"
+	case 4, 5:
+		g.reads["aggregate in a subquery"] = true
+		return sub(fn(c))
+	case 6:
+		g.reads["aggregate two subqueries down"] = true
+		return sub(sub(fn(c)))
+	case 7:
+		g.reads["aggregate over a subquery"] = true
+		if g.pick(2) == 1 {
+			return sub(fn(sub(c)))
+		}
+		return sub(fn(sub("1") + " + " + c))
+	case 8:
+		if g.d.name == "mysql" && g.pick(2) == 1 {
+			return g.barredAgg(rels)
+		}
+		g.reads["aggregate over a subquery's star"] = true
+		a := g.fresh("t")
+		if g.pick(2) == 1 {
+			a = cmp.Or(rels[g.pick(len(rels))].name, a)
+		}
+		if g.pick(2) == 1 {
+			c = a + "." + []string{"id", "n", "r"}[g.pick(3)]
+		}
+		return "(SELECT " + fn(c) + " FROM (SELECT * FROM " + g.baseTable() + ") AS " + a + " LIMIT 1)"
+	default:
+		return g.agg(rels)
+	}
+}
+
+// barredAgg emits a subquery with an aggregate where the subquery cannot
+// aggregate. MySQL then gives it to a query further out, if it reads no
+// column of the subquery.
+func (g *nullGen) barredAgg(rels []nullRel) string {
+	g.reads["aggregate where a subquery cannot aggregate"] = true
+	call := []string{"count(*)", "coalesce(max(1), 0)", "count(" + g.intCol(rels) + ")"}[g.pick(3)]
+	from := " FROM " + g.baseTable() + " AS " + g.fresh("t")
+	switch g.pick(5) {
+	case 1:
+		return "(SELECT 1" + from + " LEFT JOIN " + g.baseTable() + " AS " + g.fresh("t") + " ON " + call + " >= 0 LIMIT 1)"
+	case 2:
+		return "(VALUES ROW(" + call + "))"
+	case 3:
+		return "(SELECT (SELECT 1" + from + " WHERE " + call + " >= 0 LIMIT 1) FROM " + g.baseTable() + " AS " + g.fresh("t") + " LIMIT 1)"
+	case 4:
+		return "(SELECT 1" + from + " WHERE EXISTS (SELECT 1 FROM " + g.baseTable() + " AS " + g.fresh("t") + " WHERE " + call + " >= 0) LIMIT 1)"
+	default:
+		return "(SELECT 1" + from + " WHERE " + call + " >= 0 LIMIT 1)"
+	}
+}
+
+// implicitCore emits a query that aggregates without GROUP BY; ok is false
+// when no output can hold the aggregate.
+func (g *nullGen) implicitCore(depth int, kinds []nullCol, extend bool, vis []nullRel, from, where string) (string, []nullCol, bool) {
+	having := g.d.name == "mysql" && g.pick(3) == 2 // SQLite wants an aggregate elsewhere, too
+	at := slices.IndexFunc(kinds, func(c nullCol) bool { return !c.blob })
+	if !having && extend {
+		at, kinds = len(kinds), append(slices.Clone(kinds), nullCol{"k", false})
+	}
+	if !having && at < 0 {
+		return "", nil, false
+	}
+	items := make([]string, len(kinds))
+	for i, k := range kinds {
+		if i == at && !having {
+			items[i] = g.implicitAgg(vis)
+		} else {
+			items[i] = g.expr(vis, k.blob, depth)
+		}
+		if depth == 0 && !k.blob && g.pick(5) == 4 {
+			g.reads["@choose of an aggregate or a column"] = true
+			items[i] = fmt.Sprintf("\n@choose(o%d)\n@case(one)\n1\n@default\n%s\n@end", i, items[i])
+		}
+		items[i] += " AS " + k.name
+	}
+	tail := ""
+	if depth == 0 && g.pick(5) == 4 {
+		g.reads["@choose of a GROUP BY"] = true
+		tail = "\n@choose(g)\n@case(grouped)\nGROUP BY " + g.intCol(vis) + "\n@default\n@end"
+	}
+	if having {
+		g.reads["aggregate in HAVING"] = true
+		cond := "count(*) >= 0"
+		if g.pick(3) == 2 {
+			cond = g.barredAgg(vis) + " IS NOT NULL"
+		}
+		tail += "\nHAVING " + cond
+	}
+	if depth > 0 {
+		g.reads["aggregate below the statement"] = true
+	}
+	return "SELECT " + strings.Join(items, ", ") + "\nFROM " + from + where + tail, kinds, true
+}
+
+// mergesPrefix opens an input decoded with nullGen.merges; cteReadsPrefix
+// may follow it.
+var mergesPrefix = []byte("merg")
+
+// sharesPrefix opens an input decoded with nullGen.merges and nullGen.shares.
+var sharesPrefix = []byte("same")
+
+// laterPrefix opens an input decoded with nullGen.merges, nullGen.shares and
+// nullGen.later.
+var laterPrefix = []byte("late")
+
+// merge joins r to rels on columns that both sides name unambiguously. ok is
+// false when there is none. The merged columns become a nameless relation:
+// they are reachable by their bare names, too.
+func (g *nullGen) merge(sql, kind, right string, rels []nullRel, r nullRel) (string, []nullRel, bool) {
+	var shared []nullCol
+	natural := true
+	first := rels[0].name
+	if g.later {
+		first = ""
+		if named := namedRels(rels[1:]); len(named) > 0 {
+			first = named[g.pick(len(named))].name
+		}
+	}
+	if g.shares && g.d.name == "sqlite" && first != "" && (g.later || g.pick(2) == 1) {
+		right = strings.TrimSuffix(right, r.name) + first
+		r.name, g.twin = first, first
+		g.reads["two items of one name"] = true
+	}
+	for _, c := range r.cols {
+		if !slices.ContainsFunc(rels, func(l nullRel) bool { return hasCol(l, c.name) }) {
+			continue
+		}
+		if !bareCol(rels, c.name) {
+			natural = false
+			continue
+		}
+		shared = append(shared, c)
+	}
+	if len(shared) == 0 {
+		return "", nil, false
+	}
+	if natural && g.pick(3) == 2 {
+		sql += " NATURAL" + kind + right
+		g.reads["NATURAL"] = true
+	} else {
+		i := g.pick(len(shared))
+		shared = shared[i:min(len(shared), i+1+g.pick(2))]
+		names := make([]string, len(shared))
+		for i, c := range shared {
+			names[i] = c.name
+		}
+		sql += kind + right + " USING (" + strings.Join(names, ", ") + ")"
+	}
+	for _, c := range mergedRel(rels).cols {
+		if !hasCol(r, c.name) { // otherwise merged again, or ambiguous now
+			shared = append(shared, c)
+		}
+	}
+	return sql, append(namedRels(rels), r, nullRel{"", shared}), true
+}
+
+// bareCol reports whether the bare name denotes one column of rels.
+func bareCol(rels []nullRel, name string) bool {
+	if hasCol(mergedRel(rels), name) {
+		return true
+	}
+	n := 0
+	for _, r := range rels {
+		if hasCol(r, name) {
+			n++
+		}
+	}
+	return n == 1
+}
+
+// mergedRel is the nameless relation of rels, namedRels the others.
+func mergedRel(rels []nullRel) nullRel {
+	for _, r := range rels {
+		if r.name == "" {
+			return r
+		}
+	}
+	return nullRel{}
+}
+
+func namedRels(rels []nullRel) []nullRel {
+	return slices.DeleteFunc(slices.Clone(rels), func(r nullRel) bool { return r.name == "" })
+}
+
+// mergedFilter emits `c IS NOT NULL` on a merged column's bare name.
+func (g *nullGen) mergedFilter(rels []nullRel) (string, bool) {
+	cols := slices.DeleteFunc(slices.Clone(mergedRel(rels).cols), func(c nullCol) bool { return c.blob })
+	if g.group != "" && g.twin != "" { // instead, one that the group has, too
+		cols = nil
+		for _, c := range baseCols() {
+			if !c.blob && !slices.ContainsFunc(rels, func(r nullRel) bool { return (r.name == g.group || r.name == g.twin) && !hasCol(r, c.name) }) {
+				cols = append(cols, c)
+			}
+		}
+	}
+	if len(cols) == 0 || g.pick(3) == 0 {
+		return "", false
+	}
+	g.reads["filter on a merged column"] = true
+	g.filtered = cols[g.pick(len(cols))].name
+	if g.twin != "" {
+		return g.twin + "." + g.filtered + " IS NOT NULL", true
+	}
+	return g.filtered + " IS NOT NULL", true
+}
+
+// filteredCol picks one of the columns behind the filtered merged name.
+func (g *nullGen) filteredCol(rels []nullRel) (string, bool) {
+	if g.filtered == "" || g.pick(2) == 0 {
+		return "", false
+	}
+	switch {
+	case g.group != "" && g.twin != "":
+		return g.group + "." + g.filtered, true
+	case g.twin != "":
+		return g.twin + "._rowid_", true // the qualified name reads the first item
+	}
+	rels = slices.DeleteFunc(namedRels(rels), func(r nullRel) bool { return !hasCol(r, g.filtered) })
+	return rels[g.pick(len(rels))].name + "." + g.filtered, true
+}
+
+// twinCols returns the merged columns that the twin's name qualifies, with later.
+func (g *nullGen) twinCols(rels []nullRel) []nullCol {
+	if !g.later || g.twin == "" {
+		return nil
+	}
+	return slices.DeleteFunc(slices.Clone(mergedRel(rels).cols), func(c nullCol) bool {
+		return c.blob || !slices.ContainsFunc(rels, func(r nullRel) bool { return r.name == g.twin && hasCol(r, c.name) })
+	})
+}
+
+// fromAlias names a FROM item.
+func (g *nullGen) fromAlias() string {
+	if a := g.hidden; a != "" {
+		g.hidden = ""
+		g.reads["item named like a hidden relation"] = true
+		return a
+	}
+	if g.named && g.pick(3) == 2 {
+		if a := g.baseTable(); !slices.Contains(g.aliases, a) {
+			g.aliases = append(g.aliases, a)
+			g.reads["alias named like a table"] = true
+			return a
+		}
+	}
+	return g.fresh("t")
+}
+
+// columnList renames a body's columns; "" keeps them.
+func (g *nullGen) columnList(kind string, cols []nullCol) (string, []nullCol) {
+	if !g.named || g.pick(2) == 0 {
+		return "", cols
+	}
+	var out []nullCol
+	names := make([]string, len(cols))
+	for i, c := range cols {
+		names[i] = []string{"n", "id", "r"}[g.pick(3)]
+		if c.blob {
+			names[i] = "b"
+		}
+		if hasCol(nullRel{"", out}, names[i]) {
+			names[i] = fmt.Sprintf("l%d", i)
+		}
+		out = append(out, nullCol{names[i], c.blob})
+	}
+	g.reads[kind] = true
+	return "(" + strings.Join(names, ", ") + ")", out
+}
+
+// cteRead picks a CTE for a sublink to read and one of its columns.
+func (g *nullGen) cteRead(blob bool) (cte nullRel, col string, ok bool) {
+	if !g.cteReads || len(g.ctes) == 0 || g.pick(4) == 0 {
+		return nullRel{}, "", false
+	}
+	cte = g.ctes[g.pick(len(g.ctes))]
+	var cols []string
+	for _, c := range cte.cols {
+		if c.blob == blob {
+			cols = append(cols, c.name)
+		}
+	}
+	if len(cols) == 0 {
+		return nullRel{}, "", false
+	}
+	g.fromCTE++
+	g.reads["sublink reads a CTE"] = true
+	if g.level > 1 {
+		g.reads["sublink in a nested body reads a CTE"] = true
+	}
+	if g.chained[cte.name] {
+		g.reads["sublink reads a chained CTE"] = true
+	}
+	if !strings.HasPrefix(cte.name, "c") {
+		g.reads["sublink reads a CTE shadowing a table"] = true
+	}
+	return cte, cols[g.pick(len(cols))], true
 }
 
 func (g *nullGen) pick(n int) int {
@@ -199,16 +612,36 @@ func (g *nullGen) intCol(rels []nullRel) string {
 
 // item emits one FROM item.
 func (g *nullGen) item(depth int, laterals []nullRel) (string, nullRel) {
-	a := g.fresh("t")
-	if len(g.ctes) > 0 && g.pick(3) == 2 {
+	a := g.fromAlias()
+	if len(g.ctes) > 0 && (g.pick(3) == 2 || g.cteReads && g.pick(2) == 1) {
 		c := g.ctes[g.pick(len(g.ctes))]
+		g.fromCTE++
 		return c.name + " AS " + a, nullRel{a, c.cols}
 	}
 	n := 8
 	if depth >= 3 {
 		n = 5
 	}
-	switch k := g.pick(n); k {
+	k := g.pick(n)
+	if g.named {
+		switch c := g.pick(4); {
+		case depth < 2 && c > 1:
+			k = 3 + c // a derived table, LATERAL half the time
+		case k == 3:
+			k = 0 // a view switches narrowing off for the statement
+		}
+	}
+	if g.merges {
+		switch {
+		case depth < 2 && g.pick(2) == 1:
+			k = 5
+		case k == 3:
+			k = 0
+		case k == 6:
+			k = 5 // LATERAL has its own rules
+		}
+	}
+	switch k {
 	case 3:
 		if g.pick(2) == 1 {
 			return "vw" + g.d.sfx + " AS " + a, nullRel{a, baseCols()}
@@ -225,7 +658,11 @@ func (g *nullGen) item(depth int, laterals []nullRel) (string, nullRel) {
 			lat, outer = "LATERAL ", laterals
 		}
 		body, cols := g.query(depth+1, nil, outer)
-		return lat + "(" + body + ") AS " + a, nullRel{a, cols}
+		list := ""
+		if lat != "" { // the frontend parses a list only here
+			list, cols = g.columnList("LATERAL column list", cols)
+		}
+		return lat + "(" + body + ") AS " + a + list, nullRel{a, cols}
 	}
 	return g.baseTable() + " AS " + a, nullRel{a, baseCols()}
 }
@@ -238,6 +675,11 @@ func (g *nullGen) on(rels []nullRel) string {
 		return g.intCol(rels) + " = " + g.intCol(rels) + " AND " + g.pred(rels, 2)
 	case 3:
 		return "1 = 0"
+	case 4:
+		if g.named { // keeps every row
+			return "1 = 1"
+		}
+		fallthrough
 	default:
 		return g.intCol(rels) + " = " + g.intCol(rels)
 	}
@@ -249,22 +691,42 @@ func (g *nullGen) from(depth int, outer []nullRel) (string, []nullRel) {
 	sql, first := g.item(depth, outer)
 	rels := []nullRel{first}
 	joins := g.pick(4)
+	if g.later && depth == 0 {
+		joins = max(joins, 2)
+	}
 	if depth > 0 {
 		joins = min(joins, g.pick(3))
+	}
+	if g.named {
+		joins = min(joins, g.pick(2))
 	}
 	for range joins {
 		var right string
 		var rrels []nullRel
-		if g.pick(6) == 5 && depth < 3 {
+		hide := g.shares && g.d.name == "postgres" && depth == 0
+		if (g.pick(6) == 5 || hide && g.group == "") && depth < 3 {
 			// A parenthesized join group, null-extended as a whole.
 			l, lr := g.item(depth+1, nil)
 			r, rr := g.item(depth+1, nil)
 			kind := []string{" JOIN ", " LEFT JOIN "}[g.pick(2)]
 			rrels = []nullRel{lr, rr}
 			right = "(" + l + kind + r + " ON " + g.on(rrels) + ")"
+			if hide {
+				group := nullRel{name: g.fresh("t")}
+				g.twin, g.group, g.hidden = "", group.name, rr.name
+				for _, c := range append(slices.Clone(lr.cols), rr.cols...) {
+					if hasCol(lr, c.name) != hasCol(rr, c.name) {
+						group.cols = append(group.cols, c)
+					}
+				}
+				right += " AS " + group.name
+				rrels = []nullRel{group}
+			}
 		} else {
 			var r nullRel
+			h := g.hidden
 			right, r = g.item(depth, rels)
+			g.twin = cmp.Or(h, g.twin)
 			rrels = []nullRel{r}
 		}
 		kinds := []string{" JOIN ", " LEFT JOIN ", " CROSS JOIN ", " LEFT JOIN "}
@@ -275,7 +737,22 @@ func (g *nullGen) from(depth int, outer []nullRel) (string, []nullRel) {
 			kinds = append(kinds, " FULL JOIN ")
 		}
 		kind := kinds[g.pick(len(kinds))]
+		if g.merges && kind != " CROSS JOIN " && len(rrels) == 1 && g.pick(4) != 0 {
+			if s, all, ok := g.merge(sql, kind, right, rels, rrels[0]); ok {
+				sql, rels = s, all
+				continue
+			}
+		}
 		all := append(slices.Clone(rels), rrels...)
+		if g.merges { // a name the right side also has is ambiguous from here on
+			var kept []nullCol
+			for _, c := range mergedRel(rels).cols {
+				if !slices.ContainsFunc(rrels, func(r nullRel) bool { return hasCol(r, c.name) }) {
+					kept = append(kept, c)
+				}
+			}
+			all = append(append(namedRels(rels), rrels...), nullRel{"", kept})
+		}
 		switch {
 		case kind == " CROSS JOIN ":
 			sql += kind + right
@@ -319,22 +796,39 @@ func (g *nullGen) pred(rels []nullRel, depth int) string {
 	case 8:
 		return "NOT (" + g.pred(rels, depth+1) + ")"
 	case 9:
+		if cte, col, ok := g.cteRead(false); ok {
+			return "EXISTS (SELECT 1 FROM " + cte.name + " AS e WHERE e." + col + " = " + c + ")"
+		}
 		return "EXISTS (SELECT 1 FROM " + g.baseTable() + " AS e WHERE e.id = " + c + ")"
 	case 10:
 		return "(" + g.pred(rels, depth+1) + ")"
 	default:
+		if cte, col, ok := g.cteRead(false); ok {
+			return c + " IN (SELECT e." + col + " FROM " + cte.name + " AS e)"
+		}
 		return c + " IN (SELECT e.r FROM " + g.baseTable() + " AS e)"
 	}
 }
 
 func (g *nullGen) where(rels []nullRel, top bool) string {
+	if g.implicit && g.pick(2) == 1 {
+		return "\nWHERE 1 = 0"
+	}
+	if g.named && g.pick(4) != 0 {
+		return ""
+	}
 	n := max(0, g.pick(5)-2) // mostly unfiltered: a NULL needs a row to sit in
-	if n == 0 && (!top || g.pick(2) == 0) {
+	if n == 0 && (!g.merges || !top) && (!top || g.pick(2) == 0) {
 		return ""
 	}
 	parts := make([]string, 0, n+1)
 	for range n {
 		parts = append(parts, g.pred(rels, 1))
+	}
+	if g.merges {
+		if p, ok := g.mergedFilter(rels); ok {
+			parts = append(parts, p)
+		}
 	}
 	if len(parts) == 0 {
 		parts = append(parts, "1 = 1")
@@ -375,6 +869,9 @@ func (g *nullGen) expr(rels []nullRel, blob bool, depth int) string {
 		return g.scalarSub(rels, true, depth)
 	}
 	c := g.intCol(rels)
+	if g.named && g.pick(4) != 0 {
+		return c
+	}
 	switch g.pick(18) {
 	case 6:
 		return "coalesce(" + c + ", 0)"
@@ -406,6 +903,13 @@ func (g *nullGen) expr(rels []nullRel, blob bool, depth int) string {
 }
 
 func (g *nullGen) scalarSub(rels []nullRel, blob bool, depth int) string {
+	if cte, col, ok := g.cteRead(blob); ok {
+		cond := "1 = 0"
+		if i := slices.IndexFunc(cte.cols, func(c nullCol) bool { return !c.blob }); i >= 0 {
+			cond = "s." + cte.cols[i].name + " = " + g.intCol(rels)
+		}
+		return "(SELECT s." + col + " FROM " + cte.name + " AS s WHERE " + cond + " LIMIT 1)"
+	}
 	col := []string{"id", "n", "r"}[g.pick(3)]
 	if blob {
 		col = "b"
@@ -444,15 +948,21 @@ func (g *nullGen) agg(rels []nullRel) string {
 // Output columns are named after base columns half the time, so the
 // analyzer's name-based resolution meets shadowed names.
 func (g *nullGen) query(depth int, want []nullCol, outer []nullRel) (string, []nullCol) {
-	saved := len(g.ctes)
-	defer func() { g.ctes = g.ctes[:saved:saved] }()
+	saved, aliases := len(g.ctes), g.aliases
+	g.level++
+	g.aliases = nil
+	defer func() { g.ctes = g.ctes[:saved:saved]; g.level--; g.aliases = aliases }()
 	with := ""
-	if want == nil && g.pick(5) == 4 && depth < 3 && (depth == 0 || g.d.nestedWith) {
+	if want == nil && (g.pick(5) == 4 || g.cteReads && depth == 0) && depth < 3 && (depth == 0 || g.d.nestedWith) {
 		var defs []string
-		recursive := g.pick(6) == 5
-		for range 1 + g.pick(2) {
+		recursive := g.pick(6) == 5 || g.cteReads && g.pick(3) == 2
+		n := 1 + g.pick(2)
+		if g.cteReads {
+			n++
+		}
+		for range n {
 			name := g.fresh("c")
-			if g.pick(5) == 4 { // a CTE named like a base table shadows it
+			if g.pick(5) == 4 || g.cteReads && g.pick(3) == 2 { // a CTE named like a base table shadows it
 				name = g.baseTable()
 			}
 			if slices.ContainsFunc(g.ctes[saved:], func(r nullRel) bool { return r.name == name }) {
@@ -460,8 +970,10 @@ func (g *nullGen) query(depth int, want []nullCol, outer []nullRel) (string, []n
 			}
 			var body string
 			var cols []nullCol
+			readsBefore := g.fromCTE
+			fixed := recursive && (!g.cteReads || g.pick(2) == 1)
 			switch {
-			case recursive:
+			case fixed:
 				t := g.baseTable()
 				cols = []nullCol{{"id", false}, {"n", false}}
 				body = "SELECT s.id AS id, s.n AS n FROM " + t + " AS s UNION SELECT s.id + 1, CASE WHEN s.id > 2 THEN NULL ELSE s.n END FROM " + name + " AS s WHERE s.id < 4"
@@ -470,9 +982,27 @@ func (g *nullGen) query(depth int, want []nullCol, outer []nullRel) (string, []n
 				cols = baseCols()
 				body = "UPDATE " + t + " AS u SET r = NULL FROM ta" + g.d.sfx + " AS x LEFT JOIN tb" + g.d.sfx + " AS y ON y.id = x.r WHERE u.id = x.id RETURNING u.id, y.n, u.r, y.b"
 			default:
-				body, cols = g.query(depth+1, nil, nil)
+				var want []nullCol
+				if g.cteReads && (!strings.HasPrefix(name, "c") || g.pick(3) != 0) {
+					want = baseCols() // readable wherever a base table is
+				}
+				body, cols = g.query(depth+1, want, nil)
 			}
-			defs = append(defs, name+" AS ("+body+")")
+			if g.cteReads {
+				// SQLite reads a body's own name as recursion, which here has
+				// no end condition.
+				if !fixed && strings.Contains(body, " "+name+" AS ") {
+					name = g.fresh("c")
+				}
+				if g.fromCTE > readsBefore {
+					g.chained[name] = true
+				}
+			}
+			list := ""
+			if !fixed {
+				list, cols = g.columnList("CTE column list", cols)
+			}
+			defs = append(defs, name+list+" AS ("+body+")")
 			g.ctes = append(g.ctes, nullRel{name, cols})
 		}
 		if len(defs) > 0 {
@@ -492,9 +1022,41 @@ func (g *nullGen) query(depth int, want []nullCol, outer []nullRel) (string, []n
 	return with + core, cols
 }
 
+// joinStar emits a star over a join that may merge or reorder its columns.
+// The columns are listed as written, so a column list over them, or a report
+// matched by position, meets the order the server uses instead.
+func (g *nullGen) joinStar(depth int) (string, []nullCol) {
+	left, l := g.item(depth+1, nil)
+	if g.pick(3) == 2 { // no column in common
+		l = nullRel{g.fresh("t"), []nullCol{{"k", false}}}
+		left = "(SELECT DISTINCT s.id AS k FROM " + g.baseTable() + " AS s) AS " + l.name
+	}
+	right, r := g.item(depth+1, nil)
+	kind := []string{"JOIN ", "LEFT JOIN ", "RIGHT JOIN "}[g.pick(3)]
+	cols := slices.Clone(l.cols)
+	using := hasCol(l, "id") && hasCol(r, "id") && g.pick(2) == 1
+	for _, c := range r.cols {
+		if merged := hasCol(l, c.name) && (!using || c.name == "id"); !merged {
+			cols = append(cols, c)
+		}
+	}
+	if using {
+		g.reads["star over USING"] = true
+		return "SELECT DISTINCT *\nFROM " + left + " " + kind + right + " USING (id)", cols
+	}
+	g.reads["star over NATURAL"] = true
+	return "SELECT DISTINCT *\nFROM " + left + " NATURAL " + kind + right, cols
+}
+
 func (g *nullGen) core(depth int, want []nullCol, outer []nullRel) (string, []nullCol) {
+	if g.named && want == nil && depth < 3 && g.pick(6) == 5 {
+		return g.joinStar(depth)
+	}
 	top := depth == 0
+	defer func(twin, group string) { g.twin, g.group = twin, group }(g.twin, g.group)
+	g.twin, g.group = "", ""
 	from, rels := g.from(depth, nil)
+	g.filtered, g.hidden = "", ""
 	if top && g.pick(5) == 4 {
 		p := g.param()
 		a := g.fresh("g")
@@ -534,7 +1096,7 @@ func (g *nullGen) core(depth int, want []nullCol, outer []nullRel) (string, []nu
 		n := 1 + g.pick(3)
 		for i := range n {
 			c := nullCol{name: fmt.Sprintf("o%d", i), blob: g.pick(4) == 3}
-			if g.pick(2) == 1 {
+			if g.named || g.merges || g.pick(2) == 1 {
 				names := []string{"id", "n", "r"}
 				c.name = names[i%3]
 				if c.blob {
@@ -547,10 +1109,19 @@ func (g *nullGen) core(depth int, want []nullCol, outer []nullRel) (string, []nu
 			kinds = append(kinds, c)
 		}
 	}
+	if g.implicit && g.pick(3) != 2 {
+		if sql, cols, ok := g.implicitCore(depth, kinds, want == nil, vis, from, where); ok {
+			return sql, cols
+		}
+	}
 	items := make([]string, len(kinds))
 	tail := ""
 	mode := g.pick(6) // 4 = aggregate, 5 = GROUP BY
-	if slices.ContainsFunc(kinds, func(c nullCol) bool { return c.blob }) {
+	twins := g.twinCols(rels)
+	if len(twins) > 0 && mode < 4 {
+		mode = 5
+	}
+	if slices.ContainsFunc(kinds, func(c nullCol) bool { return c.blob }) || g.named && g.pick(3) != 0 {
 		mode = 0
 	}
 	switch mode {
@@ -571,6 +1142,10 @@ func (g *nullGen) core(depth int, want []nullCol, outer []nullRel) (string, []nu
 			if g.pick(3) != 0 {
 				items[i] = g.agg(vis)
 			}
+			if len(twins) > 0 && i == 0 {
+				g.reads["aggregate of a merged column under a shared name"] = true
+				items[i] = "max(" + g.twin + "." + twins[g.pick(len(twins))].name + ")"
+			}
 		}
 		tail = "\nGROUP BY " + gc
 		if g.d.rollup != "" && g.pick(4) == 3 {
@@ -581,6 +1156,10 @@ func (g *nullGen) core(depth int, want []nullCol, outer []nullRel) (string, []nu
 		}
 	default:
 		for i, k := range kinds {
+			if c, ok := g.filteredCol(vis); ok && !k.blob {
+				items[i] = c
+				continue
+			}
 			items[i] = g.expr(vis, k.blob, depth)
 		}
 	}
@@ -588,7 +1167,7 @@ func (g *nullGen) core(depth int, want []nullCol, outer []nullRel) (string, []nu
 		items[i] += " AS " + k.name
 	}
 	distinct := ""
-	if g.pick(8) == 7 {
+	if g.pick(8) == 7 || g.named && depth > 0 && g.pick(2) == 1 { // MySQL materializes the body
 		distinct = "DISTINCT "
 	}
 	return "SELECT " + distinct + strings.Join(items, ", ") + "\nFROM " + from + where + tail, kinds
@@ -617,6 +1196,30 @@ func (g *nullGen) dml() string {
 
 // generate returns a one-query template and whether it writes.
 func (g *nullGen) generate() (string, bool) {
+	if bytes.HasPrefix(g.b, implicitPrefix) {
+		g.i, g.implicit, g.reads = len(implicitPrefix), true, map[string]bool{}
+	}
+	if bytes.HasPrefix(g.b[g.i:], namedPrefix) {
+		g.i += len(namedPrefix)
+		g.named, g.reads = true, map[string]bool{}
+	}
+	if bytes.HasPrefix(g.b, mergesPrefix) {
+		g.i, g.merges, g.reads = len(mergesPrefix), true, map[string]bool{}
+	}
+	if bytes.HasPrefix(g.b, sharesPrefix) {
+		g.i, g.merges, g.shares, g.reads = len(sharesPrefix), true, true, map[string]bool{}
+	}
+	if bytes.HasPrefix(g.b, laterPrefix) {
+		g.i, g.merges, g.shares, g.later, g.reads = len(laterPrefix), true, true, true, map[string]bool{}
+	}
+	if bytes.HasPrefix(g.b[g.i:], cteReadsPrefix) {
+		g.i += len(cteReadsPrefix)
+		g.cteReads = true
+		g.chained = map[string]bool{}
+		if g.reads == nil {
+			g.reads = map[string]bool{}
+		}
+	}
 	dml := g.d.returning && g.pick(8) == 7
 	var body string
 	if dml {
@@ -624,6 +1227,7 @@ func (g *nullGen) generate() (string, bool) {
 	} else {
 		body, _ = g.query(0, nil, nil)
 	}
+	body = g.respell(body)
 	head := "-- name: Q :many\n"
 	for _, h := range g.hints {
 		head += h + "\n"
@@ -638,14 +1242,26 @@ type nullCase struct {
 	nonNull  bool // some column was claimed non-null and a row was read
 	sawNulls bool // some column returned NULL
 	refusal  string
+	reads    map[string]bool // nullGen.reads
 }
 
 // checkVerdictSound is the property.
 func checkVerdictSound(t *testing.T, d nullDialect, eng nullEngine, raw []byte) nullCase {
 	t.Helper()
-	src, writes := (&nullGen{b: raw, d: d}).generate()
+	g := newNullGen(raw, d)
+	src, writes := g.generate()
+	if d.name == "mysql" {
+		// ONLY_FULL_GROUP_BY rejects most columns beside an aggregate.
+		mode := "DEFAULT"
+		if g.implicit {
+			mode = "''"
+		}
+		if err := eng.exec("SET SESSION sql_mode = "+mode, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
 	c := checkVerdictSoundSrc(t, d, eng, src, writes)
-	c.src = src
+	c.src, c.reads = src, g.reads
 	return c
 }
 
@@ -676,7 +1292,7 @@ func checkVerdictSoundSrc(t testing.TB, d nullDialect, eng nullEngine, src strin
 			return refuse("describe: %v", err)
 		}
 	}
-	verdicts, err := nullability.AnalyzeAllVerdicts(drv.frontend, rs, descs, eng.cat, nil)
+	verdicts, err := nullability.AnalyzeAllVerdicts(drv.profile, drv.frontend, rs, descs, eng.cat, nil)
 	if err != nil {
 		t.Fatalf("analyze: %v\n%s", err, src)
 	}
@@ -795,14 +1411,93 @@ func nullInput(i int) []byte {
 	return b
 }
 
+// nullSpellInput is nullInput with spelling choices in front.
+func nullSpellInput(i int) []byte { return respelledInput(i, nullInput(i)) }
+
+// nullSpellCTEInput carries both markers: WITH lists read by sublinks, in
+// varying spellings.
+func nullSpellCTEInput(i int) []byte { return respelledInput(i, nullCTEInput(i)) }
+
+func respelledInput(i int, input []byte) []byte {
+	r := rand.New(rand.NewPCG(uint64(i), 0xca5e))
+	b := []byte(nullSpellMark)
+	for range nullSpellLen {
+		b = append(b, byte(r.Uint32()))
+	}
+	return append(b, input...)
+}
+
+// nullCTEInput is nullInput(i) with sublinks reading CTEs.
+func nullCTEInput(i int) []byte {
+	return append(slices.Clone(cteReadsPrefix), nullInput(i)...)
+}
+
+// nullNamedInput is nullInput(i) with nullGen.named, and sublinks reading
+// CTEs in every second one.
+func nullNamedInput(i int) []byte {
+	b := slices.Clone(namedPrefix)
+	if i%2 == 1 {
+		b = append(b, cteReadsPrefix...)
+	}
+	return append(b, nullInput(i)...)
+}
+
+// nullImplicitInput is nullInput(i) with nullGen.implicit, and sublinks
+// reading CTEs in every second one.
+func nullImplicitInput(i int) []byte {
+	b := slices.Clone(implicitPrefix)
+	if i%2 == 1 {
+		b = append(b, cteReadsPrefix...)
+	}
+	return append(b, nullInput(i)...)
+}
+
+var nullImplicitKinds = []string{
+	"aggregate in a window", "aggregate in a subquery", "aggregate two subqueries down", "aggregate over a subquery",
+	"aggregate over a subquery's star", "aggregate below the statement", "@choose of an aggregate or a column", "@choose of a GROUP BY",
+}
+
+// nullMergedInput is nullInput(i) with nullGen.merges.
+func nullMergedInput(i int) []byte {
+	return append(slices.Clone(mergesPrefix), nullInput(i)...)
+}
+
+// nullSharedInput is nullInput(i) with nullGen.shares.
+func nullSharedInput(i int) []byte {
+	return append(slices.Clone(sharesPrefix), nullInput(i)...)
+}
+
+// nullLaterInput is nullInput(i) with nullGen.later.
+func nullLaterInput(i int) []byte {
+	return append(slices.Clone(laterPrefix), nullInput(i)...)
+}
+
+var nullMergedKinds = []string{"filter on a merged column", "NATURAL", " USING ("}
+
+var nullCTEReadKinds = []string{
+	"sublink reads a CTE", "sublink in a nested body reads a CTE",
+	"sublink reads a chained CTE", "sublink reads a CTE shadowing a table",
+}
+
 // checkNullGeneratorLive runs n generated inputs through the property
 // and fails when too few reach it.
-func checkNullGeneratorLive(t *testing.T, d nullDialect, eng nullEngine, n int, constructs ...string) {
+func checkNullGeneratorLive(t *testing.T, d nullDialect, eng nullEngine, input func(int) []byte, n int, constructs ...string) {
+	t.Helper()
+	checkNullInputsLive(t, d, eng, n, input, func(c nullCase, k string) bool {
+		return strings.Contains(c.src, k) || c.reads[k]
+	}, constructs...)
+}
+
+// checkNullInputsLive is checkNullGeneratorLive with has deciding whether
+// a case contains a construct.
+func checkNullInputsLive(t *testing.T, d nullDialect, eng nullEngine, n int, input func(int) []byte,
+	has func(c nullCase, construct string) bool, constructs ...string) {
+
 	t.Helper()
 	usable, judged := 0, 0
 	refusals, seen := map[string]int{}, map[string]int{}
 	for i := range n {
-		c := checkVerdictSound(t, d, eng, nullInput(i))
+		c := checkVerdictSound(t, d, eng, input(i))
 		if c.usable {
 			usable++
 		} else {
@@ -811,7 +1506,7 @@ func checkNullGeneratorLive(t *testing.T, d nullDialect, eng nullEngine, n int, 
 		if c.nonNull && c.sawNulls {
 			judged++
 			for _, k := range constructs {
-				if strings.Contains(c.src, k) {
+				if has(c, k) {
 					seen[k]++
 				}
 			}
@@ -827,7 +1522,13 @@ func checkNullGeneratorLive(t *testing.T, d nullDialect, eng nullEngine, n int, 
 	if usable < n/2 {
 		t.Errorf("only %d/%d generated queries are usable; refusals: %v", usable, n, refusals)
 	}
-	if judged < n/20 {
+	minJudged := n / 20
+	if d.name == "mysql" {
+		// MySQL reports a column read through a merged derived table under
+		// the alias inside it, so fewer columns have a source to judge.
+		minJudged = n / 40
+	}
+	if judged < minJudged {
 		t.Errorf("only %d/%d queries both claim a non-null column and return a NULL; the property is close to vacuous", judged, n)
 	}
 }
@@ -971,6 +1672,25 @@ func TestNullabilitySound_LostEngineFails(t *testing.T) {
 func FuzzNullabilitySound_SQLite(f *testing.F) {
 	for i := range 64 {
 		f.Add(nullInput(i))
+		f.Add(nullSpellInput(i))
+		f.Add(nullCTEInput(i))
+		f.Add(nullSpellCTEInput(i))
+		f.Add(nullImplicitInput(i))
+		f.Add(nullMergedInput(i))
+	}
+	// Inputs that catch an analyzer blind to an aggregate without GROUP BY: in
+	// any place (30), in a derived table or CTE (5113), beside a column of
+	// another @choose block (1268), with a subquery as argument (4548).
+	for _, i := range []int{30, 5113, 1268, 4548} {
+		f.Add(nullImplicitInput(i))
+	}
+	f.Add(nullMergedInput(8326)) // IS NOT NULL on a name USING merges with the null-extended column
+	f.Add(nullSharedInput(6172)) // the same, qualified with a name that two FROM items share
+	f.Add(nullLaterInput(7469))  // max over such a name, whose first item is null-extended and whose second is not
+	// Inputs that catch an analyzer comparing names exactly: any of them
+	// (81), the view lookup (1227), poisoning (19636), CTE lookup (28972).
+	for _, i := range []int{81, 1227, 19636, 28972} {
+		f.Add(nullSpellInput(i))
 	}
 	// Generator-form seeds of historic bugs the first 64 miss: UPDATE …
 	// RETURNING, F1a, null extension into a CTE. A generator change
@@ -978,6 +1698,10 @@ func FuzzNullabilitySound_SQLite(f *testing.F) {
 	for _, i := range []int{3684, 13587, 25462} {
 		f.Add(nullInput(i))
 	}
+	f.Add(nullCTEInput(18387)) // a CTE body whose sublink reads a BLOB of another, shadowing CTE
+	// Inputs that catch poisoning that compares CTE names exactly.
+	f.Add(nullSpellCTEInput(18387))
+	f.Add(nullSpellCTEInput(47527))
 	eng := newSQLiteNullEngine(f)
 	f.Fuzz(func(t *testing.T, raw []byte) {
 		checkVerdictSound(t, sqliteNullDialect, eng, raw)
@@ -985,7 +1709,71 @@ func FuzzNullabilitySound_SQLite(f *testing.F) {
 }
 
 func TestNullabilitySound_SQLiteGeneratorIsLive(t *testing.T) {
-	checkNullGeneratorLive(t, sqliteNullDialect, newSQLiteNullEngine(t), 2000,
+	checkNullGeneratorLive(t, sqliteNullDialect, newSQLiteNullEngine(t), nullInput, 2000,
 		"@if-present", "@when", "LEFT JOIN", "WITH ", "FROM (SELECT", "UNION", "GROUP BY", "RETURNING", "FROM vw", "OVER (",
 		"WITH RECURSIVE", "USING (id)", "SELECT DISTINCT", "FILTER", "HAVING", "SELECT *", "INTERSECT", "ON CONFLICT", "DELETE FROM")
+}
+
+// nullNameKinds sorts the generated names; a schema name counts as varied
+// when it is not spelled as declared, a query's own name when the query
+// spells it in two ways.
+var nullNameKinds = map[string]*regexp.Regexp{
+	"table":  regexp.MustCompile(`^t[abce]$`),
+	"view":   regexp.MustCompile(`^vw$`),
+	"column": regexp.MustCompile(`^(id|n|r|b)$`),
+	"CTE":    regexp.MustCompile(`^c\d+$`),
+	"alias":  regexp.MustCompile(`^t\d+$`),
+}
+
+func hasNameVariant(src, kind string) bool {
+	first := map[string]string{}
+	for _, tok := range regexp.MustCompile(`(?m)^(--|@).*$|'[^']*'|:\w+|\w+`).FindAllString(src, -1) {
+		low := strings.ToLower(tok)
+		if !nullNameKinds[kind].MatchString(low) {
+			continue
+		}
+		if kind != "CTE" && kind != "alias" {
+			first[low] = low
+		} else if first[low] == "" {
+			first[low] = tok
+		}
+		if tok != first[low] {
+			return true
+		}
+	}
+	return false
+}
+
+func spellsApart(c nullCase, kind string) bool { return hasNameVariant(c.src, kind) }
+
+func TestNullabilitySound_SQLiteSpellingsAreLive(t *testing.T) {
+	checkNullInputsLive(t, sqliteNullDialect, newSQLiteNullEngine(t), 2000, nullSpellInput, spellsApart,
+		"table", "view", "column", "CTE", "alias")
+}
+
+func TestNullabilitySound_SQLiteMergedColumnsAreLive(t *testing.T) {
+	checkNullGeneratorLive(t, sqliteNullDialect, newSQLiteNullEngine(t), nullMergedInput, 2000, nullMergedKinds...)
+}
+
+func TestNullabilitySound_SQLiteSharedNamesAreLive(t *testing.T) {
+	checkNullGeneratorLive(t, sqliteNullDialect, newSQLiteNullEngine(t), nullSharedInput, 2000, "two items of one name")
+}
+
+func TestNullabilitySound_SQLiteLaterSharedNamesAreLive(t *testing.T) {
+	checkNullGeneratorLive(t, sqliteNullDialect, newSQLiteNullEngine(t), nullLaterInput, 8000,
+		"two items of one name", "aggregate of a merged column under a shared name")
+}
+
+func TestNullabilitySound_SQLiteCTEReadsAreLive(t *testing.T) {
+	checkNullGeneratorLive(t, sqliteNullDialect, newSQLiteNullEngine(t), nullCTEInput, 2000, nullCTEReadKinds...)
+}
+
+func TestNullabilitySound_SQLiteImplicitAggregatesAreLive(t *testing.T) {
+	checkNullGeneratorLive(t, sqliteNullDialect, newSQLiteNullEngine(t), nullImplicitInput, 2000, nullImplicitKinds...)
+}
+
+// The spellings must vary the CTE names, in every kind of CTE read.
+func TestNullabilitySound_SQLiteSpelledCTEReadsAreLive(t *testing.T) {
+	checkNullInputsLive(t, sqliteNullDialect, newSQLiteNullEngine(t), 2000, nullSpellCTEInput,
+		func(c nullCase, kind string) bool { return c.reads[kind] && spellsApart(c, "CTE") }, nullCTEReadKinds...)
 }

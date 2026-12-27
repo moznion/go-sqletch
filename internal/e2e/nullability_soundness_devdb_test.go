@@ -5,6 +5,7 @@ package e2e_test
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 
 	"github.com/moznion/go-sqletch/internal/ast"
 	"github.com/moznion/go-sqletch/internal/devdb"
+	"github.com/moznion/go-sqletch/internal/dialect"
 	"github.com/moznion/go-sqletch/internal/dialect/mysql"
 	"github.com/moznion/go-sqletch/internal/dialect/postgres"
 	"github.com/moznion/go-sqletch/internal/dialect/sqlite"
@@ -63,6 +65,11 @@ CREATE TABLE del_members (
     id     bigint PRIMARY KEY,
     org_id bigint
 );
+-- del_members2 likewise, for the DML body that reads a CTE.
+CREATE TABLE del_members2 (
+    id     bigint PRIMARY KEY,
+    org_id bigint
+);
 -- upd_members is dedicated to the UPDATE … RETURNING case: its UPDATE
 -- mutates org_id, so no other case may read it. org_id is nullable so
 -- SET org_id = NULL is legal; the IS NOT NULL filter is what the buggy
@@ -88,6 +95,7 @@ INSERT INTO inh_child VALUES (NULL);
 -- one del_members row whose org_id matches no org: the RIGHT JOIN
 -- null-extends orgs, so RETURNING o2.name is NULL.
 INSERT INTO del_members VALUES (1, NULL);
+INSERT INTO del_members2 VALUES (1, NULL);
 -- one upd_members row with a non-null org_id: it passes the
 -- org_id IS NOT NULL filter (which tests the OLD row) and the UPDATE
 -- sets the NEW row org_id to NULL, so RETURNING org_id is NULL.
@@ -98,6 +106,9 @@ var nullSoundCases = []struct {
 	name string
 	src  string
 	note string
+	null string // a column that must come back NULL, or the case proves nothing
+	// notNull is a column that must be judged non-nullable.
+	notNull string
 }{
 	{
 		name: "control_plain_left_join",
@@ -351,6 +362,52 @@ ORDER BY m.oname NULLS LAST;
 `,
 		note: "PostgreSQL attributes the wCTE column m.oname through GetCTETargetList (the RETURNING list) to orgs.name (NOT NULL), but orgs o2 is the null-extended LEFT operand of the DML's RIGHT JOIN, so RETURNING o2.name is NULL. The clean outer orgs o instance shares that OID; without poisoning the DML body's tables, m.oname narrows unsoundly",
 	},
+	// ---- a hazardous body reading a CTE (design 05 §2b) ----
+	{
+		name: "recursive_list_reads_cte",
+		src: `-- name: RecListReadsCTE :many
+WITH RECURSIVE c AS (SELECT o.id, o.name FROM orgs AS o),
+     d AS (SELECT c.name FROM members AS m LEFT JOIN c ON c.id = m.org_id)
+SELECT d.name FROM d JOIN orgs AS z ON true;
+`,
+		note: "PostgreSQL attributes d.name through c to orgs.name; poisoning must reach orgs behind the CTE name, or the clean orgs z vouches for it",
+		null: "name",
+	},
+	{
+		name: "recursive_list_reads_later_cte",
+		src: `-- name: RecListReadsLaterCTE :many
+WITH RECURSIVE d AS (SELECT c.name FROM members AS m LEFT JOIN c ON c.id = m.org_id),
+     c AS (SELECT o.id, o.name FROM orgs AS o)
+SELECT d.name FROM d JOIN orgs AS z ON true;
+`,
+		note: "WITH RECURSIVE makes later definitions visible too",
+		null: "name",
+	},
+	{
+		name: "recursive_list_reads_shadowing_cte",
+		src: `-- name: RecListReadsShadowingCTE :many
+WITH RECURSIVE del_members AS (SELECT o.id, o.name FROM orgs AS o),
+     d AS (SELECT c.name FROM members AS m LEFT JOIN del_members AS c ON c.id = m.org_id)
+SELECT d.name FROM d JOIN orgs AS z ON true;
+`,
+		note: "the name is the CTE's, not the base table's",
+		null: "name",
+	},
+	{
+		name: "data_modifying_cte_reads_cte",
+		src: `-- name: DMLReadsCTE :many
+WITH c AS (SELECT o.id, o.name FROM orgs AS o),
+     m AS (
+  DELETE FROM del_members2 AS m2
+  USING c RIGHT JOIN del_members2 AS m3 ON c.id = m3.org_id
+  WHERE m2.id = m3.id
+  RETURNING c.name AS oname
+)
+SELECT m.oname FROM orgs AS o, m;
+`,
+		note: "the DML body reads orgs through the CTE c",
+		null: "oname",
+	},
 	// ---- UPDATE … RETURNING skeleton IS NOT NULL (H1) ----
 	{
 		name: "update_returning_is_not_null",
@@ -373,6 +430,106 @@ SELECT "COUNT"(o.id) AS c FROM orgs AS o ORDER BY o.id;
 SELECT mİn(o.id) AS m FROM orgs AS o GROUP BY o.id ORDER BY o.id;
 `,
 		note: "PostgreSQL keeps `mİn` as written (it downcases ASCII only); Go's ToLower maps İ to i, so the user function matched strictAggs[min] and narrowed a NULL result",
+	},
+	// ---- a bare IS NOT NULL on a merged column (design 05 §3a) ----
+	{
+		name: "bare_filter_merged_with_derived",
+		src: `-- name: BareFilterDerived :many
+SELECT o.id, id AS merged FROM (SELECT m.id FROM members AS m) AS d LEFT JOIN orgs AS o USING (id) WHERE id IS NOT NULL;
+`,
+		note: "the bare id is d.id, not the null-extended o.id",
+		null: "id",
+	},
+	{
+		name: "bare_filter_merged_with_cte_natural",
+		src: `-- name: BareFilterNatural :many
+WITH d AS (SELECT m.id FROM members AS m) SELECT o.id FROM d NATURAL LEFT JOIN orgs AS o WHERE id IS NOT NULL;
+`,
+		note: "NATURAL merges id too",
+		null: "id",
+	},
+	{
+		name: "bare_filter_merged_in_a_chain",
+		src: `-- name: BareFilterChain :many
+SELECT o.id FROM (SELECT m.id FROM members AS m) AS d LEFT JOIN (SELECT 1 AS id) AS e USING (id) LEFT JOIN orgs AS o USING (id) WHERE id IS NOT NULL;
+`,
+		note: "two joins merge id; its value is the leftmost one",
+		null: "id",
+	},
+	{
+		name: "bare_filter_merged_on_preserved_side",
+		src: `-- name: BareFilterPreserved :many
+SELECT m.org_id, d.x FROM members AS m LEFT JOIN (SELECT o.id AS org_id, NULLIF(1, 1) AS x FROM orgs AS o) AS d USING (org_id) WHERE org_id IS NOT NULL;
+`,
+		note:    "positive: members is the preserved side, so the bare org_id is m.org_id",
+		null:    "x",
+		notNull: "org_id",
+	},
+	{
+		name: "bare_filter_merged_by_inner_join",
+		src: `-- name: BareFilterInner :many
+SELECT m.org_id, d.x FROM (SELECT o.id AS org_id, NULLIF(1, 1) AS x FROM orgs AS o) AS d JOIN members AS m USING (org_id) WHERE org_id IS NOT NULL;
+`,
+		note:    "positive: an inner join makes both columns equal",
+		null:    "x",
+		notNull: "org_id",
+	},
+	{
+		name: "bare_filter_of_an_unmerged_column",
+		src: `-- name: BareFilterUnmerged :many
+SELECT o.name, d.x FROM (SELECT m.id, NULLIF(1, 1) AS x FROM members AS m) AS d LEFT JOIN orgs AS o USING (id) WHERE name IS NOT NULL;
+`,
+		note:    "positive: no join merges name, so it is o.name",
+		null:    "x",
+		notNull: "name",
+	},
+	{
+		name: "bare_filter_merged_by_right_join",
+		src: `-- name: BareFilterRight :many
+SELECT o.id FROM orgs AS o RIGHT JOIN (SELECT m.id FROM members AS m) AS d USING (id) WHERE id IS NOT NULL;
+`,
+		note: "the merged id is the one of the right side",
+		null: "id",
+	},
+	{
+		name: "bare_filter_merged_by_full_join",
+		src: `-- name: BareFilterFull :many
+SELECT o.id FROM orgs AS o FULL JOIN (SELECT m.id FROM members AS m) AS d USING (id) WHERE id IS NOT NULL;
+`,
+		note: "the merged id is coalesce(o.id, d.id)",
+		null: "id",
+	},
+	{
+		name: "using_alias_named_like_a_hidden_relation",
+		src: `-- name: HiddenUsingAlias :many
+SELECT g.id FROM ((SELECT 1 AS k) AS e LEFT JOIN orgs AS j ON j.id = 99) AS g FULL JOIN (SELECT m.id FROM members AS m) AS c USING (id) AS j WHERE j.id IS NOT NULL;
+`,
+		note: "j is the USING alias: the alias g hides orgs AS j",
+		null: "id",
+	},
+	{
+		name: "derived_table_named_like_a_hidden_relation",
+		src: `-- name: HiddenDerived :many
+SELECT g.id FROM ((SELECT 1 AS k) AS e LEFT JOIN orgs AS j ON j.id = 99) AS g CROSS JOIN (SELECT m.id FROM members AS m) AS j WHERE j.id IS NOT NULL;
+`,
+		note: "j is the derived table: the alias g hides orgs AS j",
+		null: "id",
+	},
+	{
+		name: "join_group_named_like_a_hidden_relation",
+		src: `-- name: HiddenByOwnName :many
+SELECT o.id2 FROM ((SELECT m.id FROM members AS m) AS d LEFT JOIN orgs AS o ON o.id = d.id) AS o(id, id2, name) WHERE o.id IS NOT NULL;
+`,
+		note: "o is the join group, whose column list renames d.id to id and orgs.id to id2",
+		null: "id2",
+	},
+	{
+		name: "aggregate_over_a_name_like_a_hidden_relation",
+		src: `-- name: HiddenAggregate :many
+SELECT max(j.id) AS m FROM (orgs AS j CROSS JOIN (SELECT 1 AS k) AS e) AS g LEFT JOIN (SELECT 99 AS id) AS j ON j.id = g.id GROUP BY g.k;
+`,
+		note: "max reads the null-extended derived table, not the hidden orgs AS j",
+		null: "m",
 	},
 }
 
@@ -402,7 +559,7 @@ func TestNullabilitySoundnessAdversarial(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			verdict := nullability.Analyze(tree, rs[0], desc, cat, nil)
+			verdict := nullability.Analyze(postgres.Profile{}, tree, rs[0], desc, cat, nil)
 
 			for i, c := range desc.Columns {
 				t.Logf("column %d %q: SrcRel=%d SrcAtt=%d -> nullable=%v",
@@ -436,13 +593,54 @@ func TestNullabilitySoundnessAdversarial(t *testing.T) {
 				t.Fatal("seed data produced no rows; the case proves nothing")
 			}
 
+			requireNull(t, tc.null, desc, sawNull)
 			for i := range verdict {
 				if !verdict[i] && sawNull[i] {
 					t.Errorf("SOUNDNESS VIOLATION: column %d %q claimed non-nullable but execution returned NULL (%s)",
 						i, desc.Columns[i].Name, tc.note)
 				}
+				if verdict[i] && desc.Columns[i].Name == tc.notNull {
+					t.Errorf("column %d %q is judged nullable (%s)", i, tc.notNull, tc.note)
+				}
 			}
 		})
+	}
+}
+
+// PostgreSQL needs no rule for an aggregate without GROUP BY: it rejects any
+// column beside one (postgres facade, Aggregates).
+func TestPostgresRejectsColumnBesideImplicitAggregate(t *testing.T) {
+	conn, ctx := acquireWithSchema(t, nullSoundSchemaSQL)
+	oracle := postgres.NewOracle(conn)
+	for _, sql := range []string{
+		"SELECT m.email, count(*) AS k FROM members AS m",
+		"SELECT m.id, count(*) AS k FROM members AS m WHERE m.id = 99",
+		"SELECT m.id FROM members AS m HAVING count(*) >= 0",
+		"SELECT m.id FROM members AS m HAVING true",
+		"SELECT m.id FROM members AS m ORDER BY count(*)",
+		"SELECT m.id, sum(count(*)) OVER () AS k FROM members AS m",
+		"SELECT m.id, row_number() OVER (ORDER BY count(*)) AS k FROM members AS m",
+		"SELECT m.id, (SELECT count(m.org_id) FROM orgs AS o) AS k FROM members AS m",
+		"SELECT d.id FROM (SELECT m.id FROM members AS m HAVING count(*) >= 0) AS d",
+		"WITH d AS (SELECT m.id, count(*) AS k FROM members AS m) SELECT d.id FROM d",
+	} {
+		_, err := oracle.Describe(ctx, sql)
+		if err == nil || !strings.Contains(err.Error(), "42803") {
+			t.Errorf("%s: error %v, want SQLSTATE 42803", sql, err)
+		}
+	}
+}
+
+// requireNull fails unless execution returned NULL in the named column.
+func requireNull(t *testing.T, column string, desc dialect.Desc, sawNull []bool) {
+	t.Helper()
+	for i, c := range desc.Columns {
+		if c.Name == column && sawNull[i] {
+			return
+		}
+	}
+	if column != "" {
+		t.Fatalf("column %q never returned NULL; the case proves nothing", column)
 	}
 }
 
@@ -462,6 +660,13 @@ CREATE TABLE members (
     email  VARCHAR(255) NOT NULL,
     org_id BIGINT
 );
+CREATE TABLE secrets (
+    id    BIGINT PRIMARY KEY,
+    note  VARCHAR(64),
+    label VARCHAR(64) NOT NULL INVISIBLE
+);
+CREATE TABLE badges (badge BIGINT NOT NULL);
+CREATE TABLE teams (org_id BIGINT NOT NULL);
 CREATE VIEW members_orgs AS
   SELECT m.id AS member_id, m.email, o.name AS org_name
   FROM members AS m LEFT JOIN orgs AS o ON o.id = m.org_id;
@@ -480,6 +685,11 @@ var mysqlNullSoundCases = []struct {
 	name string
 	src  string
 	note string
+	null string // a column that must come back NULL, or the case proves nothing
+	// notNull is a column that must be judged non-nullable.
+	notNull string
+	// anyColumn runs the case without ONLY_FULL_GROUP_BY.
+	anyColumn bool
 }{
 	{
 		name: "control_plain_left_join",
@@ -572,6 +782,554 @@ ORDER BY v.member_id;
 `,
 		note: "the view attributes org_name through to orgs.name (NOT NULL); the sibling base instance orgs AS o2 grants presence, so without IsView on the MySQL snapshot the view's invisible internal LEFT JOIN is missed and org_name narrows unsoundly",
 	},
+	{
+		name: "recursive_list_reads_cte",
+		src: `-- name: RecListReadsCTE :many
+WITH RECURSIVE c AS (SELECT o.id, o.name FROM orgs AS o),
+     d AS (SELECT DISTINCT c.name FROM members AS m LEFT JOIN c ON c.id = m.org_id)
+SELECT d.name FROM d JOIN orgs AS z ON 1 = 1;
+`,
+		note: "MySQL materializes d (DISTINCT) and attributes its column to orgs.name; poisoning must reach orgs behind the CTE name c",
+		null: "name",
+	},
+	// ---- sources MySQL reports by name (design 05 §2a) ----
+	{
+		name: "derived_distinct_renames",
+		src: `-- name: DerivedDistinctRenames :many
+SELECT d.id FROM (SELECT DISTINCT m.org_id AS id FROM members AS m) AS d;
+`,
+		note: "MySQL materializes d and reports members.id, the output name, for a value that comes from members.org_id",
+		null: "id",
+	},
+	{
+		name: "derived_limit_renames",
+		src: `-- name: DerivedLimitRenames :many
+SELECT d.id FROM (SELECT m.org_id AS id FROM members AS m ORDER BY m.email LIMIT 10) AS d;
+`,
+		note: "LIMIT materializes too",
+		null: "id",
+	},
+	{
+		name: "derived_group_by_renames",
+		src: `-- name: DerivedGroupByRenames :many
+SELECT d.id, d.n FROM (SELECT m.org_id AS id, count(*) AS n FROM members AS m GROUP BY m.org_id) AS d;
+`,
+		note: "GROUP BY materializes too",
+		null: "id",
+	},
+	{
+		name: "derived_window_renames",
+		src: `-- name: DerivedWindowRenames :many
+SELECT d.id FROM (SELECT m.org_id AS id, count(*) OVER () AS n FROM members AS m) AS d;
+`,
+		note: "a window function materializes too",
+		null: "id",
+	},
+	{
+		name: "derived_sublink_renames",
+		src: `-- name: DerivedSublinkRenames :many
+SELECT d.id FROM (SELECT m.org_id AS id, (SELECT o.name FROM orgs AS o WHERE o.id = m.id) AS n FROM members AS m) AS d;
+`,
+		note: "a scalar subquery in the select list materializes too",
+		null: "id",
+	},
+	{
+		name: "cte_renames",
+		src: `-- name: CTERenames :many
+WITH d AS (SELECT DISTINCT m.org_id AS id FROM members AS m) SELECT d.id FROM d;
+`,
+		note: "a materialized CTE is reported like a derived table",
+		null: "id",
+	},
+	{
+		name: "cte_column_list_renames",
+		src: `-- name: CTEColumnListRenames :many
+WITH d(id) AS (SELECT DISTINCT m.org_id FROM members AS m) SELECT d.id FROM d;
+`,
+		note: "the output name comes from the CTE's column list",
+		null: "id",
+	},
+	{
+		name: "lateral_column_list_renames",
+		src: `-- name: LateralColumnListRenames :many
+SELECT l.id FROM orgs AS o JOIN LATERAL (SELECT DISTINCT m.org_id FROM members AS m) AS l(id) ON 1 = 1;
+`,
+		note: "the output name comes from the derived table's column list",
+		null: "id",
+	},
+	{
+		name: "derived_renames_twice",
+		src: `-- name: DerivedRenamesTwice :many
+SELECT d.id FROM (SELECT DISTINCT e.email AS id FROM (SELECT DISTINCT m.org_id AS email FROM members AS m) AS e) AS d;
+`,
+		note: "both levels rename: members.email inside, members.id outside",
+		null: "id",
+	},
+	{
+		name: "star_over_renaming_body",
+		src: `-- name: StarOverRenames :many
+SELECT * FROM (SELECT DISTINCT m.org_id AS id FROM members AS m) AS d;
+`,
+		note: "the star expands to the renamed output",
+		null: "id",
+	},
+	{
+		name: "unary_plus_over_renaming_body",
+		src: `-- name: UnaryPlusOverRenames :many
+SELECT +d.id AS id FROM (SELECT DISTINCT m.org_id AS id FROM members AS m) AS d;
+`,
+		note: "MySQL reports the operand's source for a unary plus",
+		null: "id",
+	},
+	{
+		name: "cte_named_like_a_table",
+		src: `-- name: CTENamedLikeTable :many
+WITH orgs AS (SELECT DISTINCT o.id, NULLIF(1, 1) AS name FROM orgs AS o),
+     d AS (SELECT DISTINCT orgs.name FROM orgs)
+SELECT d.name FROM d;
+`,
+		note: "MySQL reports the CTE's name as the table: orgs.name, for an expression",
+		null: "name",
+	},
+	{
+		name: "derived_alias_named_like_a_table",
+		src: `-- name: DerivedAliasNamedLikeTable :many
+SELECT q.name
+FROM (SELECT orgs.name FROM (SELECT DISTINCT m.id, NULLIF(1, 1) AS name FROM members AS m) AS orgs) AS q
+JOIN orgs AS z ON 1 = 1;
+`,
+		note: "MySQL merges q and reports the inner alias as the table: orgs.name, for an expression",
+		null: "name",
+	},
+	{
+		name: "table_alias_named_like_a_table",
+		src: `-- name: TableAliasNamedLikeTable :many
+SELECT q.name
+FROM (SELECT orgs.org_id AS name FROM members AS orgs) AS q
+JOIN orgs AS z ON 1 = 1;
+`,
+		note: "MySQL merges q and reports the alias orgs of members as the table",
+		null: "name",
+	},
+	{
+		name: "star_omits_invisible_column",
+		src: `-- name: StarOmitsInvisible :many
+SELECT label FROM (SELECT DISTINCT s.note AS label FROM secrets AS s) AS d
+JOIN (SELECT * FROM secrets) AS e ON 1 = 1;
+`,
+		note: "the catalog lists secrets.label, but a star omits it: label is the renamed note, not a merged column",
+		null: "label",
+	},
+	{
+		name: "star_over_rebound_cte",
+		src: `-- name: StarOverReboundCTE :many
+WITH k AS (SELECT * FROM members),
+     d AS (WITH members AS (SELECT orgs.id, orgs.org_id AS name FROM members AS orgs) SELECT * FROM k)
+SELECT * FROM d JOIN (SELECT DISTINCT o.name FROM orgs AS o) AS e ON 1 = 1;
+`,
+		note: "k's star has the columns of the nested members, whose alias orgs MySQL reports as the table",
+		null: "name",
+	},
+	{
+		name: "cte_list_over_natural_right_join",
+		src: `-- name: CteListOverNaturalRightJoin :many
+WITH d(a, b, email, c) AS (SELECT * FROM badges NATURAL RIGHT JOIN members) SELECT d.email FROM d;
+`,
+		note: "the star lists the right side first, so the list names org_id email; the written order has members.email there",
+		null: "email",
+	},
+	{
+		name: "cte_list_over_right_join_below_using",
+		src: `-- name: CteListOverRightJoinBelowUsing :many
+WITH d(a, b, email, c, e) AS (SELECT * FROM badges RIGHT JOIN members ON 1 = 1 LEFT JOIN orgs USING (id)) SELECT d.email FROM d;
+`,
+		note: "a RIGHT JOIN below USING changes the order too",
+		null: "email",
+	},
+	{
+		name: "star_over_natural_right_join",
+		src: `-- name: StarOverNaturalRightJoin :many
+SELECT * FROM badges NATURAL RIGHT JOIN (SELECT DISTINCT m.org_id AS id FROM members AS m) AS d;
+`,
+		note: "the renamed column comes first, where the written order has badges.badge",
+		null: "id",
+	},
+	{
+		name: "swapped_lateral_column_list",
+		src: `-- name: SwappedLateralColumnList :many
+SELECT l.email FROM orgs AS o JOIN LATERAL (SELECT DISTINCT m.org_id, m.email FROM members AS m) AS l(email, org_id) ON 1 = 1;
+`,
+		note: "the list swaps the names, so the body alone would confirm members.email",
+		null: "email",
+	},
+	{
+		name: "cte_list_over_invisible_column",
+		src: `-- name: CteListOverInvisibleColumn :many
+WITH d(id, label) AS (SELECT DISTINCT * FROM secrets) SELECT d.id, d.label FROM d;
+`,
+		note: "the catalog lists note, label and the star only note, so the list names note label",
+		null: "label",
+	},
+	{
+		name: "lateral_reads_outer_column_past_a_star",
+		src: `-- name: LateralReadsOuterColumnPastAStar :many
+SELECT l.label FROM (SELECT DISTINCT s.note AS label FROM secrets AS s) AS d
+JOIN LATERAL (SELECT DISTINCT label FROM (SELECT * FROM secrets LIMIT 5) AS e) AS l ON 1 = 1;
+`,
+		note: "e has no label, so the name is d.label",
+		null: "label",
+	},
+	{
+		name: "grouped_subquery_reports_an_alias",
+		src: `-- name: GroupedSubqueryReportsAnAlias :many
+SELECT (SELECT teams.org_id) AS v FROM members AS teams JOIN teams AS t ON 1 = 1
+GROUP BY (SELECT teams.org_id);
+`,
+		note: "MySQL reports the alias teams of members as the table",
+		null: "v",
+	},
+	{
+		name: "subquery_to_derived",
+		src: `-- name: SubqueryToDerived :many
+SELECT /*+ SET_VAR(optimizer_switch='subquery_to_derived=on') */ m.id, (SELECT o.id FROM orgs AS o WHERE o.id = m.org_id) AS org_id
+FROM members AS m JOIN orgs AS z ON 1 = 1;
+`,
+		note:    "with this switch MySQL reports the source of a scalar subquery",
+		null:    "org_id",
+		notNull: "id",
+	},
+	{
+		name: "star_with_a_merged_column",
+		src: `-- name: StarWithAMergedColumn :many
+SELECT * FROM members AS m LEFT JOIN (SELECT o.id, count(*) AS c FROM orgs AS o GROUP BY o.id) AS x USING (id);
+`,
+		note:    "positive: the merged column comes first, and is counted once",
+		null:    "c",
+		notNull: "id",
+	},
+	{
+		name: "passed_through_beside_renamed",
+		src: `-- name: PassedThroughBesideRenamed :many
+SELECT d.id, d.email FROM (SELECT DISTINCT m.org_id AS id, m.email FROM members AS m) AS d;
+`,
+		note:    "positive: email keeps its name through the body, so the report is its source",
+		null:    "id",
+		notNull: "email",
+	},
+	{
+		name: "star_passes_through",
+		src: `-- name: StarPassesThrough :many
+SELECT d.* FROM (SELECT DISTINCT * FROM members) AS d;
+`,
+		note:    "positive: stars keep the names",
+		null:    "org_id",
+		notNull: "email",
+	},
+	{
+		name: "implicit_aggregate",
+		src: `-- name: ImplicitAggregate :many
+SELECT m.email, count(*) AS k FROM members AS m WHERE m.id > 99;
+`,
+		note:      "no row matches, yet an aggregate without GROUP BY returns one",
+		null:      "email",
+		notNull:   "k",
+		anyColumn: true,
+	},
+	{
+		name: "implicit_aggregate_is_not_null",
+		src: `-- name: ImplicitAggregateFiltered :many
+SELECT m.org_id, max(m.id) + 1 AS k FROM members AS m WHERE m.org_id IS NOT NULL AND m.id > 99;
+`,
+		note:      "the filter says nothing about a row that comes from no input row",
+		null:      "org_id",
+		anyColumn: true,
+	},
+	{
+		name: "implicit_aggregate_star",
+		src: `-- name: ImplicitAggregateStar :many
+SELECT m.*, count(*) AS k FROM members AS m WHERE m.id > 99;
+`,
+		note:      "a star is a list of bare columns",
+		null:      "email",
+		anyColumn: true,
+	},
+	{
+		name: "implicit_aggregate_in_window",
+		src: `-- name: ImplicitAggregateWindow :many
+SELECT m.email, row_number() OVER (ORDER BY count(*)) AS k FROM members AS m WHERE m.id > 99;
+`,
+		note:      "the aggregate stands only in a window definition",
+		null:      "email",
+		anyColumn: true,
+	},
+	{
+		name: "implicit_aggregate_derived_table",
+		src: `-- name: ImplicitAggregateDerived :many
+SELECT d.email FROM (SELECT m.email, count(*) AS k FROM members AS m WHERE m.id > 99) AS d JOIN members AS z ON 1 = 1;
+`,
+		note:      "a clean instance of members must not vouch for the one in the body",
+		null:      "email",
+		anyColumn: true,
+	},
+	{
+		name: "implicit_aggregate_cte",
+		src: `-- name: ImplicitAggregateCTE :many
+WITH d AS (SELECT m.email, count(*) AS k FROM members AS m WHERE m.id > 99) SELECT d.email FROM d;
+`,
+		note:      "the same in a CTE",
+		null:      "email",
+		anyColumn: true,
+	},
+	{
+		name: "implicit_aggregate_in_subquery",
+		src: `-- name: ImplicitAggregateSubquery :many
+SELECT m.email, (SELECT count(m.id) FROM orgs AS o) AS k FROM members AS m WHERE m.id > 99;
+`,
+		note:      "count(m.id) reads only outer columns, so it is an aggregate of the outer query",
+		null:      "email",
+		anyColumn: true,
+	},
+	{
+		name: "implicit_aggregate_two_subqueries_down",
+		src: `-- name: ImplicitAggregateDeep :many
+SELECT m.email, (SELECT (SELECT max(m.id) FROM orgs AS p) FROM orgs AS o) AS k FROM members AS m WHERE m.id > 99;
+`,
+		note:      "it belongs to the outer query from any depth",
+		null:      "email",
+		anyColumn: true,
+	},
+	{
+		name: "implicit_aggregate_beside_a_local_subquery",
+		src: `-- name: ImplicitAggregateArgument :many
+SELECT m.email, (SELECT count((SELECT o.id FROM orgs AS o LIMIT 1) + m.id) FROM orgs AS p) AS k FROM members AS m WHERE m.id > 99;
+`,
+		note:      "a column of a subquery in the argument does not bind the aggregate",
+		null:      "email",
+		anyColumn: true,
+	},
+	{
+		name: "implicit_aggregate_shadowed_table",
+		src: `-- name: ImplicitAggregateShadowed :many
+WITH orgs AS (SELECT 1 AS q) SELECT m.id, (SELECT max(email) FROM orgs) AS k FROM members AS m WHERE m.id > 99;
+`,
+		note:      "the CTE has no column email, so the name is the outer one",
+		null:      "id",
+		anyColumn: true,
+	},
+	{
+		name: "subquery_aggregates_its_own_columns",
+		src: `-- name: SubqueryAggregate :many
+SELECT m.org_id, m.email, (SELECT max(name) FROM orgs) AS k FROM members AS m;
+`,
+		note:    "positive: max(name) belongs to the subquery",
+		null:    "org_id",
+		notNull: "email",
+	},
+	{
+		name: "derived_table_of_aggregates",
+		src: `-- name: DerivedAggregates :many
+SELECT m.org_id, m.email, d.k FROM members AS m JOIN (SELECT count(*) AS k FROM members AS z WHERE z.id > 99) AS d ON 1 = 1;
+`,
+		note:    "positive: the body exposes no column of members",
+		null:    "org_id",
+		notNull: "email",
+	},
+	{
+		name: "grouped_by_a_constant",
+		src: `-- name: GroupedByConstant :many
+SELECT m.org_id, m.email, count(*) AS k FROM members AS m GROUP BY m.id + 0;
+`,
+		note:      "positive: any GROUP BY gives no row without input",
+		null:      "org_id",
+		notNull:   "email",
+		anyColumn: true,
+	},
+	{
+		name: "implicit_aggregate_constant_column",
+		src: `-- name: ImplicitAggregateConstant :many
+SELECT m.id, count(*) AS k FROM members AS m WHERE m.id = 99;
+`,
+		note:    "ONLY_FULL_GROUP_BY accepts a column that the filter fixes",
+		null:    "id",
+		notNull: "k",
+	},
+	{
+		name: "implicit_aggregate_dependent_column",
+		src: `-- name: ImplicitAggregateDependent :many
+SELECT m.email, count(*) AS k FROM members AS m WHERE m.id = 99;
+`,
+		note:    "and one that depends on such a column",
+		null:    "email",
+		notNull: "k",
+	},
+	{
+		name: "implicit_aggregate_having",
+		src: `-- name: ImplicitAggregateHaving :many
+SELECT m.id FROM members AS m WHERE m.id = 99 HAVING count(*) >= 0;
+`,
+		note: "an aggregate in HAVING is enough",
+		null: "id",
+	},
+	{
+		name: "implicit_aggregate_having_derived_table",
+		src: `-- name: ImplicitAggregateHavingDerived :many
+SELECT d.id FROM (SELECT m.id FROM members AS m WHERE 1 = 0 HAVING count(*) >= 0) AS d;
+`,
+		note:      "the same in a derived table",
+		null:      "id",
+		anyColumn: true,
+	},
+	{
+		name: "implicit_aggregate_having_subquery",
+		src: `-- name: ImplicitAggregateHavingSubquery :many
+SELECT m.id FROM members AS m WHERE m.id = 99 HAVING EXISTS (SELECT count(m.org_id));
+`,
+		note: "the aggregate of the outer query stands in a subquery of HAVING",
+		null: "id",
+	},
+	{
+		name: "implicit_aggregate_st_collect",
+		src: `-- name: ImplicitAggregateCollect :many
+SELECT m.id, ST_AsText(ST_Collect(ST_GeomFromText('POINT(1 1)'))) AS k FROM members AS m WHERE m.id = 99;
+`,
+		note: "ST_COLLECT is an aggregate",
+		null: "id",
+	},
+	{
+		name: "subquery_aggregates_a_star_column",
+		src: `-- name: SubqueryAggregateStar :many
+WITH c AS (SELECT * FROM orgs) SELECT m.org_id, m.email, (SELECT max(c.name) FROM c) AS k FROM members AS m;
+`,
+		note:    "positive: only the subquery has a relation c",
+		null:    "org_id",
+		notNull: "email",
+	},
+	{
+		name: "implicit_aggregate_in_subquery_where",
+		src: `-- name: ImplicitAggregateInSubqueryWhere :many
+SELECT m.id, (SELECT 1 FROM orgs AS o WHERE count(*) >= 0 LIMIT 1) AS k FROM members AS m WHERE m.id = 99;
+`,
+		note: "a WHERE clause cannot aggregate, so count(*) belongs to the outer query",
+		null: "id",
+	},
+	{
+		name: "implicit_aggregate_in_subquery_on",
+		src: `-- name: ImplicitAggregateInSubqueryOn :many
+SELECT m.id, (SELECT 1 FROM orgs AS o JOIN orgs AS p ON count(*) >= 0 LIMIT 1) AS k FROM members AS m WHERE m.id = 99;
+`,
+		note: "nor can an ON condition",
+		null: "id",
+	},
+	{
+		name: "implicit_aggregate_in_subquery_values",
+		src: `-- name: ImplicitAggregateInSubqueryValues :many
+SELECT m.id, (VALUES ROW(count(*))) AS k FROM members AS m WHERE m.id = 99;
+`,
+		note: "nor can VALUES",
+		null: "id",
+	},
+	{
+		name: "implicit_aggregate_in_where_under_having",
+		src: `-- name: ImplicitAggregateInWhereUnderHaving :many
+SELECT m.id FROM members AS m WHERE m.id = 99 HAVING EXISTS (SELECT 1 FROM orgs AS o WHERE count(*) = 0);
+`,
+		note: "the same in a subquery of HAVING",
+		null: "id",
+	},
+	{
+		name: "implicit_aggregate_in_where_two_subqueries_down",
+		src: `-- name: ImplicitAggregateInWhereTwoSubqueriesDown :many
+SELECT m.id, (SELECT 1 FROM orgs AS o WHERE EXISTS (SELECT 1 FROM orgs AS p WHERE count(*) >= 0) LIMIT 1) AS k FROM members AS m WHERE m.id = 99;
+`,
+		note: "the query between the two cannot aggregate there either",
+		null: "id",
+	},
+	{
+		name: "implicit_aggregate_in_cte_where",
+		src: `-- name: ImplicitAggregateInCteWhere :many
+WITH c AS (SELECT 1 AS q FROM orgs WHERE count(*) >= 0) SELECT m.id, (SELECT q FROM c LIMIT 1) AS k FROM members AS m WHERE m.id = 99;
+`,
+		note: "count(*) moves from the CTE to the query around the subquery that reads it",
+		null: "id",
+	},
+	{
+		name: "having_without_aggregate",
+		src: `-- name: HavingAlone :many
+SELECT m.org_id, m.email FROM members AS m HAVING m.email > '';
+`,
+		note:    "positive: HAVING alone does not aggregate",
+		null:    "org_id",
+		notNull: "email",
+	},
+	{
+		name: "any_value",
+		src: `-- name: AnyValue :many
+SELECT m.org_id, m.email, any_value(m.id) AS k FROM members AS m;
+`,
+		note:    "positive: ANY_VALUE is no aggregate",
+		null:    "org_id",
+		notNull: "email",
+	},
+	// ---- a bare IS NOT NULL on a merged column (design 05 §3a) ----
+	{
+		name: "bare_filter_merged_with_derived",
+		src: `-- name: BareFilterDerived :many
+SELECT o.id, id AS merged FROM (SELECT m.id FROM members AS m) AS d LEFT JOIN orgs AS o USING (id) WHERE id IS NOT NULL;
+`,
+		note: "the bare id is d.id, not the null-extended o.id",
+		null: "id",
+	},
+	{
+		name: "bare_filter_merged_with_cte_natural",
+		src: `-- name: BareFilterNatural :many
+WITH d AS (SELECT m.id FROM members AS m) SELECT o.id FROM d NATURAL LEFT JOIN orgs AS o WHERE id IS NOT NULL;
+`,
+		note: "NATURAL merges id too",
+		null: "id",
+	},
+	{
+		name: "bare_filter_merged_in_a_chain",
+		src: `-- name: BareFilterChain :many
+SELECT o.id FROM (SELECT m.id FROM members AS m) AS d LEFT JOIN (SELECT 1 AS id) AS e USING (id) LEFT JOIN orgs AS o USING (id) WHERE id IS NOT NULL;
+`,
+		note: "two joins merge id; its value is the leftmost one",
+		null: "id",
+	},
+	{
+		name: "bare_filter_merged_on_preserved_side",
+		src: `-- name: BareFilterPreserved :many
+SELECT m.org_id, d.x FROM members AS m LEFT JOIN (SELECT o.id AS org_id, NULLIF(1, 1) AS x FROM orgs AS o) AS d USING (org_id) WHERE org_id IS NOT NULL;
+`,
+		note:    "positive: members is the preserved side, so the bare org_id is m.org_id",
+		null:    "x",
+		notNull: "org_id",
+	},
+	{
+		name: "bare_filter_merged_by_inner_join",
+		src: `-- name: BareFilterInner :many
+SELECT m.org_id, d.x FROM (SELECT o.id AS org_id, NULLIF(1, 1) AS x FROM orgs AS o) AS d JOIN members AS m USING (org_id) WHERE org_id IS NOT NULL;
+`,
+		note:    "positive: an inner join makes both columns equal",
+		null:    "x",
+		notNull: "org_id",
+	},
+	{
+		name: "bare_filter_of_an_unmerged_column",
+		src: `-- name: BareFilterUnmerged :many
+SELECT o.name, d.x FROM (SELECT m.id, NULLIF(1, 1) AS x FROM members AS m) AS d LEFT JOIN orgs AS o USING (id) WHERE name IS NOT NULL;
+`,
+		note:    "positive: no join merges name, so it is o.name",
+		null:    "x",
+		notNull: "name",
+	},
+	{
+		name: "bare_filter_merged_by_right_join",
+		src: `-- name: BareFilterRight :many
+SELECT o.id FROM orgs AS o RIGHT JOIN (SELECT m.id FROM members AS m) AS d USING (id) WHERE id IS NOT NULL;
+`,
+		note: "the merged id is the one of the right side",
+		null: "id",
+	},
 }
 
 func TestMySQLNullabilitySoundnessAdversarial(t *testing.T) {
@@ -580,6 +1338,9 @@ func TestMySQLNullabilitySoundnessAdversarial(t *testing.T) {
 	for _, stmt := range []string{
 		"INSERT INTO orgs VALUES (1, 'acme')",
 		"INSERT INTO members VALUES (1, 'a@example.com', 1), (2, 'b@example.com', NULL)",
+		"INSERT INTO secrets (id, note, label) VALUES (1, NULL, 'x')",
+		"INSERT INTO badges VALUES (7)",
+		"INSERT INTO teams VALUES (1)",
 	} {
 		if _, err := conn.Execute(stmt); err != nil {
 			t.Fatalf("seed: %v", err)
@@ -596,6 +1357,13 @@ func TestMySQLNullabilitySoundnessAdversarial(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			mode := "DEFAULT"
+			if tc.anyColumn {
+				mode = "''"
+			}
+			if _, err := conn.Execute("SET SESSION sql_mode = " + mode); err != nil {
+				t.Fatal(err)
+			}
 			desc, err := oracle.Describe(ctx, rs[0].SQL)
 			if err != nil {
 				t.Fatalf("describe: %v", err)
@@ -604,7 +1372,7 @@ func TestMySQLNullabilitySoundnessAdversarial(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			verdict := nullability.Analyze(tree, rs[0], desc, cat, nil)
+			verdict := nullability.Analyze(mysql.Profile{}, tree, rs[0], desc, cat, nil)
 			for i, c := range desc.Columns {
 				t.Logf("column %d %q: SrcRel=%d SrcAtt=%d -> nullable=%v",
 					i, c.Name, c.SrcRel, c.SrcAtt, verdict[i])
@@ -626,13 +1394,58 @@ func TestMySQLNullabilitySoundnessAdversarial(t *testing.T) {
 					}
 				}
 			}
+			requireNull(t, tc.null, desc, sawNull)
 			for i := range verdict {
 				if !verdict[i] && sawNull[i] {
 					t.Errorf("SOUNDNESS VIOLATION: column %d %q claimed non-nullable but execution returned NULL (%s)",
 						i, desc.Columns[i].Name, tc.note)
 				}
+				if verdict[i] && desc.Columns[i].Name == tc.notNull {
+					t.Errorf("column %d %q is judged nullable (%s)", i, tc.notNull, tc.note)
+				}
 			}
 		})
+	}
+}
+
+// The order in which MySQL lists a star's columns, which column lists rename
+// by position (dialect.StarMerger).
+func TestMySQLStarOrder(t *testing.T) {
+	conn, _ := acquireMySQLWithSchema(t, `
+CREATE TABLE a (p INT, k INT, q INT, m INT);
+CREATE TABLE b (r INT, k INT, s INT, m INT);
+CREATE TABLE c (t INT, k INT, r INT);
+CREATE TABLE e (e INT);
+CREATE TABLE h (i INT, v INT INVISIBLE, z INT);
+CREATE TABLE w (x INT, v INT);
+`)
+	for _, tc := range []struct{ from, want string }{
+		// Counted: written order, a merged column first.
+		{"a RIGHT JOIN b ON 1 = 1", "p k q m r k s m"},
+		{"a JOIN b USING (k)", "k p q m r s m"},
+		{"a LEFT JOIN b USING (m, k)", "k m p q r s"},
+		{"a JOIN b USING (k) LEFT JOIN c USING (r)", "r k p q m s m t k"},
+		{"a JOIN b USING (k) JOIN e ON 1 = 1 JOIN c USING (k)", "k p q m r s m e t r"},
+		{"h JOIN w USING (v)", "v i z x"},
+		// Not counted: the right side first, moved relations, and a natural
+		// join that does not merge an INVISIBLE column.
+		{"a RIGHT JOIN b USING (k)", "k r s m p q m"},
+		{"a NATURAL RIGHT JOIN e", "e p k q m"},
+		{"e RIGHT JOIN a ON 1 = 1 JOIN b USING (k)", "k p q m e r s m"},
+		{"h NATURAL JOIN w", "i z x v"},
+	} {
+		res, err := conn.Execute("SELECT * FROM " + tc.from)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.from, err)
+		}
+		var got []string
+		for _, f := range res.Fields {
+			got = append(got, string(f.Name))
+		}
+		res.Close()
+		if g := strings.Join(got, " "); g != tc.want {
+			t.Errorf("%s: columns %q, want %q", tc.from, g, tc.want)
+		}
 	}
 }
 
@@ -682,12 +1495,16 @@ CREATE TABLE tags (
     doc_id INTEGER,
     label  BLOB NOT NULL
 );
+CREATE TABLE gens (id INTEGER PRIMARY KEY, org_id INTEGER GENERATED ALWAYS AS (id + 100));
 `
 
 var sqliteNullSoundCases = []struct {
 	name string
 	src  string
 	note string
+	null string // a column that must come back NULL, or the case proves nothing
+	// notNull is a column that must be judged non-nullable.
+	notNull string
 }{
 	{
 		name: "control_plain_left_join",
@@ -868,6 +1685,80 @@ ORDER BY m.id;
 `,
 		note: "positive: recursion narrows a clean INNER-joined CTE — execution must agree",
 	},
+	// ---- a hazardous body reading a CTE (design 05 §2b) ----
+	{
+		name: "sublink_reads_cte",
+		src: `-- name: SublinkReadsCTE :many
+WITH c AS (SELECT t.id, t.label FROM tags AS t),
+     d AS (SELECT (SELECT c.label FROM c WHERE c.id = m.id + 999) AS sl FROM members AS m)
+SELECT d.sl FROM d JOIN tags AS z ON 1 = 1;
+`,
+		note: "SQLite attributes d.sl through the sublink and c to tags.label; poisoning must reach tags behind the CTE name",
+		null: "sl",
+	},
+	{
+		name: "sublink_reads_chained_ctes",
+		src: `-- name: SublinkReadsChainedCTEs :many
+WITH a AS (SELECT t.id, t.label FROM tags AS t),
+     b AS (SELECT a.id, a.label FROM a),
+     c AS (SELECT b.id, b.label FROM b),
+     d AS (SELECT (SELECT c.label FROM c WHERE c.id = m.id + 999) AS sl FROM members AS m)
+SELECT d.sl FROM d JOIN tags AS z ON 1 = 1;
+`,
+		note: "the base table is several CTE names away",
+		null: "sl",
+	},
+	{
+		name: "sublink_reads_shadowing_cte",
+		src: `-- name: SublinkReadsShadowingCTE :many
+WITH orgs AS (SELECT t.id, t.label FROM tags AS t),
+     d AS (SELECT (SELECT c.label FROM orgs AS c WHERE c.id = m.id + 999) AS sl FROM members AS m)
+SELECT d.sl FROM d JOIN tags AS z ON 1 = 1;
+`,
+		note: "orgs is the CTE over tags, not the base table orgs",
+		null: "sl",
+	},
+	{
+		name: "sublink_reads_later_cte",
+		src: `-- name: SublinkReadsLaterCTE :many
+WITH d AS (SELECT (SELECT c.label FROM c WHERE c.id = m.id + 999) AS sl FROM members AS m),
+     c AS (SELECT t.id, t.label FROM tags AS t)
+SELECT d.sl FROM d JOIN tags AS z ON 1 = 1;
+`,
+		note: "SQLite makes a whole WITH list visible in every body",
+		null: "sl",
+	},
+	// ---- a clean body reading a later CTE (design 05 §2b) ----
+	{
+		name: "later_cte_null_extended",
+		src: `-- name: LaterCTENullExtended :many
+WITH a AS (SELECT c.label FROM members AS m LEFT JOIN c ON c.id = m.id + 999),
+     c AS (SELECT t.id, t.label FROM tags AS t)
+SELECT a.label FROM a JOIN tags AS z ON 1 = 1;
+`,
+		note: "c is the later CTE, so the LEFT JOIN null-extends tags behind it",
+		null: "label",
+	},
+	{
+		name: "later_cte_hazardous",
+		src: `-- name: LaterCTEHazardous :many
+WITH a AS (SELECT c.label FROM c),
+     c AS (SELECT (SELECT t.label FROM tags AS t WHERE t.id = 999) AS label FROM members AS m)
+SELECT a.label FROM a JOIN tags AS z ON 1 = 1;
+`,
+		note: "the hazardous body is reachable only through the later name",
+		null: "label",
+	},
+	{
+		name: "later_cte_second_instance_is_not_null",
+		src: `-- name: LaterCTESecondInstance :many
+WITH a AS (SELECT c.label FROM members AS m JOIN c ON 1 = 1),
+     c AS (SELECT t.label FROM members AS m LEFT JOIN tags AS t ON t.id = 999)
+SELECT a.label FROM a JOIN tags AS z ON 1 = 1 WHERE z.label IS NOT NULL;
+`,
+		note: "IS NOT NULL on z must not vouch for the instance of tags behind the later CTE",
+		null: "label",
+	},
 	// ---- UPDATE … RETURNING skeleton IS NOT NULL (H1) ----
 	{
 		name: "update_returning_is_not_null",
@@ -875,6 +1766,273 @@ ORDER BY m.id;
 UPDATE upd_members SET org_id = NULL WHERE org_id IS NOT NULL RETURNING org_id;
 `,
 		note: "the WHERE tests the OLD row, RETURNING yields the NEW (NULL) row, so a skeleton `org_id IS NOT NULL` must NOT narrow the returned org_id (UPDATE is exempt, design 05 §3a.3)",
+	},
+	{
+		name: "implicit_aggregate",
+		src: `-- name: ImplicitAggregate :many
+SELECT m.email, count(*) AS k FROM members AS m WHERE m.id > 99;
+`,
+		note:    "no row matches, yet an aggregate without GROUP BY returns one",
+		null:    "email",
+		notNull: "k",
+	},
+	{
+		name: "implicit_aggregate_is_not_null",
+		src: `-- name: ImplicitAggregateFiltered :many
+SELECT m.org_id, max(m.id) + 1 AS k FROM members AS m WHERE m.org_id IS NOT NULL AND m.id > 99;
+`,
+		note: "the filter says nothing about a row that comes from no input row",
+		null: "org_id",
+	},
+	{
+		name: "implicit_aggregate_star",
+		src: `-- name: ImplicitAggregateStar :many
+SELECT m.*, count(*) AS k FROM members AS m WHERE m.id > 99;
+`,
+		note: "a star is a list of bare columns",
+		null: "email",
+	},
+	{
+		name: "implicit_aggregate_in_window",
+		src: `-- name: ImplicitAggregateWindow :many
+SELECT m.email, row_number() OVER (ORDER BY count(*)) AS k FROM members AS m WHERE m.id > 99;
+`,
+		note: "the aggregate stands only in a window definition",
+		null: "email",
+	},
+	{
+		name: "implicit_aggregate_derived_table",
+		src: `-- name: ImplicitAggregateDerived :many
+SELECT d.email FROM (SELECT m.email, count(*) AS k FROM members AS m WHERE m.id > 99) AS d JOIN members AS z ON 1 = 1;
+`,
+		note: "a clean instance of members must not vouch for the one in the body",
+		null: "email",
+	},
+	{
+		name: "implicit_aggregate_cte",
+		src: `-- name: ImplicitAggregateCTE :many
+WITH d AS (SELECT m.email, count(*) AS k FROM members AS m WHERE m.id > 99) SELECT d.email FROM d;
+`,
+		note: "the same in a CTE",
+		null: "email",
+	},
+	{
+		name: "implicit_aggregate_in_subquery",
+		src: `-- name: ImplicitAggregateSubquery :many
+SELECT m.email, (SELECT count(m.id) FROM orgs AS o) AS k FROM members AS m WHERE m.id > 99;
+`,
+		note: "count(m.id) reads only outer columns, so it is an aggregate of the outer query",
+		null: "email",
+	},
+	{
+		name: "implicit_aggregate_two_subqueries_down",
+		src: `-- name: ImplicitAggregateDeep :many
+SELECT m.email, (SELECT (SELECT max(m.id) FROM orgs AS p) FROM orgs AS o) AS k FROM members AS m WHERE m.id > 99;
+`,
+		note: "it belongs to the outer query from any depth",
+		null: "email",
+	},
+	{
+		name: "implicit_aggregate_beside_a_local_subquery",
+		src: `-- name: ImplicitAggregateArgument :many
+SELECT m.email, (SELECT count((SELECT o.id FROM orgs AS o LIMIT 1) + m.id) FROM orgs AS p) AS k FROM members AS m WHERE m.id > 99;
+`,
+		note: "a column of a subquery in the argument does not bind the aggregate",
+		null: "email",
+	},
+	{
+		name: "implicit_aggregate_shadowed_table",
+		src: `-- name: ImplicitAggregateShadowed :many
+WITH orgs AS (SELECT 1 AS q) SELECT m.id, (SELECT max(email) FROM orgs) AS k FROM members AS m WHERE m.id > 99;
+`,
+		note: "the CTE has no column email, so the name is the outer one",
+		null: "id",
+	},
+	{
+		name: "subquery_aggregates_its_own_columns",
+		src: `-- name: SubqueryAggregate :many
+SELECT m.org_id, m.email, (SELECT max(name) FROM orgs) AS k FROM members AS m;
+`,
+		note:    "positive: max(name) belongs to the subquery",
+		null:    "org_id",
+		notNull: "email",
+	},
+	{
+		name: "derived_table_of_aggregates",
+		src: `-- name: DerivedAggregates :many
+SELECT m.org_id, m.email, d.k FROM members AS m JOIN (SELECT count(*) AS k FROM members AS z WHERE z.id > 99) AS d ON 1 = 1;
+`,
+		note:    "positive: the body exposes no column of members",
+		null:    "org_id",
+		notNull: "email",
+	},
+	{
+		name: "subquery_aggregates_a_star_column",
+		src: `-- name: SubqueryAggregateStar :many
+WITH c AS (SELECT * FROM orgs) SELECT m.org_id, m.email, (SELECT max(c.name) FROM c) AS k FROM members AS m;
+`,
+		note:    "positive: only the subquery has a relation c",
+		null:    "org_id",
+		notNull: "email",
+	},
+	{
+		name: "subquery_aggregates_a_table_function",
+		src: `-- name: SubqueryAggregateFunction :many
+SELECT m.org_id, m.email, (SELECT group_concat(j.value) FROM json_each('[1,2]') AS j WHERE j.value <> m.id) AS k FROM members AS m;
+`,
+		note:    "positive: only the subquery has a relation j",
+		null:    "org_id",
+		notNull: "email",
+	},
+	{
+		name: "implicit_aggregate_in_like_escape",
+		src: `-- name: ImplicitAggregateEscape :many
+SELECT m.email, coalesce('a' LIKE 'b' ESCAPE max(m.email), 0) AS k FROM members AS m WHERE m.id > 99;
+`,
+		note: "the ESCAPE operand is an expression, too",
+		null: "email",
+	},
+	{
+		name: "implicit_aggregate_join_alias",
+		src: `-- name: ImplicitAggregateJoinAlias :many
+SELECT q.email, (SELECT count(q.org_id) FROM json_each('[1]') AS q) AS k FROM (members JOIN orgs ON 1 = 0) AS q;
+`,
+		note: "json_each has no org_id, so q is the alias of the outer join",
+		null: "email",
+	},
+	{
+		name: "implicit_aggregate_parenthesized_table",
+		src: `-- name: ImplicitAggregateParenthesizedTable :many
+SELECT members.email, (SELECT count(members.id) FROM (members) AS q) AS k FROM members WHERE members.id > 99;
+`,
+		note: "(members) AS q hides the name members, so the column is the outer one",
+		null: "email",
+	},
+	{
+		name: "implicit_aggregate_unnamed_table_function",
+		src: `-- name: ImplicitAggregateUnnamedTableFunction :many
+SELECT m.email, (SELECT count(json_each.value) FROM (SELECT * FROM orgs) AS json_each) AS k FROM members AS m, json_each('[]');
+`,
+		note: "a table function without an alias goes by its own name",
+		null: "email",
+	},
+	{
+		name: "grouped_by_a_constant",
+		src: `-- name: GroupedByConstant :many
+SELECT m.org_id, m.email, count(*) AS k FROM members AS m GROUP BY m.id + 0;
+`,
+		note:    "positive: any GROUP BY gives no row without input",
+		null:    "org_id",
+		notNull: "email",
+	},
+	// ---- a bare IS NOT NULL on a merged column (design 05 §3a) ----
+	{
+		name: "bare_filter_merged_with_derived",
+		src: `-- name: BareFilterDerived :many
+SELECT o.id, id AS merged FROM (SELECT m.id FROM members AS m) AS d LEFT JOIN orgs AS o USING (id) WHERE id IS NOT NULL;
+`,
+		note: "the bare id is d.id, not the null-extended o.id",
+		null: "id",
+	},
+	{
+		name: "bare_filter_merged_with_cte_natural",
+		src: `-- name: BareFilterNatural :many
+WITH d AS (SELECT m.id FROM members AS m) SELECT o.id FROM d NATURAL LEFT JOIN orgs AS o WHERE id IS NOT NULL;
+`,
+		note: "NATURAL merges id too",
+		null: "id",
+	},
+	{
+		name: "bare_filter_merged_in_a_chain",
+		src: `-- name: BareFilterChain :many
+SELECT o.id FROM (SELECT m.id FROM members AS m) AS d LEFT JOIN (SELECT 1 AS id) AS e USING (id) LEFT JOIN orgs AS o USING (id) WHERE id IS NOT NULL;
+`,
+		note: "two joins merge id; its value is the leftmost one",
+		null: "id",
+	},
+	{
+		name: "bare_filter_merged_on_preserved_side",
+		src: `-- name: BareFilterPreserved :many
+SELECT m.org_id, d.x FROM members AS m LEFT JOIN (SELECT o.id AS org_id, NULLIF(1, 1) AS x FROM orgs AS o) AS d USING (org_id) WHERE org_id IS NOT NULL;
+`,
+		note:    "positive: members is the preserved side, so the bare org_id is m.org_id",
+		null:    "x",
+		notNull: "org_id",
+	},
+	{
+		name: "bare_filter_merged_by_inner_join",
+		src: `-- name: BareFilterInner :many
+SELECT m.org_id, d.x FROM (SELECT o.id AS org_id, NULLIF(1, 1) AS x FROM orgs AS o) AS d JOIN members AS m USING (org_id) WHERE org_id IS NOT NULL;
+`,
+		note:    "positive: an inner join makes both columns equal",
+		null:    "x",
+		notNull: "org_id",
+	},
+	{
+		name: "bare_filter_of_an_unmerged_column",
+		src: `-- name: BareFilterUnmerged :many
+SELECT o.name, d.x FROM (SELECT m.id, NULLIF(1, 1) AS x FROM members AS m) AS d LEFT JOIN orgs AS o USING (id) WHERE name IS NOT NULL;
+`,
+		note:    "positive: no join merges name, so it is o.name",
+		null:    "x",
+		notNull: "name",
+	},
+	{
+		name: "bare_filter_merged_with_generated_column",
+		src: `-- name: BareFilterGenerated :many
+SELECT m.org_id FROM gens AS g LEFT JOIN members AS m USING (org_id) WHERE org_id IS NOT NULL;
+`,
+		note: "PRAGMA table_info does not list the generated column, so the catalog shows org_id only in members",
+		null: "org_id",
+	},
+	{
+		name: "qualified_filter_merged_under_a_shared_alias",
+		src: `-- name: SharedAliasUsing :many
+SELECT o._rowid_ AS rid FROM (SELECT m.id FROM members AS m) AS o LEFT JOIN orgs AS o USING (id) WHERE o.id IS NOT NULL;
+`,
+		note: "both items are named o, so the merged o.id is the first one's",
+		null: "rid",
+	},
+	{
+		name: "qualified_filter_merged_under_a_shared_cte_name",
+		src: `-- name: SharedAliasNatural :many
+WITH o AS (SELECT m.id FROM members AS m) SELECT o.oid AS rid, o.name FROM o NATURAL LEFT JOIN orgs AS o WHERE o.id IS NOT NULL;
+`,
+		note: "the CTE o comes first, so o.id is its column",
+		null: "rid",
+	},
+	{
+		name: "qualified_filter_merged_under_a_join_group_alias",
+		src: `-- name: GroupAliasUsing :many
+SELECT o._rowid_ AS rid FROM ((SELECT m.id FROM members AS m) AS d CROSS JOIN (SELECT 1 AS k) AS e) AS o LEFT JOIN orgs AS o USING (id) WHERE o.id IS NOT NULL;
+`,
+		note: "the first o is the join group",
+		null: "rid",
+	},
+	{
+		name: "aggregate_of_a_merged_column_under_a_shared_alias",
+		src: `-- name: SharedAliasAggregate :many
+SELECT max(g.id) AS m FROM orgs AS o LEFT JOIN (SELECT 99 AS id) AS g USING (id) JOIN members AS g USING (id) GROUP BY o.id;
+`,
+		note: "g.id is the null-extended first item's, not members.id",
+		null: "m",
+	},
+	{
+		name: "aggregate_of_a_merged_column_of_the_first_item",
+		src: `-- name: SharedAliasAggregateFirst :many
+SELECT max(g.id) AS m, g.x FROM members AS g LEFT JOIN (SELECT 99 AS id, 1 AS x) AS g USING (id) GROUP BY g.id;
+`,
+		note:    "positive: members is the first g, and preserved",
+		null:    "x",
+		notNull: "m",
+	},
+	{
+		name: "derived_table_named_like_a_hidden_relation",
+		src: `-- name: HiddenDerived :many
+SELECT g.id FROM (SELECT 1 AS k) AS e LEFT JOIN (orgs AS j) AS g ON g.id = 99 CROSS JOIN (SELECT m.id FROM members AS m) AS j WHERE j.id IS NOT NULL;
+`,
+		note: "j is the derived table: the alias g hides orgs AS j",
+		null: "id",
 	},
 }
 
@@ -885,6 +2043,7 @@ func TestSQLiteNullabilitySoundnessAdversarial(t *testing.T) {
 INSERT INTO orgs VALUES (1, 'acme');
 INSERT INTO members VALUES (1, 'a@example.com', 1), (2, 'b@example.com', NULL);
 INSERT INTO upd_members VALUES (1, 5);
+INSERT INTO gens (id) VALUES (1);
 -- one tag whose doc has no sibling: the sibling scalar subquery matches
 -- zero rows and yields NULL for its BLOB column.
 INSERT INTO tags VALUES (1, 100, x'aa');
@@ -911,7 +2070,7 @@ INSERT INTO tags VALUES (1, 100, x'aa');
 			if err != nil {
 				t.Fatal(err)
 			}
-			verdict := nullability.Analyze(tree, rs[0], desc, cat, nil)
+			verdict := nullability.Analyze(sqlite.Profile{}, tree, rs[0], desc, cat, nil)
 			for i, c := range desc.Columns {
 				t.Logf("column %d %q: SrcRel=%d SrcAtt=%d -> nullable=%v",
 					i, c.Name, c.SrcRel, c.SrcAtt, verdict[i])
@@ -938,10 +2097,14 @@ INSERT INTO tags VALUES (1, 100, x'aa');
 			if nRows == 0 {
 				t.Fatal("seed data produced no rows; the case proves nothing")
 			}
+			requireNull(t, tc.null, desc, sawNull)
 			for i := range verdict {
 				if !verdict[i] && sawNull[i] {
 					t.Errorf("SOUNDNESS VIOLATION: column %d %q claimed non-nullable but execution returned NULL (%s)",
 						i, desc.Columns[i].Name, tc.note)
+				}
+				if verdict[i] && desc.Columns[i].Name == tc.notNull {
+					t.Errorf("column %d %q is judged nullable (%s)", i, tc.notNull, tc.note)
 				}
 			}
 		})
@@ -1007,7 +2170,7 @@ INSERT INTO upd_members VALUES (1, 5);
 	if err != nil {
 		t.Fatal(err)
 	}
-	verdict := nullability.Analyze(tree, rs[0], desc, cat, nil)
+	verdict := nullability.Analyze(sqlite.Profile{}, tree, rs[0], desc, cat, nil)
 	// Column 1 is m.org_id — nullable in the catalog, narrowed only by an
 	// UNCONDITIONAL IS NOT NULL. Here the IS NOT NULL is guarded, so the
 	// verdict must stay nullable in every shape.

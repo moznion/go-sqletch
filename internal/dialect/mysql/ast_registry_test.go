@@ -58,6 +58,7 @@ var statementNodes = []ast.Node{
 	&ast.DeleteStmt{},
 	&ast.DeleteTableList{},
 	&ast.ExistsSubqueryExpr{},
+	&ast.FTSQueryFieldExpr{},
 	&ast.FieldList{},
 	&ast.FrameBound{},
 	&ast.FrameClause{},

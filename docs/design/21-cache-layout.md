@@ -104,9 +104,12 @@ per *target*).
 | `@order-by @default` | `order-default-<param>`                  |
 | `@in` at arity 0     | `in-empty-<param>`                       |
 | `@filter-tree` empty | `tree-empty-<param>`                     |
+| pair of alternatives | `<name>-with-<name>`, from the names above |
+| shared parameter     | `guards-<conditions>` or `guards-none`, plus `-case-<param>-<case>` / `-order-key-<param>-<key>` / `-order-default-<param>` for each block that binds the parameter |
 
 Construct parameters and case names are snake_case identifiers
-(SQLETCH002), so they are path-safe by construction. Two constructs
+(SQLETCH002), so they are path-safe by construction; in the literal of a
+`@when` guard (`guards-mode-is-<literal>`) other bytes become `_`. Two constructs
 may legitimately share a parameter name, so `ast.Renderings` appends
 `-<block-index>` to *every* member of a colliding group — deterministic,
 and absent from the common case. Uniqueness within a query is asserted

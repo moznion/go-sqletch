@@ -99,14 +99,18 @@ so that a compositional soundness argument holds. Under rules R1–R9
     `@when` guards; over-approximation is deletion-sound — and one
     representative case per `@choose`), plus
 2.  each remaining `@choose` case and each `@order-by` `@default` body
-    substituted into the maximal query (per-case, not cross-product —
-    sound because cases cannot interact, R8), plus
-3.  the structural validity of the **minimal shape** (anchors R6,
+    substituted into the maximal query, plus
+3.  the **interactions**: every pair of such substitutions from two
+    different blocks, and on dialects whose server infers parameter
+    types, the shapes that separate the occurrences of a parameter
+    bound in several fragments (see the soundness sketch), plus
+4.  the structural validity of the **minimal shape** (anchors R6,
     pairing R7),
 
 is sufficient to guarantee that **every reachable query shape** parses,
-resolves, and type-checks. Total verification work is
-`O(fragments + choose cases)` — linear, regardless of how many shapes
+resolves, and type-checks. The number of verified renderings is linear
+in the fragments and, for a query with several `@choose`/`@order-by`
+blocks, at most quadratic in their cases — regardless of how many shapes
 are reachable. There is no variant cap because there is no enumeration.
 
 This argument is a statement about the algebra of SQL clause lists
@@ -117,12 +121,13 @@ Architecture). The argument also rests on two runtime premises, stated
 here because the implementation must uphold them:
 
 -   **P1 — Pinned parameter types.** The runtime binds parameters with
-    the compile-time-determined types through the dialect driver's
-    typed-bind interface: explicit OIDs via pgx on PostgreSQL,
-    binary-protocol types on MySQL, and Go-side conversion to the
-    declared type before binding on SQLite (the database itself is
-    dynamically typed there, so the pin happens in Go). Per-shape
-    re-inference by the database never occurs.
+    the compile-time-determined types: binary-protocol types on MySQL,
+    and Go-side conversion to the declared type before binding on SQLite
+    (the database itself is dynamically typed there, so the pin happens
+    in Go). PostgreSQL infers the types again for every shape it
+    prepares, so there the premise is established at compile time: a
+    template in which a parameter's type depends on the shape is
+    rejected (SQLETCH211), and an explicit cast fixes it.
 -   **P2 — Verbatim fragments, fixed connectives.** Fragments are
     emitted byte-for-byte; `@order-by` keys follow the caller's
     sequence, everything else follows source order. The composer
@@ -151,7 +156,7 @@ here because the implementation must uphold them:
 
 -   SQL remains the source of truth.
 -   Support conditional SQL with static verification of every reachable
-    query shape, at linear (not exponential) verification cost.
+    query shape, at polynomial (not exponential) verification cost.
 -   sqlc-quality type safety: typed parameter and row structs per query.
 -   Zero runtime SQL parsing or string interpolation. Runtime work is
     limited to deterministic selection and concatenation of
@@ -444,9 +449,10 @@ winning** (see Phase 3).
 
 The same `@choose` parameter may drive multiple slots; the selected
 case applies to all of them simultaneously (coupled), so verification
-cost stays linear in the number of cases. Distinct `@choose`
-parameters cannot interact (R8), so per-case verification remains
-sound without checking case combinations. Case bodies have an empty
+cost stays linear in the number of cases. Cases of distinct `@choose`
+parameters can depend on each other — a projection case may need a
+column that only one `GROUP BY` case groups by — so every pair of cases
+from two blocks is verified as well. Case bodies have an empty
 guard set: they may not reference optional-join relations (R3).
 
 ## Further Constructs
@@ -733,10 +739,11 @@ name is a compile diagnostic.
     boundaries must be defined in the constant skeleton; the sole
     exception is optional-join aliases, governed by R3. Names defined
     inside a `@choose` case are local to that case and may not be
-    referenced from anywhere else (including other cases). This is what
-    makes distinct `@choose` parameters non-interacting and per-case
-    substitution sufficient — without it, verifying case *combinations*
-    would be required and linearity would be lost.
+    referenced from anywhere else (including other cases). This keeps
+    name resolution independent of the selected cases. Clauses can still
+    depend on each other in other ways (`GROUP BY` and `DISTINCT`
+    restrict what the projection and `ORDER BY` may contain), which is
+    why pairs of cases are verified.
 -   **R9 — Parameter discipline.**
     -   A parameter is **optional** iff every one of its bind
         appearances lies in fragments whose guard sets include it; it
@@ -1188,6 +1195,11 @@ policies:
   with its own alias (`(a JOIN b) AS j`): the alias hides the bound
   name from the conjunct, which would then name an enclosing query's
   relation (design 14 §11.11).
+- A designated relation with a PostgreSQL column alias list
+  (`orders AS o(x, y)`), or inside a join group whose alias has one
+  (`(a JOIN b) AS j(x, y)`), is rejected (`SQLETCH125`), whatever
+  the predicate and the list: the list renames columns in order, so the
+  predicate's column name may name another column (design 14 §11.12).
 - The predicate may reference only the designated relation (via `{}`)
   and its own `:param`s. It must parse as one complete boolean
   expression in the dialect (`SQLETCH303` otherwise).
@@ -1238,7 +1250,16 @@ Rules, settled deliberately (D1–D6 in the design record):
   conjunct preserves the outer row set and scopes only the joined
   rows. `USING`/`NATURAL` joins have no `ON` expression to extend and
   are rejected (`SQLETCH125`): rewrite as an explicit `ON`, or opt
-  out.
+  out. The `ON` must provably remove the occurrence's own out-of-scope
+  rows and nothing else. That is the case for the `ON` of the join the
+  occurrence is a direct operand of, unless that join preserves the
+  occurrence's side. Where the occurrence is the right operand of an
+  inner or cross join without an `ON`, it is also the case for the
+  `ON` of an `INNER` or `RIGHT JOIN` that directly follows and takes
+  that join as its left operand. An occurrence for which this is not
+  certain, or whose `ON` expression has no certain end, is rejected
+  the same way, and the enforcement check does not credit a conjunct
+  written there.
 - **A statement-level set operation is woven branch by branch**
   (settled 2026-09-29, design 14 §13): for `UNION`/`INTERSECT`/`EXCEPT`
   (any quantifier; nested and parenthesized operands) every leaf
@@ -1656,7 +1677,7 @@ is the closed vocabulary, the caps, and `sqletch explain`.
 Claim: under R1–R9 and runtime premises P1–P2, if the maximal query,
 each `@choose` case and `@order-by` `@default` substitution, each
 `@in` arity-0 form (expanding dialects), each `@filter-tree` empty
-form (`TRUE`), and the minimal-shape structural checks pass, every
+form (`TRUE`), the interactions, and the minimal-shape structural checks pass, every
 reachable shape parses, resolves, and type-checks.
 
 -   *Parsing*: shapes are produced by deleting guarded items from
@@ -1680,11 +1701,18 @@ reachable shape parses, resolves, and type-checks.
     maximal query resolves identically in every shape. R8 confines
     case-defined names to their case.
 -   *Typing*: removing an item from a list-shaped clause never changes
-    the type of the remainder; parameter types are fragment-local, were
-    checked in a verified rendering, and are pinned at bind time (P1),
-    so no shape can re-infer them differently. `@choose` cases are each
-    checked explicitly, and R8's non-interaction makes per-case checks
-    sufficient without case combinations. Boolean combination of
+    the type of the remainder, given the types of the parameters. Those
+    hold in every shape by P1. On PostgreSQL a parameter gets the type
+    asked for by its first deciding occurrence in the order the server
+    analyzes the query, and an absent fragment can take that occurrence
+    away. So for a parameter bound by parts that are not always present
+    together, each part is verified in a shape of its own, with as few
+    of the other parts as possible. In any shape, take the part that
+    holds the first deciding occurrence: its own shape contains no
+    occurrence that the taken shape lacks, so the same occurrence
+    decides there. If all these shapes agree on the type, every shape
+    does. `@choose` cases are each checked explicitly, and in pairs
+    across blocks. Boolean combination of
     verified, individually parenthesized boolean predicates
     (`@filter-tree`) preserves typing and grouping.
 -   *Result shape*: constant across shapes by R2. *Nullability*:
@@ -1707,6 +1735,10 @@ regression test.
 Known limits of prepare-level verification (documented, warned about at
 compile time where detectable):
 
+-   Combinations that fail only when three or more `@choose`/`@order-by`
+    blocks each take a particular case, or when three or more blocks
+    bind a parameter in every alternative, are not among the
+    interactions. `sqletch check --exhaustive` covers them.
 -   Per-shape constraint outcomes (e.g. omitting a `NOT NULL` insert
     column without a default) surface at execution time.
 -   **Planner-stage errors are invisible to prepare/describe** (e.g.
@@ -1714,7 +1746,7 @@ compile time where detectable):
     an outer join"). Known combinations are rejected statically
     (Phase 2); the catch-all for user queries is
     `sqletch check --exhaustive`, which EXPLAINs every enumerable shape
-    on the dev DB.
+    on the dev DB and compares its types with the verified ones.
 -   Tier 2 dialects verify against author-supplied parameter types;
     wrong annotations produce wrong Go types, not silent corruption
     (the database still checks at execution).
@@ -1998,7 +2030,7 @@ Specified above and designed, but deliberately not shipped in v1.0:
 The project succeeds if it provides:
 
 -   SQL as the primary authoring language.
--   Static verification of **every reachable query shape** at linear
+-   Static verification of **every reachable query shape** at polynomial
     verification cost — no variant caps, no combinatorial explosion.
 -   One ergonomic, fully typed Go function per query; no dispatcher
     surface, no per-variant API.

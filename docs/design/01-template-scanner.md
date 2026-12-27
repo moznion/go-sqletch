@@ -96,7 +96,7 @@ parse error, so a rewritten name (which could collide with a real `a_b`)
 never reaches a facade. The engine always receives the original SQL.
 
 **Identifier comparison keys** (`dialect.IdentFolds`, owner decision
-2026-11-17). Every engine-side name comparison the rules make goes
+2026-11-17). Every engine-side name comparison goes
 through a profile-supplied key, never a Go Unicode fold:
 
 - `ColumnFold` — column names and output aliases. SQLite: ASCII letters
@@ -129,7 +129,8 @@ subquery — missed SQLETCH115, pinned by `TestF3_MySQLCaseVariant*` /
 `TestF3_SQLiteNonASCII*`. Policy designation keys on "may" too (doc 14
 §11.10): `strings.EqualFold` UNDER-matched MySQL — `İTEMS` reads `items`
 under lower_case_table_names=1 but was not designated, so it shipped
-unscoped.
+unscoped. The nullability analyzer applies hazards through "may" and
+non-null grants through "must" (design 05 §2b).
 
 **Keywords are recognized ASCII-only** (`dialect.ASCIIUpper`), as every
 engine's keyword lookup does: MySQL 8.4 and SQLite accept `lımıt`,

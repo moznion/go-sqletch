@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"cmp"
 	"errors"
 	"strings"
 
@@ -510,7 +511,13 @@ func collectSource(src rsql.Source, join dialect.JoinType, nullable bool, out *[
 			*out = append(*out, dialect.RelRef{Alias: alias, Loc: -1, Join: join, NullableSide: nullable})
 			return
 		}
+		first := len(*out)
 		collectSource(v.X, join, nullable, out) // parenthesized join
+		if v.Alias != nil {
+			for i := range (*out)[first:] {
+				(*out)[first+i].JoinAliased = true
+			}
+		}
 	case *rsql.QualifiedTableFunctionName:
 		// A table-valued function (FROM json_each(…)) is an opaque
 		// source, like a derived table: it is COUNTED so the weaver does
@@ -605,6 +612,68 @@ func (t *tree) DerivedRels() []dialect.SubRel {
 	return out
 }
 
+func (t *tree) MergedColumns() (using []string, natural bool) {
+	var walk func(rsql.Source)
+	walk = func(src rsql.Source) {
+		switch v := src.(type) {
+		case *rsql.JoinClause:
+			natural = natural || v.Operator != nil && v.Operator.Natural.IsValid()
+			if u, ok := v.Constraint.(*rsql.UsingConstraint); ok {
+				for _, c := range u.Columns {
+					using = append(using, c.Name)
+				}
+			}
+			walk(v.X)
+			walk(v.Y)
+		case *rsql.ParenSource: // a parenthesized join; a subquery is no join
+			walk(v.X)
+		}
+	}
+	switch s := t.first().(type) {
+	case *rsql.SelectStatement:
+		walk(s.Source)
+	case *rsql.UpdateStatement:
+		walk(s.Source)
+	}
+	return using, natural
+}
+
+func (t *tree) UnsettledQualifiers() []string {
+	var out []string
+	var walk func(rsql.Source)
+	walk = func(src rsql.Source) {
+		switch v := src.(type) {
+		case *rsql.JoinClause:
+			walk(v.X)
+			walk(v.Y)
+		case *rsql.QualifiedTableFunctionName:
+			if v.Alias == nil {
+				out = append(out, v.Name.Name)
+			}
+		case *rsql.ParenSource:
+			if _, subquery := v.X.(*rsql.SelectStatement); subquery {
+				return
+			}
+			if v.Alias != nil {
+				out = append(out, v.Alias.Name)
+				var rels []dialect.RelRef
+				collectSource(v.X, dialect.JoinBase, false, &rels)
+				for _, r := range rels {
+					out = append(out, cmp.Or(r.Alias, r.Table))
+				}
+			}
+			walk(v.X)
+		}
+	}
+	switch s := t.first().(type) {
+	case *rsql.SelectStatement:
+		walk(s.Source)
+	case *rsql.UpdateStatement:
+		walk(s.Source)
+	}
+	return out
+}
+
 func collectDerivedSource(src rsql.Source, nullable bool, r2b []int, out *[]dialect.SubRel) {
 	switch v := src.(type) {
 	case *rsql.JoinClause:
@@ -663,6 +732,9 @@ func (t *tree) CTEs() []dialect.CTEDef {
 		def := dialect.CTEDef{Recursive: recursive}
 		if c.TableName != nil {
 			def.Name = c.TableName.Name
+		}
+		for _, col := range c.Columns {
+			def.Columns = append(def.Columns, col.Name)
 		}
 		if c.Select != nil {
 			def.Tree = subTree(c.Select, t.r2b)
@@ -1356,6 +1428,37 @@ func isScalarSubquery(e rsql.Expr) bool {
 	}
 }
 
+// bareColumn returns the column path of a column reference, looking through
+// parentheses only: SQLite reports `(x.n)` like `x.n`.
+func bareColumn(e rsql.Expr) []string {
+	for {
+		switch v := e.(type) {
+		case *rsql.ParenExpr:
+			e = v.X
+		case *rsql.Ident:
+			return []string{v.Name}
+		case *rsql.QualifiedRef:
+			return columnPath(v)
+		default:
+			return nil
+		}
+	}
+}
+
+// columnPath is nil for `x.*`.
+func columnPath(v *rsql.QualifiedRef) []string {
+	if v.Column == nil {
+		return nil
+	}
+	var out []string
+	for _, id := range []*rsql.Ident{v.Schema, v.Table, v.Column} {
+		if id != nil {
+			out = append(out, id.Name)
+		}
+	}
+	return out
+}
+
 func (t *tree) TargetItems() []dialect.TargetItem {
 	sel := t.sel()
 	if sel == nil {
@@ -1397,6 +1500,7 @@ func (t *tree) TargetItems() []dialect.TargetItem {
 					}
 				}
 			}
+			item.Column = bareColumn(rc.Expr)
 			item.Total = totalExpr(rc.Expr)
 			item.Sublink = isScalarSubquery(rc.Expr)
 		}

@@ -30,6 +30,7 @@ golangci-lint run --build-tags devdb ./... # must be 0 issues before "done"
 goimports -w .                             # run after every change
 go run ./cmd/sqletch generate --config examples/postgres/sqletch.yaml
 go test ./internal/template -run '^$' -fuzz=FuzzScan -fuzztime=15s
+go test ./internal/template -run '^$' -fuzz=FuzzFormat -fuzztime=15s
 go test ./internal/codegen  -run '^$' -fuzz=FuzzComposeConformance -fuzztime=15s
 go test ./internal/dialect/postgres -run '^$' -fuzz=FuzzProvenanceFlags -fuzztime=15s
 go test ./internal/dialect/postgres -run '^$' -fuzz=FuzzLexerVsPgScan -fuzztime=15s
@@ -40,11 +41,13 @@ go test ./internal/cli -run '^$' -fuzz=FuzzNullabilitySound_SQLite -fuzztime=15s
 go test -tags devdb ./internal/cli -run '^$' -fuzz=FuzzPolicyWeaveNoLeak_Postgres -fuzztime=60s -parallel=4
 go test -tags devdb ./internal/cli -run '^$' -fuzz=FuzzPolicyWeaveNoLeak_MySQL -fuzztime=60s -parallel=4
 go test -tags devdb ./internal/cli -run '^$' -fuzz=FuzzNullabilitySound_Postgres -fuzztime=60s -parallel=4 -fuzzminimizetime=1x
+go test -tags devdb ./internal/cli -run '^$' -fuzz=FuzzNullabilitySound_MySQL -fuzztime=60s -parallel=4 -fuzzminimizetime=1x
+go test -tags devdb ./internal/cli -run '^$' -fuzz=FuzzShapesSound_Postgres -fuzztime=60s -parallel=4 -fuzzminimizetime=1x
 ```
 
-The eight plain fuzz targets run in CI for 30s per PR (smoke, empty
+The nine plain fuzz targets run in CI for 30s per PR (smoke, empty
 corpus). `.github/workflows/fuzz-nightly.yml` is the depth half: all
-eleven targets (server dialects included) for 10m each, nightly and on
+fourteen targets (server dialects included) for 10m each, nightly and on
 demand, with each target's corpus committed to the orphan branch
 `fuzz-corpus` (one directory per target, Go fuzz-cache format; restored
 via `-test.fuzzcachedir`), so coverage compounds and never expires. Only
@@ -59,8 +62,8 @@ regression test.
 
 ## Go toolchain policy (v0.5)
 
-- The module requires go1.27.0+ (`go 1.27.0` directive; no
-  `toolchain` line — GOTOOLCHAIN=auto makes the requirement
+- The module requires go1.27.3+ (`go 1.27.3` directive, the minimum
+  the TiDB parser module declares; no `toolchain` line — GOTOOLCHAIN=auto makes the requirement
   transparent for most consumers).
   A `go 1.26` directive + 1.27 `toolchain` split (keeping consumers
   on 1.26) was considered and rejected 2026-08, during the rc period:
@@ -175,6 +178,15 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   intentionally ignores guarded joins/predicates (review
   counterexamples F1a/F1b are permanent must-stay-nullable tests).
   "Guarded INNER join implies non-null FK" is per-shape UNSOUND.
+- **An aggregate without GROUP BY nulls every bare column** (design 05
+  §2c): on SQLite and MySQL it returns a row even for no input, so it
+  switches narrowing off (statement) or poisons (body exposing a column).
+  `Tree.Aggregates` finds the calls wherever they stand;
+  `nameKeys.aggregates` decides whether one in a subquery is the outer
+  query's: crediting it to the subquery is a GRANT. MySQL moves `count(*)`
+  out of a subquery's WHERE/ON/VALUES (`dialect.StrayAggregator`): whole
+  statement off. `AnalyzeAll` judges this over ALL renderings, because
+  @choose blocks combine in shapes no rendering has.
 - **Nullability narrows only under provenance trust** (design 05
   §2a/§2b): a SrcRel OID must be accounted for by a
   schema-aware-resolved FROM relation — engines attribute columns
@@ -182,7 +194,33 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   and CTEs are analyzed recursively with hazards merged across ALL
   exposing paths; set ops, grouping sets, and recursive CTEs POISON
   every table their subquery mentions (SQLite attributes compound
-  output to a branch's table even one level down); statement-level
+  output to a branch's table even one level down), and so do SQLite
+  bodies projecting a sublink and data-modifying CTEs. Every poisoning
+  goes through `nullability.poison`, which follows CTE names to the
+  tables behind them (all definitions sharing the "may" key in scope,
+  later ones included); never poison from a bare `DeepTables()` list. A clean body
+  naming a LATER CTE poisons through it too (`nameKeys.later`: SQLite binds
+  the name to it, PG/MySQL do not). MySQL resolves a CTE body in the scope
+  of each REFERENCE (`dialect.CTEReferenceScope`): a nested WITH that
+  redefines a name the body reads poisons both readings
+  (`nameKeys.rebound`). MySQL reports a column read through a derived table
+  or CTE by NAMES (`dialect.NamedProvenance`: `org_name` = the output name,
+  `org_table` = possibly a CTE's name or an inner alias), so there a non-null
+  verdict also needs `internal/nullability/named.go` to follow the name to
+  the reported column; it only withdraws verdicts, and anything it cannot
+  follow stays nullable. Never confirm an expression item (MySQL can report a
+  source for a scalar subquery), and never assume a star's column order:
+  `dialect.StarMerger` says when it is known (USING without RIGHT JOIN; the
+  orders are pinned by `TestMySQLStarOrder`). Test MySQL hazards with `runMySQLHazardCases`, which
+  also runs them without that check. A bare `IS NOT NULL` on a name that
+  a join merges (`Tree.MergedColumns`: USING, or any name under NATURAL)
+  never narrows a null-extended relation's column: it tests the preserved
+  side. Do not key that on catalog ambiguity, which misses derived tables,
+  CTEs and SQLite generated columns. A QUALIFIED name can also read
+  something else (`instanceResolver.elsewhere`): SQLite accepts FROM items
+  of one name (a merged column is the FIRST one's, also for `max(g.id)`),
+  and a join group's alias frees the names it hides. Refuse
+  there, never skip to the next relation: that would grant. Statement-level
   set ops/grouping sets (plus db-qualified names on MySQL/SQLite)
   still disable narrowing wholesale. Proven counterexamples live in
   the devdb adversarial suite (nullability_soundness_devdb_test.go);
@@ -218,8 +256,19 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   are constructor arguments, never struct fields; composition caches
   bind PLANS (positions), never values; generated code sets key.Trees
   before composing so OnQuery logs the `;t=` segment.
-- @order-by: verification = maximal + @default renderings only; the
-  full permutation space is enumerated for exhaustive/property checks.
+- @order-by: verification = maximal + @default renderings only (plus the
+  interactions below); the full permutation space is enumerated for
+  exhaustive/property checks.
+- Interaction renderings (`internal/ast/interact.go`, design 02 §1):
+  every pair of @choose/@order-by alternatives from two blocks, and on
+  PostgreSQL one shape per part that binds a shared parameter. The
+  latter must stay shapes a call can reach, `@when` values included
+  (`ast.whenParams`): `shape.Enumerate` treats @when conditions as
+  independent, so being enumerated is no proof. None of them may
+  decide types (`rules.CheckTypeAgreement`). PostgreSQL re-infers
+  parameter types per shape; this check is what upholds P1, and
+  `FuzzShapesSound_Postgres` tests the whole claim in both directions
+  (accepted ⇒ sound, rejected by an interaction ⇒ broken).
 - `EXPLAIN (GENERIC_PLAN)` output must go through pgconn's raw simple
   query (pgx's Query/Exec layers reject bare $n placeholders).
 
@@ -245,6 +294,22 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   them. USING/NATURAL joins on a nullable side stay SQLETCH125 (no ON
   expression to extend); enforcement checks the ON clause for those
   occurrences.
+- ON placement (doc 14 §D2): `policy.joinOn` is the one seam Weave and
+  Enforce share, and it credits an ON only when that ON PROVABLY gates
+  the occurrence: its own join's, or that of an INNER/RIGHT join directly
+  over its ON-less inner/cross join. The ON text ends at a further
+  depth-0 ON/USING (stacked ONs) and at every tail keyword that is
+  RESERVED in the dialect, whatever the operand position
+  (`dialect.ReservedClauseKeywords`; `ON o.k = mod ORDER BY`; the WHERE
+  scan shares `endsClause`). ON text that goes on after a construct is
+  refused. BETWEEN's AND never splits conjuncts (`andSplits`). Uncertain ⇒ SQLETCH125/124, on every dialect:
+  left operand of a CROSS JOIN, right operand of a NATURAL join (read
+  from the text by `introducingJoin`; facades fold NATURAL away),
+  SQLite outer join without an ON followed by a join
+  (`dialect.TrailingJoinQual`), text and facade naming different outer
+  joins (TiDB swaps a parenthesized RIGHT JOIN's operands). The leak
+  fuzzers judge both directions: no tenant-2 influence, AND no own row
+  lost on tenant-1-only / empty data (`ownRowsKept`).
 - `Tree.DeepTables()` exists because `Relations()` never descends into
   subqueries; the weaver compares the two by per-name counts. CTE
   names shadowing designated tables are conservatively "touching".
@@ -292,6 +357,13 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   silent leak) or fails. The facade marks members
   `RelRef.JoinAliasHidden`; Weave refuses (125) and Enforce never
   credits (124) such an occurrence, at every level and slot.
+- Column alias lists (design 14 §11.12): PG `orders AS o(x, y)` and
+  `(a JOIN b) AS j(x, y)` rename columns in order, so the predicate's
+  column may name another one. `policy.columnAliasWhy` is the one check
+  Weave (125) and Enforce (124) share; it refuses EVERY list on a
+  designated occurrence, harmless ones and `{}`-less predicates included.
+  Lists on derived tables, CTEs and undesignated tables stay accepted
+  (except on a reference to a CTE named like a designated table).
 - Policy edits re-key only affected oracle entries (rendered SQL
   changes); the policy config must NEVER enter the cache fingerprint.
 
@@ -826,6 +898,15 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   read). Keywords are recognized with `dialect.ASCIIUpper` everywhere —
   never `strings.ToUpper` (`lımıt`/`offſet`/`caſe` are identifiers to
   every engine).
+- Nullability too (design 05 §2b): `nullability.nameKeys` is the one
+  place the analyzer compares names; the profile is a required argument
+  of every entry point. Hazards (null extension, inheritance, poison,
+  views, instance count, bare-name ambiguity) apply to EVERY table and
+  CTE sharing the "may" key — never collapse them to one; grants
+  (`presence.granted`, `instance.table`) and hiding a table behind a CTE
+  need "must", and so does a visible CTE hiding a LATER one
+  (`nameKeys.later`). Engine side: `TestNullabilityNameFold_*` (devdb; the
+  lower_case_table_names=1 server always runs in its own container).
 - Builtin function names (`TargetItem.FuncName`, the nullability
   whitelist key, 2026-11-19): PostgreSQL EXACT as parsed (quoted
   `"COUNT"` / unquoted `mİn` are user functions — lowering them narrowed

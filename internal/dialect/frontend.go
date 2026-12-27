@@ -55,8 +55,22 @@ type RelRef struct {
 	// referenceable, so a qualified reference to it written in the
 	// core's WHERE resolves to a same-named relation of an ENCLOSING
 	// query level when one exists (a correlated sublink, a LATERAL
-	// subquery) — or fails. MySQL and SQLite cannot alias a join group.
+	// subquery) — or fails. MySQL cannot alias a join group; SQLite sets
+	// JoinAliased instead.
 	JoinAliasHidden bool
+	// ColumnAliases is the column list after the alias (PostgreSQL
+	// `orgs AS o(x, y)`): it renames the relation's columns in order, and
+	// the columns beyond it keep their names. nil without one. MySQL and
+	// SQLite accept such a list on no table.
+	ColumnAliases []string
+	// JoinColumnsRenamed reports that the relation sits inside a join group
+	// whose alias has a column list (`(a JOIN b) AS j(x, y)`), so a bare name
+	// can mean another column than the relation's.
+	JoinColumnsRenamed bool
+	// JoinAliased reports that the relation sits inside parentheses that
+	// carry an alias (SQLite `(a JOIN b) AS j`, `(a) AS j`). Relations does
+	// not report that alias, and the relation's own name may not be visible.
+	JoinAliased bool
 }
 
 // TableRef is one base-table name referenced anywhere in the
@@ -79,13 +93,59 @@ type TableRef struct {
 type SubRel struct {
 	Alias        string
 	NullableSide bool // on a null-extended side of the ENCLOSING level
-	Tree         Tree
+	// Lateral: the body may read columns of the enclosing level. Only the
+	// MySQL facade sets it.
+	Lateral bool
+	// Columns is the column list after the alias, which renames the body's
+	// output positionally; nil without one. Only the MySQL facade sets it.
+	Columns []string
+	Tree    Tree
+}
+
+// StarMerger is an optional Tree capability: how the FROM joins merge the
+// columns of an unqualified star. The nullability analyzer uses it to match a
+// star's columns by position where the engine reports only names
+// (NamedProvenance), so only the MySQL facade has it.
+type StarMerger interface {
+	// StarMerges returns, per relation of Relations(), the columns its join
+	// merges with the relations before it (USING). A star lists the merged
+	// columns first, then the other columns of the relations before, then
+	// the relation's own. ok is false when the FROM clause merges columns in
+	// any other way: the star then has another order.
+	StarMerges() (using [][]string, ok bool)
+}
+
+// StrayAggregator is an optional Tree capability, for an engine that moves an
+// aggregate out of the query it stands in: MySQL does so with one that reads
+// no column and stands in WHERE, ON or VALUES, which cannot aggregate
+// (`(SELECT 1 FROM t WHERE count(*) > 0)`). SQLite and PostgreSQL reject it.
+type StrayAggregator interface {
+	// HasStrayAggregate reports whether a SELECT has such a call at any
+	// depth, CTE bodies and derived tables included. It does not say which
+	// query the call belongs to; for one in a CTE body, that depends on where
+	// the CTE is read.
+	HasStrayAggregate() bool
+}
+
+// UnsettledQualifiers is an optional Tree capability: the qualifiers whose
+// meaning Relations does not settle. Only the SQLite facade has it: SQLite
+// accepts several FROM items of one name. On PostgreSQL
+// RelRef.JoinAliasHidden is enough.
+type UnsettledQualifiers interface {
+	// UnsettledQualifiers returns, for the statement's own FROM clause, the
+	// alias of every aliased join group, the names of the relations that the
+	// alias hides, and the name of every table function without an alias.
+	UnsettledQualifiers() []string
 }
 
 // CTEDef is one WITH-list definition.
 type CTEDef struct {
 	Name      string
 	Recursive bool
+	// Columns is the column list after the name, which renames the body's
+	// output positionally; nil without one. Not set by the PostgreSQL
+	// facade.
+	Columns []string
 	// Tree is the facade over the body, nil when the body is not a
 	// plain query (a data-modifying CTE): such bodies expose only
 	// RETURNING rows via a target list the engine attributes to the
@@ -158,6 +218,13 @@ type TargetItem struct {
 	// a non-nullable column of a non-null-extended relation is
 	// non-null when every output row's group is non-empty.
 	AggArg []string
+	// Column is the qualified path of the column when the item is a bare
+	// column reference, parenthesized or not; nil for every other item. The
+	// nullability analyzer uses it to follow an output name to its source
+	// where the engine reports only names (NamedProvenance), and to tell
+	// whether a query exposes columns of its FROM clause. Not set by the
+	// PostgreSQL facade.
+	Column []string
 	// Sublink marks a projection item that IS a scalar subquery
 	// (`(SELECT …)`). Such a column can be NULL when the subquery matches
 	// no rows, regardless of the subquery column's catalog nullability.
@@ -167,6 +234,21 @@ type TargetItem struct {
 	// for a Sublink item (audit-19).
 	Sublink bool
 	Loc     int
+}
+
+// AggregateCall is one aggregate call (see Tree.Aggregates).
+type AggregateCall struct {
+	// Columns are the column references in the call's arguments, FILTER and
+	// ORDER BY, without those inside a subquery there; Subquery reports that
+	// there is one.
+	Columns  [][]string
+	Subquery bool
+	// Scopes are the queries between the statement and the call, outermost
+	// first; empty when the call stands in the statement itself. Each is a
+	// facade of only what the call sees of that query: its WITH list and its
+	// FROM clause are separate entries, and a call inside the FROM clause or
+	// a CTE body sees no FROM clause at that level.
+	Scopes []Tree
 }
 
 // Tree is the narrow dialect-AST facade the rules engine consumes.
@@ -254,6 +336,15 @@ type Tree interface {
 	// row aggregates a NON-EMPTY group, which is what lets strict
 	// aggregates over non-nullable columns narrow (design 05 §3a).
 	HasGroupBy() bool
+	// Aggregates returns the aggregate calls that may belong to a SELECT:
+	// those in its select list, HAVING, ORDER BY and window definitions, at
+	// any depth, subqueries included. One in a subquery belongs to the
+	// innermost query whose columns its arguments read, which only the
+	// catalog can tell (design 05 §2c); see also StrayAggregator. Window
+	// functions are not aggregates, but their arguments and windows may
+	// contain some. nil for any other statement and for a set operation, and
+	// always on PostgreSQL, which rejects a bare column beside an aggregate.
+	Aggregates() []AggregateCall
 	// NotNullConjuncts returns the bare column reference of every
 	// depth-0 statement-level WHERE conjunct of the exact form
 	// `col IS NOT NULL`. Loc is the conjunct's byte offset in the
@@ -285,6 +376,12 @@ type Tree interface {
 	// §D6, owner decision 2026-10-21). MySQL and SQLite admit only
 	// SELECT bodies in WITH, so their facades report nothing.
 	NestedDML() []NestedDML
+	// MergedColumns returns the column names that the joins of the
+	// statement's own FROM clause merge with USING, and whether a NATURAL
+	// join, whose names the tree does not say, merges others. A bare
+	// reference to a merged column reads the value of the join, not a
+	// column of one relation (design 05 §3a).
+	MergedColumns() (using []string, natural bool)
 	// ValueTargets reports every direct value position (design 20 §3.1)
 	// of the statement: a placeholder that is the whole value of an
 	// INSERT VALUES item paired with an explicit column list, or of a
