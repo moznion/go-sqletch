@@ -305,6 +305,58 @@ text. Enforcement (§6.1) is extended in kind: for a nullable-side
 occurrence the matching conjunct must be unconditional skeleton text
 of *that join's* `ON` clause.
 
+**Which `ON` that is.** The conjunct has the policy's meaning in two
+places:
+
+- the `ON` of the join the occurrence is a direct operand of, when that
+  join does not preserve the occurrence's side;
+- when the occurrence is the right operand of an inner or cross join
+  without an `ON`, the `ON` of an `INNER` or `RIGHT JOIN` that directly
+  follows: `a CROSS JOIN o RIGHT JOIN b ON p`. That join takes the whole
+  earlier one as its left operand and does not preserve it, so its `ON`
+  removes the same rows.
+
+In any other `ON` it leaks out-of-scope rows or drops null-extended ones.
+`policy.joinOn`, shared by Weave and Enforce, scans forward from the
+relation reference to the first `ON` at its paren depth:
+
+- The `ON` text ends at the next join, tail, `SET` or `WHERE` keyword,
+  comma or closing parenthesis, and at a further `ON` or `USING`. A tail
+  keyword that is a legal bare column in the dialect (`OFFSET` on MySQL)
+  ends it only in operator position; a reserved one
+  (`dialect.ReservedClauseKeywords`) always does, so that a column
+  spelled like an operator cannot hide it:
+  `ON o.k = mod ORDER BY a.id` ends after `mod`. The WHERE scan has the
+  same rule.
+- With stacked `ON`s, as in `a RIGHT JOIN b LEFT JOIN o ON p ON q`, the
+  conjunct goes after `p`, the `ON` of the `LEFT JOIN`.
+- The join that owns the `ON` must not preserve the occurrence: it is an
+  inner join, a `LEFT JOIN` with the occurrence on the right, or a
+  `RIGHT JOIN` with it on the left.
+
+When the owner of the located `ON` is not certain, the weaver refuses
+(`SQLETCH125`) and Enforce does not credit a conjunct written there
+(`SQLETCH124`):
+
+| Shape | Why the `ON` is not provably the occurrence's |
+|---|---|
+| a second join keyword precedes the `ON`: `(o JOIN b LEFT JOIN c ON p …)` | the `ON` is the later join's |
+| the occurrence is the left operand of a `CROSS JOIN`: `a FULL JOIN o CROSS JOIN b ON p` | on PostgreSQL `CROSS JOIN` has no `ON`, so `p` belongs to the earlier join. MySQL and SQLite accept `CROSS JOIN … ON`; one rule covers every dialect |
+| the occurrence is the right operand of a `NATURAL` join: `a NATURAL LEFT JOIN o JOIN b ON p` | the `NATURAL` join is complete and is the left operand of the join that owns `p` |
+| SQLite: the occurrence is the right operand of an outer join without an `ON`: `a LEFT JOIN o JOIN b ON p` | SQLite's join chain is left-associative and every qualification is optional (`dialect.TrailingJoinQual`), so `p` belongs to the `JOIN` |
+| the text and the frontend report different outer joins for the occurrence | the location is not this occurrence's: TiDB rewrites `x JOIN (o RIGHT JOIN o2 ON p) JOIN …` to a `LEFT JOIN` with swapped operands |
+| the end of the `ON` text cannot be read: `ON o.x = match LEFT JOIN …` | a bare column spelled like an operator hides the next join keyword |
+| the `ON` text goes on after a construct: `ON p @if-present(f) JOIN … @endif OR q` | with the guard off, `q` belongs to the same `ON`, and the `OR` would escape the conjunct |
+
+`NATURAL` is read from the text (`introducingJoin`), because the
+frontends report a `NATURAL` join by its inner or outer kind; `OUTER`,
+`ONLY` and a schema qualifier may stand between the keyword and the
+relation. The compliant rewrite gives every join its own `ON`
+(`JOIN b ON TRUE` for `CROSS JOIN b`). Pinned by
+`onweave_placement_test.go` and, on real engines, by
+`TestPolicyWeave_OnPlacement_Counterexample` and `onEndCases` of the
+leak fuzzers.
+
 **Placeholder-free carve-out.** The `ON`-clause rule exists because a
 WHERE conjunct that references the null-extended relation's columns
 turns the outer join inner (its NULL-extended rows fail the
@@ -672,7 +724,7 @@ otherwise.
 | Code | Meaning |
 | --- | --- |
 | `SQLETCH124` | A query touches a policy-designated table without the scoping conjunct in every shape, and has no opt-out. |
-| `SQLETCH125` | A policy applies to this query but cannot be woven: the designated table is in a position sqletch cannot scope (subquery/CTE per D6, nullable outer-join side per D2, guarded-join relation per D5, a set-operation operand with no WHERE slot or a branch split the parser and the weaver do not agree on per §13), its bound name is not a bare identifier (§11.3), or the query already declares the policy's parameter name with a conflicting *type* (§11.4) or a conflicting *kind* — an optional `@if-present`/`@when` control parameter or a `@filter-tree` `@predicate` argument (§11.4). Opt out explicitly or restructure. |
+| `SQLETCH125` | A policy applies to this query but cannot be woven: the designated table is in a position sqletch cannot scope (subquery/CTE per D6, nullable outer-join side whose own `ON` is missing or not certain per D2, guarded-join relation per D5, a set-operation operand with no WHERE slot or a branch split the parser and the weaver do not agree on per §13), its bound name is not a bare identifier (§11.3), its columns are renamed by a column alias list (§11.12), or the query already declares the policy's parameter name with a conflicting *type* (§11.4) or a conflicting *kind* — an optional `@if-present`/`@when` control parameter or a `@filter-tree` `@predicate` argument (§11.4). Opt out explicitly or restructure. |
 | `SQLETCH126` | `-- @policy-optout` names an unknown policy, or one that does not apply to this query. |
 | `SQLETCH303` | A policy declaration in `sqletch.yaml` is malformed, or its predicate does not parse as one complete boolean node. |
 
@@ -732,6 +784,16 @@ rejected inputs asserted down to their `SQLETCHnnn` code.
   engine, never a re-reading of the text: a tenant-2 marker in a
   projected `secret` (or a changed tenant-2 row after rolled-back DML) is
   a leak, and Weave accepting what Enforce rejects is a failure too.
+  Scoping too much is a failure as well: with only tenant 1's rows, and
+  with none, the woven statement must do exactly what the unwoven one
+  does. The predicate is TRUE for every row present, so scoping changes
+  no read, and only a conjunct that also judges null-extended rows can
+  make a difference; where a `LIMIT` cuts, only the row count is
+  compared. `leakGen.joinTree` generates join trees of up to 4 relations
+  (every join kind of the dialect, `NATURAL`, `USING`, `CROSS`, stacked
+  `ON`s, with and without parentheses) at the top level, in nested cores,
+  sublinks and set-operation branches. Their `ON`s may end in a bare
+  column spelled like an operator, and a guarded join may interrupt one.
   Re-injecting the historic bugs (dropped OR flag, the audit-16 bare
   keyword column, a skipped ON conjunct, the removed wrong-join refusal)
   is caught within seconds; `TestPolicyWeaveNoLeak_*Live` keeps the
@@ -811,7 +873,9 @@ and `ColumnRefs()`, matching the PostgreSQL (protoreflect) and MySQL
 `DeepTables()` but not `Relations()`, so the per-name count goes
 negative and the weaver raises `SQLETCH125` as intended; an
 `UPDATE … FROM t` occurrence is a top-level relation and is scoped
-normally.
+normally. SQLite's `x IN t` operand is a table read as well, also when
+spelled `x IN t()`: the engine ignores the empty parentheses, so
+`DeepTables()` reports `t` for both and the weaver refuses both.
 
 ### 11.2 D2 detection uses `RelRef.NullableSide`
 
@@ -915,7 +979,7 @@ of splicing it bare:
   the enforcement pass's depth-0-OR poison (with a misleading
   "missing conjunct" message).
 - A predicate carrying a depth-0 `AND` of its own (`{}.a = :x AND
-  {}.b`, or `BETWEEN :lo AND :hi`) AND-splits into several segments in
+  {}.b`) AND-splits into several segments in
   the woven clause, while the enforcement matcher's wanted token
   sequence keeps its `and` — a guaranteed `SQLETCH124` on the weaver's
   own output.
@@ -997,6 +1061,10 @@ rows.
   (WHERE and ON alike); Enforce credits nothing (`SQLETCH124`).
 - An OR inside a CASE arm no longer triggers the wrap — correct, since
   the CASE binds as one operand; an OR after the CASE still does.
+- The `AND` that belongs to a `BETWEEN` splits nothing either. MySQL and
+  SQLite read `1 BETWEEN 1 AND o.tenant_id = :t` as
+  `(1 BETWEEN 1 AND o.tenant_id) = :t`, so `o.tenant_id = :t` is not a
+  conjunct there and is not credited.
 - Pinned by `internal/policy/case_arm_conjunct_test.go` and the
   `FuzzPolicyWeaveNoLeak_*` CASE-arm seed (the generator now emits a
   hand-written scoping conjunct between two ANDs of one CASE arm, and
@@ -1103,6 +1171,48 @@ alias a join group. The compliant rewrite drops the group's alias.
 Pinned by `weave_joinalias_test.go`, `TestFrontend_JoinAliasHidden`,
 and the devdb counterexample
 `TestPolicyWeave_JoinAliasHidden_Counterexample`.
+
+### 11.12 A column alias list renames the policy's column (PostgreSQL)
+
+PostgreSQL accepts a column list after a table alias,
+`orders AS o(x, y)`, and after the alias of a join group,
+`(a JOIN b) AS j(x, y)`. The list renames the columns in order, and
+columns beyond it keep their names. The predicate's column name may
+therefore name another column than the one the policy means.
+
+Rule: the PostgreSQL facade reports both forms
+(`RelRef.ColumnAliases`, `RelRef.JoinColumnsRenamed`), and a designated
+occurrence that has either is refused — SQLETCH125 in Weave, SQLETCH124
+(never credited) in Enforce, through the shared `columnAliasWhy` — at
+every level and slot: the statement, a join's ON, a set-operation branch,
+a CTE body, a FROM subquery, a sublink, `UPDATE … FROM` and
+`DELETE … USING`.
+
+- A list that keeps the policy's column is refused too. Which column a
+  position names is catalog knowledge, and neither pass reads the catalog.
+- A predicate without `{}` is refused too: its bare column name goes
+  through the same list.
+- A list on anything else is accepted: an undesignated table, a derived
+  table, a CTE definition (`WITH c(x, y) AS (…)`), a CTE reference, a table
+  function. A designated table read inside a derived table or CTE body
+  is scoped in that body, where its own column names apply; the outer
+  list renames only the body's output. The one exception is a reference
+  to a CTE that has a designated table's name: such a reference counts as
+  touching the table, so a list on it is refused.
+- An occurrence the policy does not cover for the statement kind, or that
+  the query opts out of, is not affected.
+
+The compliant rewrite drops the list and renames the columns in the
+select list: `SELECT o.id AS order_id FROM orders AS o`. Around a join
+group it drops the group's whole alias, because an alias without a list
+is refused by §11.11.
+
+The MySQL and SQLite parsers accept such a list on no table and no join
+group.
+
+Pinned by `weave_columnalias_test.go`, `TestFrontend_ColumnAliases`,
+`TestPolicyWeave_ColumnAlias_*` on a real server, and the
+`columnListSeeds` of `FuzzPolicyWeaveNoLeak_Postgres`.
 
 ## 12. Mandatory acknowledgment (`require_annotation`)
 

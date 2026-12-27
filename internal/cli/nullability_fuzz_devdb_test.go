@@ -4,6 +4,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"testing"
@@ -62,7 +63,34 @@ func newPostgresNullEngine(tb testing.TB) nullEngine {
 		}
 	}
 	tb.Cleanup(func() { _ = eng.exec("DROP SCHEMA IF EXISTS "+schema+" CASCADE", nil) })
-	return seedNullEngine(tb, d, eng, postgres.NewOracle(conn))
+	ne := seedNullEngine(tb, d, eng, postgres.NewOracle(conn))
+	ne.lost = func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if conn.IsClosed() {
+			return errors.New("connection closed")
+		}
+		return nil
+	}
+	return ne
+}
+
+func TestNullabilitySound_PostgresHistoric(t *testing.T) {
+	checkHistoricNull(t, postgresNullDialect(), newPostgresNullEngine(t))
+}
+
+func TestNullabilitySound_PostgresReportsLostConnection(t *testing.T) {
+	eng := newPostgresNullEngine(t)
+	if err := eng.lost(); err != nil {
+		t.Fatalf("live connection reported lost: %v", err)
+	}
+	if err := eng.leakEngine.(pgLeakEngine).conn.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if eng.lost() == nil {
+		t.Error("a closed connection is not reported; the fuzz target would pass without checking anything")
+	}
 }
 
 func newMySQLNullEngine(tb testing.TB) nullEngine {
@@ -104,6 +132,11 @@ func FuzzNullabilitySound_Postgres(f *testing.F) {
 		f.Add(nullOuterInput(i))
 		f.Add(nullCastInput(i))
 	}
+	// Null extension into a CTE, F1a, UPDATE … RETURNING (see the SQLite
+	// target).
+	for _, i := range []int{1834, 2781, 3684} {
+		f.Add(nullInput(i))
+	}
 	f.Add(nullMergedInput(652))  // IS NOT NULL on a name USING merges with the null-extended column
 	f.Add(nullSharedInput(6084)) // IS NOT NULL on an item named like a relation that a join group's alias hides
 	f.Add(nullCTEInput(32011))   // a WITH RECURSIVE body reading another CTE, null-extended outside
@@ -119,7 +152,9 @@ func FuzzNullabilitySound_Postgres(f *testing.F) {
 
 func TestNullabilitySound_PostgresGeneratorIsLive(t *testing.T) {
 	checkNullGeneratorLive(t, postgresNullDialect(), newPostgresNullEngine(t), nullInput, 1500,
-		"@if-present", "@when", "RIGHT JOIN", "FULL JOIN", "LATERAL", "ROLLUP", "UNION", "RETURNING", "UPDATE", "th_")
+		"@if-present", "@when", "RIGHT JOIN", "FULL JOIN", "LATERAL", "ROLLUP", "UNION", "RETURNING", "UPDATE", "th_",
+		"WITH RECURSIVE", "USING (id)", "SELECT DISTINCT", "FILTER", "HAVING", "SELECT *", "INTERSECT", "ON CONFLICT", "DELETE FROM",
+		"AS (UPDATE", "ONLY th", "ROLLUP (coalesce")
 }
 
 // Each block has a verified rendering with the other's first case only: none

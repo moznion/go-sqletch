@@ -526,9 +526,9 @@ escape hatches pinned by the adversarial suite:
    `orgs AS o LEFT JOIN (…) AS g USING (id) JOIN members AS g USING (id)`,
    `max(g.id)` reads the null-extended derived table. On PostgreSQL a
    column list (`orgs AS o(id, x)`, also after the alias of a join group;
-   `RelRef.ColumnList`) gives columns other names than the catalog's, so
-   neither a filter nor an aggregate argument that names a column of such a
-   relation narrows anything. A column with a source reported by the server
+   `RelRef.ColumnAliases`, `RelRef.JoinColumnsRenamed`) gives columns other
+   names than the catalog's, so neither a filter nor an aggregate argument
+   that names a column of such a relation narrows anything. A column with a source reported by the server
    keeps its verdict there.
    **UPDATE … RETURNING is EXEMPT wholesale**: the "WHERE
    runs after the joins" premise fails there — the WHERE tests the OLD

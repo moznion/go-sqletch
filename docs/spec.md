@@ -1188,6 +1188,11 @@ policies:
   with its own alias (`(a JOIN b) AS j`): the alias hides the bound
   name from the conjunct, which would then name an enclosing query's
   relation (design 14 §11.11).
+- A designated relation with a PostgreSQL column alias list
+  (`orders AS o(x, y)`), or inside a join group whose alias has one
+  (`(a JOIN b) AS j(x, y)`), is rejected (`SQLETCH125`), whatever
+  the predicate and the list: the list renames columns in order, so the
+  predicate's column name may name another column (design 14 §11.12).
 - The predicate may reference only the designated relation (via `{}`)
   and its own `:param`s. It must parse as one complete boolean
   expression in the dialect (`SQLETCH303` otherwise).
@@ -1238,7 +1243,16 @@ Rules, settled deliberately (D1–D6 in the design record):
   conjunct preserves the outer row set and scopes only the joined
   rows. `USING`/`NATURAL` joins have no `ON` expression to extend and
   are rejected (`SQLETCH125`): rewrite as an explicit `ON`, or opt
-  out.
+  out. The `ON` must provably remove the occurrence's own out-of-scope
+  rows and nothing else. That is the case for the `ON` of the join the
+  occurrence is a direct operand of, unless that join preserves the
+  occurrence's side. Where the occurrence is the right operand of an
+  inner or cross join without an `ON`, it is also the case for the
+  `ON` of an `INNER` or `RIGHT JOIN` that directly follows and takes
+  that join as its left operand. An occurrence for which this is not
+  certain, or whose `ON` expression has no certain end, is rejected
+  the same way, and the enforcement check does not credit a conjunct
+  written there.
 - **A statement-level set operation is woven branch by branch**
   (settled 2026-09-29, design 14 §13): for `UNION`/`INTERSECT`/`EXCEPT`
   (any quantifier; nested and parenthesized operands) every leaf

@@ -444,12 +444,15 @@ func placeholderLoc(node *pgquery.Node) (int, bool) {
 
 func relFromRangeVar(rv *pgquery.RangeVar, join dialect.JoinType, nullable bool) dialect.RelRef {
 	alias := ""
+	var columns []string
 	if rv.Alias != nil {
 		alias = rv.Alias.Aliasname
+		for _, c := range rv.Alias.Colnames {
+			columns = append(columns, c.GetString_().GetSval())
+		}
 	}
-	list := len(rv.GetAlias().GetColnames()) > 0
 	return dialect.RelRef{
-		Alias: alias, Renamed: list, ColumnList: list,
+		Alias: alias, ColumnAliases: columns, Renamed: len(columns) > 0,
 		Table: rv.Relname, Schema: rv.Schemaname,
 		Only: !rv.Inh, Loc: int(rv.Location),
 		Join: join, NullableSide: nullable,
@@ -503,8 +506,8 @@ func collectFromItem(node *pgquery.Node, join dialect.JoinType, nullable bool, o
 			// nothing).
 			rel := &(*out)[i]
 			rel.JoinAliasHidden = rel.JoinAliasHidden || je.Alias != nil
+			rel.JoinColumnsRenamed = rel.JoinColumnsRenamed || len(je.GetAlias().GetColnames()) > 0
 			rel.Renamed = rel.Renamed || je.Alias != nil || je.JoinUsingAlias != nil
-			rel.ColumnList = rel.ColumnList || len(je.GetAlias().GetColnames()) > 0
 		}
 	case node.GetRangeSubselect() != nil:
 		rs := node.GetRangeSubselect()
@@ -516,9 +519,8 @@ func collectFromItem(node *pgquery.Node, join dialect.JoinType, nullable bool, o
 		for _, rel := range *out {
 			derived = max(derived, rel.Derived)
 		}
-		list := len(rs.GetAlias().GetColnames()) > 0
 		*out = append(*out, dialect.RelRef{
-			Alias: alias, Renamed: list, ColumnList: list,
+			Alias: alias, Renamed: len(rs.GetAlias().GetColnames()) > 0,
 			Loc: -1, Join: join, NullableSide: nullable, Derived: derived + 1,
 		})
 	case node.GetRangeFunction() != nil:

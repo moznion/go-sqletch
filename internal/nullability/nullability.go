@@ -439,7 +439,7 @@ func (r *instanceResolver) elsewhere(inst instance, column string) bool {
 // add records the relation whose name was appended to items last. Behind a
 // column list a name need not be the catalog column of that name.
 func (r *instanceResolver) add(rel dialect.RelRef, certain *cache.Table, may []*cache.Table) {
-	if rel.ColumnList {
+	if len(rel.ColumnAliases) > 0 || rel.JoinColumnsRenamed {
 		certain = nil
 	}
 	r.rels = append(r.rels, instance{RelRef: rel, table: certain, may: may, item: len(r.items) - 1})
