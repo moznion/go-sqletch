@@ -38,7 +38,7 @@ echo "== 2. the model evaluates joins like the engines"
 judge replay $(files "$rels") "${dialects[@]}" -n 3000 --out "$work/replay.json"
 if [ -z "${SMT_SKIP_POSTGRES:-}" ]; then
   (cd "$root" && SQLETCH_SMT_REPLAY="$work/replay.json" \
-    go test -tags devdb ./internal/cli -run '^TestSMTPlacement_ReplayPostgres$' -count=1 -v | grep -E '^(---|ok|FAIL|\s+policy_placement)')
+    go test -tags devdb ./internal/cli -run '^TestSMTPlacement_ReplayPostgres$' -count=1 -v | grep -Ev '^(=== |20[0-9]{2}/)')
 fi
 
 echo "== 3. deliberately wrong placements are found"

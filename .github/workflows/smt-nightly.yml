@@ -35,8 +35,6 @@ jobs:
     timeout-minutes: 180 # about 21 min on 10 cores; the runner has 4
     env:
       SMT_RELS: ${{ inputs.rels || '4' }}
-      SMT_WORK: ${{ runner.temp }}/smt
-      SMT_PYTHON: ${{ runner.temp }}/venv/bin/python
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -48,6 +46,10 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --require-hashes -r tools/placement-smt/requirements.txt
+          # run.sh reads these (the runner context is not available in
+          # a job's env block).
+          echo "SMT_PYTHON=$RUNNER_TEMP/venv/bin/python" >> "$GITHUB_ENV"
+          echo "SMT_WORK=$RUNNER_TEMP/smt" >> "$GITHUB_ENV"
       # Four steps, in tools/placement-smt/run.sh: weave every tree with
       # the real weaver; check the model against SQLite and PostgreSQL;
       # check that deliberately wrong placements are found; judge.
