@@ -992,6 +992,30 @@ func bindOrderLeak(t *testing.T, d leakDialect, eng leakEngine, woven ast.Render
 	return ""
 }
 
+// dmlBindOrderLeak is bindOrderLeak for a statement that modifies rows:
+// run with distinctArgs, it must leave tenant 2's rows (before) as they
+// are. The data is restored afterwards.
+func dmlBindOrderLeak(t *testing.T, d leakDialect, eng leakEngine, woven ast.Rendering, before string) string {
+	t.Helper()
+	if !slices.ContainsFunc(woven.ParamsSeq, func(n string) bool { return n != "tid" }) {
+		return ""
+	}
+	var rows [][]string
+	var err error
+	perturbed(t, eng, d.rename("DELETE FROM orders WHERE 1 = 0"), func() {
+		if err = eng.exec(woven.SQL, distinctArgs(woven.ParamsSeq)); err == nil {
+			_, rows, err = eng.query(d.rename(tenant2Rows), nil)
+		}
+	})
+	if err != nil {
+		return "" // a value the statement rejects: nothing ran
+	}
+	if fmt.Sprint(rows) != before {
+		return "TENANT LEAK: a caller-chosen parameter value reached the policy predicate and tenant-2 rows were modified"
+	}
+	return ""
+}
+
 const tenant2Rows = "SELECT id, v FROM orders WHERE tenant_id = 2 ORDER BY id"
 
 const allOrders = "SELECT id, tenant_id, acc_id, k, v FROM orders ORDER BY id"
@@ -1176,6 +1200,9 @@ func checkDMLShape(t *testing.T, d leakDialect, eng leakEngine, src string, plai
 	}
 	if got != before {
 		return true, fmt.Sprintf("TENANT LEAK: tid=1 modified tenant-2 rows\ntemplate:\n%s\nwoven:\n%s", src, woven.SQL)
+	}
+	if f := dmlBindOrderLeak(t, d, eng, woven, before); f != "" {
+		return true, fmt.Sprintf("%s\ntemplate:\n%s\nwoven:\n%s", f, src, woven.SQL)
 	}
 	want, err1 := after(tenant2Perturbations[0], plain, allOrders)
 	got, err2 := after(tenant2Perturbations[0], woven, allOrders)
@@ -1775,5 +1802,25 @@ func TestPolicyWeaveNoLeak_BindOrderCheckIsLive(t *testing.T) {
 		if f := bindOrderLeak(t, d, eng, swapped); f == "" {
 			t.Errorf("%s: exchanged bind order not reported", tc.name)
 		}
+	}
+
+	_, rows, err := eng.query(tenant2Rows, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := fmt.Sprint(rows)
+	for _, sql := range []string{
+		"UPDATE orders SET v = 9 WHERE (tenant_id = ?) AND id > ?",
+		"DELETE FROM orders WHERE (tenant_id = ?) AND id > ?",
+	} {
+		if f := dmlBindOrderLeak(t, d, eng, ast.Rendering{SQL: sql, ParamsSeq: []string{"tid", "f"}}, before); f != "" {
+			t.Errorf("%s: correct bind order reported: %s", sql, f)
+		}
+		if f := dmlBindOrderLeak(t, d, eng, ast.Rendering{SQL: sql, ParamsSeq: []string{"f", "tid"}}, before); f == "" {
+			t.Errorf("%s: exchanged bind order not reported", sql)
+		}
+	}
+	if _, rows, err = eng.query(tenant2Rows, nil); err != nil || fmt.Sprint(rows) != before {
+		t.Errorf("the check did not restore the data (%v)", err)
 	}
 }
