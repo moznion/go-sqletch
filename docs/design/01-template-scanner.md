@@ -76,6 +76,13 @@ moves a literal/comment boundary (none of them opens with a digit
 character), so these are token-boundary fidelity fixes, not class
 fixes.
 
+The MySQL profile lexes strings under the default `sql_mode`: a
+backslash escapes the next character, and both `'` and `"` delimit a
+string. `NO_BACKSLASH_ESCAPES` and `ANSI_QUOTES` move where a string
+ends, and the session mode of the connection that finally runs a query
+is not visible at generation time, so neither is modeled: the manual
+requires connections without them (manual 04, manual 12 Boundary).
+
 SQLite unquoted identifiers continue through `$` (the engine's IdChar:
 `SELECT a$b FROM t` runs); a leading `$` still opens an engine variable,
 and a sqletch `:name` ends before `$` on every dialect (the template

@@ -64,6 +64,11 @@ instead of `latest`, so that the generated code matches the runtime.
 | `@in` parameter type | array (`text[]`), normally omitted | element type (`varchar(32)`) | element type (`text`) |
 | Generated driver | pgx v5 | database/sql | database/sql |
 
+On MySQL, the session `sql_mode` of every connection that runs the generated
+queries must exclude `NO_BACKSLASH_ESCAPES` and `ANSI_QUOTES` (check with
+`SELECT @@SESSION.sql_mode`): sqletch reads string literals under the default
+mode.
+
 Annotations go directly after the `-- name:` line. Parameters that only
 select a shape (`@when`, `@choose`, `@order-by`, `@filter-tree`) take none.
 

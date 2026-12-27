@@ -52,6 +52,16 @@ compiler for free, and the generated driver flavor.
 - Generated code uses `database/sql`; bring any MySQL driver
   (`go-sql-driver/mysql` is the tested one; add `parseTime=true` for
   `time.Time` scans).
+- Templates are read under the default `sql_mode`: a backslash escapes
+  the next character inside a string, and `"` delimits a string. The
+  effective session `sql_mode` of every connection that executes
+  generated queries must exclude both `NO_BACKSLASH_ESCAPES` and
+  `ANSI_QUOTES`. Under either mode a string can end at another
+  character than the one sqletch read, so the server executes a
+  statement sqletch did not verify. The session value is what counts:
+  a connection pool's initializer or the DSN can override the server
+  default. Check it with `SELECT @@SESSION.sql_mode` on the connection
+  that runs the query.
 
 ### The native oracle backend (`database.oracle: native`)
 
