@@ -9,6 +9,7 @@
 package nullability
 
 import (
+	"maps"
 	"slices"
 
 	"github.com/moznion/go-sqletch/internal/ast"
@@ -134,7 +135,7 @@ func AnalyzeVerdicts(profile dialect.LexerProfile, maxTree dialect.Tree, maxR as
 		// reference (which is exponential for chained CTEs — a DoS). See
 		// descend / mergePresence for why the cache is result-preserving.
 		memo := map[memoKey]map[uint32]presence{}
-		collectPresence(maxTree, nil, maxR, names, false, present, res, true, memo)
+		collectPresence(maxTree, cteEnv{}, maxR, names, false, present, res, true, memo)
 	}
 
 	// Skeleton `col IS NOT NULL` conjuncts narrow the filtered column
@@ -275,11 +276,14 @@ type srcKey struct {
 type nameKeys struct {
 	cat                  *cache.Catalog
 	col, relMay, relMust func(string) string
+	// refScope: a CTE's body is resolved in the scope of each reference.
+	refScope bool
 }
 
 func newNameKeys(profile dialect.LexerProfile, cat *cache.Catalog) nameKeys {
 	may, must := dialect.RelationFolds(profile)
-	return nameKeys{cat: cat, col: dialect.ColumnFold(profile), relMay: may, relMust: must}
+	return nameKeys{cat: cat, col: dialect.ColumnFold(profile), relMay: may, relMust: must,
+		refScope: dialect.CTEBodiesUseReferenceScope(profile)}
 }
 
 // tables resolves a written relation name: every catalog table it may
@@ -420,7 +424,7 @@ func srcVerdict(col dialect.ColumnDesc, cat *cache.Catalog,
 	}
 	if p.poisoned {
 		return Verdict{Nullable: true,
-			Reason: qual + " is exposed through a hazardous subquery (set operation, grouping sets, or a recursive CTE)"}
+			Reason: qual + " is exposed through a hazardous subquery (set operation, grouping sets, a recursive or data-modifying CTE, a CTE read before its definition or redefined where it is read, or on SQLite a selected scalar subquery)"}
 	}
 	if p.inherited {
 		return Verdict{Nullable: true,
@@ -506,7 +510,7 @@ type presence struct {
 // body env with the definition is what lets a reference resolve the
 // body correctly no matter how deeply nested the reference site is — a
 // definition's body scope is a property of where it was WRITTEN, never
-// of where it is USED. Reconstructing the body scope from the
+// of where it is USED (MySQL deviates; see rebound). Reconstructing the body scope from the
 // referencing level (the old fallback) leaked later same-level
 // definitions into a body they cannot see, dropping a base relation's
 // null-extension hazard when a deeper reference bound a base table to a
@@ -516,42 +520,127 @@ type cteBinding struct {
 	bodyEnv cteEnv
 }
 
-// cteEnv holds the visible CTEs by "may" key. A definition replaces an
-// outer one only when they are one name under every configuration, so an
-// entry lists every CTE a reference may denote.
-type cteEnv map[string][]cteBinding
+// tables returns every relation name the body mentions, at any depth.
+func (b *cteBinding) tables() []dialect.TableRef {
+	if b.def.Tree == nil {
+		return b.def.PoisonTables
+	}
+	return b.def.Tree.DeepTables()
+}
 
-func (k nameKeys) bind(env cteEnv, b cteBinding) {
+// cteEnv is the CTE names in scope at one point of the statement, by
+// "may" key.
+type cteEnv struct {
+	// visible is what collectPresence resolves a FROM reference with: the
+	// definitions a name may denote, positional within a WITH list. A
+	// definition replaces an outer one only when they are one name under
+	// every configuration.
+	visible map[string][]*cteBinding
+	// named holds EVERY definition of a name in the enclosing WITH lists,
+	// whatever its position. poison follows them all: the name lists it
+	// gets carry no scope, and the bodies it covers may see later
+	// definitions (WITH RECURSIVE; on SQLite, any WITH list).
+	named map[string][]*cteBinding
+	// within holds the definitions whose bodies enclose this point.
+	within []*cteBinding
+}
+
+// bind makes b visible in env. Slices are never appended in place: cloned
+// environments share them.
+func (k nameKeys) bind(env cteEnv, b *cteBinding) {
 	key := k.relMay(b.def.Name)
-	bs := []cteBinding{b} // never appended in place: cloned environments share it
-	for _, o := range env[key] {
+	bs := []*cteBinding{b}
+	for _, o := range env.visible[key] {
 		if k.relMust(o.def.Name) != k.relMust(b.def.Name) {
 			bs = append(bs, o)
 		}
 	}
-	env[key] = bs
+	env.visible[key] = bs
 }
 
-// ctes resolves a relation reference against env: every CTE it may
+// ctes resolves a relation reference against env: every visible CTE it may
 // denote, and whether it must denote one, which hides the catalog.
-func (k nameKeys) ctes(env cteEnv, rel dialect.RelRef) (bs []cteBinding, hidden bool) {
+func (k nameKeys) ctes(env cteEnv, rel dialect.RelRef) (bs []*cteBinding, hidden bool) {
 	if rel.Schema != "" {
 		return nil, false
 	}
-	bs = env[k.relMay(rel.Table)]
-	return bs, slices.ContainsFunc(bs, func(b cteBinding) bool {
+	bs = env.visible[k.relMay(rel.Table)]
+	return bs, slices.ContainsFunc(bs, func(b *cteBinding) bool {
 		return k.relMust(b.def.Name) == k.relMust(rel.Table)
 	})
 }
 
-// cloneEnv copies a CTE environment, reserving room for extra entries
-// the caller will add. A nil source yields a fresh empty map.
-func cloneEnv(src cteEnv, extra int) cteEnv {
-	dst := make(cteEnv, len(src)+extra)
-	for k, v := range src {
-		dst[k] = v
+// later returns the definitions a relation reference may denote that follow
+// it in an enclosing WITH list. SQLite binds the name to such a definition;
+// PostgreSQL and MySQL do not see it. A name read inside its own body is
+// not a later one. A visible definition hides the ones outside it when the
+// reference must denote it.
+func (k nameKeys) later(env cteEnv, rel dialect.RelRef) []*cteBinding {
+	if rel.Schema != "" {
+		return nil
 	}
-	return dst
+	key := k.relMay(rel.Table)
+	var out []*cteBinding
+	for _, b := range slices.Backward(env.named[key]) { // innermost first
+		if slices.Contains(env.visible[key], b) {
+			if k.relMust(b.def.Name) == k.relMust(rel.Table) {
+				break
+			}
+			continue
+		}
+		if !slices.Contains(env.within, b) {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
+// rebound reports whether a reference to b at env can give a name read by
+// b's body, or by a CTE that body reads, a meaning it does not have where
+// the body is defined. On MySQL a WITH nested between the two does that by
+// defining the name; elsewhere bodies are bound where they are defined.
+func (k nameKeys) rebound(b *cteBinding, env cteEnv) bool {
+	if !k.refScope {
+		return false
+	}
+	seen := map[*cteBinding]bool{}
+	var visit func(b *cteBinding) bool
+	visit = func(b *cteBinding) bool {
+		if seen[b] {
+			return false
+		}
+		seen[b] = true
+		for _, tr := range b.tables() {
+			if tr.Schema != "" {
+				continue
+			}
+			key := k.relMay(tr.Name)
+			atDef := b.bodyEnv.named[key]
+			for _, v := range env.visible[key] {
+				if !slices.Contains(atDef, v) {
+					return true
+				}
+			}
+			if slices.ContainsFunc(atDef, visit) {
+				return true
+			}
+		}
+		return false
+	}
+	return visit(b)
+}
+
+// clone copies the environment, so that additions stay invisible to the
+// holders of the original.
+func (e cteEnv) clone() cteEnv {
+	out := cteEnv{
+		visible: make(map[string][]*cteBinding, len(e.visible)),
+		named:   make(map[string][]*cteBinding, len(e.named)),
+		within:  e.within,
+	}
+	maps.Copy(out.visible, e.visible)
+	maps.Copy(out.named, e.named)
+	return out
 }
 
 // collectPresence walks one statement level: catalog relations join
@@ -569,7 +658,7 @@ func collectPresence(t dialect.Tree, env cteEnv,
 
 	// A WITH list is visible to the enclosing SELECT/DML FROM (and to
 	// derived tables) in full — every definition, regardless of order —
-	// so stmtEnv adds them all. A definition's OWN body sees a narrower
+	// so env ends up with them all. A definition's OWN body sees a narrower
 	// scope: the outer environment plus only the definitions that
 	// PRECEDE it in the list. PostgreSQL (and MySQL) resolve a name
 	// inside a non-recursive CTE body against earlier definitions only,
@@ -578,26 +667,25 @@ func collectPresence(t dialect.Tree, env cteEnv,
 	// what keeps that base relation's null-extension hazard from being
 	// dropped. (WITH RECURSIVE is poisoned before recursion, so a
 	// definition's self-visibility never matters here.) SQLite makes a
-	// whole WITH list visible within each body, but analyzing a forward
-	// reference as a base relation only ever ADDS a presence instance or
-	// SKIPS a descent — both conservative for narrowing — so positional
-	// scoping stays sound there too.
-	outer := env
-	stmtEnv := env
+	// whole WITH list visible within each body, so a name with a later
+	// definition can mean that CTE instead: it is resolved positionally
+	// AND everything the later body mentions is poisoned (nameKeys.later).
 	if ctes := t.CTEs(); len(ctes) > 0 {
-		stmtEnv = cloneEnv(outer, len(ctes))
-		preceding := cloneEnv(outer, len(ctes))
+		env = env.clone()
 		for _, def := range ctes {
 			// A definition's body sees the enclosing scope plus only the
 			// definitions preceding it — captured here, at definition
 			// time, and carried with the binding so a reference from any
-			// depth resolves the body against the same scope.
-			b := cteBinding{def: def, bodyEnv: cloneEnv(preceding, 0)}
-			names.bind(preceding, b)
-			names.bind(stmtEnv, b)
+			// depth resolves the body against the same scope. named is
+			// shared, and complete before any body is entered.
+			b := &cteBinding{def: def, bodyEnv: cteEnv{visible: maps.Clone(env.visible), named: env.named}}
+			// Clip: sibling scopes must not append into one backing array.
+			b.bodyEnv.within = append(slices.Clip(env.within), b)
+			names.bind(env, b)
+			key := names.relMay(def.Name)
+			env.named[key] = append(slices.Clip(env.named[key]), b)
 		}
 	}
-	env = stmtEnv
 
 	for _, rel := range t.Relations() {
 		if isGuarded(maxR, rel.Loc) {
@@ -611,7 +699,15 @@ func collectPresence(t dialect.Tree, env cteEnv,
 		if top && len(ctes) > 0 {
 			res.opaque = true
 		}
+		for _, b := range names.later(env, rel) {
+			poison(b.tables(), b.bodyEnv, names, present)
+		}
 		for _, b := range ctes {
+			if names.rebound(b, env) {
+				// The descent below resolves the body where it is defined, so
+				// its verdicts do not hold for what the body reads here.
+				poison(b.tables(), env, names, present)
+			}
 			if b.def.Tree == nil {
 				// A data-modifying CTE (DELETE/UPDATE/INSERT … RETURNING).
 				// The engine attributes its RETURNING columns to the base
@@ -621,7 +717,7 @@ func collectPresence(t dialect.Tree, env cteEnv,
 				// OTHER clean instance of that table in the outer FROM would
 				// vouch for the OID. Poison every table the body mentions so
 				// no path narrows it (design 05 §2b).
-				poison(b.def.PoisonTables, names, present)
+				poison(b.tables(), b.bodyEnv, names, present)
 				continue
 			}
 			// Always descend with the definition's OWN captured body env,
@@ -768,7 +864,7 @@ func descend(sub dialect.Tree, recursive bool, env cteEnv,
 		// projection; poisoning every table this body mentions closes the
 		// nested case (audit-20; PG/MySQL never set Sublink and report no
 		// through-provenance, so this is a no-op there).
-		poison(sub.DeepTables(), names, scratch)
+		poison(sub.DeepTables(), env, names, scratch)
 	} else {
 		collectPresence(sub, env, maxR, names, nullExt, scratch, res, false, memo)
 	}
@@ -786,18 +882,46 @@ func descend(sub dialect.Tree, recursive bool, env cteEnv,
 // attribution while breaking its declared NOT NULL (a set operation's
 // branch attribution, grouping-set nulling, or a DML body's RETURNING
 // of a null-extended join side).
-func poison(refs []dialect.TableRef, names nameKeys, present map[uint32]*presence) {
-	for _, tr := range refs {
-		_, may := names.tables(tr.Schema, tr.Name)
-		for _, tbl := range may {
-			p := present[tbl.OID]
-			if p == nil {
-				p = &presence{}
-				present[tbl.OID] = p
+//
+// refs are the relation names the subquery mentions and env the CTEs in
+// scope there. Engines attribute columns through CTEs too, so a name that
+// may mean a CTE also poisons everything that CTE's body mentions,
+// transitively. The base tables the name may mean are poisoned either way:
+// refs do not say which one is meant (a DML target is the table even
+// under a CTE of its name), and an extra poisoned table only costs an
+// Option. Where bodies are resolved in the scope of their reference, the
+// names in a CTE's body are looked up in env too, which holds every
+// definition the body's own environment has.
+func poison(refs []dialect.TableRef, env cteEnv, names nameKeys, present map[uint32]*presence) {
+	seen := map[*cteBinding]bool{}
+	var visit func(refs []dialect.TableRef, env cteEnv)
+	visit = func(refs []dialect.TableRef, env cteEnv) {
+		for _, tr := range refs {
+			_, may := names.tables(tr.Schema, tr.Name)
+			for _, tbl := range may {
+				p := present[tbl.OID]
+				if p == nil {
+					p = &presence{}
+					present[tbl.OID] = p
+				}
+				p.poisoned = true
 			}
-			p.poisoned = true
+			if tr.Schema != "" {
+				continue
+			}
+			for _, b := range env.named[names.relMay(tr.Name)] {
+				if !seen[b] { // a body can name itself, directly or in a cycle
+					seen[b] = true
+					next := b.bodyEnv
+					if names.refScope {
+						next = env
+					}
+					visit(b.tables(), next)
+				}
+			}
 		}
 	}
+	visit(refs, env)
 }
 
 // AnalyzeAll runs Analyze over every verified rendering and unions the

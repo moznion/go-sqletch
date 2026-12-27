@@ -113,10 +113,20 @@ distrusting the whole statement. Mechanics:
   instance of the base table (e.g. a schema-qualified `public.orgs`)
   would then unsoundly narrow the column
   (`forward_cte_reference_base_table`). SQLite makes a whole WITH list
-  visible within each body, but analyzing a forward reference as a base
-  relation only ever ADDS a presence instance or SKIPS a descent —
-  both conservative for narrowing — so positional scoping stays sound
-  there too.
+  visible within each body, so there the same name means the LATER CTE.
+  The analyzer takes both readings on every dialect: the name is resolved
+  positionally, and every table the later definition's body
+  mentions is poisoned (`later_cte_*`). A visible definition of the name
+  between the reference and the later one hides it. A name read inside its
+  own body is not a later one, so `WITH orgs AS (SELECT … FROM orgs)` keeps its
+  verdicts.
+- MySQL resolves the names in a CTE's body again at each reference, in the
+  scope of the reference (`dialect.CTEReferenceScope`). A WITH nested
+  between the definition and the reference can therefore redefine a table
+  or CTE that the body, or a CTE the body reads, names. Such a reference
+  poisons every table that either reading reaches
+  (`nameKeys.rebound`, `TestNullabilityNameFold_MySQL*`). PostgreSQL and
+  SQLite bind the body where it is defined, so their verdicts do not change.
 - Null-extension compounds: a table inside a derived body is
   null-extended if ITS side is, or if ANY enclosing derived/CTE
   reference sits on a null-extended side.
@@ -126,10 +136,22 @@ distrusting the whole statement. Mechanics:
   union_in_derived_with_direct_instance), grouping sets, or a WITH
   RECURSIVE definition marks every table its body mentions
   (schema-aware, via `DeepTables`) as poisoned; a poisoned OID never
-  narrows, even when another path exposes it cleanly.
-- A data-modifying CTE (nil sub-tree) grants nothing and poisons
-  nothing: it exposes only RETURNING rows of its target table, whose
-  constraints were enforced at write time.
+  narrows, even when another path exposes it cleanly. On SQLite a body
+  that projects a scalar subquery is hazardous too: the engine attributes
+  the column through the subquery, which yields NULL when no row matches.
+- A data-modifying CTE (nil sub-tree) grants nothing and poisons every
+  table its body mentions (`CTEDef.PoisonTables`): PostgreSQL attributes
+  RETURNING columns to base tables that a join inside the DML can
+  null-extend.
+- Poisoning follows CTE names, because engines attribute columns through
+  CTEs. An unqualified name in a hazardous body that may denote a CTE
+  poisons everything that CTE's body mentions, transitively. The mentioned
+  names carry no scope, so `poison` takes every reading: all definitions
+  of the name in the enclosing WITH lists, later ones included
+  (`WITH RECURSIVE`, and any WITH list on SQLite, make them visible), and
+  every base table it may denote (a DML target is the table even when a
+  CTE has its name). A CTE that a hazardous body does not reach keeps its
+  verdicts.
 - Hazard merging over ALL paths resolves the dual-instance case: the
   same table joined directly and wrapped in a null-extended derived
   table is null-extended, period.
@@ -154,11 +176,14 @@ relation, CTE, view, qualifier and column name up through its keys
 
 - A **hazard** lands on everything the name MAY denote ("may" key):
   null extension, inheritance, poisoning, the view kill-switch, the
-  instance count and the ambiguity of a bare column. Two catalog tables
-  can share a "may" key (MySQL `ta` and `TA`); each receives the hazard.
+  instance count and the ambiguity of a bare column. Two catalog tables or
+  two CTEs can share a "may" key (MySQL `ta` and `TA`); each receives the
+  hazard. So does each CTE that poisoning follows and each later CTE that a
+  body may read.
 - A **grant** needs the one thing the name MUST denote ("must" key):
   presence, an `IS NOT NULL` filter and a strict aggregate's argument.
-  Hiding the catalog behind a CTE needs it too.
+  Hiding needs it too: a CTE hides the catalog, and a visible CTE hides a
+  later one, only when the reference must denote it.
 - A reference that only may denote a CTE contributes the CTE body's
   hazards and the catalog table's, and grants nothing. An inner CTE
   replaces an outer one only when both have the same "must" key.
