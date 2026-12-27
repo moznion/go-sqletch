@@ -56,6 +56,10 @@ jobs:
       # go test's default timeout of 10 minutes.
       - name: Policy-weave leak, nullability and shape harnesses on the server dialects (-tags devdb)
         run: go test -tags devdb -timeout 20m -run 'PolicyWeaveNoLeak|NullabilitySound|ShapesSound' -v ./internal/cli/
+      # The schema model of the policy rules for views and inheritance,
+      # judged by PostgreSQL: rows, snapshot and refusals (testing.md §7.5).
+      - name: Policy relation coverage against PostgreSQL (-tags devdb)
+        run: go test -tags devdb -run 'PolicyRelationCoverage_Postgres' -v ./internal/policy/
       # The AST registry records clauses the native oracle accepts and the
       # server refuses; this asks the server.
       - name: Native oracle gaps against the server (-tags devdb)
@@ -102,6 +106,8 @@ jobs:
         run: go test ./internal/dialect/mysql -run '^$' -fuzz=FuzzNativeDescribe -fuzztime=30s
       - name: Query-pattern robustness fuzz (30s)
         run: go test ./internal/pathpat -run '^$' -fuzz=FuzzPattern -fuzztime=30s
+      - name: Policy relation-coverage fuzz, schema model (30s)
+        run: go test ./internal/policy -run '^$' -fuzz='^FuzzPolicyRelationCoverage$' -fuzztime=30s
       - name: Policy-weave tenant-leak fuzz, SQLite engine (30s)
         run: go test ./internal/cli -run '^$' -fuzz=FuzzPolicyWeaveNoLeak_SQLite -fuzztime=30s
       - name: Nullability verdict soundness fuzz, SQLite engine (30s)
@@ -120,6 +126,7 @@ jobs:
             internal/dialect/postgres/testdata/fuzz/
             internal/dialect/mysql/testdata/fuzz/
             internal/pathpat/testdata/fuzz/
+            internal/policy/testdata/fuzz/
             internal/cli/testdata/fuzz/
           if-no-files-found: ignore
 
