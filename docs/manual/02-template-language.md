@@ -43,8 +43,7 @@ Terminology used throughout:
   on, which `@choose` case is selected, …). Every reachable shape is
   statically verified.
 - **slot** — a grammatical position where a construct is allowed. Slots
-  are the reason verification stays linear in template size instead of
-  exponential in shape count.
+  are the reason verification does not have to enumerate every shape.
 - **guard set** — the set of conditions under which a fragment is
   emitted. Used by rule R3 to decide which references are legal where.
 
@@ -175,6 +174,21 @@ parameter needs a `-- @param name: type` directive; expression result
 columns on SQLite need `-- @column`. The full rules — including what an
 annotation means for an `@in` parameter per dialect — are in
 [type annotations](03-annotations.md).
+
+On PostgreSQL the server infers the type from the places that use the
+parameter, and an optional fragment may be one of them. Without the join
+below, `:at` would be compared as `date`; with it, as `timestamptz`:
+
+```sql
+@if-present(org_id)
+JOIN members AS m ON m.user_id = u.id AND m.org_id = :org_id AND m.joined_at <= :at
+@endif
+WHERE u.due_on < :at
+```
+
+`sqletch check` rejects this (SQLETCH211). Write the same cast at every
+occurrence, e.g. `:at::timestamptz`. Parameters whose type is the same
+everywhere need no cast.
 
 ---
 
@@ -606,7 +620,8 @@ neither is related to `mode != 'a'`.
 ## 6. `@choose` — one of a closed set
 
 Select exactly one case from a compile-time-closed set. Each case is
-verified independently, so cost is linear in the number of cases.
+verified, and with several `@choose`/`@order-by` blocks so is every
+pair of cases from two of them.
 
 ```
 @choose(param)
@@ -741,9 +756,11 @@ The alias `bucket` is defined in the constant skeleton, which is why
   must start with the same clause keyword.
 - Case bodies have an **empty guard set**: they may not reference
   relations introduced by optional joins (rule R3).
-- Names defined inside a case are local to it (rule R8) — this is what
-  makes distinct `@choose` parameters non-interacting, and per-case
-  verification sufficient.
+- Names defined inside a case are local to it (rule R8).
+- Cases of different blocks must fit together in every combination,
+  because the caller chooses them independently. A projection case that
+  selects `u.email` next to a `GROUP BY` case that groups only by
+  `u.status` is SQLETCH202; the message names the two cases.
 - The same `@choose` parameter may drive several slots at once; the
   selected case applies to all of them.
 - At most one dynamic construct per `ORDER BY` clause.

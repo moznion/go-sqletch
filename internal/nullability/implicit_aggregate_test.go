@@ -1,6 +1,7 @@
 package nullability
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -237,18 +238,33 @@ func TestAnalyzeAll_GroupingAcrossChooseCases(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(rs) != len(tc.ids) {
-				t.Fatalf("%d renderings, want %d", len(rs), len(tc.ids))
+			// The interaction renderings come last and combine the cases of
+			// two blocks. Judge the others alone first: that verdict cannot
+			// rest on a rendering that has the combination.
+			base := slices.IndexFunc(rs, func(r ast.Rendering) bool { return r.Kind == ast.RenderInteraction })
+			if base < 0 {
+				base = len(rs)
+			}
+			if base != len(tc.ids) {
+				t.Fatalf("%d renderings before the interactions, want %d", base, len(tc.ids))
 			}
 			descs := make([]dialect.Desc, len(rs))
-			for i := range rs {
-				descs[i].Columns = []dialect.ColumnDesc{tc.ids[i], k}
+			for i, r := range rs {
+				c := one
+				if i < base {
+					c = tc.ids[i]
+				} else if strings.Contains(strings.Join(strings.Fields(r.SQL), " "), "x.id AS id") {
+					c = id
+				}
+				descs[i].Columns = []dialect.ColumnDesc{c, k}
 			}
-			got, err := AnalyzeAll(tc.p, tc.fe, rs, descs, foldCatalog(), nil)
-			if err != nil {
-				t.Fatal(err)
+			for _, n := range []int{base, len(rs)} {
+				got, err := AnalyzeAll(tc.p, tc.fe, rs[:n], descs[:n], foldCatalog(), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertNullable(t, got, tc.want)
 			}
-			assertNullable(t, got, tc.want)
 		})
 	}
 }

@@ -319,6 +319,13 @@ After all `Desc`s are in hand (from cache or live):
   ORDER BY case and int8 in another).
 - The agreed OID per param is the **pinned type** (premise P1) that
   codegen bakes into the bind path (06).
+- **Interactions** (02 §1) are compared with the pinned types and never
+  decide one: `SQLETCH210`/`SQLETCH211` with the shape described in
+  words. The generated pgx code does not send OIDs, so PostgreSQL infers
+  the types again for each shape; this comparison is what makes P1 hold
+  there. The fix is an explicit cast at every occurrence. An interaction
+  that the server rejects outright is `SQLETCH201`/`SQLETCH202`, and
+  only the first one per query is reported.
 
 ## 6. Property test (soundness harness)
 
@@ -326,6 +333,17 @@ After all `Desc`s are in hand (from cache or live):
 `shape.Enumerate` (cap: 512 per template in CI) → compose via the P2
 renderer → `Describe` **and** `Plan` each shape against the dev DB
 (spec: prepare + EXPLAIN; EXPLAIN catches planner-stage failures).
+The described types must also equal those of the verification
+renderings: result columns → `SQLETCH210`, parameters → `SQLETCH211`
+(`rules.ShapeTypes`). PostgreSQL infers a parameter's type from the
+fragments that are present, so a shape can prepare and plan and still
+compare under another type than the one §5 pinned. The renderings are
+described again on the same connection, because a reset database gives
+user-defined types new OIDs. On Tier 2 only a different Go type is a
+disagreement; an untyped result (OID 0) is not. Shapes whose `@when`
+conditions contradict each other (`f = true` and `f = false` both off)
+are enumerated but skipped here (`ast.GuardsPossible`): no call composes
+them, and their types may differ.
 Runs under a build tag (`-tags devdb`) in CI with a real container.
 Any failure is, by definition, a compiler bug: the failing (template,
 shape) pair gets checked into `testdata/regression/`.
