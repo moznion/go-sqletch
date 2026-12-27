@@ -2,7 +2,7 @@
 # The whole SMT placement check (README.md). Run from anywhere.
 #
 #   SMT_PYTHON         Python with z3-solver installed (default: python3)
-#   SMT_RELS           largest join tree, 1-4 relations (default: 4)
+#   SMT_RELS           largest join tree, 3 or 4 relations (default: 4)
 #   SMT_WORK           directory for the intermediate files (default: a temp dir)
 #   SMT_SKIP_POSTGRES  set to skip the replay on PostgreSQL (needs Docker
 #                      or SQLETCH_TEST_DSN)
@@ -12,6 +12,9 @@ here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
 py="${SMT_PYTHON:-python3}"
 rels="${SMT_RELS:-4}"
+# Step 3 moves a conjunct to another join's ON clause, which needs two
+# joins; the model has no trees of more than four relations.
+case "$rels" in 3|4) ;; *) echo "SMT_RELS must be 3 or 4" >&2; exit 2 ;; esac
 work="${SMT_WORK:-$(mktemp -d)}"
 mkdir -p "$work"
 dialects=(--dialect postgres --dialect sqlite)
@@ -28,7 +31,7 @@ files() { echo --rels "$1" --cases "$work/cases$1.json" --placements "$work/plac
 
 echo "== 1. weave every join tree of up to $rels relations"
 weave "$rels"
-small=$(( rels < 3 ? rels : 3 ))
+small=3
 [ "$small" = "$rels" ] || weave "$small"
 
 echo "== 2. the model evaluates joins like the engines"

@@ -77,7 +77,7 @@ SMT_PYTHON=$PWD/.venv/bin/python tools/placement-smt/run.sh
 ```
 
 `run.sh` runs the four steps and fails on any finding. Variables:
-`SMT_RELS` (largest tree, default 4), `SMT_WORK` (where the
+`SMT_RELS` (largest tree, 3 or 4, default 4), `SMT_WORK` (where the
 intermediate files go), `SMT_SKIP_POSTGRES` (skip the PostgreSQL
 replay, which needs Docker or `SQLETCH_TEST_DSN`).
 

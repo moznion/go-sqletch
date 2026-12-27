@@ -17,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       rels:
-        description: "Largest number of relations in a join tree (1-4)"
+        description: "Largest number of relations in a join tree (3 or 4)"
         required: false
         default: "4"
 
