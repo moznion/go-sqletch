@@ -333,7 +333,10 @@ fragments that are present, so a shape can prepare and plan and still
 compare under another type than the one §5 pinned. The renderings are
 described again on the same connection, because a reset database gives
 user-defined types new OIDs. On Tier 2 only a different Go type is a
-disagreement; an untyped result (OID 0) is not.
+disagreement; an untyped result (OID 0) is not. Shapes whose `@when`
+conditions contradict each other (`f = true` and `f = false` both off)
+are enumerated but skipped here (`ast.GuardsPossible`): no call composes
+them, and their types may differ.
 Runs under a build tag (`-tags devdb`) in CI with a real container.
 Any failure is, by definition, a compiler bug: the failing (template,
 shape) pair gets checked into `testdata/regression/`.

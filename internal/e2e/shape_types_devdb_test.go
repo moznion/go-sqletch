@@ -90,6 +90,26 @@ WHERE u.id >= :min
   AND (u.id = :min OR u.status = :status)
 @endif
 ORDER BY u.id;`, nil},
+	// One of the two joins is always there, so :at always is a
+	// timestamptz; no call reaches the shape without both.
+	{"complementary @when joins", `SELECT u.id FROM users AS u
+@when(joined = true)
+JOIN organization_users AS a ON a.user_id = u.id AND a.joined_at <= :at
+@end
+@when(joined = false)
+JOIN organization_users AS b ON b.user_id = u.id AND b.joined_at > :at
+@end
+WHERE u.due_on < :at
+ORDER BY u.id;`, nil},
+	{"@when with a value that neither names", `SELECT u.id FROM users AS u
+@when(mode = 'a')
+JOIN organization_users AS a ON a.user_id = u.id AND a.joined_at <= :at
+@end
+@when(mode = 'b')
+JOIN organization_users AS b ON b.user_id = u.id AND b.joined_at > :at
+@end
+WHERE u.due_on < :at
+ORDER BY u.id;`, []diagnostics.Code{diagnostics.CodeParamAgreement}},
 	// The enum's OID differs between the committed cache and the reset
 	// database; comparing the two would report SQLETCH211 here.
 	{"user-defined type after a reset", `SELECT u.id, u.severity FROM users AS u
