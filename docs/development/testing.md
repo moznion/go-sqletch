@@ -250,7 +250,9 @@ and template DoS is a known limitation).
    logical parameters ask for (§7.6; `FuzzPolicyWeaveTreeBinds_SQLite`).
    The same expectation judges a set of policies in every order of its
    declarations (§7.7; `FuzzPolicySetOrder_SQLite`).
-7. Robustness/determinism of offline oracles (`FuzzNativeDescribe`).
+7. That a run is a function of the project's files: an edited project
+   against a fresh one (§7.8; `FuzzWarmCold_SQLite`).
+8. Robustness/determinism of offline oracles (`FuzzNativeDescribe`).
 
 Inputs crossing the trust boundary (LSP inbound frames, committed cache
 files) SHOULD have robustness targets.
@@ -315,8 +317,8 @@ files) SHOULD have robustness targets.
 
 | Lane | Targets | Budget | Corpus |
 |---|---|---|---|
-| PR smoke (`ci.yml`) | the twelve plain targets | 30 s each | empty every run |
-| Nightly (`fuzz-nightly.yml`) | all seventeen, server dialects included | 10 min each (dispatchable) | committed to the `fuzz-corpus` branch, compounding |
+| PR smoke (`ci.yml`) | the plain targets except `FuzzWarmCold_SQLite` (twelve) | 30 s each | empty every run |
+| Nightly (`fuzz-nightly.yml`) | all eighteen, server dialects included | 10 min each (dispatchable) | committed to the `fuzz-corpus` branch, compounding |
 | Seeds in `go test` | every target | — | `f.Add` + `testdata/fuzz/` |
 
 The SMT check of §7.4 is a separate nightly workflow
@@ -474,6 +476,39 @@ nothing.
 - **A refusal instead of rows** (SQLETCH125/124) is accepted only where
   a restricting policy's table is read in a subquery, and it must then
   be the outcome in every order.
+
+### 7.8 An edited project against a fresh one
+
+The committed cache and the generated files outlive the run that wrote
+them, so a run can be wrong only because of what an earlier run left.
+`FuzzWarmCold_SQLite` (`internal/cli`; SQLite, so no container) walks a
+project through edits and compares every state with a fresh project.
+
+- **Generated**: a starting state (one of four schemas, one of four
+  policy sets, nine queries each absent or in one of two texts) and up
+  to three edits, each changing exactly one element: the schema, the
+  policy set, or one query (added, removed, rewritten). States that are
+  refused are part of the space: a missing column, a view no policy
+  designates, an opt-out naming no policy, a subquery no policy can
+  scope.
+- **The expectation is a fresh project with the same files**, generated
+  cold. The edited project, which still holds the cache and the output
+  of every earlier state, must report the same diagnostics in the same
+  order and hold the same generated files and the same cache tree, byte
+  for byte. Only the project directory's path is taken out of the
+  diagnostics.
+- **A repeated run** (`check`, `generate`, `check`) on an accepted state
+  is offline, has no miss, reports the same diagnostics in the same
+  order and changes no file.
+- **Not compared**: the generated files of an accepted state without
+  any query. A target that matches no file is not tracked (design 19
+  §5), so its earlier package stays until a query returns.
+
+One run of a trajectory is about ten `generate` runs, so the target runs
+nightly only; `TestWarmCold_FixedTrajectories` and
+`TestWarmCold_GeneratorIsLive` (60 trajectories) run in `go test`.
+PostgreSQL's catalog epoch, which needs a database whose OIDs change, is
+`TestCatalogEpoch_ResetDevDBKeepsNullability`.
 
 ## 8. Gates before a change is "done"
 
