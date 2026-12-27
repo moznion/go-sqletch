@@ -132,10 +132,27 @@ The cache is an optimization, never a source of truth: entries are
 keyed by the full rendered SQL plus a schema fingerprint, verified on
 read, and safe to delete at any time.
 
+## Using a coding agent
+
+This repository ships an [Agent Skill](https://agentskills.io/) that
+teaches a coding agent the template language, the generate/check
+workflow, and the fixes for common diagnostics. Install it into your
+project with the GitHub CLI:
+
+```console
+$ gh skill install moznion/go-sqletch sqletch --agent claude-code
+```
+
+`--agent` selects the agent (`codex`, `cursor`, `github-copilot`, …).
+Without the GitHub CLI, copy
+[`skills/sqletch/`](../../skills/sqletch/) into your agent's skills
+directory, such as `.claude/skills/`.
+
 ## Where to next
 
 - The construct vocabulary: [template language](02-template-language.md)
 - Type annotations for MySQL/SQLite: [annotations](03-annotations.md)
 - Dialect specifics: [dialects](04-dialects.md)
 - Editor setup (LSP + highlighting): [editors](09-editors.md)
+- Working with a coding agent: [the sqletch skill](#using-a-coding-agent)
 - Coming from sqlc: [migration guide](10-sqlc-migration.md)
