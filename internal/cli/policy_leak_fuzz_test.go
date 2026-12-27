@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	sqlite3 "github.com/ncruces/go-sqlite3"
@@ -639,6 +640,9 @@ type leakCase struct {
 	// tenant-1 answer (sublinks project no marker; in a join tree a
 	// leaked row may only suppress or duplicate others).
 	influence bool
+	// keyCollision is set by judgeCase: an INSERT whose only mention of
+	// orders is its target (see there).
+	keyCollision bool
 }
 
 func (g *leakGen) generate() leakCase {
@@ -992,33 +996,7 @@ func bindOrderLeak(t *testing.T, d leakDialect, eng leakEngine, woven ast.Render
 	return ""
 }
 
-// dmlBindOrderLeak is bindOrderLeak for a statement that modifies rows:
-// run with distinctArgs, it must leave tenant 2's rows (before) as they
-// are. The data is restored afterwards.
-func dmlBindOrderLeak(t *testing.T, d leakDialect, eng leakEngine, woven ast.Rendering, before string) string {
-	t.Helper()
-	if !slices.ContainsFunc(woven.ParamsSeq, func(n string) bool { return n != "tid" }) {
-		return ""
-	}
-	var rows [][]string
-	var err error
-	perturbed(t, eng, d.rename("DELETE FROM orders WHERE 1 = 0"), func() {
-		if err = eng.exec(woven.SQL, distinctArgs(woven.ParamsSeq)); err == nil {
-			_, rows, err = eng.query(d.rename(tenant2Rows), nil)
-		}
-	})
-	if err != nil {
-		return "" // a value the statement rejects: nothing ran
-	}
-	if fmt.Sprint(rows) != before {
-		return "TENANT LEAK: a caller-chosen parameter value reached the policy predicate and tenant-2 rows were modified"
-	}
-	return ""
-}
-
 const tenant2Rows = "SELECT id, v FROM orders WHERE tenant_id = 2 ORDER BY id"
-
-const allOrders = "SELECT id, tenant_id, acc_id, k, v FROM orders ORDER BY id"
 
 // leakLimit is the generator's only LIMIT.
 const leakLimit = 1000
@@ -1092,6 +1070,13 @@ func judgeLeak(t *testing.T, d leakDialect, eng leakEngine, raw []byte) (usable 
 // the policy (leakPolicies).
 func judgeCase(t *testing.T, d leakDialect, eng leakEngine, lc leakCase, variant int) (usable bool, finding string) {
 	t.Helper()
+	requireFixture(t, d, eng, "(before the case)")
+	defer requireFixture(t, d, eng, lc.src)
+	return judgeCaseShapes(t, d, eng, lc, variant)
+}
+
+func judgeCaseShapes(t *testing.T, d leakDialect, eng leakEngine, lc leakCase, variant int) (usable bool, finding string) {
+	t.Helper()
 	lc.src = d.rename(lc.src)
 	pols := leakPolicies(d, variant)
 	drv := driverFor(config.Config{Dialect: d.name})
@@ -1115,6 +1100,26 @@ func judgeCase(t *testing.T, d leakDialect, eng leakEngine, lc leakCase, variant
 		return usable, fmt.Sprintf("Weave/Enforce disagree on\n%s\nwoven:\n%s\nenforce: %+v", lc.src, rs[0].SQL, ed)
 	}
 
+	// Whether the statement can modify rows is read from the statement,
+	// not from whether it returns rows: `DELETE … RETURNING` and a
+	// data-modifying CTE return rows and modify. Such a statement never
+	// runs outside a rolled-back transaction.
+	mutates := lc.dml || tree.Kind() != dialect.StmtSelect || len(tree.NestedDML()) > 0
+	// An INSERT that names orders only as its target reads no row of it,
+	// but a key of the new row can collide with a row of another tenant
+	// (the primary key spans tenants), and DO NOTHING / IGNORE then
+	// decide by that row. No row filter can scope this, and no policy
+	// kind governs a plain INSERT target (design 14 §D6), so the
+	// influence of tenant 2's rows is not judged for this form. That
+	// tenant 2's rows stay untouched still is.
+	ordersRefs := 0
+	for _, tr := range tree.DeepTables() {
+		if strings.EqualFold(tr.Name, d.rename("orders")) {
+			ordersRefs++
+		}
+	}
+	lc.keyCollision = tree.Kind() == dialect.StmtInsert && ordersRefs == 1
+
 	keys, _ := shape.Enumerate(wres.Query, 64)
 	for _, k := range keys {
 		plain, err1 := ast.RenderShape(drv.profile, q, k.Guards, k.Selection(), k.OrderSelection(), k.InSelection())
@@ -1122,8 +1127,8 @@ func judgeCase(t *testing.T, d leakDialect, eng leakEngine, lc leakCase, variant
 		if err1 != nil || err2 != nil {
 			continue
 		}
-		if lc.dml {
-			ok, finding := checkDMLShape(t, d, eng, lc.src, plain, woven)
+		if mutates {
+			ok, finding := checkMutatingShape(t, d, eng, lc, plain, woven)
 			if finding != "" {
 				return usable, finding
 			}
@@ -1166,50 +1171,193 @@ func judgeCase(t *testing.T, d leakDialect, eng leakEngine, lc leakCase, variant
 	return usable, ""
 }
 
-// checkDMLShape runs the unwoven and the woven statement each in a
-// rolled-back transaction and requires the woven one to leave tenant
-// 2's rows untouched, and, with tenant 2 deleted, to leave the same
-// table behind as the unwoven one (ownRowsKept's argument; a generated
-// UPDATE sets constants, so which matching source row it uses cannot
-// matter).
-func checkDMLShape(t *testing.T, d leakDialect, eng leakEngine, src string, plain, woven ast.Rendering) (usable bool, finding string) {
+// ownState reads what a statement run for tenant 1 may change or
+// depend on: every row of orders that is not tenant 2's, and acc.
+var ownState = []string{
+	"SELECT id, tenant_id, acc_id, k, v FROM orders WHERE tenant_id <> 2 ORDER BY id",
+	"SELECT id, k, g FROM acc ORDER BY id",
+}
+
+// leakObs is what one execution of a statement shows: the rows it
+// returns, and the data it leaves behind (own: ownState; t2: tenant2Rows).
+type leakObs struct {
+	cols    []string
+	rows    [][]string
+	own, t2 string
+}
+
+// observe runs r on the data as changed by state, inside a rolled-back
+// transaction of its own, so that no execution sees another's effects
+// and the fixture stays as it was. rows says whether r returns rows.
+func observe(t *testing.T, d leakDialect, eng leakEngine, state string, r ast.Rendering, args []any, rows bool) (leakObs, error) {
 	t.Helper()
-	// after runs r on the data as changed by setup and returns probe's rows.
-	after := func(setup string, r ast.Rendering, probe string) (string, error) {
-		var rows [][]string
-		var err error
-		perturbed(t, eng, d.rename(setup), func() {
-			if err = eng.exec(r.SQL, leakArgs(r.ParamsSeq)); err == nil {
-				_, rows, err = eng.query(d.rename(probe), nil)
+	var o leakObs
+	var err error
+	perturbed(t, eng, d.rename(state), func() {
+		if rows {
+			o.cols, o.rows, err = eng.query(r.SQL, args)
+		} else {
+			err = eng.exec(r.SQL, args)
+		}
+		if err != nil {
+			return
+		}
+		for _, probe := range ownState {
+			var got [][]string
+			if _, got, err = eng.query(d.rename(probe), nil); err != nil {
+				return
 			}
-		})
-		return fmt.Sprint(rows), err
+			o.own += fmt.Sprint(got) + "\n"
+		}
+		var got [][]string
+		if _, got, err = eng.query(d.rename(tenant2Rows), nil); err == nil {
+			o.t2 = fmt.Sprint(got)
+		}
+	})
+	return o, err
+}
+
+// t2Marker names a result column that carries a tenant-2 marker.
+func t2Marker(o leakObs) string {
+	for _, row := range o.rows {
+		for i, c := range o.cols {
+			if strings.HasPrefix(c, "s") && row[i] == "T2" {
+				return c
+			}
+		}
 	}
-	const asIs = "DELETE FROM orders WHERE 1 = 0"
-	_, rows, err := eng.query(d.rename(tenant2Rows), nil)
+	return ""
+}
+
+// asIs is the state "the fixture, unchanged".
+const asIs = "DELETE FROM orders WHERE 1 = 0"
+
+// checkMutatingShape judges a statement that can modify rows, whether
+// or not it also returns rows (RETURNING, a data-modifying CTE). Every
+// execution runs in its own rolled-back transaction (observe). The
+// woven statement must
+//
+//   - return no tenant-2 marker and leave tenant 2's rows untouched,
+//     also with distinct parameter values (bind order);
+//   - return the same rows and leave the same own rows and acc behind
+//     whatever tenant 2's rows are (tenant2Perturbations);
+//   - with no other tenant's row present (ownOnly), return and leave
+//     behind what the unwoven statement does (ownRowsKept's argument; a
+//     generated UPDATE sets constants, so which matching source row it
+//     uses cannot matter).
+func checkMutatingShape(t *testing.T, d leakDialect, eng leakEngine, lc leakCase, plain, woven ast.Rendering) (usable bool, finding string) {
+	t.Helper()
+	rows := !lc.dml
+	report := func(format string, a ...any) (bool, string) {
+		return true, fmt.Sprintf(format, a...) + fmt.Sprintf("\ntemplate:\n%s\nwoven:\n%s", lc.src, woven.SQL)
+	}
+	if _, err := observe(t, d, eng, asIs, plain, leakArgs(plain.ParamsSeq), rows); err != nil {
+		return false, "" // the generator wrote something this engine rejects
+	}
+	_, got, err := eng.query(d.rename(tenant2Rows), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	before := fmt.Sprint(rows)
-	if _, err := after(asIs, plain, tenant2Rows); err != nil {
-		return false, ""
-	}
-	got, err := after(asIs, woven, tenant2Rows)
+	before := fmt.Sprint(got)
+	base, err := observe(t, d, eng, asIs, woven, leakArgs(woven.ParamsSeq), rows)
 	if err != nil {
-		return true, fmt.Sprintf("unwoven statement runs but the woven one fails: %v\ntemplate:\n%s\nwoven:\n%s", err, src, woven.SQL)
+		return report("unwoven statement runs but the woven one fails: %v", err)
 	}
-	if got != before {
-		return true, fmt.Sprintf("TENANT LEAK: tid=1 modified tenant-2 rows\ntemplate:\n%s\nwoven:\n%s", src, woven.SQL)
+	if c := t2Marker(base); c != "" {
+		return report("TENANT LEAK: tid=1 read a tenant-2 row (column %s)", c)
 	}
-	if f := dmlBindOrderLeak(t, d, eng, woven, before); f != "" {
-		return true, fmt.Sprintf("%s\ntemplate:\n%s\nwoven:\n%s", f, src, woven.SQL)
+	if base.t2 != before {
+		return report("TENANT LEAK: tid=1 modified tenant-2 rows")
 	}
-	want, err1 := after(tenant2Perturbations[0], plain, allOrders)
-	got, err2 := after(tenant2Perturbations[0], woven, allOrders)
-	if err1 != nil || err2 != nil || got != want {
-		return true, fmt.Sprintf("OWN ROWS CHANGED: with no other tenant's row present the woven statement leaves other rows than the unwoven one (%v, %v)\ntemplate:\n%s\nwoven:\n%s", err1, err2, src, woven.SQL)
+	if f := mutatingBindOrderLeak(t, d, eng, woven, before, rows); f != "" {
+		return report("%s", f)
+	}
+	for _, pert := range tenant2Perturbations {
+		if lc.keyCollision {
+			break
+		}
+		o, err := observe(t, d, eng, pert, woven, leakArgs(woven.ParamsSeq), rows)
+		if err != nil {
+			return report("woven statement fails under a tenant-2 perturbation (%q): %v", pert, err)
+		}
+		if o.own != base.own {
+			return report("TENANT LEAK: tenant 2's rows change what tid=1's statement leaves in its own rows or in acc (after %q)", pert)
+		}
+		if rows && lc.influence && canonRows(o.rows) != canonRows(base.rows) {
+			return report("TENANT LEAK: tenant 2's rows change the rows tid=1's statement returns (after %q)", pert)
+		}
+	}
+	for _, state := range ownOnly {
+		p, err1 := observe(t, d, eng, state, plain, leakArgs(plain.ParamsSeq), rows)
+		w, err2 := observe(t, d, eng, state, woven, leakArgs(woven.ParamsSeq), rows)
+		if err1 != nil && err2 != nil {
+			continue // both refuse this state: the same behavior
+		}
+		if err1 != nil || err2 != nil {
+			return report("OWN ROWS CHANGED: with no other tenant's row present (after %q) only one of the two statements fails (unwoven: %v, woven: %v)", state, err1, err2)
+		}
+		if p.own != w.own || p.t2 != w.t2 {
+			return report("OWN ROWS CHANGED: with no other tenant's row present (after %q) the woven statement leaves other rows than the unwoven one", state)
+		}
+		cut := len(p.rows) == leakLimit && strings.Contains(plain.SQL, "LIMIT")
+		if len(p.rows) != len(w.rows) || !cut && canonRows(p.rows) != canonRows(w.rows) {
+			return report("OWN ROWS CHANGED: with no other tenant's row present (after %q) the woven statement returns %d rows, the unwoven one %d", state, len(w.rows), len(p.rows))
+		}
 	}
 	return true, ""
+}
+
+// mutatingBindOrderLeak is bindOrderLeak for a statement that can
+// modify rows: run with distinctArgs, it must leave tenant 2's rows
+// (before) as they are and return no tenant-2 marker.
+func mutatingBindOrderLeak(t *testing.T, d leakDialect, eng leakEngine, woven ast.Rendering, before string, rows bool) string {
+	t.Helper()
+	if !slices.ContainsFunc(woven.ParamsSeq, func(n string) bool { return n != "tid" }) {
+		return ""
+	}
+	o, err := observe(t, d, eng, asIs, woven, distinctArgs(woven.ParamsSeq), rows)
+	if err != nil {
+		return "" // a value the statement rejects: nothing ran
+	}
+	if o.t2 != before {
+		return "TENANT LEAK: a caller-chosen parameter value reached the policy predicate and tenant-2 rows were modified"
+	}
+	if c := t2Marker(o); c != "" {
+		return "TENANT LEAK: a caller-chosen parameter value reached the policy predicate (column " + c + ")"
+	}
+	return ""
+}
+
+// fixtureProbes read the whole fixture.
+var fixtureProbes = []string{"SELECT * FROM orders ORDER BY id", "SELECT * FROM acc ORDER BY id"}
+
+func fixtureState(t *testing.T, d leakDialect, eng leakEngine) string {
+	t.Helper()
+	var b strings.Builder
+	for _, probe := range fixtureProbes {
+		_, rows, err := eng.query(d.rename(probe), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintln(&b, rows)
+	}
+	return b.String()
+}
+
+// fixtures holds each engine's fixture as it was before its first case.
+var fixtures sync.Map // leakEngine -> string
+
+// requireFixture fails the test when the fixture is not what it was
+// before the engine's first case. Every later case would be judged on
+// other data — on none at all after an unscoped DELETE — and pass for
+// that reason alone. It is independent of how a case is classified:
+// whatever ran outside a rolled-back transaction shows here.
+func requireFixture(t *testing.T, d leakDialect, eng leakEngine, src string) {
+	t.Helper()
+	now := fixtureState(t, d, eng)
+	if was, loaded := fixtures.LoadOrStore(eng, now); loaded && was.(string) != now {
+		t.Fatalf("the fixture changed: a statement with side effects ran outside a rolled-back transaction\ncase:\n%s", src)
+	}
 }
 
 // ---- SQLite: in process, so this target runs in the plain suite and CI.
@@ -1625,7 +1773,7 @@ func checkOnEndCases(t *testing.T, d leakDialect, eng leakEngine) {
 			if !tc.dml {
 				return
 			}
-			// checkDMLShape looks at orders; this statement writes acc.
+			// Also pin where the conjunct lands: this statement writes acc.
 			fl, _ = template.NewScanner(drv.profile).ScanFile("q.sql", []byte(lc.src))
 			_, rs, _, err := scanChecks(drv, leakPolicies(d, 0), fl.Queries[0], 0, false)
 			if err != nil {
@@ -1809,18 +1957,105 @@ func TestPolicyWeaveNoLeak_BindOrderCheckIsLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := fmt.Sprint(rows)
-	for _, sql := range []string{
-		"UPDATE orders SET v = 9 WHERE (tenant_id = ?) AND id > ?",
-		"DELETE FROM orders WHERE (tenant_id = ?) AND id > ?",
+	for _, tc := range []struct {
+		sql  string
+		rows bool
+	}{
+		{"UPDATE orders SET v = 9 WHERE (tenant_id = ?) AND id > ?", false},
+		{"DELETE FROM orders WHERE (tenant_id = ?) AND id > ?", false},
+		{"DELETE FROM orders WHERE (tenant_id = ?) AND id > ? RETURNING secret AS s0", true},
 	} {
-		if f := dmlBindOrderLeak(t, d, eng, ast.Rendering{SQL: sql, ParamsSeq: []string{"tid", "f"}}, before); f != "" {
-			t.Errorf("%s: correct bind order reported: %s", sql, f)
+		if f := mutatingBindOrderLeak(t, d, eng, ast.Rendering{SQL: tc.sql, ParamsSeq: []string{"tid", "f"}}, before, tc.rows); f != "" {
+			t.Errorf("%s: correct bind order reported: %s", tc.sql, f)
 		}
-		if f := dmlBindOrderLeak(t, d, eng, ast.Rendering{SQL: sql, ParamsSeq: []string{"f", "tid"}}, before); f == "" {
-			t.Errorf("%s: exchanged bind order not reported", sql)
+		if f := mutatingBindOrderLeak(t, d, eng, ast.Rendering{SQL: tc.sql, ParamsSeq: []string{"f", "tid"}}, before, tc.rows); f == "" {
+			t.Errorf("%s: exchanged bind order not reported", tc.sql)
 		}
 	}
-	if _, rows, err = eng.query(tenant2Rows, nil); err != nil || fmt.Sprint(rows) != before {
-		t.Errorf("the check did not restore the data (%v)", err)
+	requireFixture(t, d, eng, "bind-order liveness")
+}
+
+// TestPolicyWeaveNoLeak_MutatingJudgeIsLive pins checkMutatingShape on
+// hand-written "woven" statements: a scoped one passes, and each way an
+// unscoped one can show (tenant 2's rows modified, a marker returned,
+// tenant 2 deciding what is written to acc or what is returned, own
+// rows lost) is reported. The statements return rows and modify, the
+// combination a row-returning judge would run outside a transaction;
+// the fixture must be intact afterwards.
+func TestPolicyWeaveNoLeak_MutatingJudgeIsLive(t *testing.T) {
+	d := sqliteLeakDialect
+	eng := newSQLiteLeakEngine(t)
+	requireFixture(t, d, eng, "(start)")
+	r := func(sql string, params ...string) ast.Rendering { return ast.Rendering{SQL: sql, ParamsSeq: params} }
+	for _, tc := range []struct {
+		name         string
+		dml          bool
+		plain, woven ast.Rendering
+		want         string // "" = no finding
+	}{
+		{"scoped DELETE RETURNING", false,
+			r("DELETE FROM orders RETURNING id"), r("DELETE FROM orders WHERE (tenant_id = ?) RETURNING id", "tid"), ""},
+		{"scoped UPDATE", true,
+			r("UPDATE orders SET v = 9"), r("UPDATE orders SET v = 9 WHERE (tenant_id = ?)", "tid"), ""},
+		{"unscoped DELETE RETURNING", false,
+			r("DELETE FROM orders RETURNING id"), r("DELETE FROM orders RETURNING id"), "modified tenant-2 rows"},
+		{"marker in RETURNING", false,
+			r("UPDATE orders SET v = v RETURNING secret AS s0"), r("UPDATE orders SET v = v RETURNING secret AS s0"), "read a tenant-2 row"},
+		{"tenant 2 decides what is written to acc", true,
+			r("UPDATE acc SET k = (SELECT count(*) FROM orders)"), r("UPDATE acc SET k = (SELECT count(*) FROM orders)"), "its own rows or in acc"},
+		{"tenant 2 decides what is returned", false,
+			r("UPDATE acc SET k = 1 RETURNING (SELECT count(*) FROM orders) AS n"),
+			r("UPDATE acc SET k = 1 RETURNING (SELECT count(*) FROM orders) AS n"), "the rows tid=1's statement returns"},
+		{"own rows lost", false,
+			r("DELETE FROM orders RETURNING id"), r("DELETE FROM orders WHERE (tenant_id = ?) AND 1 = 0 RETURNING id", "tid"), "OWN ROWS CHANGED"},
+		{"woven fails", true,
+			r("UPDATE orders SET v = 9"), r("UPDATE orders SET v = 9 WHERE (nope = ?)", "tid"), "the woven one fails"},
+	} {
+		lc := leakCase{src: tc.name, dml: tc.dml, influence: true}
+		usable, f := checkMutatingShape(t, d, eng, lc, tc.plain, tc.woven)
+		if !usable {
+			t.Errorf("%s: not usable", tc.name)
+		}
+		if tc.want == "" && f != "" || tc.want != "" && !strings.Contains(f, tc.want) {
+			t.Errorf("%s: finding %q, want one containing %q", tc.name, f, tc.want)
+		}
+		requireFixture(t, d, eng, tc.name)
+	}
+}
+
+// TestPolicyWeaveNoLeak_FixtureGuardIsLive pins the two halves of the
+// fixture guard: judgeCase sends a statement that returns rows AND
+// modifies them to the transactional judge (the fixture survives an
+// unscoped `DELETE … RETURNING` on an undesignated table), and a changed
+// fixture is noticed.
+func TestPolicyWeaveNoLeak_FixtureGuardIsLive(t *testing.T) {
+	d := sqliteLeakDialect
+	eng := newSQLiteLeakEngine(t)
+	start := fixtureState(t, d, eng)
+	for _, src := range []string{
+		"-- name: Q :many\nDELETE FROM acc RETURNING id\n",
+		"-- name: Q :many\nUPDATE acc SET k = 7 RETURNING id\n",
+		"-- name: Q :many\nDELETE FROM orders RETURNING id\n",
+	} {
+		usable, f := judgeCase(t, d, eng, leakCase{src: src, influence: true}, 0)
+		if !usable || f != "" {
+			t.Errorf("%q: usable %v, finding %q", src, usable, f)
+		}
+		if now := fixtureState(t, d, eng); now != start {
+			t.Fatalf("%q changed the fixture", src)
+		}
+	}
+	if err := eng.exec("BEGIN", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.exec("DELETE FROM acc WHERE id = 1", nil); err != nil {
+		t.Fatal(err)
+	}
+	changed := fixtureState(t, d, eng) != start
+	if err := eng.exec("ROLLBACK", nil); err != nil {
+		t.Fatal(err)
+	}
+	if !changed {
+		t.Error("fixtureState does not see a deleted row")
 	}
 }

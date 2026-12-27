@@ -272,7 +272,15 @@ files) SHOULD have robustness targets.
 - **Distinct values for distinct parameters** wherever the property
   depends on bind order: with one value for all of them, a rendering
   whose placeholders and bind order disagree runs as intended
-  (`bindOrderLeak`, `dmlBindOrderLeak`).
+  (`bindOrderLeak`, `mutatingBindOrderLeak`).
+- **No execution outside a rolled-back transaction for a statement that
+  can modify rows**, decided from the statement (its kind, a
+  data-modifying CTE), never from whether it returns rows: `DELETE …
+  RETURNING` returns rows and empties the table. Such a statement is
+  judged by the rows it returns and by the data it leaves behind
+  (`checkMutatingShape`), and the oracle asserts after every case that
+  its fixture is unchanged (`requireFixture`): on changed data every
+  later case passes for the wrong reason.
 - **Seeds** for every historic bug in the target's class, in generator
   form where the target has a generator.
 - **A demonstrated kill.** When a target is added, re-inject at least
