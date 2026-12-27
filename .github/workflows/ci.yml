@@ -50,12 +50,12 @@ jobs:
       - name: Oracle ground-truth corpus (server re-derivation, -tags devdb)
         run: go test -tags devdb -v ./internal/corpus/
       # The server-dialect fuzz harnesses (policy-weave leak on
-      # PostgreSQL/MySQL, nullability verdicts on PostgreSQL): their
+      # PostgreSQL/MySQL, nullability verdicts and shape soundness on PostgreSQL): their
       # liveness guards, historic counterexamples and committed seed
       # inputs (fuzzing itself is nightly). Together they need more than
       # go test's default timeout of 10 minutes.
-      - name: Policy-weave leak and nullability harnesses on the server dialects (-tags devdb)
-        run: go test -tags devdb -timeout 20m -run 'PolicyWeaveNoLeak|NullabilitySound' -v ./internal/cli/
+      - name: Policy-weave leak, nullability and shape harnesses on the server dialects (-tags devdb)
+        run: go test -tags devdb -timeout 20m -run 'PolicyWeaveNoLeak|NullabilitySound|ShapesSound' -v ./internal/cli/
       - name: Offline check against the committed example caches
         run: |
           for d in postgres mysql sqlite; do
@@ -86,6 +86,8 @@ jobs:
           go-version-file: "go.mod"
       - name: Scanner fuzz (30s, all three lexer profiles)
         run: go test ./internal/template -run '^$' -fuzz=FuzzScan -fuzztime=30s
+      - name: Formatter fuzz (30s)
+        run: go test ./internal/template -run '^$' -fuzz=FuzzFormat -fuzztime=30s
       - name: Compose/render differential fuzz (30s)
         run: go test ./internal/codegen -run '^$' -fuzz=FuzzComposeConformance -fuzztime=30s
       - name: Provenance-flag drift fuzz (30s)

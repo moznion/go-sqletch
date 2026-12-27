@@ -1084,11 +1084,12 @@ func AnalyzeAll(profile dialect.LexerProfile, fe dialect.Frontend, rs []ast.Rend
 // AnalyzeAllVerdicts is AnalyzeAll with reasons: the union keeps the
 // first rendering's reason while a column stays non-nullable and
 // adopts the flipping rendering's reason when one turns it nullable.
-// Renderings vary one @choose block at a time, so a column, an aggregate and
-// a GROUP BY clause (none, or one with grouping sets) that come from different
-// blocks meet in no rendering: their grouping is taken over all of them. It is
-// the only property of a shape outside a select item that decides whether the
-// item is NULL and that a @choose case can change: FROM, WHERE filters and set
+// A column, an aggregate and a GROUP BY clause (none, or one with grouping
+// sets) can come from different @choose blocks. Renderings combine the cases of
+// at most two blocks, so all three may meet in none: their grouping is taken
+// over all of them, whichever shapes the enumeration has. It is the only
+// property of a shape outside a select item that decides whether the item is
+// NULL and that a @choose case can change: FROM, WHERE filters and set
 // operations are the same in every rendering, up to guarded fragments, which
 // never narrow.
 func AnalyzeAllVerdicts(profile dialect.LexerProfile, fe dialect.Frontend, rs []ast.Rendering, descs []dialect.Desc,

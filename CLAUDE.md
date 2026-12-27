@@ -30,6 +30,7 @@ golangci-lint run --build-tags devdb ./... # must be 0 issues before "done"
 goimports -w .                             # run after every change
 go run ./cmd/sqletch generate --config examples/postgres/sqletch.yaml
 go test ./internal/template -run '^$' -fuzz=FuzzScan -fuzztime=15s
+go test ./internal/template -run '^$' -fuzz=FuzzFormat -fuzztime=15s
 go test ./internal/codegen  -run '^$' -fuzz=FuzzComposeConformance -fuzztime=15s
 go test ./internal/dialect/postgres -run '^$' -fuzz=FuzzProvenanceFlags -fuzztime=15s
 go test ./internal/dialect/postgres -run '^$' -fuzz=FuzzLexerVsPgScan -fuzztime=15s
@@ -41,11 +42,12 @@ go test -tags devdb ./internal/cli -run '^$' -fuzz=FuzzPolicyWeaveNoLeak_Postgre
 go test -tags devdb ./internal/cli -run '^$' -fuzz=FuzzPolicyWeaveNoLeak_MySQL -fuzztime=60s -parallel=4
 go test -tags devdb ./internal/cli -run '^$' -fuzz=FuzzNullabilitySound_Postgres -fuzztime=60s -parallel=4 -fuzzminimizetime=1x
 go test -tags devdb ./internal/cli -run '^$' -fuzz=FuzzNullabilitySound_MySQL -fuzztime=60s -parallel=4 -fuzzminimizetime=1x
+go test -tags devdb ./internal/cli -run '^$' -fuzz=FuzzShapesSound_Postgres -fuzztime=60s -parallel=4 -fuzzminimizetime=1x
 ```
 
-The eight plain fuzz targets run in CI for 30s per PR (smoke, empty
+The nine plain fuzz targets run in CI for 30s per PR (smoke, empty
 corpus). `.github/workflows/fuzz-nightly.yml` is the depth half: all
-twelve targets (server dialects included) for 10m each, nightly and on
+fourteen targets (server dialects included) for 10m each, nightly and on
 demand, with each target's corpus committed to the orphan branch
 `fuzz-corpus` (one directory per target, Go fuzz-cache format; restored
 via `-test.fuzzcachedir`), so coverage compounds and never expires. Only
@@ -60,8 +62,8 @@ regression test.
 
 ## Go toolchain policy (v0.5)
 
-- The module requires go1.27.0+ (`go 1.27.0` directive; no
-  `toolchain` line — GOTOOLCHAIN=auto makes the requirement
+- The module requires go1.27.3+ (`go 1.27.3` directive, the minimum
+  the TiDB parser module declares; no `toolchain` line — GOTOOLCHAIN=auto makes the requirement
   transparent for most consumers).
   A `go 1.26` directive + 1.27 `toolchain` split (keeping consumers
   on 1.26) was considered and rejected 2026-08, during the rc period:
@@ -184,8 +186,8 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   query's: crediting it to the subquery is a GRANT. MySQL moves `count(*)`
   out of a subquery's WHERE/ON/VALUES (`dialect.StrayAggregator`): whole
   statement off. `AnalyzeAll` judges this and grouping sets over ALL
-  renderings (`nullability.grouping`, design 05 §2d), because @choose blocks
-  combine in shapes no rendering has.
+  renderings (`nullability.grouping`, design 05 §2d): the interaction
+  renderings pair two @choose blocks, a shape can combine more.
 - **Nullability narrows only under provenance trust** (design 05
   §2a/§2b): a SrcRel OID must be accounted for by a
   schema-aware-resolved FROM relation — engines attribute columns
@@ -269,8 +271,19 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   are constructor arguments, never struct fields; composition caches
   bind PLANS (positions), never values; generated code sets key.Trees
   before composing so OnQuery logs the `;t=` segment.
-- @order-by: verification = maximal + @default renderings only; the
-  full permutation space is enumerated for exhaustive/property checks.
+- @order-by: verification = maximal + @default renderings only (plus the
+  interactions below); the full permutation space is enumerated for
+  exhaustive/property checks.
+- Interaction renderings (`internal/ast/interact.go`, design 02 §1):
+  every pair of @choose/@order-by alternatives from two blocks, and on
+  PostgreSQL one shape per part that binds a shared parameter. The
+  latter must stay shapes a call can reach, `@when` values included
+  (`ast.whenParams`): `shape.Enumerate` treats @when conditions as
+  independent, so being enumerated is no proof. None of them may
+  decide types (`rules.CheckTypeAgreement`). PostgreSQL re-infers
+  parameter types per shape; this check is what upholds P1, and
+  `FuzzShapesSound_Postgres` tests the whole claim in both directions
+  (accepted ⇒ sound, rejected by an interaction ⇒ broken).
 - `EXPLAIN (GENERIC_PLAN)` output must go through pgconn's raw simple
   query (pgx's Query/Exec layers reject bare $n placeholders).
 

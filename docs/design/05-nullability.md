@@ -432,10 +432,11 @@ needs `-- @nullable`.
 
 ## 2d. `@choose` blocks that combine
 
-Renderings vary one `@choose` block at a time, so cases other than the first
-from two blocks meet in a shape that is no rendering. A verdict on a select
-item must hold there, too. What makes an item NULL is its own expression, the
-rows it is computed from, and how they are grouped:
+The renderings combine cases other than the first from at most two blocks (the
+interactions, 02 §1). Such cases from three blocks meet in a shape that is no
+rendering, and a verdict on a select item must hold there, too. What makes an
+item NULL is its own expression, the rows it is computed from, and how they are
+grouped:
 
 - The expression comes from one case, and that case has a rendering.
 - The rows come from FROM and WHERE, where `@choose` has no slot: they are the
@@ -446,11 +447,13 @@ rows it is computed from, and how they are grouped:
   - Any rendering with grouping sets makes every column and expression except
     `count` nullable (§2a). With `count(*)` or `t.id` in one block and
     `GROUP BY t.id` or `GROUP BY ROLLUP (t.id)` in another, only the shape that
-    combines the second cases returns NULL.
+    combines the second cases returns NULL. An interaction has that shape, but
+    the verdict does not depend on it.
   - An aggregate in any rendering and a missing GROUP BY in any other apply §2c
-    together; a stray aggregate in any rendering applies it alone. An aggregate
-    can also stand in an ORDER BY case, an `@order-by` key or `@default`, or a
-    HAVING predicate.
+    together, since the column, the aggregate and the GROUP BY clause can come
+    from three blocks; a stray aggregate in any rendering applies it alone. An
+    aggregate can also stand in an ORDER BY case, an `@order-by` key or
+    `@default`, or a HAVING predicate.
   - The strict aggregates of §3a need a GROUP BY in every rendering.
 
 A view or a database-qualified name that only a case mentions affects the

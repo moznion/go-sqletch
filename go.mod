@@ -1,6 +1,6 @@
 module github.com/moznion/go-sqletch
 
-go 1.27.0
+go 1.27.3
 
 require (
 	github.com/go-mysql-org/go-mysql v1.17.1
@@ -10,7 +10,7 @@ require (
 	github.com/moznion/go-optional v0.13.0
 	github.com/ncruces/go-sqlite3 v0.39.0
 	github.com/pganalyze/pg_query_go/v6 v6.2.5
-	github.com/pingcap/tidb/pkg/parser v0.0.0-20260801050029-6f5bfe198fa0
+	github.com/pingcap/tidb/pkg/parser v0.0.0-20261225121023-accfa46567a0
 	github.com/rqlite/sql v0.0.0-20261016220845-5c0832fea6e1
 	github.com/spf13/cobra v1.10.2
 	github.com/testcontainers/testcontainers-go v0.45.0

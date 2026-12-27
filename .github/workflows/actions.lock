@@ -20,6 +20,9 @@ workflows:
     '.github/workflows/tagpr.yml':
         - 'actions/checkout@v7.0.1'
         - 'songmu/tagpr@v1.22.1'
+    '.github/workflows/tidb-parser-update.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'actions/setup-go@v7.1.0'
     '.github/workflows/verify-lockfile.yml':
         - 'actions/checkout@v7.0.1'
         - 'github/gh-actions-lock@verify/v0.5.1'

@@ -1,6 +1,7 @@
 package nullability
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -168,8 +169,8 @@ func TestAnalyze_MySQLImplicitAggregate(t *testing.T) {
 }
 
 // The aggregate, the GROUP BY clause (none, plain or with grouping sets) and
-// the bare column can come from different @choose blocks, a combination no
-// verified rendering has.
+// the bare column can come from different @choose blocks, a combination that a
+// verified rendering need not have.
 func TestAnalyzeAll_GroupingAcrossChooseCases(t *testing.T) {
 	const aggregate = "@choose(b)\n@case(one)\n1\n@default\n%s\n@end AS k"
 	const column = "@choose(a)\n@case(one)\n1\n@default\nx.id\n@end AS id"
@@ -241,18 +242,33 @@ func TestAnalyzeAll_GroupingAcrossChooseCases(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(rs) != len(tc.ids) {
-				t.Fatalf("%d renderings, want %d", len(rs), len(tc.ids))
+			// The interaction renderings come last and combine the cases of
+			// two blocks. Judge the others alone first: that verdict cannot
+			// rest on a rendering that has the combination.
+			base := slices.IndexFunc(rs, func(r ast.Rendering) bool { return r.Kind == ast.RenderInteraction })
+			if base < 0 {
+				base = len(rs)
+			}
+			if base != len(tc.ids) {
+				t.Fatalf("%d renderings before the interactions, want %d", base, len(tc.ids))
 			}
 			descs := make([]dialect.Desc, len(rs))
-			for i := range rs {
-				descs[i].Columns = []dialect.ColumnDesc{tc.ids[i], k}
+			for i, r := range rs {
+				c := one
+				if i < base {
+					c = tc.ids[i]
+				} else if strings.Contains(strings.Join(strings.Fields(r.SQL), " "), "x.id AS id") {
+					c = id
+				}
+				descs[i].Columns = []dialect.ColumnDesc{c, k}
 			}
-			got, err := AnalyzeAll(tc.p, tc.fe, rs, descs, foldCatalog(), nil)
-			if err != nil {
-				t.Fatal(err)
+			for _, n := range []int{base, len(rs)} {
+				got, err := AnalyzeAll(tc.p, tc.fe, rs[:n], descs[:n], foldCatalog(), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertNullable(t, got, tc.want)
 			}
-			assertNullable(t, got, tc.want)
 		})
 	}
 }
