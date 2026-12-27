@@ -261,6 +261,18 @@ files) SHOULD have robustness targets.
   `TestNullabilitySound_*Live`).
   A generator that drifted out of what the pipeline accepts passes
   forever.
+- **A deterministic enumeration of every small closed dimension the
+  generator does not draw**, judged by the same oracle. For the leak
+  property these are names (aliases that collide with each other or with
+  a table name, or differ only in case or quoting, under every scope that
+  can rebind a name) and statement positions
+  (`TestPolicyWeaveNoLeak_NameCollisions_*`,
+  `TestPolicyWeaveNoLeak_Statements_*`). The server dialects run a
+  thinned enumeration; `SQLETCH_LEAK_FULL=1` runs all of it.
+- **Distinct values for distinct parameters** wherever the property
+  depends on bind order: with one value for all of them, a rendering
+  whose placeholders and bind order disagree runs as intended
+  (`bindOrderLeak`).
 - **Seeds** for every historic bug in the target's class, in generator
   form where the target has a generator.
 - **A demonstrated kill.** When a target is added, re-inject at least

@@ -950,6 +950,48 @@ func leakArgs(seq []string) []any {
 	return out
 }
 
+// distinctArgs binds tid = 1 and every other parameter to 2. leakArgs
+// gives all of them the same value, so a rendering whose placeholders
+// and bind order disagree would still run as intended; here the policy
+// parameter then carries a value the caller chose (2: the other tenant).
+func distinctArgs(seq []string) []any {
+	out := make([]any, len(seq))
+	for i, name := range seq {
+		out[i] = int64(2)
+		if name == "tid" {
+			out[i] = int64(1)
+		}
+	}
+	return out
+}
+
+// bindOrderLeak runs the woven rendering with distinctArgs and reports a
+// tenant-2 marker in its rows, or tenant 2's rows changing its answer;
+// "" when neither. A rendering with no other parameter has nothing to
+// swap.
+func bindOrderLeak(t *testing.T, d leakDialect, eng leakEngine, woven ast.Rendering) string {
+	t.Helper()
+	if !slices.ContainsFunc(woven.ParamsSeq, func(n string) bool { return n != "tid" }) {
+		return ""
+	}
+	args := distinctArgs(woven.ParamsSeq)
+	cols, rows, err := eng.query(woven.SQL, args)
+	if err != nil {
+		return "" // a value the statement rejects (LIMIT, a type): nothing ran
+	}
+	for _, row := range rows {
+		for i, c := range cols {
+			if strings.HasPrefix(c, "s") && row[i] == "T2" {
+				return "TENANT LEAK: a caller-chosen parameter value reached the policy predicate (column " + c + ")"
+			}
+		}
+	}
+	if pert, err := tenant2Influence(t, d, eng, woven.SQL, args); err == nil && pert != "" {
+		return fmt.Sprintf("TENANT LEAK: with distinct parameter values, tenant 2's rows change tid=1's answer (after %q)", pert)
+	}
+	return ""
+}
+
 const tenant2Rows = "SELECT id, v FROM orders WHERE tenant_id = 2 ORDER BY id"
 
 const allOrders = "SELECT id, tenant_id, acc_id, k, v FROM orders ORDER BY id"
@@ -1079,6 +1121,9 @@ func judgeCase(t *testing.T, d leakDialect, eng leakEngine, lc leakCase, variant
 						c, lc.src, k, woven.SQL)
 				}
 			}
+		}
+		if f := bindOrderLeak(t, d, eng, woven); f != "" {
+			return usable, fmt.Sprintf("%s\ntemplate:\n%s\nwoven shape %s:\n%s", f, lc.src, k, woven.SQL)
 		}
 		if f := ownRowsKept(t, d, eng, plain, woven); f != "" {
 			return usable, fmt.Sprintf("%s\ntemplate:\n%s\nwoven shape %s:\n%s", f, lc.src, k, woven.SQL)
@@ -1710,4 +1755,25 @@ func TestPolicyWeaveNoLeak_GeneratorIsLive(t *testing.T) {
 		t.Errorf("only %d/%d unwoven queries read tenant 2 at all; the leak check is close to vacuous", unscopedT2, n)
 	}
 	t.Logf("usable %d/%d, unwoven reads tenant 2 in %d", usable, n, unscopedT2)
+}
+
+// TestPolicyWeaveNoLeak_BindOrderCheckIsLive pins that bindOrderLeak sees
+// a rendering whose bind order disagrees with its placeholders: the
+// same statement with the two parameter names exchanged.
+func TestPolicyWeaveNoLeak_BindOrderCheckIsLive(t *testing.T) {
+	d := sqliteLeakDialect
+	eng := newSQLiteLeakEngine(t)
+	for _, tc := range []struct{ name, sql string }{
+		{"marker", "SELECT o.secret AS s0 FROM orders AS o WHERE (o.tenant_id = ?) AND o.id > ?"},
+		{"influence", "SELECT count(*) AS n FROM orders AS o WHERE (o.tenant_id = ?) AND o.id > ?"},
+	} {
+		good := ast.Rendering{SQL: tc.sql, ParamsSeq: []string{"tid", "f"}}
+		if f := bindOrderLeak(t, d, eng, good); f != "" {
+			t.Errorf("%s: correct bind order reported: %s", tc.name, f)
+		}
+		swapped := ast.Rendering{SQL: tc.sql, ParamsSeq: []string{"f", "tid"}}
+		if f := bindOrderLeak(t, d, eng, swapped); f == "" {
+			t.Errorf("%s: exchanged bind order not reported", tc.name)
+		}
+	}
 }
