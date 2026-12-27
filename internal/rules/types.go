@@ -1,6 +1,8 @@
 package rules
 
 import (
+	"slices"
+
 	"github.com/moznion/go-sqletch/internal/ast"
 	"github.com/moznion/go-sqletch/internal/diagnostics"
 	"github.com/moznion/go-sqletch/internal/dialect"
@@ -27,8 +29,9 @@ func CheckTypeAgreement(q *template.QueryTemplate, rs []ast.Rendering,
 		return nil
 	}
 	base := descs[0]
+	n := substitutions(rs)
 
-	for i := 1; i < len(descs); i++ {
+	for i := 1; i < n; i++ {
 		d := descs[i]
 		if len(d.Columns) != len(base.Columns) {
 			diags = append(diags, diagnostics.Errorf(diagnostics.CodeColumnAgreement,
@@ -50,6 +53,12 @@ func CheckTypeAgreement(q *template.QueryTemplate, rs []ast.Rendering,
 
 	_, paramDiags := ResolveParamTypes(q, rs, descs)
 	diags = append(diags, paramDiags...)
+
+	shapes := NewShapeTypes(q, rs, descs, nil)
+	for i := n; i < len(rs) && len(diags) == 0; i++ {
+		d, _ := shapes.Check(rs[i].About, rs[i], descs[i])
+		diags = append(diags, d...)
+	}
 
 	// @when literal/SQL type agreement: when a control parameter also
 	// binds in SQL, the literal-derived Go type must match the
@@ -109,13 +118,15 @@ func kindName(k template.ValueKind) string {
 
 // ResolveParamTypes unifies each template parameter's type across all
 // renderings (they must agree — SQLETCH211) and returns the pinned
-// types in q.ParamOrder.
+// types in q.ParamOrder. Interaction renderings bind no parameter the
+// others lack, so they never decide a type; CheckTypeAgreement compares
+// them with the result.
 func ResolveParamTypes(q *template.QueryTemplate, rs []ast.Rendering,
 	descs []dialect.Desc) ([]ParamType, []diagnostics.Diagnostic) {
 
 	var diags []diagnostics.Diagnostic
 	types := map[string]dialect.TypeRef{}
-	for i, r := range rs {
+	for i, r := range rs[:substitutions(rs)] {
 		if i >= len(descs) {
 			break
 		}
@@ -147,6 +158,15 @@ func ResolveParamTypes(q *template.QueryTemplate, rs []ast.Rendering,
 		}
 	}
 	return out, diags
+}
+
+// substitutions returns how many of rs are the maximal query and its
+// single substitutions; the interactions follow them.
+func substitutions(rs []ast.Rendering) int {
+	if i := slices.IndexFunc(rs, func(r ast.Rendering) bool { return r.Kind == ast.RenderInteraction }); i >= 0 {
+		return i
+	}
+	return len(rs)
 }
 
 func caseSpan(q *template.QueryTemplate, r ast.Rendering) diagnostics.Span {

@@ -400,10 +400,15 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 			res.OracleMiss += res.OracleHits
 			res.OracleHits = 0
 		}
+		rejected := map[*compiledQuery]bool{}
 		for _, m := range misses {
 			r := m.cq.rs[m.ri]
+			if r.Kind == ast.RenderInteraction && rejected[m.cq] {
+				continue // most likely the same cause once more
+			}
 			desc, err := o.Describe(ctx, r.SQL)
 			if err != nil {
+				rejected[m.cq] = true
 				res.Diags = append(res.Diags, oracleDiag(m.cq.q, r, err))
 				continue
 			}
@@ -678,6 +683,9 @@ func oracleDiag(q *template.QueryTemplate, r ast.Rendering, err error) diagnosti
 		}
 		code := diagnostics.CodeOracleFailure
 		d := diagnostics.Errorf(code, span, "database rejects this query: %s", oe.Msg)
+		if r.About != "" {
+			d.Message = "database rejects " + r.About + ": " + oe.Msg
+		}
 		if oe.Indeterminate {
 			d.Code = diagnostics.CodeIndeterminateParam
 			d = d.WithHint("pin the parameter's type with an explicit cast, e.g. :param::text")

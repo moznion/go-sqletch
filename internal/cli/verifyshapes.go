@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"slices"
 
 	"github.com/moznion/go-sqletch/internal/ast"
 	"github.com/moznion/go-sqletch/internal/diagnostics"
@@ -21,6 +22,11 @@ import (
 func verifyShapes(ctx context.Context, drv driver, o dialect.Oracle, q *template.QueryTemplate,
 	rs []ast.Rendering, keys []shape.Key) (verified int, diags []diagnostics.Diagnostic, err error) {
 
+	// The interactions are among keys, so describing them here as well
+	// would only repeat work.
+	if i := slices.IndexFunc(rs, func(r ast.Rendering) bool { return r.Kind == ast.RenderInteraction }); i >= 0 {
+		rs = rs[:i]
+	}
 	pinned := make([]dialect.Desc, len(rs))
 	for i, r := range rs {
 		if pinned[i], err = o.Describe(ctx, r.SQL); err != nil {
@@ -39,7 +45,7 @@ func verifyShapes(ctx context.Context, drv driver, o dialect.Oracle, q *template
 			diags = append(diags, oracleDiag(q, r, err))
 			continue
 		}
-		d, ok := types.Check(k.String(), r, desc)
+		d, ok := types.Check("shape "+k.String(), r, desc)
 		diags = append(diags, d...)
 		if !ok {
 			continue

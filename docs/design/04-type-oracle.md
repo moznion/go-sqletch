@@ -319,6 +319,13 @@ After all `Desc`s are in hand (from cache or live):
   ORDER BY case and int8 in another).
 - The agreed OID per param is the **pinned type** (premise P1) that
   codegen bakes into the bind path (06).
+- **Interactions** (02 §1) are compared with the pinned types and never
+  decide one: `SQLETCH210`/`SQLETCH211` with the shape described in
+  words. The generated pgx code does not send OIDs, so PostgreSQL infers
+  the types again for each shape; this comparison is what makes P1 hold
+  there. The fix is an explicit cast at every occurrence. An interaction
+  that the server rejects outright is `SQLETCH201`/`SQLETCH202`, and
+  only the first one per query is reported.
 
 ## 6. Property test (soundness harness)
 

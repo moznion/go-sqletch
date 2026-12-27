@@ -50,11 +50,11 @@ jobs:
       - name: Oracle ground-truth corpus (server re-derivation, -tags devdb)
         run: go test -tags devdb -v ./internal/corpus/
       # The server-dialect fuzz harnesses (policy-weave leak on
-      # PostgreSQL/MySQL, nullability verdicts on PostgreSQL): their
+      # PostgreSQL/MySQL, nullability verdicts and shape soundness on PostgreSQL): their
       # liveness guards, historic counterexamples and committed seed
       # inputs (fuzzing itself is nightly).
-      - name: Policy-weave leak and nullability harnesses on the server dialects (-tags devdb)
-        run: go test -tags devdb -run 'PolicyWeaveNoLeak|NullabilitySound' -v ./internal/cli/
+      - name: Policy-weave leak, nullability and shape harnesses on the server dialects (-tags devdb)
+        run: go test -tags devdb -run 'PolicyWeaveNoLeak|NullabilitySound|ShapesSound' -v ./internal/cli/
       - name: Offline check against the committed example caches
         run: |
           for d in postgres mysql sqlite; do

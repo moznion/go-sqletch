@@ -21,6 +21,7 @@ const (
 	RenderOrderDefault // an @order-by @default body substituted
 	RenderInEmpty      // an @in at arity 0 (expanding dialects only)
 	RenderTreeEmpty    // a @filter-tree with the empty tree (renders TRUE)
+	RenderInteraction  // a shape where parts of the query decide something together
 )
 
 // OrderSelection selects the emission of each @order-by block (by
@@ -61,7 +62,11 @@ type Rendering struct {
 	// its committed cache entry (docs/design/21-cache-layout.md §3).
 	// Only Renderings assigns it: a one-off Render/RenderShape is not
 	// part of any enumeration and has no name.
-	Shape     string
+	Shape string
+	// About says in words which shape a RenderInteraction is ("the shape
+	// without optional fragments"), for diagnostics; empty for the other
+	// kinds.
+	About     string
 	SQL       string
 	ParamsSeq []string // template param name per placeholder ($1 = [0])
 	Frags     []FragRange
@@ -132,8 +137,10 @@ func caseBody(c *template.Choose, ord int) (body string, tOff int) {
 // It MUST stay in lock-step with Renderings below: the maximal
 // rendering, plus one per additional @choose ordinal, one per
 // @order-by @default body, one per @in occurrence (question-style
-// dialects only), and one per @filter-tree.
-func RenderingCount(profile dialect.LexerProfile, q *template.QueryTemplate) int {
+// dialects only), one per @filter-tree, and the interactions. Those grow
+// with the product of two blocks' cases, so counting stops soon after
+// limit; limit <= 0 counts them all.
+func RenderingCount(profile dialect.LexerProfile, q *template.QueryTemplate, limit int) (int, error) {
 	n := 1 // maximal
 	for _, it := range q.Items {
 		switch c := it.(type) {
@@ -156,13 +163,22 @@ func RenderingCount(profile dialect.LexerProfile, q *template.QueryTemplate) int
 			}
 		}
 	}
-	return n
+	if limit > 0 {
+		if n > limit {
+			return n, nil
+		}
+		limit = max(1, limit-n)
+	}
+	extra, err := interactions(profile, q, limit)
+	return n + len(extra), err
 }
 
 // Renderings produces the full verified-rendering set: the maximal
 // rendering first (ordinal 0 everywhere, all @order-by keys listed),
 // then one rendering per remaining @choose ordinal, then one per
-// @order-by @default body. RenderingCount above projects len(result)
+// @order-by @default body, per empty @in and per empty @filter-tree, and
+// last the shapes in which parts of the query interact (see
+// interactions). RenderingCount above projects len(result)
 // without allocating; keep the two in lock-step.
 func Renderings(profile dialect.LexerProfile, q *template.QueryTemplate) ([]Rendering, error) {
 	max, err := Render(profile, q, nil)
@@ -254,6 +270,18 @@ func Renderings(profile dialect.LexerProfile, q *template.QueryTemplate) ([]Rend
 		}
 		r.Kind = RenderTreeEmpty
 		r.TreeIdx = i
+		out = append(out, r)
+	}
+	extra, err := interactions(profile, q, 0)
+	if err != nil {
+		return nil, err
+	}
+	for _, s := range extra {
+		r, err := renderCore(profile, q, s.active, s.cases, s.orders, nil, nil)
+		if err != nil {
+			return nil, err
+		}
+		r.Kind, r.Shape, r.About = RenderInteraction, s.name, s.about
 		out = append(out, r)
 	}
 	assignShapes(q, out)

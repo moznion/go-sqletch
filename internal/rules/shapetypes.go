@@ -44,11 +44,11 @@ func NewShapeTypes(q *template.QueryTemplate, rs []ast.Rendering, descs []dialec
 	return s
 }
 
-// Check reports how one shape's description departs from the pinned
-// types: SQLETCH210 for result columns, SQLETCH211 for parameters. ok is
+// Check reports how the description of one shape, which about names in
+// messages ("shape g=1"), departs from the pinned types: SQLETCH210 for result columns, SQLETCH211 for parameters. ok is
 // false for every departing shape, but each column and parameter is
 // reported only for the first one, since the others repeat it.
-func (s *ShapeTypes) Check(shapeKey string, r ast.Rendering, desc dialect.Desc) (diags []diagnostics.Diagnostic, ok bool) {
+func (s *ShapeTypes) Check(about string, r ast.Rendering, desc dialect.Desc) (diags []diagnostics.Diagnostic, ok bool) {
 	ok = true
 	report := func(id string, d diagnostics.Diagnostic) {
 		ok = false
@@ -60,8 +60,8 @@ func (s *ShapeTypes) Check(shapeKey string, r ast.Rendering, desc dialect.Desc) 
 
 	if len(desc.Columns) != len(s.columns) {
 		report("columns", diagnostics.Errorf(diagnostics.CodeColumnAgreement, s.q.HeaderSpan,
-			"shape %s yields %d result columns; the maximal rendering yields %d (R2)",
-			shapeKey, len(desc.Columns), len(s.columns)))
+			"%s yields %d result columns; the maximal rendering yields %d (R2)",
+			about, len(desc.Columns), len(s.columns)))
 	} else {
 		for i, got := range desc.Columns {
 			want := s.columns[i]
@@ -69,8 +69,8 @@ func (s *ShapeTypes) Check(shapeKey string, r ast.Rendering, desc dialect.Desc) 
 				continue
 			}
 			report("column "+want.Name, diagnostics.Errorf(diagnostics.CodeColumnAgreement, s.q.HeaderSpan,
-				"result column %d is %q %s in shape %s but %q %s in the maximal rendering; generated code scans the latter in every shape (R2)",
-				i+1, got.Name, got.Type.Name, shapeKey, want.Name, want.Type.Name).
+				"result column %d is %q %s in %s but %q %s in the maximal rendering; generated code scans the latter in every shape (R2)",
+				i+1, got.Name, got.Type.Name, about, want.Name, want.Type.Name).
 				WithHint("add an explicit cast to the column's expression so that no optional fragment decides its type"))
 		}
 	}
@@ -84,8 +84,8 @@ func (s *ShapeTypes) Check(shapeKey string, r ast.Rendering, desc dialect.Desc) 
 			continue
 		}
 		report("param "+name, diagnostics.Errorf(diagnostics.CodeParamAgreement, alwaysPresentSpan(s.q, name),
-			"parameter %q is typed %s in shape %s but %s in the verified renderings; the server infers the type from the fragments that are present (premise P1)",
-			":"+name, desc.Params[i].Name, shapeKey, want.Name).
+			"parameter %q is typed %s in %s but %s in the verified renderings; the server infers the type from the fragments that are present (premise P1)",
+			":"+name, desc.Params[i].Name, about, want.Name).
 			WithHint("%s", castHint(name, want)))
 	}
 	return diags, ok

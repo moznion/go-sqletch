@@ -69,10 +69,14 @@ func scanChecks(drv driver, pols []policy.Policy, q *template.QueryTemplate, max
 	diags := rules.CheckLexical(drv.profile, q)
 	wres := policy.Weave(drv.profile, drv.frontend, pols, q)
 	diags = append(diags, wres.Diags...)
-	if n := ast.RenderingCount(drv.profile, wres.Query); maxRenderings > 0 && n > maxRenderings {
+	n, err := ast.RenderingCount(drv.profile, wres.Query, maxRenderings)
+	if err != nil {
+		return wres, nil, diags, err
+	}
+	if maxRenderings > 0 && n > maxRenderings {
 		diags = append(diags, diagnostics.Errorf(diagnostics.CodeExpansionLarge,
 			wres.Query.HeaderSpan,
-			"%s expands to %d verification renderings, over the shape budget of %d; refusing to materialise them (each is a full copy of the query, so the set would exhaust memory)",
+			"%s expands to %d or more verification renderings, over the shape budget of %d; refusing to materialise them (each is a full copy of the query, so the set would exhaust memory)",
 			wres.Query.Name, n, maxRenderings).
 			WithHint("reduce the number of @choose/@order-by/@filter-tree blocks in this query, or raise verification.max_shapes"))
 		return wres, nil, diags, nil
