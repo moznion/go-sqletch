@@ -203,6 +203,13 @@ func AnalyzeVerdicts(profile dialect.LexerProfile, maxTree dialect.Tree, maxR as
 	// a grouping expression.
 	setOp, groupingSets := maxTree.HasSetOperation(), maxTree.HasGroupingSets()
 
+	// Where the engine reports names, a non-null verdict also needs the
+	// parse tree to confirm the reported source.
+	var confirmed []bool
+	if cat != nil && dialect.ProvenanceIsNamed(profile) {
+		confirmed = namedSources(maxTree, maxR, desc, names)
+	}
+
 	out := make([]Verdict, len(desc.Columns))
 	for i, col := range desc.Columns {
 		if v, ok := overrides[col.Name]; ok {
@@ -225,6 +232,12 @@ func AnalyzeVerdicts(profile dialect.LexerProfile, maxTree dialect.Tree, maxR as
 			(!aligned && hasSublinkTarget)
 		if col.SrcRel != 0 && cat != nil && !suppressSrc {
 			out[i] = srcVerdict(col, cat, trustSrc, untrusted, present, filtered)
+			if !out[i].Nullable && confirmed != nil && !confirmed[i] {
+				t := cat.LookupOID(col.SrcRel)
+				out[i] = Verdict{Nullable: true,
+					Reason: t.Name + "." + t.ColByAtt(col.SrcAtt).Name +
+						" is only the name MySQL reports: an expression, a derived table or a CTE may supply another value under it"}
+			}
 			continue
 		}
 		// Expression column: nullable unless provably total.
@@ -543,6 +556,9 @@ type cteEnv struct {
 	named map[string][]*cteBinding
 	// within holds the definitions whose bodies enclose this point.
 	within []*cteBinding
+	// lateral: inside a LATERAL body, where a name may denote a column of
+	// an enclosing level (tracer).
+	lateral bool
 }
 
 // bind makes b visible in env. Slices are never appended in place: cloned
@@ -637,25 +653,15 @@ func (e cteEnv) clone() cteEnv {
 		visible: make(map[string][]*cteBinding, len(e.visible)),
 		named:   make(map[string][]*cteBinding, len(e.named)),
 		within:  e.within,
+		lateral: e.lateral,
 	}
 	maps.Copy(out.visible, e.visible)
 	maps.Copy(out.named, e.named)
 	return out
 }
 
-// collectPresence walks one statement level: catalog relations join
-// the presence map (hazards merged), CTE references and derived
-// tables recurse with the enclosing null-extension compounded, and
-// hazardous sub-levels poison instead of contributing (design 05
-// §2b). env carries the CTE definitions visible from enclosing scopes;
-// this level's own definitions are added with positional visibility (a
-// definition's body sees only the definitions preceding it, matching
-// engine name resolution — see the body of this function).
-func collectPresence(t dialect.Tree, env cteEnv,
-	maxR ast.Rendering, names nameKeys, nullExt bool,
-	present map[uint32]*presence, res *instanceResolver, top bool,
-	memo map[memoKey]map[uint32]presence) {
-
+// scope returns the environment inside t: env plus t's own WITH list.
+func (k nameKeys) scope(t dialect.Tree, env cteEnv) cteEnv {
 	// A WITH list is visible to the enclosing SELECT/DML FROM (and to
 	// derived tables) in full — every definition, regardless of order —
 	// so env ends up with them all. A definition's OWN body sees a narrower
@@ -678,15 +684,31 @@ func collectPresence(t dialect.Tree, env cteEnv,
 			// time, and carried with the binding so a reference from any
 			// depth resolves the body against the same scope. named is
 			// shared, and complete before any body is entered.
-			b := &cteBinding{def: def, bodyEnv: cteEnv{visible: maps.Clone(env.visible), named: env.named}}
+			b := &cteBinding{def: def, bodyEnv: cteEnv{visible: maps.Clone(env.visible), named: env.named, lateral: env.lateral}}
 			// Clip: sibling scopes must not append into one backing array.
 			b.bodyEnv.within = append(slices.Clip(env.within), b)
-			names.bind(env, b)
-			key := names.relMay(def.Name)
+			k.bind(env, b)
+			key := k.relMay(def.Name)
 			env.named[key] = append(slices.Clip(env.named[key]), b)
 		}
 	}
+	return env
+}
 
+// collectPresence walks one statement level: catalog relations join
+// the presence map (hazards merged), CTE references and derived
+// tables recurse with the enclosing null-extension compounded, and
+// hazardous sub-levels poison instead of contributing (design 05
+// §2b). env carries the CTE definitions visible from enclosing scopes;
+// this level's own definitions are added with positional visibility (a
+// definition's body sees only the definitions preceding it, matching
+// engine name resolution — see the body of this function).
+func collectPresence(t dialect.Tree, env cteEnv,
+	maxR ast.Rendering, names nameKeys, nullExt bool,
+	present map[uint32]*presence, res *instanceResolver, top bool,
+	memo map[memoKey]map[uint32]presence) {
+
+	env = names.scope(t, env)
 	for _, rel := range t.Relations() {
 		if isGuarded(maxR, rel.Loc) {
 			continue

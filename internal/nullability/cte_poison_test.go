@@ -9,7 +9,6 @@ import (
 
 	"github.com/moznion/go-sqletch/internal/ast"
 	"github.com/moznion/go-sqletch/internal/dialect"
-	"github.com/moznion/go-sqletch/internal/dialect/mysql"
 	"github.com/moznion/go-sqletch/internal/dialect/postgres"
 	"github.com/moznion/go-sqletch/internal/dialect/sqlite"
 	"github.com/moznion/go-sqletch/internal/template"
@@ -212,6 +211,7 @@ func TestAnalyze_CTEBodyReboundAtReference(t *testing.T) {
 		wrapsTA = "(SELECT t.id AS id, t.n AS n FROM ta AS t)"
 		readsK  = "SELECT DISTINCT k.n AS n FROM tu AS p LEFT JOIN k ON k.id = p.id"
 		tail    = " SELECT d.n FROM d JOIN ta AS z ON 1 = 1"
+		clean   = " SELECT z.n FROM d JOIN ta AS z ON 1 = 1"
 	)
 	rebound := []foldCase{
 		{name: "redefined beside the reference",
@@ -233,7 +233,7 @@ func TestAnalyze_CTEBodyReboundAtReference(t *testing.T) {
 	for i := range rebound {
 		rebound[i].cols, rebound[i].want = n, []bool{true}
 	}
-	runFoldCases(t, mysql.Profile{}, mysql.Frontend{}, append(rebound, []foldCase{
+	runMySQLHazardCases(t, append(rebound, []foldCase{
 		{name: "redefined in another case",
 			sql:  k + "d AS (WITH TB AS " + wrapsTA + " " + readsK + ")" + tail,
 			cols: n, want: []bool{true}},
@@ -241,10 +241,10 @@ func TestAnalyze_CTEBodyReboundAtReference(t *testing.T) {
 			sql:  "WITH k AS (SELECT y.id AS id, y.n AS n FROM TB AS y), d AS (WITH tb AS " + wrapsTA + " " + readsK + ")" + tail,
 			cols: n, want: []bool{true}},
 		{name: "the redefinition is not in scope at the reference",
-			sql:  k + "e AS (WITH tb AS " + wrapsTA + " SELECT tb.n AS n FROM tb), d AS (" + readsK + ")" + tail,
+			sql:  k + "e AS (WITH tb AS " + wrapsTA + " SELECT tb.n AS n FROM tb), d AS (" + readsK + ")" + clean,
 			cols: n, want: []bool{false}},
 		{name: "the body does not read the redefined name",
-			sql:  k + "d AS (WITH tu AS " + wrapsTA + " SELECT k.n AS n FROM k)" + tail,
+			sql:  k + "d AS (WITH tu AS " + wrapsTA + " SELECT k.n AS n FROM k)" + clean,
 			cols: n, want: []bool{false}},
 		{name: "a CTE wrapping the table of its name, read below a nested WITH",
 			sql:  "WITH ta AS (SELECT t.id AS id, t.n AS n FROM ta AS t), d AS (WITH e AS (SELECT 1 AS one) SELECT ta.n AS n FROM ta JOIN e ON 1 = 1) SELECT d.n FROM d",
@@ -348,7 +348,7 @@ func TestAnalyze_MySQLCTENameFold(t *testing.T) {
 		extendsTA = "(SELECT t.id AS id, t.n AS n FROM tb AS x LEFT JOIN ta AS t ON t.id = x.r)"
 	)
 	ta, tb := []dialect.ColumnDesc{col("n", oidTA, 2)}, []dialect.ColumnDesc{col("n", oidTB, 2)}
-	runFoldCases(t, mysql.Profile{}, mysql.Frontend{}, slices.Concat(caseVariantCTEHazards(), caseVariantCTENeighbours(), []foldCase{
+	runMySQLHazardCases(t, slices.Concat(caseVariantCTEHazards(), caseVariantCTENeighbours(), []foldCase{
 		// Two CTEs whose names differ only by case are legal under
 		// lower_case_table_names=0; the name lists poison takes both.
 		{name: "two CTEs: the exact one is poisoned through",

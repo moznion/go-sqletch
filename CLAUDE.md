@@ -40,11 +40,12 @@ go test ./internal/cli -run '^$' -fuzz=FuzzNullabilitySound_SQLite -fuzztime=15s
 go test -tags devdb ./internal/cli -run '^$' -fuzz=FuzzPolicyWeaveNoLeak_Postgres -fuzztime=60s -parallel=4
 go test -tags devdb ./internal/cli -run '^$' -fuzz=FuzzPolicyWeaveNoLeak_MySQL -fuzztime=60s -parallel=4
 go test -tags devdb ./internal/cli -run '^$' -fuzz=FuzzNullabilitySound_Postgres -fuzztime=60s -parallel=4 -fuzzminimizetime=1x
+go test -tags devdb ./internal/cli -run '^$' -fuzz=FuzzNullabilitySound_MySQL -fuzztime=60s -parallel=4 -fuzzminimizetime=1x
 ```
 
 The eight plain fuzz targets run in CI for 30s per PR (smoke, empty
 corpus). `.github/workflows/fuzz-nightly.yml` is the depth half: all
-eleven targets (server dialects included) for 10m each, nightly and on
+twelve targets (server dialects included) for 10m each, nightly and on
 demand, with each target's corpus committed to the orphan branch
 `fuzz-corpus` (one directory per target, Go fuzz-cache format; restored
 via `-test.fuzzcachedir`), so coverage compounds and never expires. Only
@@ -191,7 +192,16 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   the name to it, PG/MySQL do not). MySQL resolves a CTE body in the scope
   of each REFERENCE (`dialect.CTEReferenceScope`): a nested WITH that
   redefines a name the body reads poisons both readings
-  (`nameKeys.rebound`). Statement-level
+  (`nameKeys.rebound`). MySQL reports a column read through a derived table
+  or CTE by NAMES (`dialect.NamedProvenance`: `org_name` = the output name,
+  `org_table` = possibly a CTE's name or an inner alias), so there a non-null
+  verdict also needs `internal/nullability/named.go` to follow the name to
+  the reported column; it only withdraws verdicts, and anything it cannot
+  follow stays nullable. Never confirm an expression item (MySQL can report a
+  source for a scalar subquery), and never assume a star's column order:
+  `dialect.StarMerger` says when it is known (USING without RIGHT JOIN; the
+  orders are pinned by `TestMySQLStarOrder`). Test MySQL hazards with `runMySQLHazardCases`, which
+  also runs them without that check. Statement-level
   set ops/grouping sets (plus db-qualified names on MySQL/SQLite)
   still disable narrowing wholesale. Proven counterexamples live in
   the devdb adversarial suite (nullability_soundness_devdb_test.go);
