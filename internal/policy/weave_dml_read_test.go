@@ -63,6 +63,20 @@ func TestDMLRead_HiddenReadRefused(t *testing.T) {
 	}
 }
 
+// PostgreSQL CTE bodies under an UPDATE/DELETE, data-modifying ones
+// included, are refused under select coverage like under an outer SELECT.
+func TestDMLRead_CTEBodyRefused(t *testing.T) {
+	for _, body := range []string{
+		"WITH c AS (SELECT cid FROM orders) UPDATE invoices i SET flag = 1 FROM c WHERE i.cid = c.cid",
+		"WITH d AS (DELETE FROM orders WHERE id = 1 RETURNING cid) UPDATE invoices i SET flag = 1 FROM d WHERE i.cid = d.cid",
+	} {
+		res := Weave(pgKit.profile, pgKit.fe, []Policy{kindsTenant(selectOnly...)}, pgKit.scan(t, body))
+		if len(res.Diags) != 1 || res.Diags[0].Code != diagnostics.CodePolicyUnweavable {
+			t.Errorf("want exactly one SQLETCH125, got %+v: %s", res.Diags, body)
+		}
+	}
+}
+
 // A kind that is neither the statement's own nor select governs nothing.
 func TestDMLRead_UncoveredKindUntouched(t *testing.T) {
 	for name, k := range allKits {
@@ -122,6 +136,7 @@ func TestDMLRead_TopLevelReadWoven(t *testing.T) {
 		// each counts as read.
 		{"mysql update two targets", mysqlKit, "UPDATE invoices i JOIN orders o ON i.cid = o.cid SET i.flag = o.v, o.v = 0", []string{o}, 1},
 		{"mysql delete two targets", mysqlKit, "DELETE i, o FROM invoices i JOIN orders o ON i.cid = o.cid", []string{o}, 1},
+		{"mysql second target guarded", mysqlKit, "UPDATE invoices i JOIN orders o ON i.cid = o.cid SET o.v = 1\n@if-present(f)\n, i.flag = :f\n@endif\nWHERE i.id = 1", []string{o}, 1},
 		{"mysql unqualified SET", mysqlKit, "UPDATE orders w JOIN orders o ON w.pid = o.id SET v = 1", []string{o, w}, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

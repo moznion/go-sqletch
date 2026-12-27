@@ -617,18 +617,23 @@ written, so `Policy.governsReads` puts the read under the policy when
 `applies_to` covers the statement's own kind **or** `select`. The
 statement's target stays under its own kind alone:
 
-| Occurrence in an UPDATE (DELETE alike) | `[select]` | `[update]` | `[delete]` |
+| Occurrence | `[select]` | the statement's kind | only the other of `update`/`delete` |
 |---|---|---|---|
 | the target | not governed | woven | not governed |
 | another top-level relation (`FROM`, `USING`, a MySQL join) | woven | woven | not governed |
 | a subquery or CTE body | `SQLETCH125` | `SQLETCH125` | not governed |
+
+The target of a data-modifying CTE counts as a CTE-body occurrence here,
+as it does under an outer SELECT.
 
 The non-maximal-rendering scan (`designatedOverread`) follows the same
 rule. The facades mark the target with `RelRef.DMLTarget`, and an
 unmarked relation counts as read. A MySQL multi-table statement marks a
 target only when the text shows that it writes exactly one relation: with
 two targets, each one's rows can decide what happens to the other's, and
-an unqualified `SET` column needs the catalog. Without a mark, a policy
+an unqualified `SET` column needs the catalog. One mark holds for every
+shape: the maximal rendering has every `SET` item, and `@choose` cannot
+stand in a `SET` list or a target list. Without a mark, a policy
 that covers only `select` scopes every designated occurrence, written ones
 included.
 
