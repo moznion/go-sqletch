@@ -153,9 +153,14 @@ func newPostgresLeakEngineOn(tb testing.TB, ctx context.Context, conn *pgx.Conn)
 	run("CREATE ROLE " + role + " NOLOGIN NOSUPERUSER NOBYPASSRLS")
 	// Registered after the schema's cleanup, so it runs first: the
 	// role's privileges go, then the role, then the schema.
+	// Roles are cluster-wide: one left behind must be visible, so a
+	// failed cleanup fails the test.
 	tb.Cleanup(func() {
-		_ = eng.exec("DROP OWNED BY "+role, nil)
-		_ = eng.exec("DROP ROLE IF EXISTS "+role, nil)
+		for _, stmt := range []string{"DROP OWNED BY " + role, "DROP ROLE " + role} {
+			if err := eng.exec(stmt, nil); err != nil {
+				tb.Errorf("cleanup of the row-level-security role: %s: %v", stmt, err)
+			}
+		}
 	})
 	run(
 		// PostgreSQL 16 makes the creator a member WITH SET FALSE, so a
