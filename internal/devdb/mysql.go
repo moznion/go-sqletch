@@ -2,6 +2,7 @@ package devdb
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -137,23 +138,36 @@ func splitStatements(input string) []string {
 	return out
 }
 
-// resetMySQL drops every table in the current database (the MySQL
-// analog of the PostgreSQL schema reset).
+// resetMySQL drops every table and view in the current database (the
+// MySQL analog of the PostgreSQL schema reset). Views go first: a view
+// left behind makes the schema's own CREATE VIEW fail on the next run.
 func resetMySQL(conn *gomysqlclient.Conn) error {
 	res, err := conn.Execute(
-		"SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE'")
+		"SELECT table_name, table_type FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type IN ('BASE TABLE', 'VIEW')")
 	if err != nil {
 		return err
 	}
-	var tables []string
+	var tables, views []string
 	for i := range res.Values {
-		name, err := res.GetString(i, 0)
-		if err != nil {
+		name, err1 := res.GetString(i, 0)
+		kind, err2 := res.GetString(i, 1)
+		if err := errors.Join(err1, err2); err != nil {
+			res.Close()
 			return err
 		}
-		tables = append(tables, "`"+strings.ReplaceAll(name, "`", "``")+"`")
+		quoted := "`" + strings.ReplaceAll(name, "`", "``") + "`"
+		if kind == "VIEW" {
+			views = append(views, quoted)
+		} else {
+			tables = append(tables, quoted)
+		}
 	}
 	res.Close()
+	if len(views) > 0 {
+		if _, err := conn.Execute("DROP VIEW IF EXISTS " + strings.Join(views, ", ")); err != nil {
+			return err
+		}
+	}
 	if len(tables) == 0 {
 		return nil
 	}
