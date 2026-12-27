@@ -338,9 +338,9 @@ or opt out.
 
 The schema snapshot records which tables inherit from which. A
 committed catalog written before sqletch took that record is refused
-in the editor for every table the policy does not designate; `sqletch
-generate` or `sqletch check` with a reachable dev database takes the
-snapshot again.
+for every table the policy does not designate, by `sqletch check` and
+in the editor. Run `sqletch generate` once against the dev database: it
+takes the snapshot again.
 
 `sqletch explain` reports per-query coverage — which policies apply,
 whether each is woven or opted out (with the reason) — and carries the

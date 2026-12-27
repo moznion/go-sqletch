@@ -404,53 +404,75 @@ func viewReadFor(p *Policy, may func(string) string, inherits bool, cat *cache.C
 		return viewRead{}, false
 	}
 	// Inheritance (design 14 §17): a child's rows are also the rows of
-	// every table it inherits from, so two tables return common rows when
-	// one inherits from the other or a third table inherits from both.
-	// Parents is the closure, so the tables that inherit from t are those
-	// that list it.
+	// every relation it inherits from, so two relations return common
+	// rows when one inherits from the other or a third inherits from
+	// both. The record names relations the catalog's tables do not hold
+	// (a foreign table as child or partition), so the rule works on
+	// names.
 	byName := map[cache.RelName]*cache.Table{}
-	descendants := map[cache.RelName][]*cache.Table{}
 	for i := range cat.Tables {
 		t := &cat.Tables[i]
 		byName[cache.RelName{Schema: t.Schema, Name: t.Name}] = t
-		for _, par := range t.Parents {
-			descendants[par] = append(descendants[par], t)
+	}
+	ancestors := cat.InheritedFrom()
+	descendants := map[cache.RelName][]cache.RelName{}
+	for _, in := range cat.Inherits { // sorted by child: a stable order
+		for _, par := range ancestors[in.Child] {
+			descendants[par] = append(descendants[par], in.Child)
 		}
 	}
 	// On a dialect with inheritance, a catalog without the record says
 	// nothing about it: every table may share rows with a designated one.
 	unrecorded := inherits && cat.Inheritance < cache.InheritanceVersion
-	// shares reports how t returns rows of a table the policy designates.
-	shares := func(t *cache.Table) (viewRead, bool) {
-		for _, par := range t.Parents {
+	// shares reports how relation n returns rows of a table the policy
+	// designates.
+	shares := func(n cache.RelName) (viewRead, bool) {
+		for _, par := range ancestors[n] {
 			if p.designates(may, par.Name) {
-				return viewRead{view: t.Name, table: par.Name, child: true}, true
+				return viewRead{view: n.Name, table: par.Name, child: true}, true
 			}
 		}
-		own := cache.RelName{Schema: t.Schema, Name: t.Name}
-		for _, d := range descendants[own] {
+		for _, d := range descendants[n] {
 			if p.designates(may, d.Name) {
-				return viewRead{view: t.Name, table: d.Name, parent: true}, true
+				return viewRead{view: n.Name, table: d.Name, parent: true}, true
 			}
 		}
-		for _, d := range descendants[own] {
-			for _, par := range d.Parents {
-				if par != own && p.designates(may, par.Name) {
-					return viewRead{view: t.Name, table: par.Name, shared: true, via: d.Name}, true
+		for _, d := range descendants[n] {
+			for _, par := range ancestors[d] {
+				if par != n && p.designates(may, par.Name) {
+					return viewRead{view: n.Name, table: par.Name, shared: true, via: d.Name}, true
 				}
 			}
 		}
-		if unrecorded {
-			return viewRead{view: t.Name, unrecorded: true}, true
+		if unrecorded && byName[n] != nil {
+			return viewRead{view: n.Name, unrecorded: true}, true
 		}
 		return viewRead{}, false
 	}
-	views := map[string][]*cache.Table{}
+	// The relations a name of the query can stand for and that need a
+	// look: views, and every relation that shares rows. tbl is nil for a
+	// relation the record names and the catalog's tables do not hold.
+	type candidate struct {
+		name cache.RelName
+		tbl  *cache.Table
+	}
+	views := map[string][]candidate{}
 	for i := range cat.Tables {
 		t := &cat.Tables[i]
-		_, sharing := shares(t)
-		if t.IsView || sharing {
-			views[may(t.Name)] = append(views[may(t.Name)], t)
+		n := cache.RelName{Schema: t.Schema, Name: t.Name}
+		if _, sharing := shares(n); t.IsView || sharing {
+			views[may(t.Name)] = append(views[may(t.Name)], candidate{n, t})
+		}
+	}
+	outside := map[cache.RelName]bool{}
+	for _, in := range cat.Inherits {
+		for _, n := range append([]cache.RelName{in.Child}, in.Parents...) {
+			if byName[n] == nil && !outside[n] {
+				outside[n] = true
+				if _, sharing := shares(n); sharing {
+					views[may(n.Name)] = append(views[may(n.Name)], candidate{name: n})
+				}
+			}
 		}
 	}
 	if len(views) == 0 {
@@ -504,12 +526,13 @@ func viewReadFor(p *Policy, may func(string) string, inherits bool, cat *cache.C
 		if !governed {
 			continue
 		}
-		for _, v := range views[k] {
-			if p.designates(may, v.Name) {
+		for _, c := range views[k] {
+			if p.designates(may, c.name.Name) {
 				continue
 			}
-			if !v.IsView {
-				if vr, ok := shares(v); ok {
+			v := c.tbl
+			if v == nil || !v.IsView {
+				if vr, ok := shares(c.name); ok {
 					return vr, true
 				}
 				continue
@@ -522,15 +545,14 @@ func viewReadFor(p *Policy, may func(string) string, inherits bool, cat *cache.C
 					return viewRead{view: v.Name, table: r.Name}, true
 				}
 			}
-			// The view reads a table that returns rows of a designated
-			// one, or (no inheritance record) one that may.
+			// The view reads a relation that returns rows of a designated
+			// table, or (no inheritance record) a table that may.
 			for _, r := range v.Reads {
-				t := byName[r]
-				if t == nil || t.IsView {
+				if t := byName[r]; t != nil && t.IsView {
 					continue
 				}
-				if vr, ok := shares(t); ok {
-					vr.throughView, vr.dep, vr.view = true, t.Name, v.Name
+				if vr, ok := shares(r); ok {
+					vr.throughView, vr.dep, vr.view = true, r.Name, v.Name
 					return vr, true
 				}
 			}

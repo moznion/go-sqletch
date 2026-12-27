@@ -23,8 +23,8 @@ import (
 // view (design 14 §16). These run the real CLI on each dialect: the
 // snapshot records what every view reads, a query reading a view over a
 // designated table is SQLETCH134 until the view is designated or the
-// query opts out, and a committed catalog without the record is
-// replaced by a new snapshot.
+// query opts out, and a committed catalog without the record refuses
+// until generate replaces it by a new snapshot.
 
 func policyViewSchema(intType, textType string) string {
 	return `CREATE TABLE audit_logs (id ` + intType + ` PRIMARY KEY, tenant_id ` + intType + ` NOT NULL, action ` + textType + ` NOT NULL);
@@ -159,28 +159,34 @@ func runPolicyViewCLI(t *testing.T, ctx context.Context, dialectName, serverVers
 	}
 
 	// 4. A committed catalog from before a record says nothing about
-	// its views (or, on PostgreSQL, about inheritance). The policy check
-	// refuses on such a catalog and tells the author to run sqletch
-	// again, so the run must not stay offline on the warm cache: it
-	// takes the snapshot again, and the record is back.
-	records := []string{`"view_reads": ?true,`}
+	// its views (or, on PostgreSQL, about inheritance). check, which
+	// stays offline on a warm cache, refuses and tells the author to run
+	// generate; generate must then not stay offline too: it takes the
+	// snapshot again, and the record is back.
+	type record struct{ json, refused string }
+	records := []record{{`"view_reads": ?true,`, `"actor_names"`}}
 	if dialectName == "postgres" {
-		records = append(records, `"inheritance": ?1,`)
+		records = append(records, record{`"inheritance": ?1,`, `"actors"`})
 	}
 	for _, rec := range records {
 		raw, err = os.ReadFile(catPath)
 		if err != nil {
 			t.Fatal(err)
 		}
-		stripped := regexp.MustCompile(`\s*`+rec).ReplaceAll(raw, nil)
+		stripped := regexp.MustCompile(`\s*`+rec.json).ReplaceAll(raw, nil)
 		if bytes.Equal(stripped, raw) {
-			t.Fatalf("%s not found in catalog.json:\n%s", rec, raw)
+			t.Fatalf("%s not found in catalog.json:\n%s", rec.json, raw)
 		}
 		if err := os.WriteFile(catPath, stripped, 0o644); err != nil {
 			t.Fatal(err)
 		}
+		code, text = run(func(o, e *bytes.Buffer) int { return cli.Check(ctx, configPath, false, false, opts, o, e) })
+		if code == cli.ExitOK || !strings.Contains(text, "SQLETCH134") || !strings.Contains(text, rec.refused) ||
+			!strings.Contains(text, "sqletch generate") {
+			t.Errorf("offline check with a catalog lacking %s: exit %d\n%s", rec.json, code, text)
+		}
 		if code, text := generate(); code != cli.ExitOK {
-			t.Fatalf("generate on a catalog without %s: exit %d\n%s", rec, code, text)
+			t.Fatalf("generate on a catalog without %s: exit %d\n%s", rec.json, code, text)
 		}
 		again, err := os.ReadFile(catPath)
 		if err != nil {
@@ -193,7 +199,7 @@ func runPolicyViewCLI(t *testing.T, ctx context.Context, dialectName, serverVers
 			t.Fatal(err)
 		}
 		if !got.ViewReads || (dialectName == "postgres" && got.Inheritance != cache.InheritanceVersion) {
-			t.Errorf("generate did not restore %s:\n%s", rec, again)
+			t.Errorf("generate did not restore %s:\n%s", rec.json, again)
 		}
 	}
 }
@@ -232,8 +238,13 @@ func TestPostgresPolicyViewCLI(t *testing.T) {
 		// Multiple inheritance: audit_both's rows are returned by a read
 		// of audit_logs and by a read of audit_notes.
 		"CREATE TABLE audit_notes (id BIGINT NOT NULL, action TEXT NOT NULL);\n" +
-		"CREATE TABLE audit_both () INHERITS (audit_logs, audit_notes);\n"
-	runPolicyViewCLI(t, ctx, "postgres", "16", dsn, "bigint", schema, "audit_snapshot", "audit_logs_archive", "archived_audit", "audit_notes", "audit_both")
+		"CREATE TABLE audit_both () INHERITS (audit_logs, audit_notes);\n" +
+		// A foreign table as a child: the snapshot's tables do not hold
+		// it, its inheritance record does.
+		"CREATE EXTENSION IF NOT EXISTS postgres_fdw;\n" +
+		"CREATE SERVER audit_elsewhere FOREIGN DATA WRAPPER postgres_fdw;\n" +
+		"CREATE FOREIGN TABLE audit_remote () INHERITS (audit_logs) SERVER audit_elsewhere;\n"
+	runPolicyViewCLI(t, ctx, "postgres", "16", dsn, "bigint", schema, "audit_snapshot", "audit_logs_archive", "archived_audit", "audit_notes", "audit_both", "audit_remote")
 }
 
 func TestMySQLPolicyViewCLI(t *testing.T) {

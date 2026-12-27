@@ -71,7 +71,7 @@ func TestSetViewReads_ViewFreeCatalogUnchanged(t *testing.T) {
 	}
 }
 
-func TestSetParents_Closure(t *testing.T) {
+func TestSetInherits_SortedEdgesAndClosure(t *testing.T) {
 	pub := func(n string) RelName { return RelName{Schema: "public", Name: n} }
 	c := &Catalog{Tables: []Table{
 		{Schema: "public", Name: "a", OID: 1},
@@ -79,12 +79,24 @@ func TestSetParents_Closure(t *testing.T) {
 		{Schema: "public", Name: "c", OID: 3},
 		{Schema: "public", Name: "d", OID: 4},
 	}}
-	// b inherits a; c inherits b and d.
-	c.SetParents(map[uint32][]RelName{2: {pub("a")}, 3: {pub("d"), pub("b")}})
-	want := map[string]string{"a": "[]", "b": "[{public a}]", "c": "[{public a} {public b} {public d}]", "d": "[]"}
-	for _, tb := range c.Tables {
-		if got := fmt.Sprint(tb.Parents); got != want[tb.Name] {
-			t.Errorf("%s: parents %s, want %s", tb.Name, got, want[tb.Name])
+	// b inherits a; c inherits b and d (listed out of order, d twice);
+	// f, which Tables does not hold, inherits c.
+	c.SetInherits(map[RelName][]RelName{
+		pub("c"): {pub("d"), pub("b"), pub("d")},
+		pub("b"): {pub("a")},
+		pub("f"): {pub("c")},
+	})
+	if got, want := fmt.Sprint(c.Inherits), "[{{public b} [{public a}]} {{public c} [{public b} {public d}]} {{public f} [{public c}]}]"; got != want {
+		t.Errorf("edges %s, want %s", got, want)
+	}
+	all := c.InheritedFrom()
+	want := map[string]string{"b": "[{public a}]", "c": "[{public a} {public b} {public d}]", "f": "[{public a} {public b} {public c} {public d}]"}
+	if len(all) != len(want) {
+		t.Errorf("closure has %d relations, want %d: %v", len(all), len(want), all)
+	}
+	for name, w := range want {
+		if got := fmt.Sprint(all[pub(name)]); got != w {
+			t.Errorf("%s inherits from %s, want %s", name, got, w)
 		}
 	}
 }
@@ -93,16 +105,16 @@ func TestSetParents_Closure(t *testing.T) {
 // is what tells such a catalog from one written before the record, and
 // it is the only byte an inheritance-free catalog gains. A catalog that
 // was never asked (MySQL, SQLite) carries nothing.
-func TestSetParents_MarksTheRecordAlsoWithoutInheritance(t *testing.T) {
+func TestSetInherits_MarksTheRecordAlsoWithoutInheritance(t *testing.T) {
 	c := &Catalog{Tables: []Table{{Schema: "public", Name: "a", OID: 1, Cols: []Column{}}}}
 	before, _ := json.Marshal(c)
-	if strings.Contains(string(before), "inheritance") {
-		t.Fatalf("a catalog that was not asked carries the mark: %s", before)
+	if strings.Contains(string(before), "inherit") {
+		t.Fatalf("a catalog that was not asked carries the record: %s", before)
 	}
-	c.SetParents(nil)
+	c.SetInherits(nil)
 	after, _ := json.Marshal(c)
 	want := `{"format":0,"schema_fp":"","inheritance":1,"tables":[{"schema":"public","name":"a","oid":1,"cols":[]}]}`
 	if string(after) != want || c.Inheritance != InheritanceVersion {
-		t.Errorf("catalog after SetParents(nil):\n%s\nwant\n%s", after, want)
+		t.Errorf("catalog after SetInherits(nil):\n%s\nwant\n%s", after, want)
 	}
 }

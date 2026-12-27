@@ -436,19 +436,23 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   table is SQLETCH134 unless designated too: it inherits from it, the
   designated one inherits from it, or a third table inherits from both
   (multiple inheritance). The same for a view reading such a table;
-  `FROM ONLY` is not credited. `cache.Table.Parents` (pg_inherits,
-  closed by `Catalog.SetParents`) carries it, and
-  `Catalog.Inheritance` = `cache.InheritanceVersion` says the record
-  was taken, in inheritance-free catalogs too (the one byte they gain).
+  `FROM ONLY` is not credited. `cache.Catalog.Inherits` (pg_inherits
+  edges of EVERY relkind, written by `Catalog.SetInherits`, closure by
+  `InheritedFrom`) carries it at catalog level, never per table: a
+  foreign table can be a child or partition and is not in
+  `Catalog.Tables`. `Catalog.Inheritance` = `cache.InheritanceVersion`
+  says the record was taken, in inheritance-free catalogs too (the one
+  byte they gain).
   A PostgreSQL catalog without it (`dialect.TableInheritance` profile)
   refuses every undesignated table: never infer "no inheritance" from
   absent fields (a partitioned parent has no `HasChildren`). It lives
   inside `viewReadFor`: one rule, one occurrence analysis.
 - A hint that says "run sqletch generate" must work on a warm cache:
-  `cli.catalogPredatesPolicyRecords` makes `pipeline.Run` treat a
-  catalog without a record the declared policies read (view reads,
-  inheritance) as missing, so the run connects. Extend it with every
-  new catalog record a policy check reads.
+  `cli.catalogPredatesPolicyRecords` makes `generate` (only generate:
+  `check` and the LSP keep reporting, an old cache must not make them
+  need a database) treat a catalog without a record the declared
+  policies read (view reads, inheritance) as missing, so it connects.
+  Extend it with every new catalog record a policy check reads.
 
 ## Known decisions: set-operation branch weaving (doc 14 §13)
 

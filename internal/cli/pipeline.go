@@ -279,10 +279,12 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 
 	// ---- oracle (cache-aware) -------------------------------------------
 	cat, haveCat := store.LoadCatalog(fp)
-	if haveCat && catalogPredatesPolicyRecords(drv.profile, pols, cat) {
-		// The snapshot is taken again, as for a missing catalog: the
-		// refusal this catalog causes (SQLETCH134) tells the author to
-		// run generate, and a warm cache would otherwise never connect.
+	if mode == ModeGenerate && haveCat && catalogPredatesPolicyRecords(drv.profile, pols, cat) {
+		// generate takes the snapshot again, as for a missing catalog:
+		// the refusal this catalog causes (SQLETCH134) tells the author
+		// to run generate, and a warm cache would otherwise never
+		// connect. check keeps reporting the refusal: it must not start
+		// to need a database because the committed cache is old.
 		haveCat = false
 	}
 	type miss struct {

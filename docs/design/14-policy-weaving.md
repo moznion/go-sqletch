@@ -2056,16 +2056,20 @@ unscoped.
 
 ### 17.1 The rule
 
-Two tables share rows when one inherits from the other, directly or
-through other children, or when a third table inherits from both. For
-a policy P and a relation name N of the query that resolves to a table
-T that P does not designate:
+Two relations share rows when one inherits from the other, directly or
+through other children, or when a third relation inherits from both.
+For a policy P and a relation name N of the query that resolves to a
+relation T that P does not designate:
 
 | T and P | Result |
 |---|---|
 | T shares rows with a table P designates | `SQLETCH134` |
-| the catalog carries no inheritance record (§17.2) | `SQLETCH134` |
+| T is a table of a catalog that carries no inheritance record (§17.2) | `SQLETCH134` |
 | otherwise | nothing |
+
+T is any relation the inheritance record names, whether or not the
+catalog holds it as a table: a foreign table can be a child or a
+partition.
 
 The same holds for a view that reads such a T: the view is refused.
 Which occurrences P governs, the opt-out, and the name matching are
@@ -2089,11 +2093,12 @@ refused unless designated: orders_2026, orders_2026_q1, orders_audit
 ### 17.2 Where the parents come from
 
 The PostgreSQL snapshot reads `pg_inherits`, which holds inheritance
-children and partitions alike, and records for every child all the
-tables it inherits from (`cache.Table.Parents`, closed by
-`Catalog.SetParents`). It also records that it asked:
-`Catalog.Inheritance` holds the version of this record
-(`cache.InheritanceVersion`), in the catalog of a schema without
+children and partitions alike, and records every child with its direct
+parents (`cache.Catalog.Inherits`, written by `Catalog.SetInherits`;
+`Catalog.InheritedFrom` gives the closure). The record covers relations
+of every kind, also those the catalog's tables leave out. It also
+records that it asked: `Catalog.Inheritance` holds the version of this
+record (`cache.InheritanceVersion`), in the catalog of a schema without
 inheritance too. MySQL partitions and SQLite have no separately named
 child relation; their profiles do not implement
 `dialect.TableInheritance`, and their catalogs carry neither field.
@@ -2101,33 +2106,35 @@ child relation; their profiles do not implement
 A PostgreSQL catalog without `Inheritance` was written before the
 record existed. Nothing in it tells whether two tables share rows (a
 partitioned parent carries no mark of its own), so the second row of
-§17.1 refuses every read of an undesignated table by a query the
-policy governs.
+§17.1 refuses every read of an undesignated table of that catalog by a
+query the policy governs.
 
 ### 17.3 Replacing a catalog without a record
 
 The refusals for a missing record (§16.2, §17.2) tell the author to run
-sqletch against the dev database. A run whose cache is warm does not
-connect, so `pipeline.Run` treats a committed catalog that lacks a
+`sqletch generate` against the dev database. A run whose cache is warm
+does not connect, so `generate` treats a committed catalog that lacks a
 record the declared policies read as missing
-(`cli.catalogPredatesPolicyRecords`): the run connects, takes the
-snapshot again and re-describes every rendering. Without policies the
-catalog is used as it is. The LSP never connects and reports the
-refusal.
+(`cli.catalogPredatesPolicyRecords`): it connects, takes the snapshot
+again and re-describes every rendering. Without policies the catalog is
+used as it is. `check` and the LSP report the refusal: an old committed
+cache does not make them need a database.
 
 ### 17.4 Tests
 
-- `internal/cache`: closure over several levels; the record's mark with
-  and without inheritance.
+- `internal/cache`: sorted edges, closure over several levels and
+  through a relation outside the tables; the record's mark with and
+  without inheritance.
 - `internal/policy` (`enforce_child_test.go`): child, grandchild,
   partition, view over a child, parent of a designated child, a child
-  shared by two parents, designated hierarchy, opt-out, a catalog
-  without the record (table, view, partitioned parent, designated
-  child), a dialect without inheritance.
+  shared by two parents, a foreign-table child, designated hierarchy,
+  opt-out, a catalog without the record (table, view, partitioned
+  parent, designated child), a dialect without inheritance.
 - `internal/cli`: which catalogs count as missing.
 - `internal/e2e` (`TestPostgresPolicyViewCLI`, devdb): a child table, a
-  view over it and a child of two parents through the CLI; a catalog
-  stripped of a record is replaced by the next run.
+  view over it, a child of two parents and a foreign-table child
+  through the CLI; on a catalog stripped of a record `check` refuses
+  and `generate` replaces it.
 
 ## 18. Functions
 

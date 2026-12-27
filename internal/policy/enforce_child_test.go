@@ -11,24 +11,39 @@ import (
 
 // childCatalog holds orders (designated by tenantPolicy) with a child, a
 // grandchild and a view over the child; a partitioned table events with
-// one partition; an unrelated inheritance pair; and audit_records, which
+// one partition; an unrelated inheritance pair; audit_records, which
 // shares the child orders_audit with orders (multiple inheritance), with
-// a view over it.
+// a view over it; and two foreign-table children.
 func childCatalog() *cache.Catalog {
 	pub := func(n string) cache.RelName { return cache.RelName{Schema: "public", Name: n} }
-	return &cache.Catalog{ViewReads: true, Inheritance: cache.InheritanceVersion, Tables: []cache.Table{
+	cat := &cache.Catalog{ViewReads: true, Tables: []cache.Table{
 		{Schema: "public", Name: "orders", OID: 1, HasChildren: true},
-		{Schema: "public", Name: "orders_eu", OID: 2, HasChildren: true, Parents: []cache.RelName{pub("orders")}},
-		{Schema: "public", Name: "orders_eu_old", OID: 3, Parents: []cache.RelName{pub("orders"), pub("orders_eu")}},
+		{Schema: "public", Name: "orders_eu", OID: 2, HasChildren: true},
+		{Schema: "public", Name: "orders_eu_old", OID: 3},
 		{Schema: "public", Name: "eu_view", OID: 4, IsView: true, Reads: []cache.RelName{pub("orders_eu")}},
 		{Schema: "public", Name: "accounts", OID: 5, HasChildren: true},
-		{Schema: "public", Name: "accounts_old", OID: 6, Parents: []cache.RelName{pub("accounts")}},
+		{Schema: "public", Name: "accounts_old", OID: 6},
 		{Schema: "public", Name: "events", OID: 7},
-		{Schema: "public", Name: "events_1", OID: 8, Parents: []cache.RelName{pub("events")}},
+		{Schema: "public", Name: "events_1", OID: 8},
 		{Schema: "public", Name: "audit_records", OID: 9, HasChildren: true},
-		{Schema: "public", Name: "orders_audit", OID: 10, Parents: []cache.RelName{pub("audit_records"), pub("orders")}},
+		{Schema: "public", Name: "orders_audit", OID: 10},
 		{Schema: "public", Name: "audit_view", OID: 11, IsView: true, Reads: []cache.RelName{pub("audit_records")}},
+		{Schema: "public", Name: "ledger", OID: 12},
+		{Schema: "public", Name: "notes", OID: 13, HasChildren: true},
+		{Schema: "public", Name: "notes_view", OID: 14, IsView: true, Reads: []cache.RelName{pub("orders_remote")}},
 	}}
+	// orders_remote and ledger_notes are foreign tables: the record
+	// names them and the catalog's tables do not hold them.
+	cat.SetInherits(map[cache.RelName][]cache.RelName{
+		pub("orders_eu"):     {pub("orders")},
+		pub("orders_eu_old"): {pub("orders_eu")},
+		pub("accounts_old"):  {pub("accounts")},
+		pub("events_1"):      {pub("events")},
+		pub("orders_audit"):  {pub("audit_records"), pub("orders")},
+		pub("orders_remote"): {pub("orders")},
+		pub("ledger_notes"):  {pub("ledger"), pub("notes")},
+	})
+	return cat
 }
 
 // A child table holds rows the parent's policy governs, and the weaver
@@ -127,6 +142,31 @@ func TestEnforceChildren_SharedChildRefused(t *testing.T) {
 	}
 }
 
+// A foreign table can be a child or a partition. The catalog's tables
+// do not hold it, and its rows are shared all the same: it is refused
+// when a query names it, a view over it is refused, and two tables that
+// only a foreign child connects share rows.
+func TestEnforceChildren_ChildOutsideTheCatalogTables(t *testing.T) {
+	for _, src := range []string{
+		"-- name: Q :many\nSELECT r.id FROM orders_remote AS r\n",
+		"-- name: Q :many\nSELECT v.id FROM notes_view AS v\n",
+	} {
+		diags := enforceViews(t, src, childCatalog(), tenantPolicy())
+		wantCodes(t, src, diags, diagnostics.CodePolicyViewRead)
+		if len(diags) == 1 && !strings.Contains(diags[0].Message, `"orders"`) {
+			t.Errorf("%s\nthe message does not name the designated table: %s", src, diags[0].Message)
+		}
+	}
+	ledger := tenantPolicy()
+	ledger.Tables = []string{"ledger"}
+	src := "-- name: Q :many\nSELECT n.id FROM notes AS n\n"
+	diags := enforceViews(t, src, childCatalog(), ledger)
+	wantCodes(t, src, diags, diagnostics.CodePolicyViewRead)
+	if len(diags) == 1 && !strings.Contains(diags[0].Message, `"ledger_notes"`) {
+		t.Errorf("the message does not name the shared child: %s", diags[0].Message)
+	}
+}
+
 // A PostgreSQL catalog without the inheritance record (written before
 // it existed) says nothing about which tables share rows: a partitioned
 // parent carries no mark at all, and a designated child does not show
@@ -134,10 +174,7 @@ func TestEnforceChildren_SharedChildRefused(t *testing.T) {
 // refused, directly or through a view, until the snapshot is taken again.
 func TestEnforceChildren_CatalogWithoutInheritanceRecord(t *testing.T) {
 	cat := childCatalog()
-	cat.Inheritance = 0
-	for i := range cat.Tables {
-		cat.Tables[i].Parents = nil
-	}
+	cat.Inheritance, cat.Inherits = 0, nil
 	child := tenantPolicy()
 	child.Tables = []string{"orders_eu_old"}
 	events := tenantPolicy()

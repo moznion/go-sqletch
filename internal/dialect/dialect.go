@@ -201,7 +201,7 @@ func PipesAreOr(profile LexerProfile) bool {
 // TableInheritance is implemented by lexer profiles whose engine lets a
 // table return the rows of other tables (PostgreSQL: inheritance
 // children and partitions). A catalog of such a dialect says which
-// tables inherit from which (cache.Table.Parents) and that it was asked
+// relations inherit from which (cache.Catalog.Inherits) and that it was asked
 // (cache.Catalog.Inheritance); without that mark, nothing rules out that
 // two of its tables share rows. MySQL and SQLite have no such tables and
 // leave it unimplemented.

@@ -21,15 +21,29 @@ type Catalog struct {
 	// the record, and what its views read is unknown. omitempty, and set
 	// only when a view exists, keeps view-free catalogs byte-identical.
 	ViewReads bool `json:"view_reads,omitempty"`
-	// Inheritance is the version of the inheritance record
-	// (Table.Parents) this snapshot carries: InheritanceVersion when the
-	// engine was asked which tables inherit from which, also when the
-	// answer was "none"; 0 when it was not asked. Only a dialect whose
-	// tables can inherit (dialect.TableInheritance) sets it. On such a
-	// dialect a catalog without it predates the record, and any two of
-	// its tables may share rows (design 14 §17).
-	Inheritance int     `json:"inheritance,omitempty"`
-	Tables      []Table `json:"tables"`
+	// Inheritance is the version of the inheritance record (Inherits)
+	// this snapshot carries: InheritanceVersion when the engine was
+	// asked which relations inherit from which, also when the answer was
+	// "none"; 0 when it was not asked. Only a dialect whose tables can
+	// inherit (dialect.TableInheritance) sets it. On such a dialect a
+	// catalog without it predates the record, and any two of its tables
+	// may share rows (design 14 §17).
+	Inheritance int `json:"inheritance,omitempty"`
+	// Inherits lists every relation that inherits from another
+	// (PostgreSQL: inheritance children and partitions) with its direct
+	// parents, sorted by child. It names relations of every kind, also
+	// those Tables does not hold (a foreign table can be a child or a
+	// partition): the rows of a child are returned by a read of each
+	// relation it inherits from, whatever the child is.
+	Inherits []Inherit `json:"inherits,omitempty"`
+	Tables   []Table   `json:"tables"`
+}
+
+// Inherit is one relation and the relations it inherits from directly,
+// sorted by (schema, name).
+type Inherit struct {
+	Child   RelName   `json:"child"`
+	Parents []RelName `json:"parents"`
 }
 
 // InheritanceVersion is the current version of the inheritance record.
@@ -75,14 +89,7 @@ type Table struct {
 	// what it reads must assume anything.
 	Reads        []RelName `json:"reads,omitempty"`
 	ReadsUnknown bool      `json:"reads_unknown,omitempty"`
-	// Parents lists, for an inheritance child or a partition, every
-	// table it inherits from, directly or through other children,
-	// sorted by (schema, name). The child's rows are returned by a read
-	// of each of them, so a policy on one must govern the other (design
-	// 14 §17). omitempty: only a table that inherits carries it. Whether the
-	// record was taken at all is Catalog.Inheritance.
-	Parents []RelName `json:"parents,omitempty"`
-	Cols    []Column  `json:"cols"`
+	Cols         []Column  `json:"cols"`
 }
 
 type Column struct {
@@ -159,22 +166,39 @@ func (t *Table) ColByAtt(att int16) *Column {
 	return nil
 }
 
-// SetParents records the tables each child inherits from, and that the
-// record was taken (Inheritance), also when no table inherits. direct
-// maps a child's OID to its direct parents; Parents becomes the closure.
-func (c *Catalog) SetParents(direct map[uint32][]RelName) {
+func relNameCmp(a, b RelName) int {
+	return cmp.Or(strings.Compare(a.Schema, b.Schema), strings.Compare(a.Name, b.Name))
+}
+
+// SetInherits records which relations inherit from which, and that the
+// record was taken (Inheritance), also when none does. direct maps a
+// child to its direct parents.
+func (c *Catalog) SetInherits(direct map[RelName][]RelName) {
 	c.Inheritance = InheritanceVersion
-	if len(direct) == 0 {
-		return
+	c.Inherits = nil
+	for child, parents := range direct {
+		ps := slices.Clone(parents)
+		slices.SortFunc(ps, relNameCmp)
+		ps = slices.Compact(ps)
+		if len(ps) > 0 {
+			c.Inherits = append(c.Inherits, Inherit{Child: child, Parents: ps})
+		}
 	}
-	byName := map[RelName]uint32{}
-	for i := range c.Tables {
-		byName[RelName{c.Tables[i].Schema, c.Tables[i].Name}] = c.Tables[i].OID
+	slices.SortFunc(c.Inherits, func(a, b Inherit) int { return relNameCmp(a.Child, b.Child) })
+}
+
+// InheritedFrom returns, for every relation that inherits, all the
+// relations it inherits from, directly or through other children,
+// sorted by (schema, name).
+func (c *Catalog) InheritedFrom() map[RelName][]RelName {
+	direct := map[RelName][]RelName{}
+	for _, in := range c.Inherits {
+		direct[in.Child] = in.Parents
 	}
-	for i := range c.Tables {
-		t := &c.Tables[i]
+	out := make(map[RelName][]RelName, len(direct))
+	for child := range direct {
 		seen := map[RelName]bool{}
-		stack := append([]RelName(nil), direct[t.OID]...)
+		stack := slices.Clone(direct[child])
 		for len(stack) > 0 {
 			n := stack[len(stack)-1]
 			stack = stack[:len(stack)-1]
@@ -182,18 +206,16 @@ func (c *Catalog) SetParents(direct map[uint32][]RelName) {
 				continue
 			}
 			seen[n] = true
-			if oid, ok := byName[n]; ok {
-				stack = append(stack, direct[oid]...)
-			}
+			stack = append(stack, direct[n]...)
 		}
-		t.Parents = nil
+		all := make([]RelName, 0, len(seen))
 		for n := range seen {
-			t.Parents = append(t.Parents, n)
+			all = append(all, n)
 		}
-		slices.SortFunc(t.Parents, func(a, b RelName) int {
-			return cmp.Or(strings.Compare(a.Schema, b.Schema), strings.Compare(a.Name, b.Name))
-		})
+		slices.SortFunc(all, relNameCmp)
+		out[child] = all
 	}
+	return out
 }
 
 // SetViewReads records what the views read. direct maps a view's OID to

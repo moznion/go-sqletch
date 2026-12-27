@@ -146,42 +146,45 @@ func (o *Oracle) Snapshot(ctx context.Context) (*cache.Catalog, error) {
 	if err := o.viewReads(ctx, cat); err != nil {
 		return nil, err
 	}
-	if err := o.parents(ctx, cat); err != nil {
+	if err := o.inherits(ctx, cat); err != nil {
 		return nil, err
 	}
 	return cat, nil
 }
 
-// parentsQuery lists, per inheritance child and per partition, its
-// direct parents.
-const parentsQuery = `
-SELECT i.inhrelid::oid, n.nspname, c.relname
+// inheritsQuery lists every inheritance child and every partition with
+// its direct parents. No relation kind is left out: a foreign table can
+// be a child or a partition, and its rows are returned by a read of its
+// parents like any other child's.
+const inheritsQuery = `
+SELECT cn.nspname, c.relname, pn.nspname, p.relname
 FROM pg_inherits i
-JOIN pg_class c ON c.oid = i.inhparent
-JOIN pg_namespace n ON n.oid = c.relnamespace
-ORDER BY 1, 2, 3`
+JOIN pg_class c ON c.oid = i.inhrelid
+JOIN pg_namespace cn ON cn.oid = c.relnamespace
+JOIN pg_class p ON p.oid = i.inhparent
+JOIN pg_namespace pn ON pn.oid = p.relnamespace
+ORDER BY 1, 2, 3, 4`
 
-// parents records the tables each child of cat inherits from
-// (cache.Table.Parents).
-func (o *Oracle) parents(ctx context.Context, cat *cache.Catalog) error {
-	rows, err := o.conn.Query(ctx, parentsQuery)
+// inherits records which relations inherit from which
+// (cache.Catalog.Inherits).
+func (o *Oracle) inherits(ctx context.Context, cat *cache.Catalog) error {
+	rows, err := o.conn.Query(ctx, inheritsQuery)
 	if err != nil {
 		return mapOracleErr(err)
 	}
 	defer rows.Close()
-	direct := map[uint32][]cache.RelName{}
+	direct := map[cache.RelName][]cache.RelName{}
 	for rows.Next() {
-		var child uint32
-		var schema, rel string
-		if err := rows.Scan(&child, &schema, &rel); err != nil {
+		var child, parent cache.RelName
+		if err := rows.Scan(&child.Schema, &child.Name, &parent.Schema, &parent.Name); err != nil {
 			return err
 		}
-		direct[child] = append(direct[child], cache.RelName{Schema: schema, Name: rel})
+		direct[child] = append(direct[child], parent)
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	cat.SetParents(direct)
+	cat.SetInherits(direct)
 	return nil
 }
 
