@@ -56,6 +56,10 @@ jobs:
       # go test's default timeout of 10 minutes.
       - name: Policy-weave leak, nullability and shape harnesses on the server dialects (-tags devdb)
         run: go test -tags devdb -timeout 20m -run 'PolicyWeaveNoLeak|NullabilitySound|ShapesSound' -v ./internal/cli/
+      # The AST registry records clauses the native oracle accepts and the
+      # server refuses; this asks the server.
+      - name: Native oracle gaps against the server (-tags devdb)
+        run: go test -tags devdb -run 'ASTRegistry_Server' -v ./internal/dialect/mysql/
       - name: Offline check against the committed example caches
         run: |
           for d in postgres mysql sqlite; do
