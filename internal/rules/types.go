@@ -131,10 +131,10 @@ func ResolveParamTypes(q *template.QueryTemplate, rs []ast.Rendering,
 			}
 			if prev.OID != tr.OID {
 				diags = append(diags, diagnostics.Errorf(diagnostics.CodeParamAgreement,
-					paramSpan(q, name),
+					alwaysPresentSpan(q, name),
 					"parameter %q is typed %s in one rendering and %s in another; all renderings must agree (premise P1)",
 					":"+name, prev.Name, tr.Name).
-					WithHint("add an explicit cast (e.g. :%s::%s) to pin the type", name, prev.Name))
+					WithHint("%s", castHint(name, prev)))
 				break
 			}
 		}

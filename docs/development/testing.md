@@ -114,7 +114,7 @@ breaks one is not done, whatever the unit suites say.
 
 | Suite | Property | PostgreSQL | MySQL | SQLite |
 |---|---|---|---|---|
-| Shape property | every enumerable shape of the fixture templates PREPAREs and EXPLAINs | `TestPropertyAllShapesPrepareAndPlan` | `TestMySQLPropertyAllShapesPrepareAndPlan` | `TestSQLitePropertyAllShapesPrepareAndPlan` |
+| Shape property | every enumerable shape of the fixture templates PREPAREs and EXPLAINs, with the types of the verified renderings | `TestPropertyAllShapesPrepareAndPlan` | `TestMySQLPropertyAllShapesPrepareAndPlan` | `TestSQLitePropertyAllShapesPrepareAndPlan` |
 | Verdict soundness property | every shape runs on NULL-heavy data; no column judged non-null returns NULL | `TestPropertyVerdictSoundness` | `TestMySQLPropertyVerdictSoundness` | `TestSQLitePropertyVerdictSoundness` |
 | Nullability counterexamples | the proven unsound narrowings stay nullable against the real engine | `TestNullabilitySoundnessAdversarial` | `TestMySQLNullabilitySoundnessAdversarial`, `TestNullabilityNameFold_MySQL*` | `TestSQLiteNullabilitySoundnessAdversarial`, `TestNullabilityNameFold_SQLite` |
 | Generated-module full loop | real CLI generates cold, the generated package is compiled as its own module and run against the live database, scanning NULL-heavy seed data into generated structs | `TestGeneratedModuleEndToEnd` | `TestMySQLCLIAndGeneratedModule` | `TestSQLiteCLIAndGeneratedModule` |
