@@ -10,7 +10,7 @@
     "url": "https://github.com/moznion/go-sqletch"
   },
   "engines": {
-    "vscode": "^1.82.0"
+    "vscode": "^1.91.0"
   },
   "categories": [
     "Programming Languages",
@@ -47,7 +47,7 @@
     }
   },
   "dependencies": {
-    "vscode-languageclient": "^9.0.1"
+    "vscode-languageclient": "^12.0.0"
   },
   "devDependencies": {
     "vscode-tmgrammar-test": "^0.1.3"

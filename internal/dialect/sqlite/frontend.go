@@ -875,6 +875,7 @@ func (w *tableWalker) walkExpr(e rsql.Expr) {
 		// table READS the policy weaver must see; without this, a
 		// designated table appearing ONLY as an IN operand is missing
 		// from DeepTables and silently reads unscoped (finding H5). The
+		// parenthesized-empty spelling `x IN t()` is the same read. The
 		// `IN (subquery)` / `IN (expr-list)` / `IN tvf(args)` forms are
 		// NOT new base-table refs and fall through to the ordinary walk.
 		if v.Op == rsql.IN || v.Op == rsql.NOTIN {
@@ -935,9 +936,12 @@ func (w *tableWalker) walkExpr(e rsql.Expr) {
 // (`x IN t`), a *QualifiedRef with Table=schema and Column=table
 // (`x IN schema.t`), an *ExprList (`x IN (…)` — list OR subquery), or a
 // *Call (`x IN tvf(args)` — a table-valued function, not a base table).
-// Only the Ident/QualifiedRef table-name forms are base-table reads; the
-// rest are walked as ordinary expressions (the subquery's own FROM
-// tables and the TVF's arguments still surface through walkExpr).
+// A *Call WITHOUT arguments is a table name again: SQLite ignores the
+// empty parentheses and reads `x IN t()` as `x IN t`, for tables, views
+// and CTEs alike. (A table-valued function called that way is reported
+// too, which is the conservative direction.) The other forms are walked
+// as ordinary expressions (the subquery's own FROM tables and the TVF's
+// arguments still surface through walkExpr).
 func (w *tableWalker) walkInRHS(y rsql.Expr) {
 	switch r := y.(type) {
 	case *rsql.Ident:
@@ -950,6 +954,15 @@ func (w *tableWalker) walkInRHS(y rsql.Expr) {
 				Name: r.Column.Name, Schema: schema, Loc: r.Column.NamePos.Offset,
 			})
 			return
+		}
+		w.walkExpr(y)
+	case *rsql.Call:
+		if len(r.Args) == 0 && r.Name != nil {
+			ref := dialect.TableRef{Name: r.Name.Name, Loc: r.Name.NamePos.Offset}
+			if r.Schema != nil {
+				ref.Schema = r.Schema.Name
+			}
+			w.out = append(w.out, ref)
 		}
 		w.walkExpr(y)
 	default:

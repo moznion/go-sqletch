@@ -14,12 +14,24 @@ import (
 type Profile struct{}
 
 var (
-	_ dialect.LexerProfile          = Profile{}
-	_ dialect.Placeholders          = Profile{}
-	_ dialect.InEmpty               = Profile{}
-	_ dialect.CaseInsensitiveIdents = Profile{}
-	_ dialect.PipesOr               = Profile{}
+	_ dialect.LexerProfile           = Profile{}
+	_ dialect.Placeholders           = Profile{}
+	_ dialect.InEmpty                = Profile{}
+	_ dialect.CaseInsensitiveIdents  = Profile{}
+	_ dialect.PipesOr                = Profile{}
+	_ dialect.ReservedClauseKeywords = Profile{}
 )
+
+// ReservedClauseKeyword leaves out OFFSET and RETURNING, which are
+// unreserved, and INTERSECT, which is so before 8.0.31.
+func (Profile) ReservedClauseKeyword(up string) bool {
+	switch up {
+	case "GROUP", "HAVING", "ORDER", "LIMIT", "FETCH", "FOR", "WINDOW", "UNION",
+		"EXCEPT", "SET":
+		return true
+	}
+	return false
+}
 
 // PlaceholderStyle declares MySQL's '?' per-occurrence binding.
 func (Profile) PlaceholderStyle() dialect.PlaceholderStyle { return dialect.PlaceholderQuestion }
