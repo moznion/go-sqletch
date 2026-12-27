@@ -29,12 +29,11 @@ func TestAcquireMySQL_ResetDropsViews(t *testing.T) {
 CREATE VIEW reset_v AS SELECT id FROM reset_t;
 CREATE VIEW reset_w AS SELECT id FROM reset_v;`}
 	for run := 1; run <= 2; run++ {
-		conn, done, err := AcquireMySQL(ctx, Config{DSN: dsn, AllowDestructive: true, ServerVersion: "8.4", SchemaSQL: schema})
+		_, done, err := AcquireMySQL(ctx, Config{DSN: dsn, AllowDestructive: true, ServerVersion: "8.4", SchemaSQL: schema})
 		if err != nil {
 			t.Fatalf("run %d: %v", run, err)
 		}
 		done()
-		_ = conn
 	}
 
 	// A schema without the views leaves none behind.
