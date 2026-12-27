@@ -35,9 +35,13 @@ func TestPolicyWeaveNoLeak_Statements_MySQL(t *testing.T) {
 }
 
 func TestPolicyWeaveNoLeak_FilterTrees_Postgres(t *testing.T) {
-	requireFilterTreeRows(t, checkFilterTrees(t, postgresLeakDialect, newPostgresLeakEngine(t), runtime.StyleDollar))
+	eng := newPostgresLeakEngine(t)
+	requireFilterTreeRows(t, checkFilterTrees(t, postgresLeakDialect, eng, runtime.StyleDollar))
+	checkFilterTreeBindOrder(t, postgresLeakDialect, eng, runtime.StyleDollar)
 }
 
 func TestPolicyWeaveNoLeak_FilterTrees_MySQL(t *testing.T) {
-	requireFilterTreeRows(t, checkFilterTrees(t, mysqlLeakDialectFor(), newMySQLLeakEngine(t), runtime.StyleQuestion))
+	d, eng := mysqlLeakDialectFor(), newMySQLLeakEngine(t)
+	requireFilterTreeRows(t, checkFilterTrees(t, d, eng, runtime.StyleQuestion))
+	checkFilterTreeBindOrder(t, d, eng, runtime.StyleQuestion)
 }

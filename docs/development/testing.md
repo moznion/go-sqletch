@@ -278,7 +278,8 @@ files) SHOULD have robustness targets.
 - **Distinct values for distinct parameters** wherever the property
   depends on bind order: with one value for all of them, a rendering
   whose placeholders and bind order disagree runs as intended
-  (`bindOrderLeak`, `mutatingBindOrderLeak`).
+  (`bindOrderLeak`, `mutatingBindOrderLeak`,
+  `checkFilterTreeBindOrder`).
 - **No execution outside a rolled-back transaction for a statement that
   can modify rows**, decided from the statement (its kind, a
   data-modifying CTE), never from whether it returns rows: `DELETE …
