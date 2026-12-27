@@ -437,5 +437,5 @@ way sqletch does: under the default `sql_mode`. With
 `NO_BACKSLASH_ESCAPES` or `ANSI_QUOTES` a string in the template can end
 elsewhere, and text that was inside it (an `OR`, a comment opener)
 becomes part of the statement, beside the woven predicate. Keep both
-modes out of the `sql_mode` of every server that runs the generated
-queries ([Dialects — MySQL](04-dialects.md#mysql)).
+modes out of the session `sql_mode` of every connection that runs the
+generated queries ([Dialects — MySQL](04-dialects.md#mysql)).
