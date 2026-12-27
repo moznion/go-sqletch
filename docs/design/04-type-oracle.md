@@ -89,7 +89,7 @@ not exist in the engine build (pinned by `TestRestrict_NoFileFunctions`).
 ### 2.1 Destructive-reset guard (`SQLETCH204`)
 
 Applying the schema first **resets** it — `DROP SCHEMA public CASCADE`
-on PostgreSQL, drop every table on MySQL, drop every table/view on
+on PostgreSQL, drop every table and view on MySQL and on
 SQLite — so runs are idempotent. That is safe only for a *disposable*
 database, but `database.dsn` comes from `sqletch.yaml`, which is
 repo-controlled: a cloned project could aim it at a database the
