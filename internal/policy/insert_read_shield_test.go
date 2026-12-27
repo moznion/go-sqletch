@@ -17,7 +17,7 @@ import (
 // INSERT whose SELECT body reads a designated table (SQLETCH125), so a
 // wrong INSERT WhereKwEnd never drives a spliced scoping conjunct into the
 // wrong place. If INSERT...SELECT weaving is ever enabled (the
-// coversSelect/hidden scaffolding already exists), the WhereKwEnd
+// governsReads/hidden scaffolding already exists), the WhereKwEnd
 // correctness for INSERTs — the very thing the crossNaturalPending /
 // STRAIGHT_JOIN scanner fix addresses — becomes soundness-load-bearing.
 //

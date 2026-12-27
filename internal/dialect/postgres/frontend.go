@@ -268,6 +268,7 @@ func (t *tree) Relations() []dialect.RelRef {
 		u := n.GetUpdateStmt()
 		if u.Relation != nil {
 			out = append(out, relFromRangeVar(u.Relation, dialect.JoinBase, false))
+			out[0].DMLTarget = true
 		}
 		for _, item := range u.FromClause {
 			collectFromItem(item, dialect.JoinBase, false, &out)
@@ -276,6 +277,7 @@ func (t *tree) Relations() []dialect.RelRef {
 		d := n.GetDeleteStmt()
 		if d.Relation != nil {
 			out = append(out, relFromRangeVar(d.Relation, dialect.JoinBase, false))
+			out[0].DMLTarget = true
 		}
 		for _, item := range d.UsingClause {
 			collectFromItem(item, dialect.JoinBase, false, &out)

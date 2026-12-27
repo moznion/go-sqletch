@@ -71,6 +71,13 @@ type RelRef struct {
 	// carry an alias (SQLite `(a JOIN b) AS j`, `(a) AS j`). Relations does
 	// not report that alias, and the relation's own name may not be visible.
 	JoinAliased bool
+	// DMLTarget reports that this relation is the one relation an
+	// UPDATE/DELETE writes, so its rows decide only their own fate. Any
+	// other relation of the statement is read, and policies treat it like a
+	// SELECT's (design 14 §D6). A MySQL multi-table statement that writes
+	// several relations, or whose target needs the catalog to tell (an
+	// unqualified SET column), marks none. Never set for an INSERT.
+	DMLTarget bool
 }
 
 // TableRef is one base-table name referenced anywhere in the

@@ -469,7 +469,7 @@ type weaver struct {
 // query?" — computed identically by the weaver and the enforcement
 // pass so they can never disagree.
 type applicability struct {
-	topOcc []topRel // designated top-level occurrences, document order
+	topOcc []topRel // designated top-level occurrences the policy governs, document order
 	hidden bool     // designated occurrences beyond the top level
 	active bool     // the policy applies to this query at all
 	// nestedHit is the first nested data-modifying statement (a
@@ -562,7 +562,10 @@ func analyzeApplicability(p *Policy, may func(string) string, kind dialect.StmtK
 	topCount := map[string]int{}
 	for _, r := range rels {
 		if r.Table != "" && p.designates(may, r.Table) {
-			a.topOcc = append(a.topOcc, r)
+			// An INSERT's only occurrence is its target, judged below.
+			if kind == dialect.StmtInsert || p.appliesTo(kind) || !r.DMLTarget && p.governsReads(kind) {
+				a.topOcc = append(a.topOcc, r)
+			}
 			topCount[may(r.Table)]++
 		}
 	}
@@ -587,13 +590,13 @@ func analyzeApplicability(p *Policy, may func(string) string, kind dialect.StmtK
 		// designated. MySQL REPLACE (F10) and SQLite's REPLACE algorithm
 		// (F17) delete the colliding row, so they are also governed by
 		// delete coverage (conflictArm.governedBy).
-		a.active = (a.hidden && p.coversSelect()) ||
+		a.active = (a.hidden && p.governsReads(kind)) ||
 			(len(a.topOcc) > 0 && conflict.governedBy(p))
 	} else {
 		// UPDATE OR REPLACE on a designated target is active (to be
 		// REFUSED) under delete coverage alone, too (F17).
 		_, conflictTarget := updateConflictTarget(p, may, kind, rels, conflict)
-		a.active = (p.appliesTo(kind) && (len(a.topOcc) > 0 || a.hidden)) || conflictTarget
+		a.active = len(a.topOcc) > 0 || (a.hidden && p.governsReads(kind)) || conflictTarget
 	}
 	if a.nestedHit != nil {
 		a.active = true
@@ -690,18 +693,13 @@ func overreadDeep(profile dialect.LexerProfile, fe dialect.Frontend, q *template
 
 // designatedOverread returns, in sorted order, the overread table names
 // a policy designates — the designated reads that live only in a
-// non-maximal rendering. It is empty unless the policy covers the
-// statement's kind (an INSERT's overread is a read in an INSERT … SELECT
-// case body, gated on coversSelect like every other read).
+// non-maximal rendering. It is empty unless the policy governs the
+// statement's reads (governsReads).
 func designatedOverread(p *Policy, may func(string) string, over map[string]bool, kind dialect.StmtKind) []string {
 	if len(over) == 0 {
 		return nil
 	}
-	applies := p.appliesTo(kind)
-	if kind == dialect.StmtInsert {
-		applies = p.coversSelect()
-	}
-	if !applies {
+	if !p.governsReads(kind) {
 		return nil
 	}
 	var out []string
