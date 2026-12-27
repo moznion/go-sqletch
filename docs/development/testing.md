@@ -248,6 +248,8 @@ and template DoS is a known limitation).
    exactly when it reads a designated table's rows under another name).
 6. What the runtime composes from a caller's value, against the rows the
    logical parameters ask for (§7.6; `FuzzPolicyWeaveTreeBinds_SQLite`).
+   The same expectation judges a set of policies in every order of its
+   declarations (§7.7; `FuzzPolicySetOrder_SQLite`).
 7. Robustness/determinism of offline oracles (`FuzzNativeDescribe`).
 
 Inputs crossing the trust boundary (LSP inbound frames, committed cache
@@ -313,8 +315,8 @@ files) SHOULD have robustness targets.
 
 | Lane | Targets | Budget | Corpus |
 |---|---|---|---|
-| PR smoke (`ci.yml`) | the eleven plain targets | 30 s each | empty every run |
-| Nightly (`fuzz-nightly.yml`) | all sixteen, server dialects included | 10 min each (dispatchable) | committed to the `fuzz-corpus` branch, compounding |
+| PR smoke (`ci.yml`) | the twelve plain targets | 30 s each | empty every run |
+| Nightly (`fuzz-nightly.yml`) | all seventeen, server dialects included | 10 min each (dispatchable) | committed to the `fuzz-corpus` branch, compounding |
 | Seeds in `go test` | every target | — | `f.Add` + `testdata/fuzz/` |
 
 The SMT check of §7.4 is a separate nightly workflow
@@ -440,6 +442,37 @@ and MySQL) checks the result of that statement, not its text.
   wrote it.
 - **Placeholder styles are both run**: numbered on PostgreSQL, one `?`
   per occurrence on SQLite and MySQL.
+
+### 7.7 A set of policies, in every order
+
+`sqletch.yaml` declares a list of policies, and the weaver and `Enforce`
+walk that list. `FuzzPolicySetOrder_SQLite` (`internal/cli`, with
+`TestPolicyWeaveNoLeak_PolicySet_*` on PostgreSQL and MySQL) checks that
+each policy is judged on its own and that the list's order decides
+nothing.
+
+- **Generated**: one to three policies out of five with independent
+  predicates (three on `orders`, two on `acc`; one without a parameter),
+  each with its own kinds and `require_annotation`; a statement (SELECT
+  on one table, inner and outer join, subquery, UPDATE, DELETE, INSERT);
+  up to two `@policy-optout` / `@policy-apply` annotations naming a
+  declared policy, an undeclared one, or no policy at all.
+- **The expectation is computed in Go**, per policy: it governs the
+  statement when it names a table the statement uses in a kind it
+  lists, and then its predicate, a Go function over the mirrored rows,
+  filters them unless the query opts out. For a statement that changes
+  rows the expectation is both tables afterwards; the statement runs in
+  a transaction that is rolled back. The expected reports are
+  (code, annotation) pairs: SQLETCH126 for an annotation that names an
+  unknown or inapplicable policy or contradicts another, SQLETCH127 at
+  the query's header.
+- **Every permutation of the declarations is run** and compared with
+  that one expectation: rows or resulting state, the reports as a
+  multiset of (code, position), and what the weaver records per policy.
+  The woven text and the placeholder numbers may differ between orders.
+- **A refusal instead of rows** (SQLETCH125/124) is accepted only where
+  a restricting policy's table is read in a subquery, and it must then
+  be the outcome in every order.
 
 ## 8. Gates before a change is "done"
 
