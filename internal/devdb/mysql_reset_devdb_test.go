@@ -48,7 +48,12 @@ CREATE VIEW reset_w AS SELECT id FROM reset_v;`}
 		t.Fatal(err)
 	}
 	defer res.Close()
-	if n, _ := res.GetInt(0, 0); n != 0 {
+	// A failed read must not pass as "no views".
+	n, err := res.GetInt(0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
 		t.Errorf("%d views survived the reset", n)
 	}
 }
