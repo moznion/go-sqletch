@@ -191,6 +191,8 @@ func TestAnalyze_MySQLNameFold(t *testing.T) {
 	view.IsView = true
 	upperCol := foldTable("tu", oidUpper)
 	upperCol.Cols[2].Name = "R"
+	noR := foldTable("tv", oidView)
+	noR.Cols = noR.Cols[:2]
 	runFoldCases(t, mysql.Profile{}, mysql.Frontend{}, slices.Concat(caseVariantHazards(), mergedBareColumn(), []foldCase{
 		{name: "exact spelling grants",
 			sql:  "SELECT x.n FROM ta AS x",
@@ -261,6 +263,11 @@ func TestAnalyze_MySQLNameFold(t *testing.T) {
 			cols: []dialect.ColumnDesc{col("r", oidTA, 3)}, want: []bool{false}},
 		{name: "ambiguous bare column spelled apart", cat: foldCatalog(upperCol),
 			sql:  "SELECT x.r FROM ta AS x RIGHT JOIN tu AS y USING (r) WHERE r IS NOT NULL",
+			cols: []dialect.ColumnDesc{col("r", oidTA, 3)}, want: []bool{true}},
+		// `TV` may be `tv`, which has no r, or `TV`, which has one: every table
+		// the name may denote counts, not only the first.
+		{name: "ambiguous bare column in one of two spellings", cat: foldCatalog(noR, foldTable("TV", oidUpper)),
+			sql:  "SELECT x.r FROM ta AS x RIGHT JOIN TV AS y USING (r) WHERE r IS NOT NULL",
 			cols: []dialect.ColumnDesc{col("r", oidTA, 3)}, want: []bool{true}},
 		{name: "case-variant qualifier never grants",
 			sql:  "SELECT x.r FROM ta AS x WHERE X.r IS NOT NULL",
