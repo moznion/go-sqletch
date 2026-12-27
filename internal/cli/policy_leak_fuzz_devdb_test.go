@@ -4,9 +4,13 @@ package cli
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -44,8 +48,19 @@ var postgresLeakDialect = leakDialect{
 	updateFrom:  true,
 	deleteUsing: true,
 	stackedOn:   true,
-	rlsRole:     fmt.Sprintf("leak_rls_%d", os.Getpid()),
+	rlsRole:     "leak_rls_" + leakRunID,
 }
+
+// leakRunID names what this process creates in the database. Roles are
+// cluster-wide and two containers can share a process id, so the id
+// carries random bytes: no run finds, or drops, another run's role.
+var leakRunID = func() string {
+	var b [6]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic(err)
+	}
+	return fmt.Sprintf("%d_%x", os.Getpid(), b)
+}()
 
 type pgLeakEngine struct {
 	ctx  context.Context
@@ -88,25 +103,41 @@ func (e pgLeakEngine) exec(sql string, args []any) error {
 
 func newPostgresLeakEngine(tb testing.TB) leakEngine {
 	tb.Helper()
+	return newPostgresLeakEngineAt(tb, os.Getenv("SQLETCH_TEST_DSN"))
+}
+
+// newPostgresLeakEngineAt builds the fixture as the user of dsn (empty:
+// a container's superuser). That user needs CREATE on the database and,
+// for the row-level-security oracle, CREATEROLE.
+func newPostgresLeakEngineAt(tb testing.TB, dsn string) leakEngine {
+	tb.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	tb.Cleanup(cancel)
 	// No SchemaSQL: nothing is reset; this process confines itself to
 	// its own schema below.
-	conn, cleanup, err := devdb.Acquire(ctx, devdb.Config{DSN: os.Getenv("SQLETCH_TEST_DSN")})
+	conn, cleanup, err := devdb.Acquire(ctx, devdb.Config{DSN: dsn})
 	if err != nil {
 		tb.Fatalf("acquire PostgreSQL: %v", err)
 	}
 	tb.Cleanup(cleanup)
-	schema := fmt.Sprintf("leak_%d", os.Getpid())
+	schema := "leak_" + leakRunID
 	eng := pgLeakEngine{ctx: ctx, conn: conn}
 	q := func(s string) string { return `"` + s + `"` }
-	stmts := []string{
-		"DROP SCHEMA IF EXISTS " + schema + " CASCADE",
-		"CREATE SCHEMA " + schema,
-		"SET search_path TO " + schema,
+	run := func(stmts ...string) {
+		tb.Helper()
+		for _, s := range stmts {
+			if err := eng.exec(s, nil); err != nil {
+				tb.Fatalf("%s: %v", s, err)
+			}
+		}
 	}
-	stmts = append(stmts, leakSchema(postgresLeakDialect, q)...)
-	stmts = append(stmts, leakData(postgresLeakDialect, q)...)
+	// Each cleanup is registered as soon as its resource exists, so a
+	// later statement that fails leaves nothing behind.
+	run("CREATE SCHEMA " + schema)
+	tb.Cleanup(func() { _ = eng.exec("DROP SCHEMA IF EXISTS "+schema+" CASCADE", nil) })
+	run("SET search_path TO " + schema)
+	run(leakSchema(postgresLeakDialect, q)...)
+	run(leakData(postgresLeakDialect, q)...)
 	// The independent oracle (rlsDiff): a role without BYPASSRLS, for
 	// which PostgreSQL itself scopes orders to tenant 1. The session
 	// user owns the tables (or is a superuser), so row-level security
@@ -114,25 +145,24 @@ func newPostgresLeakEngine(tb testing.TB) leakEngine {
 	// created later in this schema (nums) are readable through the
 	// default privileges.
 	role := postgresLeakDialect.rlsRole
-	stmts = append(stmts,
-		"DROP ROLE IF EXISTS "+role,
-		"CREATE ROLE "+role+" NOLOGIN NOSUPERUSER NOBYPASSRLS",
+	run("CREATE ROLE " + role + " NOLOGIN NOSUPERUSER NOBYPASSRLS")
+	// Registered after the schema's cleanup, so it runs first: the
+	// role's privileges go, then the role, then the schema.
+	tb.Cleanup(func() {
+		_ = eng.exec("DROP OWNED BY "+role, nil)
+		_ = eng.exec("DROP ROLE IF EXISTS "+role, nil)
+	})
+	run(
+		// PostgreSQL 16 makes the creator a member WITH SET FALSE, so a
+		// user that is not a superuser could not SET ROLE to its own
+		// role (observeRLS) without this grant.
+		"GRANT "+role+" TO CURRENT_USER WITH SET TRUE",
 		"GRANT USAGE ON SCHEMA "+schema+" TO "+role,
 		"GRANT ALL ON ALL TABLES IN SCHEMA "+schema+" TO "+role,
 		"ALTER DEFAULT PRIVILEGES IN SCHEMA "+schema+" GRANT ALL ON TABLES TO "+role,
 		"ALTER TABLE orders ENABLE ROW LEVEL SECURITY",
 		"CREATE POLICY tenant ON orders USING (tenant_id = 1)",
 	)
-	for _, s := range stmts {
-		if err := eng.exec(s, nil); err != nil {
-			tb.Fatalf("%s: %v", s, err)
-		}
-	}
-	tb.Cleanup(func() {
-		_ = eng.exec("DROP SCHEMA IF EXISTS "+schema+" CASCADE", nil)
-		_ = eng.exec("DROP OWNED BY "+role, nil)
-		_ = eng.exec("DROP ROLE IF EXISTS "+role, nil)
-	})
 	return eng
 }
 
@@ -535,8 +565,59 @@ func TestPolicyWeave_OnPlacement_Counterexample(t *testing.T) {
 // conjunct, one in WHERE where the join's ON was needed, and an unscoped
 // write are each reported.
 func TestPolicyWeaveNoLeak_RLSOracleIsLive(t *testing.T) {
+	checkRLSOracleLive(t, newPostgresLeakEngine(t))
+}
+
+// The oracle must also work for a database user that is not a
+// superuser (a SQLETCH_TEST_DSN account with CREATEROLE): such a user
+// creates the role but is not allowed to SET ROLE to it by default.
+// The test makes one, builds the fixture as that user and runs the
+// same checks.
+func TestPolicyWeaveNoLeak_RLSOracleIsLive_NonSuperuser(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	t.Cleanup(cancel)
+	admin, cleanup, err := devdb.Acquire(ctx, devdb.Config{DSN: os.Getenv("SQLETCH_TEST_DSN")})
+	if err != nil {
+		t.Fatalf("acquire PostgreSQL: %v", err)
+	}
+	t.Cleanup(cleanup)
+	var canCreateRole bool
+	if err := admin.QueryRow(ctx, "SELECT rolsuper OR rolcreaterole FROM pg_roles WHERE rolname = current_user").Scan(&canCreateRole); err != nil {
+		t.Fatal(err)
+	}
+	if !canCreateRole {
+		t.Skip("the test database user cannot create the non-superuser account this test connects as")
+	}
+	cfg := admin.Config()
+	owner, password := "leak_owner_"+leakRunID, "pw_"+leakRunID
+	if _, err := admin.Exec(ctx, "CREATE ROLE "+owner+" LOGIN CREATEROLE NOSUPERUSER NOBYPASSRLS PASSWORD '"+password+"'"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = admin.Exec(ctx, "DROP OWNED BY "+owner)
+		_, _ = admin.Exec(ctx, "DROP ROLE IF EXISTS "+owner)
+	})
+	if _, err := admin.Exec(ctx, `GRANT CREATE ON DATABASE "`+cfg.Database+`" TO `+owner); err != nil {
+		t.Fatal(err)
+	}
+	dsn := (&url.URL{
+		Scheme:   "postgres",
+		User:     url.UserPassword(owner, password),
+		Host:     net.JoinHostPort(cfg.Host, strconv.Itoa(int(cfg.Port))),
+		Path:     "/" + cfg.Database,
+		RawQuery: "sslmode=disable",
+	}).String()
+	eng := newPostgresLeakEngineAt(t, dsn)
+	if _, rows, err := eng.query("SELECT rolsuper::text FROM pg_roles WHERE rolname = current_user", nil); err != nil ||
+		len(rows) != 1 || rows[0][0] != "false" {
+		t.Fatalf("the fixture's user must not be a superuser: %v %v", rows, err)
+	}
+	checkRLSOracleLive(t, eng)
+}
+
+func checkRLSOracleLive(t *testing.T, eng leakEngine) {
+	t.Helper()
 	d := postgresLeakDialect
-	eng := newPostgresLeakEngine(t)
 	r := func(sql string, params ...string) ast.Rendering { return ast.Rendering{SQL: sql, ParamsSeq: params} }
 
 	all := r("SELECT o.secret AS s0 FROM orders AS o")
