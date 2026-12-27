@@ -63,3 +63,21 @@ func TestPolicyWeaveNoLeak_FilterTrees_MySQL(t *testing.T) {
 	requireFilterTreeRows(t, checkFilterTrees(t, d, eng, runtime.StyleQuestion))
 	checkFilterTreeBindOrder(t, d, eng, runtime.StyleQuestion)
 }
+
+// The tree-bind property on the server dialects: numbered placeholders
+// on PostgreSQL, one `?` per occurrence on MySQL.
+func TestPolicyWeaveNoLeak_TreeBinds_Postgres(t *testing.T) {
+	eng := newPostgresLeakEngine(t)
+	checkFixtureMirror(t, postgresLeakDialect, eng)
+	h := newTreeBinds(t, postgresLeakDialect, eng, runtime.StyleDollar)
+	checkFixedTreeCases(t, h)
+	checkTreeBindCorpus(t, h, 1000)
+}
+
+func TestPolicyWeaveNoLeak_TreeBinds_MySQL(t *testing.T) {
+	d, eng := mysqlLeakDialectFor(), newMySQLLeakEngine(t)
+	checkFixtureMirror(t, d, eng)
+	h := newTreeBinds(t, d, eng, runtime.StyleQuestion)
+	checkFixedTreeCases(t, h)
+	checkTreeBindCorpus(t, h, 1000)
+}
