@@ -2,6 +2,7 @@ package cache
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -67,5 +68,53 @@ func TestSetViewReads_ViewFreeCatalogUnchanged(t *testing.T) {
 	after, _ := json.Marshal(c)
 	if string(before) != string(after) || strings.Contains(string(after), "view_reads") {
 		t.Errorf("view-free catalog changed:\n%s\n%s", before, after)
+	}
+}
+
+func TestSetInherits_SortedEdgesAndClosure(t *testing.T) {
+	pub := func(n string) RelName { return RelName{Schema: "public", Name: n} }
+	c := &Catalog{Tables: []Table{
+		{Schema: "public", Name: "a", OID: 1},
+		{Schema: "public", Name: "b", OID: 2},
+		{Schema: "public", Name: "c", OID: 3},
+		{Schema: "public", Name: "d", OID: 4},
+	}}
+	// b inherits a; c inherits b and d (listed out of order, d twice);
+	// f, which Tables does not hold, inherits c.
+	c.SetInherits(map[RelName][]RelName{
+		pub("c"): {pub("d"), pub("b"), pub("d")},
+		pub("b"): {pub("a")},
+		pub("f"): {pub("c")},
+	})
+	if got, want := fmt.Sprint(c.Inherits), "[{{public b} [{public a}]} {{public c} [{public b} {public d}]} {{public f} [{public c}]}]"; got != want {
+		t.Errorf("edges %s, want %s", got, want)
+	}
+	all := c.InheritedFrom()
+	want := map[string]string{"b": "[{public a}]", "c": "[{public a} {public b} {public d}]", "f": "[{public a} {public b} {public c} {public d}]"}
+	if len(all) != len(want) {
+		t.Errorf("closure has %d relations, want %d: %v", len(all), len(want), all)
+	}
+	for name, w := range want {
+		if got := fmt.Sprint(all[pub(name)]); got != w {
+			t.Errorf("%s inherits from %s, want %s", name, got, w)
+		}
+	}
+}
+
+// The record is marked as taken also when no table inherits: that mark
+// is what tells such a catalog from one written before the record, and
+// it is the only byte an inheritance-free catalog gains. A catalog that
+// was never asked (MySQL, SQLite) carries nothing.
+func TestSetInherits_MarksTheRecordAlsoWithoutInheritance(t *testing.T) {
+	c := &Catalog{Tables: []Table{{Schema: "public", Name: "a", OID: 1, Cols: []Column{}}}}
+	before, _ := json.Marshal(c)
+	if strings.Contains(string(before), "inherit") {
+		t.Fatalf("a catalog that was not asked carries the record: %s", before)
+	}
+	c.SetInherits(nil)
+	after, _ := json.Marshal(c)
+	want := `{"format":0,"schema_fp":"","inheritance":1,"tables":[{"schema":"public","name":"a","oid":1,"cols":[]}]}`
+	if string(after) != want || c.Inheritance != InheritanceVersion {
+		t.Errorf("catalog after SetInherits(nil):\n%s\nwant\n%s", after, want)
 	}
 }

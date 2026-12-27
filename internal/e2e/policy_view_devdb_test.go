@@ -24,7 +24,7 @@ import (
 // snapshot records what every view reads, a query reading a view over a
 // designated table is SQLETCH134 until the view is designated or the
 // query opts out, and a committed catalog without the record refuses
-// every view.
+// until generate replaces it by a new snapshot.
 
 func policyViewSchema(intType, textType string) string {
 	return `CREATE TABLE audit_logs (id ` + intType + ` PRIMARY KEY, tenant_id ` + intType + ` NOT NULL, action ` + textType + ` NOT NULL);
@@ -143,7 +143,7 @@ func runPolicyViewCLI(t *testing.T, ctx context.Context, dialectName, serverVers
 		t.Errorf("want SQLETCH134 for each of the %d queries, got %d:\n%s", len(refusedViews), n, text)
 	}
 	for _, view := range refusedViews {
-		if !strings.Contains(text, `reads view "`+view+`"`) {
+		if !strings.Contains(text, `reads view "`+view+`"`) && !strings.Contains(text, `reads table "`+view+`"`) {
 			t.Errorf("no diagnostic names view %s:\n%s", view, text)
 		}
 	}
@@ -158,23 +158,49 @@ func runPolicyViewCLI(t *testing.T, ctx context.Context, dialectName, serverVers
 		t.Errorf("designated view not woven:\n%s", gen)
 	}
 
-	// 4. A committed catalog from before the record says nothing about
-	// its views: offline, every view read is refused, also the one over
-	// an undesignated table.
-	raw, err = os.ReadFile(catPath)
-	if err != nil {
-		t.Fatal(err)
+	// 4. A committed catalog from before a record says nothing about
+	// its views (or, on PostgreSQL, about inheritance). check, which
+	// stays offline on a warm cache, refuses and tells the author to run
+	// generate; generate must then not stay offline too: it takes the
+	// snapshot again, and the record is back.
+	type record struct{ json, refused string }
+	records := []record{{`"view_reads": ?true,`, `"actor_names"`}}
+	if dialectName == "postgres" {
+		records = append(records, record{`"inheritance": ?1,`, `"actors"`})
 	}
-	stripped := regexp.MustCompile(`\s*"view_reads": ?true,`).ReplaceAll(raw, nil)
-	if bytes.Equal(stripped, raw) {
-		t.Fatalf("view_reads not found in catalog.json:\n%s", raw)
-	}
-	if err := os.WriteFile(catPath, stripped, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	code, text = run(func(o, e *bytes.Buffer) int { return cli.Check(ctx, configPath, false, false, opts, o, e) })
-	if code == cli.ExitOK || !strings.Contains(text, "SQLETCH134") || !strings.Contains(text, `"actor_names"`) {
-		t.Errorf("offline check with a catalog lacking view_reads: exit %d\n%s", code, text)
+	for _, rec := range records {
+		raw, err = os.ReadFile(catPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stripped := regexp.MustCompile(`\s*`+rec.json).ReplaceAll(raw, nil)
+		if bytes.Equal(stripped, raw) {
+			t.Fatalf("%s not found in catalog.json:\n%s", rec.json, raw)
+		}
+		if err := os.WriteFile(catPath, stripped, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		code, text = run(func(o, e *bytes.Buffer) int { return cli.Check(ctx, configPath, false, false, opts, o, e) })
+		if code == cli.ExitOK || !strings.Contains(text, "SQLETCH134") || !strings.Contains(text, rec.refused) ||
+			!strings.Contains(text, "sqletch generate") {
+			t.Errorf("offline check with a catalog lacking %s: exit %d\n%s", rec.json, code, text)
+		}
+		if code, text := generate(); code != cli.ExitOK {
+			t.Fatalf("generate on a catalog without %s: exit %d\n%s", rec.json, code, text)
+		}
+		again, err := os.ReadFile(catPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Not a byte comparison: a reset PostgreSQL database assigns
+		// new OIDs.
+		var got cache.Catalog
+		if err := json.Unmarshal(again, &got); err != nil {
+			t.Fatal(err)
+		}
+		if !got.ViewReads || (dialectName == "postgres" && got.Inheritance != cache.InheritanceVersion) {
+			t.Errorf("generate did not restore %s:\n%s", rec.json, again)
+		}
 	}
 }
 
@@ -203,9 +229,41 @@ func TestPostgresPolicyViewCLI(t *testing.T) {
 	defer cleanup()
 	// A materialized view holds a copy of the rows: reading it is still
 	// a read of every tenant's data.
+	// An inheritance child holds rows a read of the parent returns, and
+	// a view over the child reads them too (design 14 §17).
 	schema := policyViewSchema("BIGINT", "TEXT") +
-		"CREATE MATERIALIZED VIEW audit_snapshot AS SELECT id, action FROM audit_logs;\n"
-	runPolicyViewCLI(t, ctx, "postgres", "16", dsn, "bigint", schema, "audit_snapshot")
+		"CREATE MATERIALIZED VIEW audit_snapshot AS SELECT id, action FROM audit_logs;\n" +
+		"CREATE TABLE audit_logs_archive () INHERITS (audit_logs);\n" +
+		"CREATE VIEW archived_audit AS SELECT id, action FROM audit_logs_archive;\n" +
+		// Multiple inheritance: audit_both's rows are returned by a read
+		// of audit_logs and by a read of audit_notes.
+		"CREATE TABLE audit_notes (id BIGINT NOT NULL, action TEXT NOT NULL);\n" +
+		"CREATE TABLE audit_both () INHERITS (audit_logs, audit_notes);\n"
+	runPolicyViewCLI(t, ctx, "postgres", "16", dsn, "bigint", schema, "audit_snapshot", "audit_logs_archive", "archived_audit", "audit_notes", "audit_both")
+}
+
+// A foreign table can be an inheritance child: the snapshot's tables do
+// not hold it, its inheritance record does, and a view over it reads the
+// designated table's rows too.
+//
+// It always runs in its own disposable container, whatever
+// SQLETCH_TEST_DSN says: a foreign table needs an extension and a
+// server, which only a superuser creates and which are objects of the
+// whole database.
+func TestPostgresPolicyForeignChildCLI(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	dsn, cleanup, err := devdb.AcquireDSN(ctx, devdb.Config{AllowDestructive: true, ServerVersion: "16"})
+	if err != nil {
+		t.Fatalf("start a PostgreSQL container: %v", err)
+	}
+	defer cleanup()
+	schema := policyViewSchema("BIGINT", "TEXT") +
+		"CREATE EXTENSION IF NOT EXISTS postgres_fdw;\n" +
+		"CREATE SERVER audit_elsewhere FOREIGN DATA WRAPPER postgres_fdw;\n" +
+		"CREATE FOREIGN TABLE audit_remote () INHERITS (audit_logs) SERVER audit_elsewhere;\n" +
+		"CREATE VIEW remote_audit AS SELECT id, action FROM audit_remote;\n"
+	runPolicyViewCLI(t, ctx, "postgres", "16", dsn, "bigint", schema, "audit_remote", "remote_audit")
 }
 
 func TestMySQLPolicyViewCLI(t *testing.T) {

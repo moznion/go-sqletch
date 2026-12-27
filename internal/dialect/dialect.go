@@ -198,6 +198,23 @@ func PipesAreOr(profile LexerProfile) bool {
 	return ok && p.PipesOr()
 }
 
+// TableInheritance is implemented by lexer profiles whose engine lets a
+// table return the rows of other tables (PostgreSQL: inheritance
+// children and partitions). A catalog of such a dialect says which
+// relations inherit from which (cache.Catalog.Inherits) and that it was asked
+// (cache.Catalog.Inheritance); without that mark, nothing rules out that
+// two of its tables share rows. MySQL and SQLite have no such tables and
+// leave it unimplemented.
+type TableInheritance interface {
+	TableInheritance() bool
+}
+
+// TablesInherit reports whether profile's engine has table inheritance.
+func TablesInherit(profile LexerProfile) bool {
+	p, ok := profile.(TableInheritance)
+	return ok && p.TableInheritance()
+}
+
 // TrailingJoinQual is implemented by lexer profiles whose dialect allows
 // a join qualification (ON/USING) only directly after the join's right
 // operand, and allows EVERY join to have none — an outer join included

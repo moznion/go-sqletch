@@ -18,7 +18,7 @@ import (
 // whose reads the snapshot could not determine.
 func viewCatalog() *cache.Catalog {
 	pub := func(n string) cache.RelName { return cache.RelName{Schema: "public", Name: n} }
-	return &cache.Catalog{ViewReads: true, Tables: []cache.Table{
+	return &cache.Catalog{ViewReads: true, Inheritance: cache.InheritanceVersion, Tables: []cache.Table{
 		{Schema: "public", Name: "orders", OID: 1},
 		{Schema: "public", Name: "accounts", OID: 2},
 		{Schema: "public", Name: "recent_orders", OID: 3, IsView: true, Reads: []cache.RelName{pub("orders")}},
