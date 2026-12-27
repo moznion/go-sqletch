@@ -112,6 +112,14 @@ bullets below are its summary.
   adding features; seed data should be adversarial (NULLs, empty
   results, multibyte).
 - **goimports + golangci-lint on every change.**
+- **Keep the agent skill current.** `skills/sqletch/SKILL.md` is copied
+  into consuming projects. When a change alters what a template author
+  or a caller of generated code sees (constructs, annotations, CLI
+  flags, config keys, diagnostics and their fixes, generated API,
+  nullability or policy behavior that needs a rewrite), update the
+  skill in the same change. Its templates, codes and chapter names are
+  tested (`internal/cli/agent_skill_test.go`,
+  `internal/e2e/agent_skill_devdb_test.go`).
 - **Commit per completed phase/feature**, message ends with the
   Co-Authored-By trailer.
 

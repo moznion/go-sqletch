@@ -149,6 +149,14 @@ LIMIT :limit;
   used only in blocks with the same guard, never in the projection.
 - The guard parameter must be bound inside its own block and nowhere outside.
 - Without `@default`, a `@choose` value is required.
+- The caller picks the cases of different `@choose`/`@order-by` blocks
+  independently, so every combination must be valid SQL. A projection case
+  that selects `u.email` beside a `GROUP BY` case that groups only by
+  `u.status` is SQLETCH202.
+- On PostgreSQL the type of a parameter is inferred from the fragments that
+  are present. If `:at` is compared with a `date` column in the skeleton and
+  with a `timestamptz` column in an optional fragment, the shapes disagree
+  (SQLETCH211). Write the same cast at every occurrence: `:at::timestamptz`.
 
 ### Partial update
 
@@ -289,10 +297,21 @@ filtered, err := q.FilterUsers(ctx,
   fragment out". `optional.Option[T]` (`github.com/moznion/go-optional`) means
   SQL NULL. An omitted parameter never means `IS NULL`.
 - A result column is `Option[T]` if it can be NULL in any shape. An optional
-  join or filter never makes it non-null.
+  join or filter never makes it non-null. `sqletch explain <Query>` names
+  the reason for each column. A `NOT NULL` column often becomes `Option[T]`
+  because of one of these:
+  - a table alias used twice, or a bare column name that a `USING` or
+    `NATURAL` join merges: give each table its own alias and qualify columns
+  - a plain column beside an aggregate without `GROUP BY` (MySQL, SQLite):
+    add the `GROUP BY`
+  - a column renamed inside a derived table or CTE (MySQL), or by an alias
+    list such as `members AS m(k, org)` (PostgreSQL): rename it in the
+    outermost select list instead
+  - a `UNION`/`INTERSECT`/`EXCEPT`, or `ROLLUP`/`CUBE`/`GROUPING SETS`
 - A parameter from a `policies` entry is a separate method argument with its
   own type, such as `gen.TenantID(id)`. The compiler adds the predicate, so do
-  not add it to the template.
+  not add it to the template. A policy for `select` also scopes a table that
+  an `UPDATE` or `DELETE` only reads (`DELETE … USING orders`).
 - `q.WithTx(tx)` runs queries in a transaction.
 
 ## Common diagnostics
@@ -311,11 +330,13 @@ filtered, err := q.FilterUsers(ctx,
 | SQLETCH115, SQLETCH117 | The column belongs to an optional join. Guard the reference identically, or make the join unconditional. |
 | SQLETCH118 | Keep one unconditional `SET` or `INSERT` item. |
 | SQLETCH119 | Guard the `INSERT` column and value identically, in the same order, at the end. |
-| SQLETCH124, SQLETCH125 | A policy cannot scope this query. Restructure it; do not opt out without asking. |
+| SQLETCH124, SQLETCH125 | A policy cannot scope this query. Usual causes: the scoped table is in a subquery or CTE, behind an optional join, on the nullable side of an outer join next to a `CROSS JOIN`, `NATURAL` or `USING` join (give every join its own `ON`), or has a column alias list (`orders AS o(x, y)`; rename in the select list). Restructure the query (`12-policies.md`); do not opt out without asking. |
 | SQLETCH201 | PostgreSQL cannot infer the type. Add a cast: `:param::text`. |
-| SQLETCH202 | The database rejected the SQL. Check names and types against the schema files. |
+| SQLETCH202 | The database rejected the SQL. Check names and types against the schema files. If the message names two cases, those cases of different `@choose`/`@order-by` blocks do not fit together. |
 | SQLETCH203 | The cache came from another server version. Ask whether to regenerate the whole cache or to match the version. |
 | SQLETCH204 | sqletch refused to drop the schema at `database.dsn`. Ask the user; an empty `dsn` uses a disposable database. |
+| SQLETCH210 | The result columns differ between shapes. Give every `@choose` projection case the same names and types, and cast a projected parameter (`:param::text`). |
+| SQLETCH211 | A parameter has different types in different shapes. Write the same cast at every occurrence. |
 | SQLETCH213, SQLETCH216 | The annotation contradicts the database. Correct or remove it. |
 | SQLETCH311 | Add the missing `-- @param` or `-- @column`, or cast to a supported type. |
 
