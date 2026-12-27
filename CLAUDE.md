@@ -430,7 +430,15 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   which occurrences a policy governs (reads, write target, conflict
   arms, data-modifying CTEs): extend both together. The weaver records
   no view opt-out, so `cli.policyCoverageOf` adds it for explain. Not
-  covered: a function a view calls.
+  covered: a function a view or the query calls (design 14 §18).
+- Inheritance children and partitions (doc 14 §17, owner decision
+  2026-12-27, PostgreSQL): a table that inherits from a designated
+  table, or that a designated table inherits from, is SQLETCH134 unless
+  designated too; `FROM ONLY` is not credited. `cache.Table.Parents`
+  (pg_inherits, closed by `Catalog.SetParents`, omitempty) carries it;
+  a catalog with a designated `HasChildren` parent and no `Parents`
+  anywhere predates the record and refuses every undesignated table.
+  It lives inside `viewReadFor`: one rule, one occurrence analysis.
 
 ## Known decisions: set-operation branch weaving (doc 14 §13)
 

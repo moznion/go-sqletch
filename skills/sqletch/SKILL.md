@@ -315,7 +315,8 @@ filtered, err := q.FilterUsers(ctx,
 - A view over a table that a policy scopes cannot be read (`SQLETCH134`): the
   predicate cannot be added inside the view. Read the table itself. Adding the
   view to the policy's `tables:` or opting out changes what is scoped, so ask
-  first.
+  first. On PostgreSQL the same holds for a child table or partition of a
+  scoped table, and for its parent: read the table the policy names.
 - `q.WithTx(tx)` runs queries in a transaction.
 
 ## Common diagnostics
@@ -335,7 +336,7 @@ filtered, err := q.FilterUsers(ctx,
 | SQLETCH118 | Keep one unconditional `SET` or `INSERT` item. |
 | SQLETCH119 | Guard the `INSERT` column and value identically, in the same order, at the end. |
 | SQLETCH124, SQLETCH125 | A policy cannot scope this query. Usual causes: the scoped table is in a subquery or CTE, behind an optional join, on the nullable side of an outer join next to a `CROSS JOIN`, `NATURAL` or `USING` join (give every join its own `ON`), or has a column alias list (`orders AS o(x, y)`; rename in the select list). Restructure the query (`12-policies.md`); do not opt out without asking. |
-| SQLETCH134 | The query reads a view over a table that a policy scopes. Read the table directly. If the message says the snapshot does not know what the view reads, run `sqletch generate` against the dev database. Do not add the view to the policy or opt out without asking. |
+| SQLETCH134 | The query reads a view over a table that a policy scopes. Read the table directly. If the message says the snapshot does not know what the view reads, run `sqletch generate` against the dev database. For a child table or partition (PostgreSQL), read the table the policy names. Do not add the view or table to the policy or opt out without asking. |
 | SQLETCH201 | PostgreSQL cannot infer the type. Add a cast: `:param::text`. |
 | SQLETCH202 | The database rejected the SQL. Check names and types against the schema files. If the message names two cases, those cases of different `@choose`/`@order-by` blocks do not fit together. |
 | SQLETCH203 | The cache came from another server version. Ask whether to regenerate the whole cache or to match the version. |

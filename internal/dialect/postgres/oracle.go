@@ -146,7 +146,43 @@ func (o *Oracle) Snapshot(ctx context.Context) (*cache.Catalog, error) {
 	if err := o.viewReads(ctx, cat); err != nil {
 		return nil, err
 	}
+	if err := o.parents(ctx, cat); err != nil {
+		return nil, err
+	}
 	return cat, nil
+}
+
+// parentsQuery lists, per inheritance child and per partition, its
+// direct parents.
+const parentsQuery = `
+SELECT i.inhrelid::oid, n.nspname, c.relname
+FROM pg_inherits i
+JOIN pg_class c ON c.oid = i.inhparent
+JOIN pg_namespace n ON n.oid = c.relnamespace
+ORDER BY 1, 2, 3`
+
+// parents records the tables each child of cat inherits from
+// (cache.Table.Parents).
+func (o *Oracle) parents(ctx context.Context, cat *cache.Catalog) error {
+	rows, err := o.conn.Query(ctx, parentsQuery)
+	if err != nil {
+		return mapOracleErr(err)
+	}
+	defer rows.Close()
+	direct := map[uint32][]cache.RelName{}
+	for rows.Next() {
+		var child uint32
+		var schema, rel string
+		if err := rows.Scan(&child, &schema, &rel); err != nil {
+			return err
+		}
+		direct[child] = append(direct[child], cache.RelName{Schema: schema, Name: rel})
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	cat.SetParents(direct)
+	return nil
 }
 
 // viewReadsQuery lists, per view (and materialized view), the relations

@@ -143,7 +143,7 @@ func runPolicyViewCLI(t *testing.T, ctx context.Context, dialectName, serverVers
 		t.Errorf("want SQLETCH134 for each of the %d queries, got %d:\n%s", len(refusedViews), n, text)
 	}
 	for _, view := range refusedViews {
-		if !strings.Contains(text, `reads view "`+view+`"`) {
+		if !strings.Contains(text, `reads view "`+view+`"`) && !strings.Contains(text, `reads table "`+view+`"`) {
 			t.Errorf("no diagnostic names view %s:\n%s", view, text)
 		}
 	}
@@ -203,9 +203,13 @@ func TestPostgresPolicyViewCLI(t *testing.T) {
 	defer cleanup()
 	// A materialized view holds a copy of the rows: reading it is still
 	// a read of every tenant's data.
+	// An inheritance child holds rows a read of the parent returns, and
+	// a view over the child reads them too (design 14 §17).
 	schema := policyViewSchema("BIGINT", "TEXT") +
-		"CREATE MATERIALIZED VIEW audit_snapshot AS SELECT id, action FROM audit_logs;\n"
-	runPolicyViewCLI(t, ctx, "postgres", "16", dsn, "bigint", schema, "audit_snapshot")
+		"CREATE MATERIALIZED VIEW audit_snapshot AS SELECT id, action FROM audit_logs;\n" +
+		"CREATE TABLE audit_logs_archive () INHERITS (audit_logs);\n" +
+		"CREATE VIEW archived_audit AS SELECT id, action FROM audit_logs_archive;\n"
+	runPolicyViewCLI(t, ctx, "postgres", "16", dsn, "bigint", schema, "audit_snapshot", "audit_logs_archive", "archived_audit")
 }
 
 func TestMySQLPolicyViewCLI(t *testing.T) {

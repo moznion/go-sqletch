@@ -2,6 +2,7 @@ package cache
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -67,5 +68,33 @@ func TestSetViewReads_ViewFreeCatalogUnchanged(t *testing.T) {
 	after, _ := json.Marshal(c)
 	if string(before) != string(after) || strings.Contains(string(after), "view_reads") {
 		t.Errorf("view-free catalog changed:\n%s\n%s", before, after)
+	}
+}
+
+func TestSetParents_Closure(t *testing.T) {
+	pub := func(n string) RelName { return RelName{Schema: "public", Name: n} }
+	c := &Catalog{Tables: []Table{
+		{Schema: "public", Name: "a", OID: 1},
+		{Schema: "public", Name: "b", OID: 2},
+		{Schema: "public", Name: "c", OID: 3},
+		{Schema: "public", Name: "d", OID: 4},
+	}}
+	// b inherits a; c inherits b and d.
+	c.SetParents(map[uint32][]RelName{2: {pub("a")}, 3: {pub("d"), pub("b")}})
+	want := map[string]string{"a": "[]", "b": "[{public a}]", "c": "[{public a} {public b} {public d}]", "d": "[]"}
+	for _, tb := range c.Tables {
+		if got := fmt.Sprint(tb.Parents); got != want[tb.Name] {
+			t.Errorf("%s: parents %s, want %s", tb.Name, got, want[tb.Name])
+		}
+	}
+}
+
+func TestSetParents_InheritanceFreeCatalogUnchanged(t *testing.T) {
+	c := &Catalog{Tables: []Table{{Schema: "public", Name: "a", OID: 1, Cols: []Column{}}}}
+	before, _ := json.Marshal(c)
+	c.SetParents(nil)
+	after, _ := json.Marshal(c)
+	if string(before) != string(after) {
+		t.Errorf("an inheritance-free catalog changed:\n%s\n%s", before, after)
 	}
 }

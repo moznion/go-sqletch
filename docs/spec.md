@@ -1355,9 +1355,13 @@ writes such a view, directly or through other views, is rejected
 (`SQLETCH134`) unless the policy designates the view as well, in which
 case the view is scoped like a table, or the query opts out. What a
 view reads comes from the schema snapshot; a view whose reads the
-snapshot does not state is rejected whatever it reads. A function a
-view calls is outside this rule: what it reads is not visible to the
-snapshot.
+snapshot does not state is rejected whatever it reads. The same
+rejection applies to a PostgreSQL inheritance child or partition of a
+designated table, and to a parent of one: each returns rows of the
+other, so a policy scopes them only when it designates every table of
+the hierarchy that queries name. A function, whether a view or the
+query calls it, is outside these rules: what it reads is not visible to
+the snapshot.
 
 The opt-out is a per-query annotation with a mandatory reason:
 

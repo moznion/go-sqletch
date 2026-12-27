@@ -323,6 +323,16 @@ committed catalog written before sqletch recorded views (run `sqletch
 generate` once against the dev database). A function called by a view
 is not followed: if it reads a designated table, nothing reports it.
 
+### Child tables and partitions (PostgreSQL)
+
+A child table (table inheritance) and a partition hold rows that a read
+of the parent returns, and a query can name either. A policy on
+`orders` alone does not scope `SELECT … FROM orders_2026`, and a policy
+on `orders_2026` alone does not scope its rows in `SELECT … FROM
+orders`. sqletch refuses both with `SQLETCH134`. List every table of
+the hierarchy that queries name in the policy's `tables:`, read the
+designated table, or opt out.
+
 `sqletch explain` reports per-query coverage — which policies apply,
 whether each is woven or opted out (with the reason) — and carries the
 same data as a `policies` array under `--format json`, so CI can
@@ -427,7 +437,10 @@ and other ORMs in the same process are untouched. They express
 conjunctive row filters — not column masking, not per-role rules. And
 they guarantee the predicate is *present*, not that its argument is
 *correct*: a process that passes the wrong tenant ID still reads the
-wrong tenant. They complement `@filter-tree!` (caller-chosen filters;
+wrong tenant. A function is not followed: a query that calls a
+function reading a designated table (`FROM recent_orders()`), or reads
+a view that calls one, gets no conjunct for that read and no
+diagnostic. They complement `@filter-tree!` (caller-chosen filters;
 a query may have both) and database row-level security (runtime
 defense in depth that also covers non-sqletch clients) — use RLS *as
 well*, not instead, where it exists.

@@ -64,7 +64,13 @@ type Table struct {
 	// what it reads must assume anything.
 	Reads        []RelName `json:"reads,omitempty"`
 	ReadsUnknown bool      `json:"reads_unknown,omitempty"`
-	Cols         []Column  `json:"cols"`
+	// Parents lists, for an inheritance child or a partition, every
+	// table it inherits from, directly or through other children,
+	// sorted by (schema, name). The child's rows are returned by a read
+	// of each of them, so a policy on one must govern the other (design
+	// 14 §17). omitempty keeps inheritance-free catalogs byte-identical.
+	Parents []RelName `json:"parents,omitempty"`
+	Cols    []Column  `json:"cols"`
 }
 
 type Column struct {
@@ -139,6 +145,41 @@ func (t *Table) ColByAtt(att int16) *Column {
 		}
 	}
 	return nil
+}
+
+// SetParents records the tables each child inherits from. direct maps a
+// child's OID to its direct parents; Parents becomes the closure.
+func (c *Catalog) SetParents(direct map[uint32][]RelName) {
+	if len(direct) == 0 {
+		return
+	}
+	byName := map[RelName]uint32{}
+	for i := range c.Tables {
+		byName[RelName{c.Tables[i].Schema, c.Tables[i].Name}] = c.Tables[i].OID
+	}
+	for i := range c.Tables {
+		t := &c.Tables[i]
+		seen := map[RelName]bool{}
+		stack := append([]RelName(nil), direct[t.OID]...)
+		for len(stack) > 0 {
+			n := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if seen[n] {
+				continue
+			}
+			seen[n] = true
+			if oid, ok := byName[n]; ok {
+				stack = append(stack, direct[oid]...)
+			}
+		}
+		t.Parents = nil
+		for n := range seen {
+			t.Parents = append(t.Parents, n)
+		}
+		slices.SortFunc(t.Parents, func(a, b RelName) int {
+			return cmp.Or(strings.Compare(a.Schema, b.Schema), strings.Compare(a.Name, b.Name))
+		})
+	}
 }
 
 // SetViewReads records what the views read. direct maps a view's OID to

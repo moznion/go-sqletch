@@ -258,6 +258,11 @@ The policy pass uses it to refuse a read of a designated table through
 a view (design 14 §16). These fields exist only in the catalog of a
 schema that has a view.
 
+On PostgreSQL an inheritance child or partition lists every table it
+inherits from (`Table.Parents`, from `pg_inherits`). The policy pass
+uses it to refuse a read of a designated table's rows under another
+table's name (design 14 §17). The field exists only for such tables.
+
 ## 4. Pipeline flow (cache-aware)
 
 ```

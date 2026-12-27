@@ -2044,3 +2044,64 @@ unchanged; `policy.Enforce` is the same pass without the view rule.
   coverage, designated view, opt-out, unknown reads, old catalog.
 - `internal/e2e` (`Test*PolicyViewCLI`, devdb): the CLI on each
   dialect, from the snapshot to the offline check.
+
+## 17. Inheritance children and partitions
+
+PostgreSQL returns the rows of a child table (table inheritance) and of
+a partition when a query reads the parent, and a query can also name
+the child itself. A policy on one of the two names therefore leaves the
+other one unscoped: `SELECT … FROM orders_2026` reads rows of the
+designated `orders` with no conjunct, and with only `orders_2026`
+designated, `SELECT … FROM orders` returns its rows unscoped.
+
+### 17.1 The rule
+
+For a policy P and a relation name N of the query that resolves to a
+table T that P does not designate:
+
+| T and P | Result |
+|---|---|
+| T inherits, directly or through other children, from a table P designates | `SQLETCH134` |
+| a table P designates inherits from T | `SQLETCH134` |
+| P designates an inheritance parent and the snapshot records no child at all | `SQLETCH134` |
+| otherwise | nothing |
+
+A view that reads such a table is refused by §16 as a view over the
+designated table. Which occurrences P governs, the opt-out, and the
+name matching are those of §16.1. A child that P designates as well is
+woven like any table, so a hierarchy is scoped by listing every level
+in `tables:`. `FROM ONLY` on a parent is not taken into account: the
+rule refuses it too.
+
+### 17.2 Where the parents come from
+
+The PostgreSQL snapshot reads `pg_inherits`, which holds inheritance
+children and partitions alike, and records for every child all the
+tables it inherits from (`cache.Table.Parents`, closed by
+`Catalog.SetParents`). The field is `omitempty`, so the catalog of a
+schema without inheritance keeps its bytes. MySQL partitions and SQLite
+have no separately named child relation.
+
+A catalog written before the record shows an inheritance parent
+(`Table.HasChildren`) and no `Parents` anywhere. Which table is a child
+is then unknown, and the third row of §17.1 refuses every undesignated
+table read by a query the policy governs. A connected run replaces such
+a catalog. A partitioned parent carries no such mark.
+
+### 17.3 Tests
+
+- `internal/cache`: closure over several levels, inheritance-free
+  bytes.
+- `internal/policy` (`enforce_child_test.go`): child, grandchild,
+  partition, view over a child, parent of a designated child, designated
+  hierarchy, opt-out, catalog without the record.
+- `internal/e2e` (`TestPostgresPolicyViewCLI`, devdb): a child table
+  and a view over it through the CLI.
+
+## 18. Functions
+
+A function that a query calls (`FROM recent_orders()`, or a call in an
+expression) can read a designated table. PostgreSQL records no
+dependency for a function whose body is a string, so no snapshot states
+what a function reads, and the policy pass does not look at function
+calls. A read through a function is outside what policies cover.
