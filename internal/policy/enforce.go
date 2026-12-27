@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -444,7 +445,7 @@ func viewReadFor(p *Policy, may func(string) string, inherits bool, cat *cache.C
 				}
 			}
 		}
-		if unrecorded && byName[n] != nil {
+		if unrecorded {
 			return viewRead{view: n.Name, unrecorded: true}, true
 		}
 		return viewRead{}, false
@@ -457,9 +458,11 @@ func viewReadFor(p *Policy, may func(string) string, inherits bool, cat *cache.C
 		tbl  *cache.Table
 	}
 	views := map[string][]candidate{}
+	known := map[string]bool{} // the "may" keys of the catalog's tables
 	for i := range cat.Tables {
 		t := &cat.Tables[i]
 		n := cache.RelName{Schema: t.Schema, Name: t.Name}
+		known[may(t.Name)] = true
 		if _, sharing := shares(n); t.IsView || sharing {
 			views[may(t.Name)] = append(views[may(t.Name)], candidate{n, t})
 		}
@@ -475,7 +478,7 @@ func viewReadFor(p *Policy, may func(string) string, inherits bool, cat *cache.C
 			}
 		}
 	}
-	if len(views) == 0 {
+	if len(views) == 0 && !unrecorded {
 		return viewRead{}, false
 	}
 	written := map[string]int{}
@@ -505,11 +508,13 @@ func viewReadFor(p *Policy, may func(string) string, inherits bool, cat *cache.C
 	}
 	reads := p.governsReads(kind)
 	total := map[string]int{}
+	spelled := map[string]string{} // a key's name as the query writes it
 	var order []string
 	for _, tr := range deep {
 		k := may(tr.Name)
 		if total[k] == 0 {
 			order = append(order, k)
+			spelled[k] = tr.Name
 		}
 		total[k]++
 	}
@@ -556,6 +561,12 @@ func viewReadFor(p *Policy, may func(string) string, inherits bool, cat *cache.C
 					return vr, true
 				}
 			}
+		}
+		// A name the catalog's tables do not hold can still be a child
+		// (a foreign table). With the inheritance record it was a
+		// candidate above; without it, nothing says what it is.
+		if name := cmp.Or(spelled[k], k); unrecorded && !known[k] && !p.designates(may, name) {
+			return viewRead{view: name, unrecorded: true}, true
 		}
 	}
 	return viewRead{}, false

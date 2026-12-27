@@ -2064,7 +2064,7 @@ relation T that P does not designate:
 | T and P | Result |
 |---|---|
 | T shares rows with a table P designates | `SQLETCH134` |
-| T is a table of a catalog that carries no inheritance record (§17.2) | `SQLETCH134` |
+| the catalog carries no inheritance record (§17.2) | `SQLETCH134` |
 | otherwise | nothing |
 
 T is any relation the inheritance record names, whether or not the
@@ -2106,8 +2106,8 @@ child relation; their profiles do not implement
 A PostgreSQL catalog without `Inheritance` was written before the
 record existed. Nothing in it tells whether two tables share rows (a
 partitioned parent carries no mark of its own), so the second row of
-§17.1 refuses every read of an undesignated table of that catalog by a
-query the policy governs.
+§17.1 refuses every read of an undesignated relation by a query the
+policy governs, a name the catalog's tables do not hold included.
 
 ### 17.3 Replacing a catalog without a record
 
@@ -2129,12 +2129,14 @@ cache does not make them need a database.
   partition, view over a child, parent of a designated child, a child
   shared by two parents, a foreign-table child, designated hierarchy,
   opt-out, a catalog without the record (table, view, partitioned
-  parent, designated child), a dialect without inheritance.
+  parent, designated child, a name outside its tables), an unrelated
+  name outside the tables, a dialect without inheritance.
 - `internal/cli`: which catalogs count as missing.
-- `internal/e2e` (`TestPostgresPolicyViewCLI`, devdb): a child table, a
-  view over it, a child of two parents and a foreign-table child
-  through the CLI; on a catalog stripped of a record `check` refuses
-  and `generate` replaces it.
+- `internal/e2e` (devdb): `TestPostgresPolicyViewCLI`, a child table, a
+  view over it and a child of two parents through the CLI, and on a
+  catalog stripped of a record `check` refuses and `generate` replaces
+  it; `TestPostgresPolicyForeignChildCLI`, a foreign-table child and a
+  view over it, in a container of its own.
 
 ## 18. Functions
 

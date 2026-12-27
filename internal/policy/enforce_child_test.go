@@ -188,6 +188,11 @@ func TestEnforceChildren_CatalogWithoutInheritanceRecord(t *testing.T) {
 		{"-- name: Q :many\nSELECT r.id FROM audit_records AS r\n", tenantPolicy()}, // shared child
 		{"-- name: Q :many\nSELECT e.id FROM events_1 AS e\n", events},              // a partitioned parent has no mark
 		{"-- name: Q :many\nSELECT o.id FROM orders AS o\n", child},                 // only the child is designated
+		// A foreign table is not among the catalog's tables, and can be
+		// a child all the same: a name the catalog does not hold is
+		// refused too, read directly or through a view.
+		{"-- name: Q :many\nSELECT r.id FROM orders_remote AS r\n", tenantPolicy()},
+		{"-- name: Q :many\nSELECT v.id FROM notes_view AS v\n", tenantPolicy()},
 	} {
 		diags := enforceViews(t, tc.src, cat, tc.pol)
 		wantCodes(t, tc.src, diags, diagnostics.CodePolicyViewRead)
@@ -198,11 +203,30 @@ func TestEnforceChildren_CatalogWithoutInheritanceRecord(t *testing.T) {
 	// The designated table itself stays readable: it is woven.
 	src := "-- name: Q :many\nSELECT o.id FROM orders AS o\n"
 	wantCodes(t, src, enforceViews(t, src, cat, tenantPolicy()))
+	// So does a designated name the catalog's tables do not hold.
+	remote := tenantPolicy()
+	remote.Tables = []string{"orders_remote"}
+	src = "-- name: Q :many\nSELECT r.id FROM orders_remote AS r\n"
+	wantCodes(t, src, enforceViews(t, src, cat, remote))
+	// A catalog with no table at all is no exception.
+	src = "-- name: Q :many\nSELECT r.id FROM orders_remote AS r\n"
+	wantCodes(t, src, enforceViews(t, src, &cache.Catalog{}, tenantPolicy()), diagnostics.CodePolicyViewRead)
 	// A query the policy does not govern is not refused.
 	sel := tenantPolicy()
 	sel.Kinds = []dialect.StmtKind{dialect.StmtSelect}
 	src = "-- name: Q :exec\nDELETE FROM accounts\n"
 	wantCodes(t, src, enforceViews(t, src, cat, sel))
+}
+
+// With the record, a name the catalog's tables do not hold is refused
+// only when the record connects it to a designated table.
+func TestEnforceChildren_UnrelatedNameOutsideTheCatalogTables(t *testing.T) {
+	for _, src := range []string{
+		"-- name: Q :many\nSELECT n.id FROM ledger_notes AS n\n", // a foreign child of undesignated tables
+		"-- name: Q :many\nSELECT x.id FROM elsewhere AS x\n",    // not recorded at all
+	} {
+		wantCodes(t, src, enforceViews(t, src, childCatalog(), tenantPolicy()))
+	}
 }
 
 // MySQL and SQLite have no table inheritance: their catalogs never carry

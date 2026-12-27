@@ -238,13 +238,32 @@ func TestPostgresPolicyViewCLI(t *testing.T) {
 		// Multiple inheritance: audit_both's rows are returned by a read
 		// of audit_logs and by a read of audit_notes.
 		"CREATE TABLE audit_notes (id BIGINT NOT NULL, action TEXT NOT NULL);\n" +
-		"CREATE TABLE audit_both () INHERITS (audit_logs, audit_notes);\n" +
-		// A foreign table as a child: the snapshot's tables do not hold
-		// it, its inheritance record does.
+		"CREATE TABLE audit_both () INHERITS (audit_logs, audit_notes);\n"
+	runPolicyViewCLI(t, ctx, "postgres", "16", dsn, "bigint", schema, "audit_snapshot", "audit_logs_archive", "archived_audit", "audit_notes", "audit_both")
+}
+
+// A foreign table can be an inheritance child: the snapshot's tables do
+// not hold it, its inheritance record does, and a view over it reads the
+// designated table's rows too.
+//
+// It always runs in its own disposable container, whatever
+// SQLETCH_TEST_DSN says: a foreign table needs an extension and a
+// server, which only a superuser creates and which are objects of the
+// whole database.
+func TestPostgresPolicyForeignChildCLI(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	dsn, cleanup, err := devdb.AcquireDSN(ctx, devdb.Config{AllowDestructive: true, ServerVersion: "16"})
+	if err != nil {
+		t.Fatalf("start a PostgreSQL container: %v", err)
+	}
+	defer cleanup()
+	schema := policyViewSchema("BIGINT", "TEXT") +
 		"CREATE EXTENSION IF NOT EXISTS postgres_fdw;\n" +
 		"CREATE SERVER audit_elsewhere FOREIGN DATA WRAPPER postgres_fdw;\n" +
-		"CREATE FOREIGN TABLE audit_remote () INHERITS (audit_logs) SERVER audit_elsewhere;\n"
-	runPolicyViewCLI(t, ctx, "postgres", "16", dsn, "bigint", schema, "audit_snapshot", "audit_logs_archive", "archived_audit", "audit_notes", "audit_both", "audit_remote")
+		"CREATE FOREIGN TABLE audit_remote () INHERITS (audit_logs) SERVER audit_elsewhere;\n" +
+		"CREATE VIEW remote_audit AS SELECT id, action FROM audit_remote;\n"
+	runPolicyViewCLI(t, ctx, "postgres", "16", dsn, "bigint", schema, "audit_remote", "remote_audit")
 }
 
 func TestMySQLPolicyViewCLI(t *testing.T) {
