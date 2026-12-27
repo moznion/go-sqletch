@@ -32,7 +32,7 @@ jobs:
   placement:
     name: weaver placements
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 180 # about 21 min on 10 cores; the runner has 4
     env:
       SMT_RELS: ${{ inputs.rels || '4' }}
       SMT_WORK: ${{ runner.temp }}/smt
