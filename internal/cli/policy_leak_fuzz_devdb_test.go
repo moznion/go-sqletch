@@ -44,6 +44,7 @@ var postgresLeakDialect = leakDialect{
 	updateFrom:  true,
 	deleteUsing: true,
 	stackedOn:   true,
+	rlsRole:     fmt.Sprintf("leak_rls_%d", os.Getpid()),
 }
 
 type pgLeakEngine struct {
@@ -106,12 +107,32 @@ func newPostgresLeakEngine(tb testing.TB) leakEngine {
 	}
 	stmts = append(stmts, leakSchema(postgresLeakDialect, q)...)
 	stmts = append(stmts, leakData(postgresLeakDialect, q)...)
+	// The independent oracle (rlsDiff): a role without BYPASSRLS, for
+	// which PostgreSQL itself scopes orders to tenant 1. The session
+	// user owns the tables (or is a superuser), so row-level security
+	// does not apply to it and every other check sees all rows. Tables
+	// created later in this schema (nums) are readable through the
+	// default privileges.
+	role := postgresLeakDialect.rlsRole
+	stmts = append(stmts,
+		"DROP ROLE IF EXISTS "+role,
+		"CREATE ROLE "+role+" NOLOGIN NOSUPERUSER NOBYPASSRLS",
+		"GRANT USAGE ON SCHEMA "+schema+" TO "+role,
+		"GRANT ALL ON ALL TABLES IN SCHEMA "+schema+" TO "+role,
+		"ALTER DEFAULT PRIVILEGES IN SCHEMA "+schema+" GRANT ALL ON TABLES TO "+role,
+		"ALTER TABLE orders ENABLE ROW LEVEL SECURITY",
+		"CREATE POLICY tenant ON orders USING (tenant_id = 1)",
+	)
 	for _, s := range stmts {
 		if err := eng.exec(s, nil); err != nil {
 			tb.Fatalf("%s: %v", s, err)
 		}
 	}
-	tb.Cleanup(func() { _ = eng.exec("DROP SCHEMA IF EXISTS "+schema+" CASCADE", nil) })
+	tb.Cleanup(func() {
+		_ = eng.exec("DROP SCHEMA IF EXISTS "+schema+" CASCADE", nil)
+		_ = eng.exec("DROP OWNED BY "+role, nil)
+		_ = eng.exec("DROP ROLE IF EXISTS "+role, nil)
+	})
 	return eng
 }
 
@@ -505,5 +526,57 @@ func TestPolicyWeave_OnPlacement_Counterexample(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+// TestPolicyWeaveNoLeak_RLSOracleIsLive pins rlsDiff on hand-written
+// "woven" statements: the engine's row filter really applies under the
+// role, a correctly scoped statement agrees with it, and a missing
+// conjunct, one in WHERE where the join's ON was needed, and an unscoped
+// write are each reported.
+func TestPolicyWeaveNoLeak_RLSOracleIsLive(t *testing.T) {
+	d := postgresLeakDialect
+	eng := newPostgresLeakEngine(t)
+	r := func(sql string, params ...string) ast.Rendering { return ast.Rendering{SQL: sql, ParamsSeq: params} }
+
+	all := r("SELECT o.secret AS s0 FROM orders AS o")
+	o, err := observeRLS(t, d, eng, asIs, all, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(o.rows) != 18 || t2Marker(o) != "" {
+		t.Fatalf("under the role orders has %d rows (marker %q), want tenant 1's 18", len(o.rows), t2Marker(o))
+	}
+	if _, rows, err := eng.query(all.SQL, nil); err != nil || len(rows) != 36 {
+		t.Fatalf("the session user sees %d rows (%v), want all 36", len(rows), err)
+	}
+
+	const join = "SELECT a.id AS n, o.id AS m FROM acc AS a LEFT JOIN orders AS o ON o.acc_id = a.id"
+	for _, tc := range []struct {
+		name         string
+		rows         bool
+		plain, woven ast.Rendering
+		want         string // "" = agreement
+	}{
+		{"scoped read", true, all, r("SELECT o.secret AS s0 FROM orders AS o WHERE (o.tenant_id = $1)", "tid"), ""},
+		{"unscoped read", true, all, all, "returns 36 rows"},
+		{"conjunct in the join's ON", true, r(join), r(join+" AND (o.tenant_id = $1)", "tid"), ""},
+		{"conjunct in WHERE loses the null-extended row", true, r(join), r(join+" WHERE (o.tenant_id = $1)", "tid"), "RLS MISMATCH: the woven statement returns"},
+		{"scoped subquery", true,
+			r("SELECT a.id AS n FROM acc AS a WHERE a.id IN (SELECT o.acc_id FROM orders AS o WHERE o.secret = 'T2')"),
+			r("SELECT a.id AS n FROM acc AS a WHERE a.id IN (SELECT o.acc_id FROM orders AS o WHERE (o.tenant_id = $1) AND o.secret = 'T2')", "tid"), ""},
+		{"unscoped subquery", true,
+			r("SELECT a.id AS n FROM acc AS a WHERE a.id IN (SELECT o.acc_id FROM orders AS o WHERE o.secret = 'T2')"),
+			r("SELECT a.id AS n FROM acc AS a WHERE a.id IN (SELECT o.acc_id FROM orders AS o WHERE o.secret = 'T2')"), "returns 2 rows"},
+		{"scoped write", false, r("UPDATE orders SET v = 9"), r("UPDATE orders SET v = 9 WHERE (tenant_id = $1)", "tid"), ""},
+		{"unscoped write", false, r("UPDATE orders SET v = 9"), r("UPDATE orders SET v = 9"), "leaves other data behind"},
+		{"write decided by an unscoped read", false,
+			r("UPDATE acc SET k = (SELECT count(*) FROM orders)"), r("UPDATE acc SET k = (SELECT count(*) FROM orders)"), "leaves other data behind"},
+	} {
+		f := rlsDiff(t, d, eng, tc.plain, tc.woven, tc.rows)
+		if tc.want == "" && f != "" || tc.want != "" && !strings.Contains(f, tc.want) {
+			t.Errorf("%s: %q, want one containing %q", tc.name, f, tc.want)
+		}
+		requireFixture(t, d, eng, tc.name)
 	}
 }

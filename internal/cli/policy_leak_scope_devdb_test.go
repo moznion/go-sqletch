@@ -8,8 +8,24 @@ import "testing"
 // (policy_leak_scope_test.go). The name enumeration is thinned: its
 // PostgreSQL run takes about 25 minutes in full (SQLETCH_LEAK_FULL=1).
 
+// requireRLSComparisons runs f and requires the row-level-security
+// oracle (rlsDiff) to have compared at least min statements in it, a
+// third of them on a non-empty result.
+func requireRLSComparisons(t *testing.T, min int64, f func()) {
+	t.Helper()
+	c0, r0, s0 := rlsCompared.Load(), rlsWithRows.Load(), rlsSkipped.Load()
+	f()
+	c, r, s := rlsCompared.Load()-c0, rlsWithRows.Load()-r0, rlsSkipped.Load()-s0
+	t.Logf("row-level-security oracle: %d compared (%d with rows), %d not runnable under the role", c, r, s)
+	if c < min || r*3 < c {
+		t.Errorf("the row-level-security oracle compared too little: %d statements (%d with rows), want at least %d", c, r, min)
+	}
+}
+
 func TestPolicyWeaveNoLeak_NameCollisions_Postgres(t *testing.T) {
-	checkNameCollisions(t, postgresLeakDialect, newPostgresLeakEngine(t), 97, 300)
+	requireRLSComparisons(t, 300, func() {
+		checkNameCollisions(t, postgresLeakDialect, newPostgresLeakEngine(t), 97, 300)
+	})
 }
 
 func TestPolicyWeaveNoLeak_NameCollisions_MySQL(t *testing.T) {
@@ -18,9 +34,11 @@ func TestPolicyWeaveNoLeak_NameCollisions_MySQL(t *testing.T) {
 
 func TestPolicyWeaveNoLeak_Statements_Postgres(t *testing.T) {
 	d := postgresLeakDialect
-	if n := checkStatements(t, d, newPostgresLeakEngine(t), hiddenReadsCommon, hiddenReadsPostgres, ineffectiveConjuncts, constructCases); n < 120 {
-		t.Errorf("only %d statements were woven: the lists no longer exercise the weaver", n)
-	}
+	requireRLSComparisons(t, 150, func() {
+		if n := checkStatements(t, d, newPostgresLeakEngine(t), hiddenReadsCommon, hiddenReadsPostgres, ineffectiveConjuncts, constructCases); n < 120 {
+			t.Errorf("only %d statements were woven: the lists no longer exercise the weaver", n)
+		}
+	})
 }
 
 func TestPolicyWeaveNoLeak_Statements_MySQL(t *testing.T) {
