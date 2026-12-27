@@ -133,7 +133,12 @@ func (g *shapeGen) predicate(rel string) string {
 // fragment, as R9 requires; two fragments may share one.
 func (g *shapeGen) guarded(body func(bind string) string) string {
 	if g.pick(5) == 4 {
-		return "@when(" + g.one("mode = 'a'", "mode = 'b'", "mode != 'a'", "flag = true", "flag = false", "flag = false") + ")\n" + body("TRUE") + "\n@end\n"
+		when := func(cond string) string { return "@when(" + cond + ")\n" + body("TRUE") + "\n@end\n" }
+		// Both values of a flag, so that one fragment is always there.
+		if g.pick(2) == 1 {
+			return when("flag = true") + when("flag = false")
+		}
+		return when(g.one("mode = 'a'", "mode = 'b'", "mode != 'a'", "flag = true"))
 	}
 	n := g.guards
 	if n > 0 && g.pick(3) == 2 {
@@ -178,8 +183,8 @@ func (g *shapeGen) template(sfx string) string {
 	}
 	fmt.Fprintf(&b, "\nFROM su%s AS u\n", sfx)
 	for range g.pick(3) {
-		alias := fmt.Sprintf("m%d", g.i)
 		b.WriteString(g.guarded(func(bind string) string {
+			alias := fmt.Sprintf("m%d", g.i)
 			return fmt.Sprintf("JOIN sm%s AS %s ON %s.uid = u.id AND %s AND %s", sfx, alias, alias, bind, g.predicate(alias))
 		}))
 	}
