@@ -220,8 +220,8 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   of one name (a merged column is the FIRST one's, also for `max(g.id)`),
   and a join group's alias frees the names it hides. Refuse
   there, never skip to the next relation: that would grant. A PG column list
-  (`RelRef.ColumnList`: `t AS x(a, b)`) can give one column another's name:
-  such a relation is never credited by name. A LATERAL body can return an
+  (`t AS x(a, b)`; `RelRef.ColumnAliases`, `JoinColumnsRenamed`) can give
+  one column another's name: such a relation is never credited by name. A LATERAL body can return an
   outer relation's column, which PostgreSQL attributes to a table the body
   does not mention: when the body is null-extended or hazardous,
   `lateral.go` poisons the tables behind the outer relations its select
@@ -294,6 +294,22 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   them. USING/NATURAL joins on a nullable side stay SQLETCH125 (no ON
   expression to extend); enforcement checks the ON clause for those
   occurrences.
+- ON placement (doc 14 §D2): `policy.joinOn` is the one seam Weave and
+  Enforce share, and it credits an ON only when that ON PROVABLY gates
+  the occurrence: its own join's, or that of an INNER/RIGHT join directly
+  over its ON-less inner/cross join. The ON text ends at a further
+  depth-0 ON/USING (stacked ONs) and at every tail keyword that is
+  RESERVED in the dialect, whatever the operand position
+  (`dialect.ReservedClauseKeywords`; `ON o.k = mod ORDER BY`; the WHERE
+  scan shares `endsClause`). ON text that goes on after a construct is
+  refused. BETWEEN's AND never splits conjuncts (`andSplits`). Uncertain ⇒ SQLETCH125/124, on every dialect:
+  left operand of a CROSS JOIN, right operand of a NATURAL join (read
+  from the text by `introducingJoin`; facades fold NATURAL away),
+  SQLite outer join without an ON followed by a join
+  (`dialect.TrailingJoinQual`), text and facade naming different outer
+  joins (TiDB swaps a parenthesized RIGHT JOIN's operands). The leak
+  fuzzers judge both directions: no tenant-2 influence, AND no own row
+  lost on tenant-1-only / empty data (`ownRowsKept`).
 - `Tree.DeepTables()` exists because `Relations()` never descends into
   subqueries; the weaver compares the two by per-name counts. CTE
   names shadowing designated tables are conservatively "touching".
@@ -341,6 +357,13 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   silent leak) or fails. The facade marks members
   `RelRef.JoinAliasHidden`; Weave refuses (125) and Enforce never
   credits (124) such an occurrence, at every level and slot.
+- Column alias lists (design 14 §11.12): PG `orders AS o(x, y)` and
+  `(a JOIN b) AS j(x, y)` rename columns in order, so the predicate's
+  column may name another one. `policy.columnAliasWhy` is the one check
+  Weave (125) and Enforce (124) share; it refuses EVERY list on a
+  designated occurrence, harmless ones and `{}`-less predicates included.
+  Lists on derived tables, CTEs and undesignated tables stay accepted
+  (except on a reference to a CTE named like a designated table).
 - Policy edits re-key only affected oracle entries (rendered SQL
   changes); the policy config must NEVER enter the cache fingerprint.
 
