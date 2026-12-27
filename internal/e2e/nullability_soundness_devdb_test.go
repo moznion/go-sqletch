@@ -402,7 +402,7 @@ func TestNullabilitySoundnessAdversarial(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			verdict := nullability.Analyze(tree, rs[0], desc, cat, nil)
+			verdict := nullability.Analyze(postgres.Profile{}, tree, rs[0], desc, cat, nil)
 
 			for i, c := range desc.Columns {
 				t.Logf("column %d %q: SrcRel=%d SrcAtt=%d -> nullable=%v",
@@ -604,7 +604,7 @@ func TestMySQLNullabilitySoundnessAdversarial(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			verdict := nullability.Analyze(tree, rs[0], desc, cat, nil)
+			verdict := nullability.Analyze(mysql.Profile{}, tree, rs[0], desc, cat, nil)
 			for i, c := range desc.Columns {
 				t.Logf("column %d %q: SrcRel=%d SrcAtt=%d -> nullable=%v",
 					i, c.Name, c.SrcRel, c.SrcAtt, verdict[i])
@@ -911,7 +911,7 @@ INSERT INTO tags VALUES (1, 100, x'aa');
 			if err != nil {
 				t.Fatal(err)
 			}
-			verdict := nullability.Analyze(tree, rs[0], desc, cat, nil)
+			verdict := nullability.Analyze(sqlite.Profile{}, tree, rs[0], desc, cat, nil)
 			for i, c := range desc.Columns {
 				t.Logf("column %d %q: SrcRel=%d SrcAtt=%d -> nullable=%v",
 					i, c.Name, c.SrcRel, c.SrcAtt, verdict[i])
@@ -1007,7 +1007,7 @@ INSERT INTO upd_members VALUES (1, 5);
 	if err != nil {
 		t.Fatal(err)
 	}
-	verdict := nullability.Analyze(tree, rs[0], desc, cat, nil)
+	verdict := nullability.Analyze(sqlite.Profile{}, tree, rs[0], desc, cat, nil)
 	// Column 1 is m.org_id — nullable in the catalog, narrowed only by an
 	// UNCONDITIONAL IS NOT NULL. Here the IS NOT NULL is guarded, so the
 	// verdict must stay nullable in every shape.

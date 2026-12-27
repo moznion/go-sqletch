@@ -209,7 +209,7 @@ FROM users AS u;
 		{Columns: []dialect.ColumnDesc{{Name: "email", SrcRel: 1001, SrcAtt: 2}}},
 		{Columns: []dialect.ColumnDesc{{Name: "email"}}},
 	}
-	got, err := nullability.AnalyzeAll(postgres.Frontend{}, rs, descs, cat, nil)
+	got, err := nullability.AnalyzeAll(postgres.Profile{}, postgres.Frontend{}, rs, descs, cat, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +230,7 @@ SELECT u.email AS email FROM users AS u;
 		t.Fatal(err)
 	}
 	descs := []dialect.Desc{{Columns: []dialect.ColumnDesc{{Name: "email", SrcRel: 1001, SrcAtt: 2}}}}
-	got, err := nullability.AnalyzeAll(postgres.Frontend{}, rs, descs, fixtureCatalog(), nil)
+	got, err := nullability.AnalyzeAll(postgres.Profile{}, postgres.Frontend{}, rs, descs, fixtureCatalog(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
