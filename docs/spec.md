@@ -1424,7 +1424,9 @@ conjunctive row filters, not column masking or per-role rules; and
 they guarantee the predicate is *present*, not that its runtime
 argument is *correct*. They complement, not replace, `@filter-tree!`
 (caller-chosen filters) and database RLS (runtime defense in depth for
-non-sqletch clients).
+non-sqletch clients). On MySQL the guarantee assumes the server reads
+string literals under the default `sql_mode`: neither
+`NO_BACKSLASH_ESCAPES` nor `ANSI_QUOTES`.
 
 ------------------------------------------------------------------------
 
