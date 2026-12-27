@@ -194,6 +194,56 @@ distrusting the whole statement. Mechanics:
   the column through the subquery, which yields NULL when no row matches.
   So is a body that selects columns beside an aggregate without GROUP BY
   (§2c).
+- A LATERAL body can return a column of an OUTER relation, and PostgreSQL
+  attributes it to that relation's table, which the body does not mention.
+  If such a body is null-extended or hazardous, the tables behind the outer
+  relations it returns columns of are poisoned
+  (`internal/nullability/lateral.go`). This covers every body inside a
+  LATERAL one (derived tables, CTEs, nested LATERAL items) and outer
+  relations that are themselves derived tables, CTEs or LATERAL items. Only
+  select items that PostgreSQL attributes to a column count
+  (`TargetItem.Origins`), which are those its parser turns into a plain
+  column. An outer column in a filter or any other expression poisons
+  nothing. The forms, which can be nested in each other and in parentheses:
+
+  | Form | Attributed to a column |
+  |---|---|
+  | `t.c`, `c`, `s.t.c`, `t.*`, `(t).*` | always |
+  | `(t).c`, `c(t)`, `(t.*).c`, `c(t.*)` | when `c` is a column of `t` |
+  | `x::type`, `CAST(x AS type)` | when `x` already has the type and its modifier; the analyzer assumes it does |
+  | `type(x)`, `s.type(x)`, `(x).type`, `TREAT(x AS type)` | when `x` already has the type |
+  | `anyelement(x)`, `(x).anyelement` and the other polymorphic types | when `x` is a string (`text`, `varchar`, …) |
+  | `record(d)`, `(d).record`, `d.record` below one of the row forms | when `d` is a derived table or CTE, whose row has the type `record` |
+
+  `COLLATE`, subscripts, operators, `coalesce`, scalar subqueries and fields
+  of a composite column are never attributed.
+  - The parse tree cannot tell `c(t)`, `type(x)` and a function call apart, so
+    a call with one argument, and `(x).name`, has one origin per reading and
+    each is followed. The reading as a cast to a polymorphic type always
+    counts. That to another type counts only if some column in the
+    catalog has a type of that name (`ColumnOrigin.Casts`): only a column
+    in the catalog can be judged non-null, and the cast keeps its source only
+    when it names the column's type. So `abs(t.c)` poisons nothing, unless a
+    column has a user-defined type `abs`; `text(t.c)` poisons t's table when
+    any column of the schema is a `text`, even if `t.c` is not.
+  - A name is resolved from the inside out and stops at the first relation
+    that must have it. A relation that only may have it is poisoned as well,
+    and the search goes on. This is a relation whose names are not all known
+    (a function, a body with a star or an unnamed item, a name that a later
+    CTE of a `WITH RECURSIVE` list may take), one with other names
+    (`RelRef.Renamed`: a column list, a join alias or a `USING` alias), and
+    any relation with the table's name when the item names a schema. A table
+    named without a schema must have the column only if every catalog table
+    of that name has it and the name does not start with `pg_`: the server's
+    `search_path`, which starts with `pg_catalog`, decides which one it is.
+  - The relations that a LATERAL item sees are those before it. The item is
+    found by `RelRef.Derived`, not by its alias, which can be missing or
+    repeated.
+  - An outer column that a clean, inner-joined LATERAL body returns keeps
+    its verdict, also under an `IS NOT NULL` filter on the outer relation.
+  - On MySQL an outer column never confirms the reported name (§2a), so it
+    is nullable and the outer relation keeps its verdicts. SQLite has no
+    LATERAL.
 - A data-modifying CTE (nil sub-tree) grants nothing and poisons every
   table its body mentions (`CTEDef.PoisonTables`): PostgreSQL attributes
   RETURNING columns to base tables that a join inside the DML can
@@ -474,7 +524,12 @@ escape hatches pinned by the adversarial suite:
    only the first item, and only if that is not null-extended. The same
    cases apply to the arguments of strict aggregates: in
    `orgs AS o LEFT JOIN (…) AS g USING (id) JOIN members AS g USING (id)`,
-   `max(g.id)` reads the null-extended derived table.
+   `max(g.id)` reads the null-extended derived table. On PostgreSQL a
+   column list (`orgs AS o(id, x)`, also after the alias of a join group;
+   `RelRef.ColumnAliases`, `RelRef.JoinColumnsRenamed`) gives columns other
+   names than the catalog's, so neither a filter nor an aggregate argument
+   that names a column of such a relation narrows anything. A column with a source reported by the server
+   keeps its verdict there.
    **UPDATE … RETURNING is EXEMPT wholesale**: the "WHERE
    runs after the joins" premise fails there — the WHERE tests the OLD
    row while RETURNING yields the NEW one, so

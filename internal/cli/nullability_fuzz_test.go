@@ -47,6 +47,7 @@ type nullDialect struct {
 	rightJoin  bool
 	fullJoin   bool
 	lateral    bool
+	rowField   bool // (t).c is a column reference
 	filterAgg  bool
 	rollup     string // "" = none; %s = the grouping columns
 	returning  bool
@@ -172,6 +173,16 @@ type nullGen struct {
 	// later gives a twin on SQLite the name of an item that is not the first,
 	// so that both may follow an outer join, and aggregates their merged columns.
 	later bool
+	// outerReads makes LATERAL items frequent and lets every body in one
+	// read the columns of all enclosing levels, which outer holds for the
+	// current query. Off, no byte is decoded for it.
+	outerReads bool
+	outer      []nullRel
+	laterals   map[string]bool // aliases of LATERAL items
+	// castCalls, with outerReads, calls int4 on the columns that select items
+	// read: as a cast to their own type it keeps the column's source. Off, no
+	// byte is decoded for it.
+	castCalls bool
 	// spell holds the spelling choices of a marked input (nullSpellMark).
 	spell []byte
 }
@@ -488,6 +499,14 @@ func (g *nullGen) twinCols(rels []nullRel) []nullCol {
 	})
 }
 
+// outerReadsPrefix opens an input decoded with nullGen.outerReads;
+// castCallsPrefix, namedPrefix and cteReadsPrefix may follow it.
+var outerReadsPrefix = []byte("latr")
+
+// castCallsPrefix opens an input decoded with nullGen.castCalls, where
+// outerReadsPrefix comes before it.
+var castCallsPrefix = []byte("cast")
+
 // fromAlias names a FROM item.
 func (g *nullGen) fromAlias() string {
 	if a := g.hidden; a != "" {
@@ -641,6 +660,14 @@ func (g *nullGen) item(depth int, laterals []nullRel) (string, nullRel) {
 			k = 5 // LATERAL has its own rules
 		}
 	}
+	if g.outerReads && depth < 3 {
+		switch c := g.pick(4); {
+		case len(laterals) > 0 && c > 1:
+			k = 6
+		case len(g.outer) > 0 && c == 1:
+			k = 5
+		}
+	}
 	switch k {
 	case 3:
 		if g.pick(2) == 1 {
@@ -653,9 +680,12 @@ func (g *nullGen) item(depth int, laterals []nullRel) (string, nullRel) {
 		}
 	case 5, 6:
 		lat := ""
-		var outer []nullRel
+		outer := g.outer // a body that is not LATERAL sees them, too
 		if k == 6 && g.d.lateral && len(laterals) > 0 {
 			lat, outer = "LATERAL ", laterals
+			if g.outerReads {
+				g.laterals[a] = true
+			}
 		}
 		body, cols := g.query(depth+1, nil, outer)
 		list := ""
@@ -688,11 +718,17 @@ func (g *nullGen) on(rels []nullRel) string {
 // from emits a join tree. The relations are returned with USING-merged
 // columns moved to a nameless relation (reachable only as a bare name).
 func (g *nullGen) from(depth int, outer []nullRel) (string, []nullRel) {
-	sql, first := g.item(depth, outer)
+	sql, first := g.item(depth, append(slices.Clone(g.outer), outer...))
 	rels := []nullRel{first}
 	joins := g.pick(4)
 	if g.later && depth == 0 {
 		joins = max(joins, 2)
+	}
+	if g.outerReads { // few relations: a table read twice hides a verdict
+		joins = min(joins, g.pick(3))
+		if depth == 0 {
+			joins = max(joins, 1)
+		}
 	}
 	if depth > 0 {
 		joins = min(joins, g.pick(3))
@@ -704,11 +740,19 @@ func (g *nullGen) from(depth int, outer []nullRel) (string, []nullRel) {
 		var right string
 		var rrels []nullRel
 		hide := g.shares && g.d.name == "postgres" && depth == 0
-		if (g.pick(6) == 5 || hide && g.group == "") && depth < 3 {
+		if (g.pick(6) == 5 || hide && g.group == "") && depth < 3 && (!g.outerReads || g.pick(3) == 2) {
 			// A parenthesized join group, null-extended as a whole.
-			l, lr := g.item(depth+1, nil)
-			r, rr := g.item(depth+1, nil)
-			kind := []string{" JOIN ", " LEFT JOIN "}[g.pick(2)]
+			var before []nullRel
+			kinds := []string{" JOIN ", " LEFT JOIN "}
+			if g.outerReads {
+				before = append(slices.Clone(rels), g.outer...)
+				if g.d.fullJoin {
+					kinds = append(kinds, " FULL JOIN ")
+				}
+			}
+			l, lr := g.item(depth+1, before)
+			r, rr := g.item(depth+1, before)
+			kind := kinds[g.pick(len(kinds))]
 			rrels = []nullRel{lr, rr}
 			right = "(" + l + kind + r + " ON " + g.on(rrels) + ")"
 			if hide {
@@ -725,16 +769,19 @@ func (g *nullGen) from(depth int, outer []nullRel) (string, []nullRel) {
 		} else {
 			var r nullRel
 			h := g.hidden
-			right, r = g.item(depth, rels)
+			right, r = g.item(depth, append(slices.Clone(rels), g.outer...))
 			g.twin = cmp.Or(h, g.twin)
 			rrels = []nullRel{r}
 		}
 		kinds := []string{" JOIN ", " LEFT JOIN ", " CROSS JOIN ", " LEFT JOIN "}
-		if g.d.rightJoin {
-			kinds = append(kinds, " RIGHT JOIN ")
-		}
-		if g.d.fullJoin {
-			kinds = append(kinds, " FULL JOIN ")
+		// A LATERAL item may read across an inner or left join only.
+		if inner := g.outerReads && strings.Contains(right, "LATERAL"); !inner {
+			if g.d.rightJoin {
+				kinds = append(kinds, " RIGHT JOIN ")
+			}
+			if g.d.fullJoin {
+				kinds = append(kinds, " FULL JOIN ")
+			}
 		}
 		kind := kinds[g.pick(len(kinds))]
 		if g.merges && kind != " CROSS JOIN " && len(rrels) == 1 && g.pick(4) != 0 {
@@ -814,7 +861,7 @@ func (g *nullGen) where(rels []nullRel, top bool) string {
 	if g.implicit && g.pick(2) == 1 {
 		return "\nWHERE 1 = 0"
 	}
-	if g.named && g.pick(4) != 0 {
+	if (g.named || g.outerReads) && g.pick(4) != 0 {
 		return ""
 	}
 	n := max(0, g.pick(5)-2) // mostly unfiltered: a NULL needs a row to sit in
@@ -869,7 +916,11 @@ func (g *nullGen) expr(rels []nullRel, blob bool, depth int) string {
 		return g.scalarSub(rels, true, depth)
 	}
 	c := g.intCol(rels)
-	if g.named && g.pick(4) != 0 {
+	if t, name, ok := strings.Cut(c, "."); ok && g.outerReads && g.d.rowField && g.pick(6) == 5 {
+		c = "(" + t + ")." + name
+	}
+	c = g.castCall(c)
+	if (g.named || g.outerReads) && g.pick(4) != 0 {
 		return c
 	}
 	switch g.pick(18) {
@@ -948,10 +999,13 @@ func (g *nullGen) agg(rels []nullRel) string {
 // Output columns are named after base columns half the time, so the
 // analyzer's name-based resolution meets shadowed names.
 func (g *nullGen) query(depth int, want []nullCol, outer []nullRel) (string, []nullCol) {
-	saved, aliases := len(g.ctes), g.aliases
+	saved, aliases, enclosing := len(g.ctes), g.aliases, g.outer
 	g.level++
 	g.aliases = nil
-	defer func() { g.ctes = g.ctes[:saved:saved]; g.level--; g.aliases = aliases }()
+	if g.outerReads {
+		g.outer = outer
+	}
+	defer func() { g.ctes = g.ctes[:saved:saved]; g.level--; g.aliases = aliases; g.outer = enclosing }()
 	with := ""
 	if want == nil && (g.pick(5) == 4 || g.cteReads && depth == 0) && depth < 3 && (depth == 0 || g.d.nestedWith) {
 		var defs []string
@@ -986,7 +1040,7 @@ func (g *nullGen) query(depth int, want []nullCol, outer []nullRel) (string, []n
 				if g.cteReads && (!strings.HasPrefix(name, "c") || g.pick(3) != 0) {
 					want = baseCols() // readable wherever a base table is
 				}
-				body, cols = g.query(depth+1, want, nil)
+				body, cols = g.query(depth+1, want, g.outer)
 			}
 			if g.cteReads {
 				// SQLite reads a body's own name as recursion, which here has
@@ -1084,6 +1138,11 @@ func (g *nullGen) core(depth int, want []nullCol, outer []nullRel) (string, []nu
 		if len(rels) > 0 && rels[0].name != "" && (dup || g.pick(2) == 1) {
 			proj, cols = rels[0].name+".*", slices.Clone(rels[0].cols)
 		}
+		if g.d.rowField && len(g.outer) > 0 && g.pick(2) == 1 { // MySQL has no such star
+			r := g.outer[g.pick(len(g.outer))]
+			proj, cols = r.name+".*", slices.Clone(r.cols)
+			g.reads["star of an outer relation"] = true
+		}
 		if g.pick(2) == 1 && !hasCol(nullRel{"", cols}, "sb") {
 			proj += ", " + g.scalarSub(rels, true, depth) + " AS sb"
 			cols = append(cols, nullCol{"sb", true})
@@ -1130,12 +1189,14 @@ func (g *nullGen) core(depth int, want []nullCol, outer []nullRel) (string, []nu
 			items[i] = g.agg(vis)
 		}
 	case 5:
-		gc := g.intCol(vis)
+		gc := g.intCol(g.readable(rels, vis))
 		switch {
 		case gc == "1":
 			gc = "1 + 0"
 		case g.pick(4) == 3: // a total grouping expression
 			gc = "coalesce(" + gc + ", 0)"
+		default:
+			gc = g.castCall(gc)
 		}
 		for i := range kinds {
 			items[i] = gc
@@ -1160,7 +1221,7 @@ func (g *nullGen) core(depth int, want []nullCol, outer []nullRel) (string, []nu
 				items[i] = c
 				continue
 			}
-			items[i] = g.expr(vis, k.blob, depth)
+			items[i] = g.expr(g.readable(rels, vis), k.blob, depth)
 		}
 	}
 	for i, k := range kinds {
@@ -1171,6 +1232,38 @@ func (g *nullGen) core(depth int, want []nullCol, outer []nullRel) (string, []nu
 		distinct = "DISTINCT "
 	}
 	return "SELECT " + distinct + strings.Join(items, ", ") + "\nFROM " + from + where + tail, kinds
+}
+
+// readable narrows what a select item reads, with outerReads: to the columns
+// of the enclosing levels, or without any to those of the LATERAL items.
+func (g *nullGen) readable(rels, vis []nullRel) []nullRel {
+	if !g.outerReads || g.pick(4) == 0 {
+		return vis
+	}
+	if len(g.outer) > 0 {
+		return g.outer
+	}
+	if g.pick(2) == 0 { // a column that keeps its verdict beside them
+		return vis
+	}
+	var out []nullRel
+	for _, r := range rels {
+		if g.laterals[r.name] {
+			out = append(out, r)
+		}
+	}
+	if len(out) == 0 {
+		return vis
+	}
+	return out
+}
+
+// castCall calls int4 on the column c, with castCalls.
+func (g *nullGen) castCall(c string) string {
+	if !g.castCalls || !g.d.rowField {
+		return c
+	}
+	return []string{c, "int4(" + c + ")", "(" + c + ").int4"}[g.pick(3)]
 }
 
 func (g *nullGen) dml() string {
@@ -1198,6 +1291,13 @@ func (g *nullGen) dml() string {
 func (g *nullGen) generate() (string, bool) {
 	if bytes.HasPrefix(g.b, implicitPrefix) {
 		g.i, g.implicit, g.reads = len(implicitPrefix), true, map[string]bool{}
+	}
+	if bytes.HasPrefix(g.b, outerReadsPrefix) {
+		g.i, g.outerReads = len(outerReadsPrefix), true
+		g.reads, g.laterals = map[string]bool{}, map[string]bool{}
+		if bytes.HasPrefix(g.b[g.i:], castCallsPrefix) {
+			g.i, g.castCalls = g.i+len(castCallsPrefix), true
+		}
 	}
 	if bytes.HasPrefix(g.b[g.i:], namedPrefix) {
 		g.i += len(namedPrefix)
@@ -1452,6 +1552,16 @@ func nullImplicitInput(i int) []byte {
 	return append(b, nullInput(i)...)
 }
 
+// nullOuterInput is nullInput(i) with nullGen.outerReads, and sublinks
+// reading CTEs in every fourth one.
+func nullOuterInput(i int) []byte {
+	b := slices.Clone(outerReadsPrefix)
+	if i%4 == 3 {
+		b = append(b, cteReadsPrefix...)
+	}
+	return append(b, nullInput(i)...)
+}
+
 var nullImplicitKinds = []string{
 	"aggregate in a window", "aggregate in a subquery", "aggregate two subqueries down", "aggregate over a subquery",
 	"aggregate over a subquery's star", "aggregate below the statement", "@choose of an aggregate or a column", "@choose of a GROUP BY",
@@ -1473,6 +1583,11 @@ func nullLaterInput(i int) []byte {
 }
 
 var nullMergedKinds = []string{"filter on a merged column", "NATURAL", " USING ("}
+
+// nullCastInput is nullInput(i) with nullGen.outerReads and nullGen.castCalls.
+func nullCastInput(i int) []byte {
+	return slices.Concat(outerReadsPrefix, castCallsPrefix, nullInput(i))
+}
 
 var nullCTEReadKinds = []string{
 	"sublink reads a CTE", "sublink in a nested body reads a CTE",

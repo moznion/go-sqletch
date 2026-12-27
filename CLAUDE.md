@@ -220,7 +220,19 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   something else (`instanceResolver.elsewhere`): SQLite accepts FROM items
   of one name (a merged column is the FIRST one's, also for `max(g.id)`),
   and a join group's alias frees the names it hides. Refuse
-  there, never skip to the next relation: that would grant. Statement-level
+  there, never skip to the next relation: that would grant. A PG column list
+  (`t AS x(a, b)`; `RelRef.ColumnAliases`, `JoinColumnsRenamed`) can give
+  one column another's name: such a relation is never credited by name. A LATERAL body can return an
+  outer relation's column, which PostgreSQL attributes to a table the body
+  does not mention: when the body is null-extended or hazardous,
+  `lateral.go` poisons the tables behind the outer relations its select
+  items name (`TargetItem.Origins`; candidates by "may", the search stops at
+  "must"; a FROM item is found by `RelRef.Derived`, never by its alias). A
+  one-argument call is a field (`c(t)`) AND a cast (`int4(t.c)` keeps the
+  column's source): follow both. No list of builtin functions can rule the
+  cast out (a type can have any name); only the catalog's column types can.
+  A polymorphic type (`anyelement(t.s)`) keeps every string column.
+  Statement-level
   set ops/grouping sets (plus db-qualified names on MySQL/SQLite)
   still disable narrowing wholesale. Proven counterexamples live in
   the devdb adversarial suite (nullability_soundness_devdb_test.go);
