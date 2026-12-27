@@ -48,6 +48,7 @@ jobs:
       matrix:
         include:
           - { pkg: ./internal/template, target: FuzzScan }
+          - { pkg: ./internal/template, target: FuzzFormat }
           - { pkg: ./internal/codegen, target: FuzzComposeConformance }
           - { pkg: ./internal/dialect/postgres, target: FuzzProvenanceFlags }
           - { pkg: ./internal/dialect/postgres, target: FuzzLexerVsPgScan }

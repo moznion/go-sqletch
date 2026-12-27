@@ -30,6 +30,7 @@ golangci-lint run --build-tags devdb ./... # must be 0 issues before "done"
 goimports -w .                             # run after every change
 go run ./cmd/sqletch generate --config examples/postgres/sqletch.yaml
 go test ./internal/template -run '^$' -fuzz=FuzzScan -fuzztime=15s
+go test ./internal/template -run '^$' -fuzz=FuzzFormat -fuzztime=15s
 go test ./internal/codegen  -run '^$' -fuzz=FuzzComposeConformance -fuzztime=15s
 go test ./internal/dialect/postgres -run '^$' -fuzz=FuzzProvenanceFlags -fuzztime=15s
 go test ./internal/dialect/postgres -run '^$' -fuzz=FuzzLexerVsPgScan -fuzztime=15s
@@ -44,9 +45,9 @@ go test -tags devdb ./internal/cli -run '^$' -fuzz=FuzzNullabilitySound_MySQL -f
 go test -tags devdb ./internal/cli -run '^$' -fuzz=FuzzShapesSound_Postgres -fuzztime=60s -parallel=4 -fuzzminimizetime=1x
 ```
 
-The eight plain fuzz targets run in CI for 30s per PR (smoke, empty
+The nine plain fuzz targets run in CI for 30s per PR (smoke, empty
 corpus). `.github/workflows/fuzz-nightly.yml` is the depth half: all
-thirteen targets (server dialects included) for 10m each, nightly and on
+fourteen targets (server dialects included) for 10m each, nightly and on
 demand, with each target's corpus committed to the orphan branch
 `fuzz-corpus` (one directory per target, Go fuzz-cache format; restored
 via `-test.fuzzcachedir`), so coverage compounds and never expires. Only

@@ -85,6 +85,8 @@ jobs:
           go-version-file: "go.mod"
       - name: Scanner fuzz (30s, all three lexer profiles)
         run: go test ./internal/template -run '^$' -fuzz=FuzzScan -fuzztime=30s
+      - name: Formatter fuzz (30s)
+        run: go test ./internal/template -run '^$' -fuzz=FuzzFormat -fuzztime=30s
       - name: Compose/render differential fuzz (30s)
         run: go test ./internal/codegen -run '^$' -fuzz=FuzzComposeConformance -fuzztime=30s
       - name: Provenance-flag drift fuzz (30s)
