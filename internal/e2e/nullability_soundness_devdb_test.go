@@ -4,7 +4,9 @@ package e2e_test
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +22,9 @@ import (
 	"github.com/moznion/go-sqletch/internal/dialect/postgres"
 	"github.com/moznion/go-sqletch/internal/dialect/sqlite"
 	"github.com/moznion/go-sqletch/internal/nullability"
+	"github.com/moznion/go-sqletch/internal/rules"
+	"github.com/moznion/go-sqletch/internal/shape"
+	"github.com/moznion/go-sqletch/internal/template"
 )
 
 // TestNullabilitySoundnessAdversarial is the deterministic soundness
@@ -1513,6 +1518,169 @@ func acquireMySQLWithSchema(t *testing.T, schema string) (*gomysqlclient.Conn, c
 	}
 	t.Cleanup(cleanup)
 	return conn, ctx
+}
+
+// chooseNullCase is a template whose @choose blocks combine in a shape that
+// only an interaction rendering has.
+type chooseNullCase struct {
+	name, src string
+	null      string // returns NULL, but in no rendering before the interactions
+	notNull   string // must be judged non-null
+}
+
+// chooseRollupCases are run with each engine's spelling of ROLLUP.
+func chooseRollupCases(rollup string) []chooseNullCase {
+	query := func(item, where, plain, sets string) string {
+		return "-- name: ChooseRollup :many\nSELECT\n@choose(v)\n@case(n)\ncount(*)\n@case(item)\n" + item + "\n@end\n AS k, count(m.email) AS c\n" +
+			"FROM members AS m " + where + "\n@choose(g)\n@case(plain)\nGROUP BY " + plain + "\n@case(sets)\nGROUP BY " + sets + "\n@end\n;\n"
+	}
+	roll := func(expr string) string { return fmt.Sprintf(rollup, expr) }
+	column := query("m.id", "", "m.id", roll("m.id"))
+	return []chooseNullCase{
+		{"column", column, "k", "c"},
+		{"column_with_one_parameter", strings.NewReplacer("@choose(v)", "@choose(g)", "@case(n)", "@case(plain)", "@case(item)", "@case(sets)").Replace(column), "k", "c"},
+		{"filtered_column", query("m.org_id", "WHERE m.org_id IS NOT NULL", "m.org_id", roll("m.org_id")), "k", "c"},
+		{"total_expression", query("coalesce(m.org_id, 0)", "", "m.org_id", roll("coalesce(m.org_id, 0)")), "k", "c"},
+		{"count_in_every_case", query("count(m.org_id)", "", "m.id", roll("m.id")), "", "k"},
+		{"no_grouping_sets", query("m.id", "", "m.id", "m.id, m.email"), "", "k"},
+	}
+}
+
+// runChooseNullCases judges each template twice, then executes every shape:
+// without the interaction renderings, so that the verdict cannot rest on one
+// that has the combination, and with all of them, as the pipeline does. query
+// returns, per row, which columns are NULL.
+func runChooseNullCases(t *testing.T, p dialect.LexerProfile, fe dialect.Frontend, o dialect.Oracle, cases []chooseNullCase,
+	compile func(*testing.T, string) *template.QueryTemplate, query func(t *testing.T, sql string) [][]bool) {
+
+	t.Helper()
+	ctx := context.Background()
+	cat, err := o.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			q := compile(t, tc.src)
+			rs, err := ast.Renderings(p, q)
+			if err != nil {
+				t.Fatal(err)
+			}
+			base := slices.IndexFunc(rs, func(r ast.Rendering) bool { return r.Kind == ast.RenderInteraction })
+			if base < 0 {
+				t.Fatal("no interaction rendering; the case proves nothing")
+			}
+			single := map[string]bool{}
+			descs := make([]dialect.Desc, len(rs))
+			for i, r := range rs {
+				if i < base {
+					single[r.SQL] = true
+				}
+				if descs[i], err = o.Describe(ctx, r.SQL); err != nil {
+					t.Fatalf("describe: %v", err)
+				}
+			}
+			if d := rules.CheckTypeAgreement(q, rs, descs); len(d) != 0 {
+				t.Fatalf("the pipeline rejects the template: %+v", d)
+			}
+			verdicts := map[string][]bool{}
+			for name, n := range map[string]int{"without the interactions": base, "with all renderings": len(rs)} {
+				if verdicts[name], err = nullability.AnalyzeAll(p, fe, rs[:n], descs[:n], cat, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sawNull := make([]bool, len(descs[0].Columns))
+			keys, _ := shape.Enumerate(q, 0)
+			for _, k := range keys {
+				r, err := ast.RenderShape(p, q, k.Guards, k.Selection(), k.OrderSelection(), k.InSelection())
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, row := range query(t, r.SQL) {
+					for i, null := range row {
+						if !null {
+							continue
+						}
+						sawNull[i] = true
+						if single[r.SQL] && descs[0].Columns[i].Name == tc.null {
+							t.Errorf("a rendering before the interactions returns NULL, too: %s", r.SQL)
+						}
+						for name, verdict := range verdicts {
+							if !verdict[i] {
+								t.Errorf("SOUNDNESS VIOLATION: column %d %q claimed non-nullable (%s) but shape %s returned NULL:\n%s", i, descs[0].Columns[i].Name, name, k, r.SQL)
+							}
+						}
+					}
+				}
+			}
+			requireNull(t, tc.null, descs[0], sawNull)
+			for i, c := range descs[0].Columns {
+				for name, verdict := range verdicts {
+					if c.Name == tc.notNull && verdict[i] {
+						t.Errorf("column %q is judged nullable (%s)", c.Name, name)
+					}
+				}
+			}
+		})
+	}
+}
+
+// One block selects a column, another groups with ROLLUP: every rendering before
+// the interactions has the first case of one of them, so none shows the column's
+// NULL. (SQLite has no grouping sets.)
+func TestNullabilitySoundness_ChooseBlocksCombine(t *testing.T) {
+	conn, ctx := acquireWithSchema(t, nullSoundSchemaSQL)
+	if _, err := conn.Exec(ctx, nullSoundSeedSQL); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	cases := chooseRollupCases("ROLLUP (%s)")
+	with := func(src, sets string) string { return strings.ReplaceAll(src, "ROLLUP (m.id)", sets) }
+	// The grand total of no rows is a row.
+	strict := strings.NewReplacer("m.id\n@end", "max(m.id)\n@end", "members AS m", "members AS m WHERE m.id = 99").Replace(cases[0].src)
+	cases = append(cases,
+		chooseNullCase{"cube", with(cases[0].src, "CUBE (m.id)"), "k", "c"},
+		chooseNullCase{"grouping_sets", with(cases[0].src, "GROUPING SETS ((m.id), ())"), "k", "c"},
+		chooseNullCase{"strict_aggregate", strict, "k", "c"},
+		chooseNullCase{"strict_aggregate_empty_grouping_set", with(strict, "()"), "k", "c"})
+	runChooseNullCases(t, postgres.Profile{}, postgres.Frontend{}, postgres.NewOracle(conn), cases, compile, func(t *testing.T, sql string) [][]bool {
+		rows, err := conn.Query(ctx, sql)
+		if err != nil {
+			t.Fatalf("execute: %v\n%s", err, sql)
+		}
+		nulls, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) ([]bool, error) {
+			vals, err := r.Values()
+			null := make([]bool, len(vals))
+			for i, v := range vals {
+				null[i] = v == nil
+			}
+			return null, err
+		})
+		if err != nil {
+			t.Fatalf("execute: %v\n%s", err, sql)
+		}
+		return nulls
+	})
+}
+
+func TestMySQLNullabilitySoundness_ChooseBlocksCombine(t *testing.T) {
+	conn, _ := acquireMySQLWithSchema(t, mysqlNullSoundSchemaSQL)
+	if _, err := conn.Execute("INSERT INTO members VALUES (1, 'a@example.com', 1), (2, 'b@example.com', NULL)"); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	runChooseNullCases(t, mysql.Profile{}, mysql.Frontend{}, mysql.NewOracle(conn), chooseRollupCases("%s WITH ROLLUP"), compileMySQL, func(t *testing.T, sql string) [][]bool {
+		res, err := conn.Execute(sql)
+		if err != nil {
+			t.Fatalf("execute: %v\n%s", err, sql)
+		}
+		defer res.Close()
+		nulls := make([][]bool, len(res.Values))
+		for i, row := range res.Values {
+			for _, v := range row {
+				nulls[i] = append(nulls[i], v.Value() == nil)
+			}
+		}
+		return nulls
+	})
 }
 
 // ---- SQLite ----------------------------------------------------------------

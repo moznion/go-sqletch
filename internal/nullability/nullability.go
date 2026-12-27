@@ -101,16 +101,21 @@ func AnalyzeVerdicts(profile dialect.LexerProfile, maxTree dialect.Tree, maxR as
 }
 
 // grouping is what the shapes of a statement have in common: whether any may
-// aggregate, whether all have a GROUP BY, and whether any has a stray
-// aggregate (dialect.StrayAggregator).
+// aggregate, whether all have a GROUP BY, whether any has grouping sets, and
+// whether any has a stray aggregate (dialect.StrayAggregator).
 type grouping struct {
-	aggregates, grouped, stray bool
+	aggregates, grouped, sets, stray bool
+}
+
+// combine judges the shapes behind g and o together.
+func (g grouping) combine(o grouping) grouping {
+	return grouping{aggregates: g.aggregates || o.aggregates, grouped: g.grouped && o.grouped, sets: g.sets || o.sets, stray: g.stray || o.stray}
 }
 
 func groupingOf(profile dialect.LexerProfile, t dialect.Tree, cat *cache.Catalog) grouping {
 	names := newNameKeys(profile, cat)
 	s, ok := t.(dialect.StrayAggregator)
-	return grouping{grouped: t.HasGroupBy(), stray: ok && s.HasStrayAggregate(),
+	return grouping{grouped: t.HasGroupBy(), sets: t.HasGroupingSets(), stray: ok && s.HasStrayAggregate(),
 		aggregates: cat != nil && names.aggregates(t, names.scope(t, cteEnv{}))}
 }
 
@@ -131,7 +136,7 @@ func analyzeShape(profile dialect.LexerProfile, maxTree dialect.Tree, maxR ast.R
 	switch {
 	case maxTree.HasSetOperation():
 		untrusted = "narrowing disabled: statement is a set operation"
-	case maxTree.HasGroupingSets():
+	case shapes.sets:
 		untrusted = "narrowing disabled: ROLLUP/CUBE/GROUPING SETS nulls grouping columns"
 	case maxTree.HasUnresolvableProvenance():
 		untrusted = "narrowing disabled: database-qualified names defeat name-keyed column attribution"
@@ -233,7 +238,7 @@ func analyzeShape(profile dialect.LexerProfile, maxTree dialect.Tree, maxR ast.R
 	// reports none), and grouping sets null any grouping EXPRESSION in
 	// super-aggregate rows, total or not — except count, which cannot be
 	// a grouping expression.
-	setOp, groupingSets := maxTree.HasSetOperation(), maxTree.HasGroupingSets()
+	setOp := maxTree.HasSetOperation()
 
 	// Where the engine reports names, a non-null verdict also needs the
 	// parse tree to confirm the reported source.
@@ -276,7 +281,7 @@ func analyzeShape(profile dialect.LexerProfile, maxTree dialect.Tree, maxR ast.R
 		if aligned {
 			ti := targets[i]
 			switch {
-			case setOp, groupingSets && ti.FuncName != "count":
+			case setOp, shapes.sets && ti.FuncName != "count":
 				out[i] = Verdict{Nullable: true, Reason: untrusted}
 				continue
 			case funcWhitelist[ti.FuncName]:
@@ -1071,9 +1076,14 @@ func AnalyzeAll(profile dialect.LexerProfile, fe dialect.Frontend, rs []ast.Rend
 // AnalyzeAllVerdicts is AnalyzeAll with reasons: the union keeps the
 // first rendering's reason while a column stays non-nullable and
 // adopts the flipping rendering's reason when one turns it nullable.
-// Renderings vary one @choose block at a time, so an aggregate, a column and
-// a missing GROUP BY that come from different blocks meet in no rendering:
-// their grouping is taken over all of them.
+// A column, an aggregate and a GROUP BY clause (none, or one with grouping
+// sets) can come from different @choose blocks. Renderings combine the cases of
+// at most two blocks, so all three may meet in none: their grouping is taken
+// over all of them, whichever shapes the enumeration has. It is the only
+// property of a shape outside a select item that decides whether the item is
+// NULL and that a @choose case can change: FROM, WHERE filters and set
+// operations are the same in every rendering, up to guarded fragments, which
+// never narrow.
 func AnalyzeAllVerdicts(profile dialect.LexerProfile, fe dialect.Frontend, rs []ast.Rendering, descs []dialect.Desc,
 	cat *cache.Catalog, overrides map[string]Verdict) ([]Verdict, error) {
 
@@ -1086,8 +1096,7 @@ func AnalyzeAllVerdicts(profile dialect.LexerProfile, fe dialect.Frontend, rs []
 			return nil, err
 		}
 		trees[i] = tree
-		g := groupingOf(profile, tree, cat)
-		shapes = grouping{aggregates: shapes.aggregates || g.aggregates, grouped: shapes.grouped && g.grouped, stray: shapes.stray || g.stray}
+		shapes = shapes.combine(groupingOf(profile, tree, cat))
 	}
 	var out []Verdict
 	for i, r := range rs {

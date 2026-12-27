@@ -183,6 +183,9 @@ type nullGen struct {
 	// read: as a cast to their own type it keeps the column's source. Off, no
 	// byte is decoded for it.
 	castCalls bool
+	// blocks makes the statement a query whose select items, GROUP BY and ORDER
+	// BY come from @choose blocks of their own. Off, no byte is decoded for it.
+	blocks bool
 	// spell holds the spelling choices of a marked input (nullSpellMark).
 	spell []byte
 }
@@ -246,6 +249,76 @@ var namedPrefix = []byte("name")
 // implicitPrefix opens an input decoded with nullGen.implicit; namedPrefix
 // and cteReadsPrefix may follow it.
 var implicitPrefix = []byte("aggr")
+
+// blocksPrefix opens an input decoded with nullGen.blocks; the prefixes above
+// may precede it.
+var blocksPrefix = []byte("pair")
+
+// blocksCore emits a grouped query out of @choose blocks. The first cases go
+// together, and with any one other case, so that every verified rendering is
+// valid; the shapes that combine two other cases need not be.
+func (g *nullGen) blocksCore(vis []nullRel, from, where string) (string, []nullCol) {
+	column := g.intCol(vis)
+	switch {
+	case column == "1":
+		column = "1 + 0"
+	case g.pick(4) == 3:
+		column = "coalesce(" + column + ", 0)"
+	}
+	groupings := []string{column}
+	if g.d.rollup != "" && g.pick(4) != 0 {
+		groupings = append(groupings, fmt.Sprintf(g.d.rollup, column))
+	}
+	if g.pick(3) == 2 {
+		groupings = append(groupings, column+", "+cmp.Or(strings.TrimPrefix(g.intCol(vis), "1"), "1 + 0"))
+	}
+	if g.pick(4) == 3 { // a block that starts with ROLLUP hides nothing
+		slices.Reverse(groupings)
+	}
+	ungrouped := g.pick(4) == 3
+	kinds := make([]nullCol, 1+g.pick(3))
+	items := make([]string, len(kinds))
+	for i := range kinds {
+		kinds[i].name = fmt.Sprintf("o%d", i)
+		if g.pick(3) == 2 {
+			kinds[i].name = []string{"id", "n", "r"}[i]
+		}
+		count := []string{"count(*)", "count(" + g.intCol(vis) + ")"}[g.pick(2)]
+		item := column
+		if g.pick(3) == 2 {
+			item = g.agg(vis)
+		}
+		switch g.pick(6) {
+		case 4:
+			items[i] = count
+		case 5:
+			items[i] = item
+			if ungrouped {
+				items[i] = g.agg(vis)
+			}
+		default:
+			items[i] = fmt.Sprintf("\n@choose(v%d)\n@case(count)\n%s\n@case(item)\n%s\n@end", i, count, item)
+			if item == column && g.d.rollup != "" && slices.Index(groupings, fmt.Sprintf(g.d.rollup, column)) > 0 {
+				g.reads["a column and grouping sets from two blocks"] = true
+			}
+		}
+		items[i] += " AS " + kinds[i].name
+	}
+	tail := "\n@choose(g)"
+	for i, by := range groupings {
+		tail += fmt.Sprintf("\n@case(by%d)\nGROUP BY %s", i, by)
+	}
+	if ungrouped {
+		g.reads["@choose of a GROUP BY or none"] = true
+		tail += "\n@default"
+	}
+	tail += "\n@end"
+	if g.pick(4) == 3 {
+		g.reads["@choose of an ORDER BY"] = true
+		tail += "\n@choose(s)\n@case(few)\nORDER BY count(*)\n@default\n@end"
+	}
+	return "SELECT " + strings.Join(items, ", ") + "\nFROM " + from + where + tail, kinds
+}
 
 // implicitAgg emits an integer expression with an aggregate that belongs to
 // the query over rels, or to a subquery if that has the column it reads.
@@ -733,7 +806,7 @@ func (g *nullGen) from(depth int, outer []nullRel) (string, []nullRel) {
 	if depth > 0 {
 		joins = min(joins, g.pick(3))
 	}
-	if g.named {
+	if g.named || g.blocks { // with blocks, a slow join runs once per shape
 		joins = min(joins, g.pick(2))
 	}
 	for range joins {
@@ -1122,6 +1195,9 @@ func (g *nullGen) core(depth int, want []nullCol, outer []nullRel) (string, []nu
 		vis = append(slices.Clone(rels), outer...)
 	}
 	where := g.where(vis, top)
+	if g.blocks && top {
+		return g.blocksCore(vis, from, where)
+	}
 
 	if want == nil && g.pick(9) == 8 { // star
 		var cols []nullCol
@@ -1320,7 +1396,14 @@ func (g *nullGen) generate() (string, bool) {
 			g.reads = map[string]bool{}
 		}
 	}
-	dml := g.d.returning && g.pick(8) == 7
+	if bytes.HasPrefix(g.b[g.i:], blocksPrefix) {
+		g.i += len(blocksPrefix)
+		g.blocks = true
+		if g.reads == nil {
+			g.reads = map[string]bool{}
+		}
+	}
+	dml := !g.blocks && g.d.returning && g.pick(8) == 7
 	var body string
 	if dml {
 		body = g.dml()
@@ -1562,6 +1645,13 @@ func nullOuterInput(i int) []byte {
 	return append(b, nullInput(i)...)
 }
 
+// nullBlocksInput is nullInput(i) with nullGen.blocks.
+func nullBlocksInput(i int) []byte {
+	return append(slices.Clone(blocksPrefix), nullInput(i)...)
+}
+
+var nullBlocksKinds = []string{"@choose of a GROUP BY or none", "@choose of an ORDER BY", "@if-present", "FROM (SELECT", "WITH "}
+
 var nullImplicitKinds = []string{
 	"aggregate in a window", "aggregate in a subquery", "aggregate two subqueries down", "aggregate over a subquery",
 	"aggregate over a subquery's star", "aggregate below the statement", "@choose of an aggregate or a column", "@choose of a GROUP BY",
@@ -1792,6 +1882,7 @@ func FuzzNullabilitySound_SQLite(f *testing.F) {
 		f.Add(nullSpellCTEInput(i))
 		f.Add(nullImplicitInput(i))
 		f.Add(nullMergedInput(i))
+		f.Add(nullBlocksInput(i))
 	}
 	// Inputs that catch an analyzer blind to an aggregate without GROUP BY: in
 	// any place (30), in a derived table or CTE (5113), beside a column of
@@ -1885,6 +1976,10 @@ func TestNullabilitySound_SQLiteCTEReadsAreLive(t *testing.T) {
 
 func TestNullabilitySound_SQLiteImplicitAggregatesAreLive(t *testing.T) {
 	checkNullGeneratorLive(t, sqliteNullDialect, newSQLiteNullEngine(t), nullImplicitInput, 2000, nullImplicitKinds...)
+}
+
+func TestNullabilitySound_SQLiteChooseBlocksAreLive(t *testing.T) {
+	checkNullGeneratorLive(t, sqliteNullDialect, newSQLiteNullEngine(t), nullBlocksInput, 2000, nullBlocksKinds...)
 }
 
 // The spellings must vary the CTE names, in every kind of CTE read.
