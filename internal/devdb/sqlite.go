@@ -130,7 +130,9 @@ func querySQLiteVersion(conn *sqlite3.Conn) (string, error) {
 // resetSQLite drops every table and view in the main database.
 func resetSQLite(conn *sqlite3.Conn) error {
 	stmt, _, err := conn.Prepare(
-		"SELECT type, name FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%'")
+		// The underscore is escaped: bare, it matches any character and
+		// a table or view named sqliteX would survive the reset.
+		`SELECT type, name FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite\_%' ESCAPE '\'`)
 	if err != nil {
 		return err
 	}

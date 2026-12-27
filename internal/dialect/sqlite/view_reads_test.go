@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/moznion/go-sqletch/internal/cache"
@@ -13,6 +14,7 @@ import (
 func TestOracle_Snapshot_ViewReads(t *testing.T) {
 	conn := testConn(t)
 	if err := conn.Exec(`
+CREATE TABLE seq (id INTEGER PRIMARY KEY AUTOINCREMENT);
 CREATE VIEW direct AS SELECT id, tenant_id FROM AUDIT_LOGS;
 CREATE VIEW via_view AS SELECT d.id FROM "direct" AS d JOIN users AS u ON u.id = d.id;
 CREATE VIEW in_subquery AS SELECT u.id FROM users AS u WHERE u.id IN (SELECT a.id FROM main.audit_logs AS a);
@@ -21,6 +23,10 @@ CREATE VIEW in_cte AS WITH c AS (SELECT id FROM audit_logs) SELECT c.id FROM c;
 CREATE VIEW no_table AS SELECT 1 AS one;
 CREATE VIEW unparsed AS SELECT u.id FROM users AS u RIGHT JOIN audit_logs AS a ON a.id = u.id;
 CREATE VIEW over_unparsed AS SELECT id FROM unparsed;
+CREATE VIEW sqliteX AS SELECT id, tenant_id FROM audit_logs;
+CREATE VIEW over_sqlitex AS SELECT id FROM sqliteX;
+CREATE TABLE SQLITE9t (id INTEGER);
+CREATE VIEW over_sqlite9t AS SELECT id FROM sqlite9t;
 `); err != nil {
 		t.Fatal(err)
 	}
@@ -50,6 +56,11 @@ CREATE VIEW over_unparsed AS SELECT id FROM unparsed;
 		{"no_table", "", false},
 		{"unparsed", "", true},
 		{"over_unparsed", "main.unparsed ", true},
+		// Names that only resemble the reserved "sqlite_" prefix are
+		// ordinary relations: the chain through them must not break.
+		{"sqliteX", "main.audit_logs ", false},
+		{"over_sqlitex", "main.audit_logs main.sqliteX ", false},
+		{"over_sqlite9t", "main.SQLITE9t ", false},
 	} {
 		tbl := cat.Lookup(tc.view)
 		if tbl == nil || !tbl.IsView {
@@ -57,6 +68,14 @@ CREATE VIEW over_unparsed AS SELECT id FROM unparsed;
 		}
 		if got := names(tbl); got != tc.reads || tbl.ReadsUnknown != tc.unknown {
 			t.Errorf("%s reads %q (unknown %v), want %q (unknown %v)", tc.view, got, tbl.ReadsUnknown, tc.reads, tc.unknown)
+		}
+	}
+	if tbl := cat.Lookup("SQLITE9t"); tbl == nil || tbl.IsView {
+		t.Errorf("table SQLITE9t missing from the catalog: %+v", tbl)
+	}
+	for _, tbl := range cat.Tables {
+		if strings.HasPrefix(strings.ToLower(tbl.Name), "sqlite_") {
+			t.Errorf("internal table %s in the catalog", tbl.Name)
 		}
 	}
 	if tbl := cat.Lookup("users"); tbl.Reads != nil || tbl.ReadsUnknown {

@@ -181,7 +181,12 @@ func runPolicyViewCLI(t *testing.T, ctx context.Context, dialectName, serverVers
 func TestSQLitePolicyViewCLI(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
-	runPolicyViewCLI(t, ctx, "sqlite", "3", "", "integer", policyViewSchema("INTEGER", "TEXT"))
+	// A name that only resembles SQLite's reserved "sqlite_" prefix is
+	// an ordinary view: the chain through it to audit_logs must hold.
+	schema := policyViewSchema("INTEGER", "TEXT") +
+		"CREATE VIEW sqliteX AS SELECT id, action FROM audit_logs;\n" +
+		"CREATE VIEW via_sqlitex AS SELECT id, action FROM sqliteX;\n"
+	runPolicyViewCLI(t, ctx, "sqlite", "3", "", "integer", schema, "sqliteX", "via_sqlitex")
 }
 
 func TestPostgresPolicyViewCLI(t *testing.T) {

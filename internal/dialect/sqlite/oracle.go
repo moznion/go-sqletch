@@ -266,9 +266,14 @@ type relInfo struct {
 	sql    string // the stored CREATE statement
 }
 
+// The engine reserves names that begin with "sqlite_" (ASCII
+// case-insensitively) for its own tables. The underscore must be
+// escaped: a bare one matches any character, which dropped a user's
+// table or view named sqliteX from the catalog, and with it the chain
+// from a view over it to the tables behind (design 14 §16).
 func (o *Oracle) relations() ([]relInfo, error) {
 	stmt, err := o.prepareOne(
-		"SELECT name, type, sql FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name")
+		`SELECT name, type, sql FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite\_%' ESCAPE '\' ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
