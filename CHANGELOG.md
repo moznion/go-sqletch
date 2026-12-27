@@ -1,5 +1,44 @@
 # Changelog
 
+## [v0.0.13](https://github.com/moznion/go-sqletch/compare/v0.0.12...v0.0.13) - 2026-12-27
+
+- build(deps): bump Songmu/tagpr from 1.22.0 to 1.22.1 by @dependabot[bot] in https://github.com/moznion/go-sqletch/pull/229
+- build(deps): bump golangci/golangci-lint-action from 9.3.0 to 10.0.0 by @dependabot[bot] in https://github.com/moznion/go-sqletch/pull/230
+- build(deps): bump the go-modules group across 1 directory with 2 updates by @dependabot[bot] in https://github.com/moznion/go-sqletch/pull/231
+- chore(ci): run staticcheck through golangci-lint again by @moznion in https://github.com/moznion/go-sqletch/pull/241
+- build(deps): bump github.com/jackc/pgx/v5 from 5.13.0 to 5.14.0 by @moznion in https://github.com/moznion/go-sqletch/pull/243
+- fix(sqlite): update rqlite/sql and walk its new expression positions by @moznion in https://github.com/moznion/go-sqletch/pull/244
+- chore(ci): lock GitHub Actions and the editor grammar tools by @moznion in https://github.com/moznion/go-sqletch/pull/245
+- fix(nullability): total expressions are nullable under set operations and grouping sets by @moznion in https://github.com/moznion/go-sqletch/pull/232
+- test(nullability): fuzz verdict soundness against real engines by @moznion in https://github.com/moznion/go-sqletch/pull/233
+- test: fail on parser AST kinds and fields the walkers do not account for by @moznion in https://github.com/moznion/go-sqletch/pull/234
+- fix(policy): report every SQLite table read to the policy weaver by @moznion in https://github.com/moznion/go-sqletch/pull/252
+- test(sqlite): cover parenthesized joins in the AST registry by @moznion in https://github.com/moznion/go-sqletch/pull/253
+- test(postgres): record the `JOIN … USING` column gap by @moznion in https://github.com/moznion/go-sqletch/pull/254
+- build(deps-dev): bump tree-sitter-cli from 0.25.10 to 0.27.3 in /editors/tree-sitter-sqletch by @dependabot[bot] in https://github.com/moznion/go-sqletch/pull/246
+- build(deps): bump vscode-languageclient from 9.0.1 to 12.0.0 in /editors/vscode by @dependabot[bot] in https://github.com/moznion/go-sqletch/pull/247
+- fix(policy): weave an ON conjunct only where it provably scopes the table by @moznion in https://github.com/moznion/go-sqletch/pull/235
+- fix(policy): refuse designated tables with a column alias list by @moznion in https://github.com/moznion/go-sqletch/pull/257
+- fix(nullability): compare names the way the engine does by @moznion in https://github.com/moznion/go-sqletch/pull/236
+- fix(nullability): follow CTE names when poisoning tables by @moznion in https://github.com/moznion/go-sqletch/pull/237
+- fix(nullability): confirm the sources MySQL reports by name by @moznion in https://github.com/moznion/go-sqletch/pull/238
+- fix(nullability): make columns beside an aggregate without GROUP BY nullable by @moznion in https://github.com/moznion/go-sqletch/pull/248
+- fix(nullability): do not credit a filter to a relation it does not test by @moznion in https://github.com/moznion/go-sqletch/pull/251
+- chore(deps): stop Dependabot version updates of the TiDB parser by @moznion in https://github.com/moznion/go-sqletch/pull/249
+- build(deps): update the TiDB parser and require Go 1.27.3 by @moznion in https://github.com/moznion/go-sqletch/pull/250
+- test(sqlite): register Call.Name and Call.Schema as walked by @moznion in https://github.com/moznion/go-sqletch/pull/256
+- feat(check): compare parameter and column types of every shape by @moznion in https://github.com/moznion/go-sqletch/pull/259
+- feat(check): verify the shapes in which parts of a query interact by @moznion in https://github.com/moznion/go-sqletch/pull/260
+- test: fuzz the formatter and check the shape space against a hand-written spec by @moznion in https://github.com/moznion/go-sqletch/pull/261
+- ci: detect TiDB parser updates and open a pull request by @moznion in https://github.com/moznion/go-sqletch/pull/265
+- test(nullability): account for interaction renderings by @moznion in https://github.com/moznion/go-sqletch/pull/269
+- fix(nullability): follow outer columns that LATERAL bodies return by @moznion in https://github.com/moznion/go-sqletch/pull/262
+- test(mysql): check the native oracle gaps against a real server by @moznion in https://github.com/moznion/go-sqletch/pull/255
+- fix(nullability): judge grouping sets over all @choose blocks by @moznion in https://github.com/moznion/go-sqletch/pull/263
+- fix(policy): govern reads inside UPDATE/DELETE by select coverage by @moznion in https://github.com/moznion/go-sqletch/pull/268
+- fix(nullability): resolve names behind PostgreSQL column alias lists by position by @moznion in https://github.com/moznion/go-sqletch/pull/264
+- feat(skill): add an Agent Skill for users of sqletch by @moznion in https://github.com/moznion/go-sqletch/pull/239
+
 ## [v0.0.12](https://github.com/moznion/go-sqletch/compare/v0.0.11...v0.0.12) - 2026-12-11
 
 - build(deps): bump actions/setup-node from 7.1.0 to 7.2.0 by @dependabot[bot] in https://github.com/moznion/go-sqletch/pull/224
