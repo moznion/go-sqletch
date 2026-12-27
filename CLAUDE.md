@@ -399,6 +399,25 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
 - Policy edits re-key only affected oracle entries (rendered SQL
   changes); the policy config must NEVER enter the cache fingerprint.
 
+## Known decisions: views over designated tables (doc 14 §16)
+
+- Owner decision 2026-12-27: a query that reads or writes a view over a
+  policy-designated table is SQLETCH134 unless the policy designates
+  the view too (then it is woven like a table) or the query opts out.
+  The weaver has no catalog; the rule lives in
+  `policy.EnforceWithCatalog` (`viewReadFor`), called from
+  `cli.resolvedChecks`, and it also feeds the SQLETCH126 applicability.
+- The snapshot records what each view reads (`cache.Table.Reads`,
+  closed over views by `Catalog.SetViewReads`): pg_depend of the
+  rewrite rule (PG), `VIEW_TABLE_USAGE` (MySQL), the parsed CREATE VIEW
+  text (SQLite). Unknown is REFUSED, never assumed harmless: a
+  `ReadsUnknown` view, and a catalog holding views without
+  `Catalog.ViewReads` (written before the record). All fields are
+  omitempty and set only when a view exists: view-free catalogs keep
+  their bytes.
+- Fail-closed matching: "may" key, every schema, a same-named CTE does
+  not hide the view. Not covered: a function a view calls.
+
 ## Known decisions: set-operation branch weaving (doc 14 §13)
 
 - Owner decision 2026-09-29: statement-level UNION/INTERSECT/EXCEPT

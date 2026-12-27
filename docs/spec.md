@@ -1349,6 +1349,16 @@ hand-written scoping conjunct inside `@if-present` satisfies only the
 guard-on shapes and therefore fails — the quantifier is what makes
 this a proof rather than a formality.
 
+A policy designates tables by the name a query writes, so a view over
+a designated table needs a rule of its own. A query that reads or
+writes such a view, directly or through other views, is rejected
+(`SQLETCH134`) unless the policy designates the view as well, in which
+case the view is scoped like a table, or the query opts out. What a
+view reads comes from the schema snapshot; a view whose reads the
+snapshot does not state is rejected whatever it reads. A function a
+view calls is outside this rule: what it reads is not visible to the
+snapshot.
+
 The opt-out is a per-query annotation with a mandatory reason:
 
 ```sql
@@ -1358,7 +1368,8 @@ SELECT ...
 ```
 
 An opt-out naming an unknown policy, or one that does not apply to the
-query, is `SQLETCH126` — renaming a policy can never silently disarm
+query, is `SQLETCH126` (a policy applies to a query that reads a view
+over one of its tables) — renaming a policy can never silently disarm
 its opt-outs. `sqletch explain` reports per-query policy coverage
 (woven / opted out with reason), machine-readably under
 `--format json`.

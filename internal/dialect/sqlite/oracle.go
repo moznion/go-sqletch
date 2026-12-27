@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	sqlite3 "github.com/ncruces/go-sqlite3"
+	rsql "github.com/rqlite/sql"
 
 	"github.com/moznion/go-sqletch/internal/cache"
 	"github.com/moznion/go-sqletch/internal/dialect"
@@ -197,7 +198,62 @@ func (o *Oracle) Snapshot(ctx context.Context) (*cache.Catalog, error) {
 		}
 		cat.Tables = append(cat.Tables, tbl)
 	}
+	setViewReads(cat, rels)
 	return cat, nil
+}
+
+// setViewReads records what each view reads (cache.Table.Reads). SQLite
+// keeps no dependency catalog, so the names come from the view's stored
+// CREATE VIEW text; a body this frontend cannot parse is unknown.
+func setViewReads(cat *cache.Catalog, rels []relInfo) {
+	// SQLite resolves relation names ASCII-case-insensitively: spell a
+	// name the way the catalog does, so that a view over a view is
+	// followed.
+	canon := map[string]string{}
+	for _, t := range cat.Tables {
+		canon[dialect.ASCIILower(t.Name)] = t.Name
+	}
+	direct := map[uint32][]cache.RelName{}
+	unknown := map[uint32]bool{}
+	for i, rel := range rels {
+		if !rel.isView {
+			continue
+		}
+		oid := cat.Tables[i].OID
+		refs, ok := viewBodyTables(rel.sql)
+		if !ok {
+			unknown[oid] = true
+			continue
+		}
+		for _, r := range refs {
+			n := cache.RelName{Schema: r.Schema, Name: r.Name}
+			if c, found := canon[dialect.ASCIILower(r.Name)]; found && (r.Schema == "" || dialect.ASCIILower(r.Schema) == "main") {
+				n = cache.RelName{Schema: "main", Name: c}
+			}
+			direct[oid] = append(direct[oid], n)
+		}
+	}
+	cat.SetViewReads(direct, unknown)
+}
+
+// viewBodyTables returns every relation name the SELECT of a CREATE
+// VIEW statement mentions, subqueries and CTE bodies included.
+func viewBodyTables(createSQL string) ([]dialect.TableRef, bool) {
+	parsed, err := Frontend{}.Parse(createSQL)
+	if err != nil {
+		return nil, false
+	}
+	t, ok := parsed.(*tree)
+	if !ok || len(t.stmts) != 1 {
+		return nil, false
+	}
+	cv, ok := t.stmts[0].(*rsql.CreateViewStatement)
+	if !ok || cv.Select == nil {
+		return nil, false
+	}
+	w := &tableWalker{}
+	w.walkSelect(cv.Select)
+	return w.out, true
 }
 
 // relInfo is one queryable relation and whether it is a view. A view's
@@ -207,18 +263,19 @@ func (o *Oracle) Snapshot(ctx context.Context) (*cache.Catalog, error) {
 type relInfo struct {
 	name   string
 	isView bool
+	sql    string // the stored CREATE statement
 }
 
 func (o *Oracle) relations() ([]relInfo, error) {
 	stmt, err := o.prepareOne(
-		"SELECT name, type FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name")
+		"SELECT name, type, sql FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name")
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = stmt.Close() }()
 	var rels []relInfo
 	for stmt.Step() {
-		rels = append(rels, relInfo{name: stmt.ColumnText(0), isView: stmt.ColumnText(1) == "view"})
+		rels = append(rels, relInfo{name: stmt.ColumnText(0), isView: stmt.ColumnText(1) == "view", sql: stmt.ColumnText(2)})
 	}
 	return rels, stmt.Err()
 }

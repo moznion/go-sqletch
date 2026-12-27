@@ -522,7 +522,7 @@ func resolvedChecks(drv driver, dialectName string, pols []policy.Policy, q *tem
 	}
 	var diags []diagnostics.Diagnostic
 	diags = append(diags, rules.CheckResolved(drv.profile, q, rs[0], tree, cat)...)
-	diags = append(diags, policy.Enforce(drv.profile, drv.frontend, pols, q, tree, rs[0])...)
+	diags = append(diags, policy.EnforceWithCatalog(drv.profile, drv.frontend, pols, q, tree, rs[0], cat)...)
 	diags = append(diags, directiveHygieneDiags(q, descs[0])...)
 	paramTypes := map[string]dialect.TypeRef{}
 	if !drv.annotationsRequired {

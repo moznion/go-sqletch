@@ -251,6 +251,13 @@ Snapshot query: single SELECT over `pg_class` ⋈ `pg_attribute` ⋈
 `pg_namespace` (user schemas only, `attnum > 0`, not dropped), plus a
 `pg_type` name map. Serialized to `catalog.json`.
 
+A relation that is a view is marked (`Table.IsView`), and the snapshot
+records the relations it reads, directly or through other views
+(`Table.Reads`; `Catalog.ViewReads` states that the record was made).
+The policy pass uses it to refuse a read of a designated table through
+a view (design 14 §16). These fields exist only in the catalog of a
+schema that has a view.
+
 ## 4. Pipeline flow (cache-aware)
 
 ```

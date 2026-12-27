@@ -4,12 +4,30 @@
 // live database in P4. See docs/design/04-type-oracle.md §3.
 package cache
 
+import (
+	"cmp"
+	"slices"
+	"strings"
+)
+
 // Catalog is an offline snapshot of the schema portions sqletch needs:
 // relation and column existence, types, NOT NULL, and defaults.
 type Catalog struct {
-	Format   int     `json:"format"`
-	SchemaFP string  `json:"schema_fp"`
-	Tables   []Table `json:"tables"`
+	Format   int    `json:"format"`
+	SchemaFP string `json:"schema_fp"`
+	// ViewReads says this snapshot recorded what every view reads
+	// (Table.Reads): a policy on a table must also govern the views over
+	// it (design 14 §16). A catalog that holds views without it predates
+	// the record, and what its views read is unknown. omitempty, and set
+	// only when a view exists, keeps view-free catalogs byte-identical.
+	ViewReads bool    `json:"view_reads,omitempty"`
+	Tables    []Table `json:"tables"`
+}
+
+// RelName names a relation the way the engine's catalog reports it.
+type RelName struct {
+	Schema string `json:"schema"`
+	Name   string `json:"name"`
 }
 
 type Table struct {
@@ -39,8 +57,14 @@ type Table struct {
 	// column's constraint, so a write into a view never derives a
 	// nullable parameter. The native MySQL catalog refuses CREATE VIEW.
 	// omitempty keeps view-free catalogs byte-identical.
-	IsView bool     `json:"is_view,omitempty"`
-	Cols   []Column `json:"cols"`
+	IsView bool `json:"is_view,omitempty"`
+	// Reads lists, for a view, every relation its body reads, directly
+	// or through other views, sorted by (schema, name). ReadsUnknown
+	// marks a view whose body the snapshot could not read; whoever asks
+	// what it reads must assume anything.
+	Reads        []RelName `json:"reads,omitempty"`
+	ReadsUnknown bool      `json:"reads_unknown,omitempty"`
+	Cols         []Column  `json:"cols"`
 }
 
 type Column struct {
@@ -115,4 +139,58 @@ func (t *Table) ColByAtt(att int16) *Column {
 		}
 	}
 	return nil
+}
+
+// SetViewReads records what the views read. direct maps a view's OID to
+// the relations its body names; unknown holds the OIDs of views whose
+// body could not be read. Reads becomes the closure through views (a
+// name that is itself a view of this catalog contributes what that view
+// reads, and stays listed), and a view reading an unknown view is
+// unknown too. A catalog without views is left untouched.
+func (c *Catalog) SetViewReads(direct map[uint32][]RelName, unknown map[uint32]bool) {
+	byName := map[RelName]*Table{}
+	views := false
+	for i := range c.Tables {
+		t := &c.Tables[i]
+		byName[RelName{t.Schema, t.Name}] = t
+		views = views || t.IsView
+	}
+	if !views {
+		return
+	}
+	c.ViewReads = true
+	for i := range c.Tables {
+		t := &c.Tables[i]
+		if !t.IsView {
+			continue
+		}
+		seen := map[RelName]bool{}
+		visited := map[uint32]bool{t.OID: true}
+		opaque := unknown[t.OID]
+		stack := append([]RelName(nil), direct[t.OID]...)
+		for len(stack) > 0 {
+			n := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if seen[n] {
+				continue
+			}
+			seen[n] = true
+			if v := byName[n]; v != nil && v.IsView && !visited[v.OID] {
+				visited[v.OID] = true
+				opaque = opaque || unknown[v.OID]
+				stack = append(stack, direct[v.OID]...)
+			}
+		}
+		t.Reads = t.Reads[:0]
+		for n := range seen {
+			t.Reads = append(t.Reads, n)
+		}
+		slices.SortFunc(t.Reads, func(a, b RelName) int {
+			return cmp.Or(strings.Compare(a.Schema, b.Schema), strings.Compare(a.Name, b.Name))
+		})
+		if len(t.Reads) == 0 {
+			t.Reads = nil
+		}
+		t.ReadsUnknown = opaque
+	}
 }

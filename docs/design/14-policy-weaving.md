@@ -1962,3 +1962,80 @@ deletion alone cannot move IN/EXISTS membership.
   subquery, a WITH RECURSIVE body, or a nested position this dialect or
   statement kind does not support". A subquery inside a construct body
   has its own diagnostic (§15.5).
+
+## 16. Views over designated tables
+
+A policy designates tables by name, and the weaver sees the names a
+query writes. A view over a designated table is another name for the
+same rows: without a rule for it, `SELECT … FROM recent_orders` reads
+`orders` with no conjunct. The conjunct cannot be woven into the view,
+whose body belongs to the schema, so the query is refused.
+
+### 16.1 The rule
+
+For a policy P and a relation name N of the query that resolves to a
+view V:
+
+| V and P | Result |
+|---|---|
+| P designates V | V is a designated relation: woven and enforced like a table (§D1–§D6) |
+| V reads a table P designates, directly or through other views | `SQLETCH134` |
+| the snapshot does not say what V reads | `SQLETCH134` |
+| otherwise | nothing |
+
+The rule looks at every relation name of the statement, at any depth,
+and at the names only a non-maximal rendering reads (`overreadDeep`).
+Whether P governs the occurrence follows the rules for a designated
+table: a read needs `governsReads`, a write target the statement's own
+kind, an INSERT target a row-modifying conflict arm
+(`conflictArm.governedBy`).
+
+A query that carries `-- @policy-optout` for P is exempt, and a view
+read makes P apply to the query, so that opt-out is not `SQLETCH126`.
+
+Names are matched through the "may" relation key, against every view of
+the catalog whatever its schema, and a CTE of the same name does not
+hide the view. Each choice can refuse a query that reads no designated
+row; none can accept one that does.
+
+### 16.2 Where the reads come from
+
+The catalog snapshot records, for every view, the relations it reads
+(`cache.Table.Reads`), closed over views by `Catalog.SetViewReads`:
+
+| Dialect | Source |
+|---|---|
+| PostgreSQL | `pg_depend` rows of the view's rewrite rule (materialized views included) |
+| MySQL | `information_schema.VIEW_TABLE_USAGE` |
+| SQLite | the stored `CREATE VIEW` text, parsed by the SQLite frontend |
+
+`Catalog.ViewReads` states that the snapshot made this record. Two
+states mean "unknown" and are refused: a view marked `ReadsUnknown`
+(SQLite: the frontend cannot parse the body) and a catalog that holds
+views without `ViewReads` (written before the record existed). A
+connected run replaces such a catalog, because its bytes differ from
+the live snapshot.
+
+All three fields are `omitempty` and set only when the schema has a
+view, so the catalog of a view-free schema keeps its bytes. The native
+MySQL oracle refuses `CREATE VIEW`, so its catalogs hold no view.
+
+A function called in a view's body is not a dependency in any of the
+three sources. What it reads is not recorded.
+
+### 16.3 Where the check runs
+
+`policy.EnforceWithCatalog`, called from `cli.resolvedChecks`, the pass
+`pipeline.Run` and the LSP share. The weaver has no catalog and is
+unchanged; `policy.Enforce` is the same pass without the view rule.
+
+### 16.4 Tests
+
+- `internal/cache`: closure through views, cycles, unknown
+  propagation, view-free bytes.
+- `internal/dialect/sqlite`: reads from view bodies (subquery, CTE,
+  `IN table`, view over view, unparsable body).
+- `internal/policy` (`enforce_view_test.go`): every position, kind
+  coverage, designated view, opt-out, unknown reads, old catalog.
+- `internal/e2e` (`Test*PolicyViewCLI`, devdb): the CLI on each
+  dialect, from the snapshot to the offline check.

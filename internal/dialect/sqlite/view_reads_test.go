@@ -1,0 +1,77 @@
+package sqlite
+
+import (
+	"context"
+	"fmt"
+	"testing"
+
+	"github.com/moznion/go-sqletch/internal/cache"
+)
+
+// The snapshot records what each view reads (cache.Table.Reads): the
+// policy pass needs it to see a designated table behind a view.
+func TestOracle_Snapshot_ViewReads(t *testing.T) {
+	conn := testConn(t)
+	if err := conn.Exec(`
+CREATE VIEW direct AS SELECT id, tenant_id FROM AUDIT_LOGS;
+CREATE VIEW via_view AS SELECT d.id FROM "direct" AS d JOIN users AS u ON u.id = d.id;
+CREATE VIEW in_subquery AS SELECT u.id FROM users AS u WHERE u.id IN (SELECT a.id FROM main.audit_logs AS a);
+CREATE VIEW in_table AS SELECT u.id FROM users AS u WHERE u.id IN audit_logs;
+CREATE VIEW in_cte AS WITH c AS (SELECT id FROM audit_logs) SELECT c.id FROM c;
+CREATE VIEW no_table AS SELECT 1 AS one;
+CREATE VIEW unparsed AS SELECT u.id FROM users AS u RIGHT JOIN audit_logs AS a ON a.id = u.id;
+CREATE VIEW over_unparsed AS SELECT id FROM unparsed;
+`); err != nil {
+		t.Fatal(err)
+	}
+	cat, err := NewOracle(conn).Snapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cat.ViewReads {
+		t.Fatal("catalog.ViewReads not set")
+	}
+	names := func(tbl *cache.Table) string {
+		s := ""
+		for _, r := range tbl.Reads {
+			s += fmt.Sprintf("%s.%s ", r.Schema, r.Name)
+		}
+		return s
+	}
+	for _, tc := range []struct {
+		view, reads string
+		unknown     bool
+	}{
+		{"direct", "main.audit_logs ", false},
+		{"via_view", "main.audit_logs main.direct main.users ", false},
+		{"in_subquery", "main.audit_logs main.users ", false},
+		{"in_table", "main.audit_logs main.users ", false},
+		{"in_cte", ".c main.audit_logs ", false},
+		{"no_table", "", false},
+		{"unparsed", "", true},
+		{"over_unparsed", "main.unparsed ", true},
+	} {
+		tbl := cat.Lookup(tc.view)
+		if tbl == nil || !tbl.IsView {
+			t.Fatalf("%s: not a view in the catalog: %+v", tc.view, tbl)
+		}
+		if got := names(tbl); got != tc.reads || tbl.ReadsUnknown != tc.unknown {
+			t.Errorf("%s reads %q (unknown %v), want %q (unknown %v)", tc.view, got, tbl.ReadsUnknown, tc.reads, tc.unknown)
+		}
+	}
+	if tbl := cat.Lookup("users"); tbl.Reads != nil || tbl.ReadsUnknown {
+		t.Errorf("base table carries view data: %+v", tbl)
+	}
+}
+
+// A database without views keeps the catalog it had before the record
+// existed.
+func TestOracle_Snapshot_NoViewNoRecord(t *testing.T) {
+	cat, err := NewOracle(testConn(t)).Snapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cat.ViewReads {
+		t.Error("ViewReads set on a view-free catalog")
+	}
+}
