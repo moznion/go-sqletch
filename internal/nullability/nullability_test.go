@@ -567,7 +567,7 @@ SELECT u2.org_id, u2.org_id, u2.org_id FROM users AS u2;
 	if n := len(tree.TargetItems()); n != 3 {
 		t.Fatalf("TargetItems = %d, want the first branch's 3 (the test is vacuous otherwise)", n)
 	}
-	got := Analyze(tree, rs[0], dialect.Desc{Columns: []dialect.ColumnDesc{
+	got := Analyze(sqlite.Profile{}, tree, rs[0], dialect.Desc{Columns: []dialect.ColumnDesc{
 		{Name: "n"}, {Name: "lit"}, {Name: "org"},
 	}}, cat(), nil)
 	assertNullable(t, got, []bool{true, true, true})
