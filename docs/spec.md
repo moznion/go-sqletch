@@ -1241,6 +1241,16 @@ unaffected.
 
 Rules, settled deliberately (D1–D6 in the design record):
 
+- **`applies_to` names what a policy governs**: `update` and `delete`
+  the statements of that kind with every designated table in them,
+  `select` every read. A designated table that an UPDATE/DELETE reads
+  without writing it (`FROM`, `USING`, a MySQL join, a subquery) decides
+  which rows are written, so it is governed when `applies_to` covers the
+  statement's kind or `select`; the statement's target is governed by the
+  statement's kind alone. Where a MySQL multi-table statement writes
+  several tables, or an unqualified `SET` column leaves the target open,
+  each of its tables counts as read. The rules below apply to governed
+  occurrences.
 - **Every top-level occurrence** of a designated table gets its own
   conjunct (self-joins get one per side). Skipping one would silently
   weaken "every row you read is scoped".

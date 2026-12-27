@@ -382,10 +382,22 @@ func (t *tree) Relations() []dialect.RelRef {
 		if s.TableRefs != nil {
 			collectJoin(s.TableRefs.TableRefs, dialect.JoinBase, false, &out)
 		}
+		written := make([]writtenName, len(s.List))
+		for i, a := range s.List {
+			written[i] = writtenName{schema: a.Column.Schema.O, name: a.Column.Table.O}
+		}
+		markDMLTarget(out, written)
 	case *ast.DeleteStmt:
 		if s.TableRefs != nil {
 			collectJoin(s.TableRefs.TableRefs, dialect.JoinBase, false, &out)
 		}
+		var written []writtenName
+		if s.Tables != nil {
+			for _, tn := range s.Tables.Tables {
+				written = append(written, writtenName{schema: tn.Schema.O, name: tn.Name.O})
+			}
+		}
+		markDMLTarget(out, written)
 	case *ast.InsertStmt:
 		if s.Table != nil {
 			collectJoin(s.Table.TableRefs, dialect.JoinBase, false, &out)
@@ -393,6 +405,52 @@ func (t *tree) Relations() []dialect.RelRef {
 	}
 	locateRelations(t.sql, out)
 	return out
+}
+
+// writtenName is a relation name as an UPDATE's SET column or a
+// multi-table DELETE's target list spells it; name is "" for an
+// unqualified SET column.
+type writtenName struct{ schema, name string }
+
+// markDMLTarget sets DMLTarget on the one relation the statement writes:
+// its only base table, or the one every written name means. It marks
+// nothing when the names mean several relations or one cannot be told from
+// the text, which callers read as "every relation is read". Names compare
+// exactly, since alias case can be significant.
+func markDMLTarget(rels []dialect.RelRef, written []writtenName) {
+	target, bases := -1, 0
+	for i, r := range rels {
+		if r.Table != "" {
+			target = i
+			bases++
+		}
+	}
+	if bases != 1 {
+		target = -1
+		for _, w := range written {
+			at := -1
+			for i, r := range rels {
+				bound := r.Alias
+				if bound == "" {
+					bound = r.Table
+				}
+				if bound != w.name || w.schema != "" && w.schema != r.Schema {
+					continue
+				}
+				if at >= 0 {
+					return // ambiguous
+				}
+				at = i
+			}
+			if at < 0 || target >= 0 && at != target {
+				return
+			}
+			target = at
+		}
+	}
+	if target >= 0 {
+		rels[target].DMLTarget = true
+	}
 }
 
 func mapJoin(j *ast.Join) dialect.JoinType {

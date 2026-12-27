@@ -364,6 +364,15 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   `update`) the policy covers makes it active whatever the outer kind
   and is refused (SQLETCH125/124) — inside `analyzeApplicability`, the
   seam Weave and Enforce share.
+- Reads inside UPDATE/DELETE (design 14 §D6, owner decision
+  2026-12-27): a designated table that is read but not written is
+  governed by the statement's kind OR `select` (`Policy.governsReads`:
+  top-level reads woven, hidden ones 125); the target by its own kind
+  alone. `RelRef.DMLTarget` marks the one written relation; unmarked =
+  read, so a facade must only mark what the text proves (MySQL
+  multi-table: exactly one target, every SET column qualified). An
+  `[update]`-only policy still refuses hidden reads: never relax it to
+  `select` coverage alone.
 - Join-group aliases (design 14 §11.11, 2026-11-27): PG `(a JOIN b) AS
   j` hides member names, so a `{}` conjunct on a member resolves to an
   ENCLOSING query's same-named relation (correlated sublink, LATERAL:

@@ -167,6 +167,22 @@ statement and the executed statement differ.
   FROM subquery, or subquery (`SQLETCH125`): with no relation to bind,
   an unqualified column there could resolve to an outer relation.
 
+`applies_to` limits a policy to some statement kinds. `select` stands for
+every read, also one inside an `UPDATE` or `DELETE`, because the rows it
+returns decide which rows are written. With `applies_to: [select]`:
+
+```sql
+UPDATE orders SET note = 'x' WHERE id = :id   -- not scoped: orders is only written
+DELETE FROM invoices i USING orders o
+WHERE i.order_id = o.id                       -- woven: AND (o.tenant_id = …)
+DELETE FROM invoices
+WHERE order_id IN (SELECT id FROM orders)     -- SQLETCH125
+```
+
+On MySQL, qualify every `SET` column of a multi-table `UPDATE`. If the
+written table is not clear, or there are several, sqletch treats all of
+the statement's tables as read and scopes the designated ones.
+
 Positions sqletch cannot scope are rejected with `SQLETCH125` rather
 than silently skipped: a designated table inside a subquery outside a
 `WHERE`/`HAVING` clause (the SELECT list, `ORDER BY`, a join's `ON`,

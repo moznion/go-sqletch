@@ -54,9 +54,18 @@ func (p *Policy) appliesTo(k dialect.StmtKind) bool {
 	return false
 }
 
-// coversSelect reports whether reads are in scope — the visibility
-// check for INSERT … SELECT bodies keys on it (design 14 §D6).
-func (p *Policy) coversSelect() bool { return p.appliesTo(dialect.StmtSelect) }
+// governsReads reports whether the policy governs a designated table that
+// a statement of kind k reads without writing it (design 14 §D6). A read
+// inside an UPDATE/DELETE decides which rows are written, so either
+// covered kind is enough: the statement's own, or select. applies_to has
+// no insert, so an INSERT … SELECT body's reads answer to select alone.
+func (p *Policy) governsReads(k dialect.StmtKind) bool {
+	switch k {
+	case dialect.StmtInsert, dialect.StmtUpdate, dialect.StmtDelete:
+		return p.appliesTo(k) || p.appliesTo(dialect.StmtSelect)
+	}
+	return p.appliesTo(k)
+}
 
 // designates reports whether the table name, as the engine resolves it,
 // can be a table the policy designates. may is the profile's "may"

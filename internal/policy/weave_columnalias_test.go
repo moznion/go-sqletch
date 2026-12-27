@@ -145,8 +145,8 @@ func TestColumnAlias_HintNamesAnAcceptedRewrite(t *testing.T) {
 
 // What the rule leaves alone.
 func TestColumnAlias_Unaffected(t *testing.T) {
-	selectOnly := tenantPolicy()
-	selectOnly.Kinds = []dialect.StmtKind{dialect.StmtSelect}
+	updateOnly := tenantPolicy()
+	updateOnly.Kinds = []dialect.StmtKind{dialect.StmtUpdate}
 	for _, tc := range []struct {
 		name, body, want string
 		pol              Policy
@@ -203,7 +203,7 @@ func TestColumnAlias_Unaffected(t *testing.T) {
 			name: "statement kind the policy does not cover",
 			body: "DELETE FROM users AS u USING orders AS o(tenant_id, r) WHERE o.r = u.id",
 			want: "DELETE FROM users AS u USING orders AS o(tenant_id, r) WHERE o.r = u.id",
-			pol:  selectOnly,
+			pol:  updateOnly,
 		},
 		{
 			name: "opt-out",

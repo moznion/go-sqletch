@@ -76,6 +76,13 @@ type RelRef struct {
 	// whose alias has a column list (`(a JOIN b) AS j(x, y)`), so a bare name
 	// can mean another column than the relation's.
 	JoinColumnsRenamed bool
+	// DMLTarget reports that this relation is the one relation an
+	// UPDATE/DELETE writes, so its rows decide only their own fate. Any
+	// other relation of the statement is read, and policies treat it like a
+	// SELECT's (design 14 §D6). A MySQL multi-table statement that writes
+	// several relations, or whose target needs the catalog to tell (an
+	// unqualified SET column), marks none. Never set for an INSERT.
+	DMLTarget bool
 	// Derived is the 1-based index in DerivedRels() of the derived table this
 	// relation is; 0 for any other relation. An alias cannot identify it: two
 	// items can have the same one, or none. Only the PostgreSQL facade sets it.

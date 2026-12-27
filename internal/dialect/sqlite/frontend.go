@@ -437,6 +437,7 @@ func (t *tree) Relations() []dialect.RelRef {
 	case *rsql.UpdateStatement:
 		if s.Table != nil {
 			out = append(out, relFromQTN(s.Table, dialect.JoinBase, false))
+			out[0].DMLTarget = true
 		}
 		// UPDATE … FROM src (SQLite 3.33+): the FROM sources are
 		// ordinary FROM relations the scoping/weaving logic must see,
@@ -447,6 +448,7 @@ func (t *tree) Relations() []dialect.RelRef {
 	case *rsql.DeleteStatement:
 		if s.Table != nil {
 			out = append(out, relFromQTN(s.Table, dialect.JoinBase, false))
+			out[0].DMLTarget = true
 		}
 	case *rsql.InsertStatement:
 		if s.Table != nil {
