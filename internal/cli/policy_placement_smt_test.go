@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"regexp"
 	"strings"
@@ -43,8 +44,8 @@ type smtCase struct {
 // "WHERE" or to the number of the join whose ON clause received the
 // conjunct; status is "woven", "refused" (the weaver gave a
 // diagnostic), or "skip" (the dialect does not parse the FROM clause).
-// A woven text this function cannot account for token by token is a
-// test failure: an unexplained conjunct must never be dropped silently.
+// A woven text smtReadPlacement cannot describe exactly is a test
+// failure: an unexplained conjunct must never be dropped silently.
 func smtPlacement(t *testing.T, dialectName string, c smtCase) (placement map[string]string, status string) {
 	t.Helper()
 	drv := driverFor(config.Config{Dialect: dialectName})
@@ -70,29 +71,106 @@ func smtPlacement(t *testing.T, dialectName string, c smtCase) (placement map[st
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := strings.ReplaceAll(strings.TrimSpace(r.SQL), "$1", "?")
-	placement = map[string]string{}
-	rebuilt := c.From
-	for _, m := range smtOnRe.FindAllStringSubmatch(got, -1) {
+	placement, err = smtReadPlacement(c.From, strings.ReplaceAll(strings.TrimSpace(r.SQL), "$1", "?"))
+	if err != nil {
+		t.Fatalf("%s: %v", dialectName, err)
+	}
+	return placement, "woven"
+}
+
+// smtReadPlacement reads, from the woven statement of a case, where the
+// conjunct of each designated occurrence landed. The solver judges the
+// query this map describes, so the map must describe the woven text
+// exactly: every conjunct is read, a relation has one conjunct in one
+// place, and the text rebuilt from the map equals the woven text. Any
+// difference is an error, never a best guess.
+func smtReadPlacement(from, woven string) (map[string]string, error) {
+	placement := map[string]string{}
+	// place records one conjunct; a second one for the same relation
+	// would overwrite the first, and the solver would judge a query
+	// with one conjunct where the weaver wrote two.
+	place := func(rel, where string) error {
+		if prev, dup := placement[rel]; dup {
+			return fmt.Errorf("relation r%s has a conjunct in two places (%s and %s):\n%s", rel, smtPlace(prev), smtPlace(where), woven)
+		}
+		placement[rel] = where
+		return nil
+	}
+	rebuilt := from
+	for _, m := range smtOnRe.FindAllStringSubmatch(woven, -1) {
 		for _, cj := range smtConjRe.FindAllStringSubmatch(m[3], -1) {
-			placement[cj[1]] = m[1]
+			if err := place(cj[1], m[1]); err != nil {
+				return nil, err
+			}
 		}
 		rebuilt = regexp.MustCompile(`\b`+m[1]+`=`+m[2]+`\b`).ReplaceAllString(rebuilt, m[1]+"="+m[2]+m[3])
 	}
-	wm := smtWhereRe.FindStringSubmatch(got)
+	wm := smtWhereRe.FindStringSubmatch(woven)
 	if wm == nil {
-		t.Fatalf("%s: woven text has no recognizable WHERE clause:\n%s", dialectName, got)
+		return nil, fmt.Errorf("woven text has no recognizable WHERE clause:\n%s", woven)
 	}
 	for _, cj := range smtConjRe.FindAllStringSubmatch(wm[1], -1) {
-		placement[cj[1]] = "WHERE"
+		if err := place(cj[1], "WHERE"); err != nil {
+			return nil, err
+		}
 	}
-	if want := "SELECT 1 AS one FROM " + rebuilt + " WHERE " + wm[1] + "TRUE"; want != got {
-		t.Fatalf("%s: the placements %v do not account for the woven text:\n got %s\nwant %s", dialectName, placement, got, want)
+	if want := "SELECT 1 AS one FROM " + rebuilt + " WHERE " + wm[1] + "TRUE"; want != woven {
+		return nil, fmt.Errorf("the placements %v do not account for the woven text:\n got %s\nwant %s", placement, woven, want)
 	}
-	if n := strings.Count(c.From, "O AS r"); len(placement) != n {
-		t.Fatalf("%s: %d designated occurrences, %d conjuncts: %s", dialectName, n, len(placement), got)
+	if n := strings.Count(from, "O AS r"); len(placement) != n {
+		return nil, fmt.Errorf("%d designated occurrences, %d conjuncts: %s", n, len(placement), woven)
 	}
-	return placement, "woven"
+	return placement, nil
+}
+
+func smtPlace(p string) string {
+	if p == "WHERE" {
+		return "the WHERE clause"
+	}
+	return "the ON clause of join " + p
+}
+
+// A woven text the placement map cannot describe exactly is refused.
+// The first case is the dangerous one: a conjunct in a LEFT JOIN's ON
+// and again in WHERE discards the null-extended rows, and a map with
+// one entry per relation would hide the second conjunct from the solver.
+func TestSMTPlacement_ReadRefusesWhatItCannotDescribe(t *testing.T) {
+	const from = "P AS r0 LEFT JOIN O AS r1 ON 0=0"
+	ok := "SELECT 1 AS one FROM P AS r0 LEFT JOIN O AS r1 ON 0=0 AND (r1.tid = ?) WHERE TRUE"
+	if pl, err := smtReadPlacement(from, ok); err != nil || len(pl) != 1 || pl["1"] != "0" {
+		t.Fatalf("well-formed woven text: %v, %v", pl, err)
+	}
+	for _, tc := range []struct{ name, from, woven, want string }{
+		{"ON and WHERE", from,
+			"SELECT 1 AS one FROM P AS r0 LEFT JOIN O AS r1 ON 0=0 AND (r1.tid = ?) WHERE (r1.tid = ?) AND TRUE",
+			"two places (the ON clause of join 0 and the WHERE clause)"},
+		{"two ON clauses", "P AS r0 LEFT JOIN O AS r1 ON 0=0 LEFT JOIN Q AS r2 ON 1=1",
+			"SELECT 1 AS one FROM P AS r0 LEFT JOIN O AS r1 ON 0=0 AND (r1.tid = ?) LEFT JOIN Q AS r2 ON 1=1 AND (r1.tid = ?) WHERE TRUE",
+			"two places (the ON clause of join 0 and the ON clause of join 1)"},
+		{"twice in one ON", from,
+			"SELECT 1 AS one FROM P AS r0 LEFT JOIN O AS r1 ON 0=0 AND (r1.tid = ?) AND (r1.tid = ?) WHERE TRUE",
+			"two places (the ON clause of join 0 and the ON clause of join 0)"},
+		{"twice in WHERE", "O AS r0",
+			"SELECT 1 AS one FROM O AS r0 WHERE (r0.tid = ?) AND (r0.tid = ?) AND TRUE",
+			"two places (the WHERE clause and the WHERE clause)"},
+		{"no conjunct", from,
+			"SELECT 1 AS one FROM P AS r0 LEFT JOIN O AS r1 ON 0=0 WHERE TRUE",
+			"1 designated occurrences, 0 conjuncts"},
+		{"conjunct in an unknown shape", from,
+			"SELECT 1 AS one FROM P AS r0 LEFT JOIN O AS r1 ON (r1.tid = ?) AND 0=0 WHERE TRUE",
+			"do not account for the woven text"},
+		{"conjunct for an undesignated relation", from,
+			"SELECT 1 AS one FROM P AS r0 LEFT JOIN O AS r1 ON 0=0 AND (r1.tid = ?) WHERE (r0.tid = ?) AND TRUE",
+			"1 designated occurrences, 2 conjuncts"},
+		{"no WHERE", from,
+			"SELECT 1 AS one FROM P AS r0 LEFT JOIN O AS r1 ON 0=0 AND (r1.tid = ?)",
+			"no recognizable WHERE clause"},
+	} {
+		pl, err := smtReadPlacement(tc.from, tc.woven)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: got %v, %v; want an error containing %q", tc.name, pl, err, tc.want)
+		}
+	}
 }
 
 // The bridge reads placements the way the solver expects. Without
