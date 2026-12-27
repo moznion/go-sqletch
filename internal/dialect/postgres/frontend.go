@@ -452,7 +452,8 @@ func relFromRangeVar(rv *pgquery.RangeVar, join dialect.JoinType, nullable bool)
 		}
 	}
 	return dialect.RelRef{
-		Alias: alias, ColumnAliases: columns, Table: rv.Relname, Schema: rv.Schemaname,
+		Alias: alias, ColumnAliases: columns, Renamed: len(columns) > 0,
+		Table: rv.Relname, Schema: rv.Schemaname,
 		Only: !rv.Inh, Loc: int(rv.Location),
 		Join: join, NullableSide: nullable,
 	}
@@ -499,16 +500,14 @@ func collectFromItem(node *pgquery.Node, join dialect.JoinType, nullable bool, o
 		first := len(*out)
 		collectFromItem(je.Larg, join, leftNullable, out)
 		collectFromItem(je.Rarg, mapJoinType(je.Jointype, je.IsNatural, je.Quals), rightNullable, out)
-		if je.Alias != nil {
+		for i := first; i < len(*out); i++ {
 			// `(a JOIN b) AS j`: outside the group only j is
 			// referenceable (a USING alias, JoinUsingAlias, hides
 			// nothing).
-			for i := first; i < len(*out); i++ {
-				(*out)[i].JoinAliasHidden = true
-				if len(je.Alias.Colnames) > 0 {
-					(*out)[i].JoinColumnsRenamed = true
-				}
-			}
+			rel := &(*out)[i]
+			rel.JoinAliasHidden = rel.JoinAliasHidden || je.Alias != nil
+			rel.JoinColumnsRenamed = rel.JoinColumnsRenamed || len(je.GetAlias().GetColnames()) > 0
+			rel.Renamed = rel.Renamed || je.Alias != nil || je.JoinUsingAlias != nil
 		}
 	case node.GetRangeSubselect() != nil:
 		rs := node.GetRangeSubselect()
@@ -516,7 +515,14 @@ func collectFromItem(node *pgquery.Node, join dialect.JoinType, nullable bool, o
 		if rs.Alias != nil {
 			alias = rs.Alias.Aliasname
 		}
-		*out = append(*out, dialect.RelRef{Alias: alias, Loc: -1, Join: join, NullableSide: nullable})
+		derived := 0 // the ones before it; collectDerived has the same order
+		for _, rel := range *out {
+			derived = max(derived, rel.Derived)
+		}
+		*out = append(*out, dialect.RelRef{
+			Alias: alias, Renamed: len(rs.GetAlias().GetColnames()) > 0,
+			Loc: -1, Join: join, NullableSide: nullable, Derived: derived + 1,
+		})
 	case node.GetRangeFunction() != nil:
 		rf := node.GetRangeFunction()
 		alias := ""
@@ -765,7 +771,7 @@ func collectDerived(node *pgquery.Node, nullable bool, out *[]dialect.SubRel) {
 			alias = rs.Alias.Aliasname
 		}
 		*out = append(*out, dialect.SubRel{
-			Alias: alias, NullableSide: nullable, Tree: subTree(rs.Subquery),
+			Alias: alias, NullableSide: nullable, Lateral: rs.Lateral, Tree: subTree(rs.Subquery),
 		})
 	case node.GetJoinExpr() != nil:
 		je := node.GetJoinExpr()
@@ -812,6 +818,9 @@ func (t *tree) CTEs() []dialect.CTEDef {
 			continue
 		}
 		def := dialect.CTEDef{Name: cte.Ctename, Recursive: wc.Recursive}
+		for _, c := range cte.Aliascolnames {
+			def.Columns = append(def.Columns, c.GetString_().GetSval())
+		}
 		switch {
 		case cte.Ctequery == nil:
 		case cte.Ctequery.GetSelectStmt() != nil:
@@ -1066,7 +1075,14 @@ func (t *tree) TargetItems() []dialect.TargetItem {
 			if item.Star && len(quals) > 0 {
 				item.Qualifier = quals[len(quals)-1]
 			}
+			if !item.Star {
+				item.Column = quals
+			}
 		}
+		if ind := rt.Val.GetAIndirection().GetIndirection(); item.Star || len(ind) > 0 && ind[len(ind)-1].GetAStar() != nil {
+			item.Name = "" // the server ignores the alias of a star
+		}
+		item.Origins = origins(rt.Val)
 		if fc := rt.Val.GetFuncCall(); fc != nil {
 			if name, ok := builtinFuncName(fc.Funcname); ok {
 				item.FuncName = name
@@ -1078,6 +1094,114 @@ func (t *tree) TargetItems() []dialect.TargetItem {
 	}
 	return out
 }
+
+// rowType names the type of a derived table's row. Casting such a row to it adds
+// nothing, so its fields are still the columns of the relation.
+const rowType = "record"
+
+// polymorphic holds the polymorphic pseudo-types. A cast to one changes neither
+// the value nor its type, whatever that is; a call accepts only a string.
+var polymorphic = map[string]bool{
+	"any": true, "anyelement": true, "anyarray": true, "anynonarray": true,
+	"anyenum": true, "anyrange": true, "anymultirange": true,
+	"anycompatible": true, "anycompatiblearray": true, "anycompatiblenonarray": true,
+	"anycompatiblerange": true, "anycompatiblemultirange": true,
+}
+
+// origins returns TargetItem.Origins: PostgreSQL attributes an item that its
+// parser turns into a plain column (markTargetListOrigin).
+func origins(node *pgquery.Node) []dialect.ColumnOrigin {
+	switch {
+	case node.GetColumnRef() != nil:
+		var path []string
+		for _, f := range node.GetColumnRef().Fields {
+			if f.GetAStar() == nil {
+				path = append(path, f.GetString_().GetSval())
+			} else if len(path) > 0 { // a bare star reads the own FROM only
+				path = append(path, "*")
+			}
+		}
+		if len(path) == 0 {
+			return nil
+		}
+		out := []dialect.ColumnOrigin{{Path: path}}
+		if n := len(path) - 1; n > 0 && path[n] == rowType { // t.record is record(t)
+			out = append(out, dialect.ColumnOrigin{Path: path[:n], Casts: path[n:]})
+		}
+		return out
+	case node.GetTypeCast() != nil: // to the column's own type, or not attributed
+		return origins(node.GetTypeCast().Arg)
+	case node.GetAIndirection() != nil:
+		ai := node.GetAIndirection()
+		out := origins(ai.Arg)
+		for _, ind := range ai.Indirection {
+			switch {
+			case ind.GetString_() != nil:
+				out = applied(out, ind.GetString_().Sval, true)
+			case ind.GetAStar() != nil:
+				out = fields(out, "*")
+			default: // a subscript
+				return nil
+			}
+		}
+		return out
+	case node.GetFuncCall() != nil:
+		if fc := node.GetFuncCall(); len(fc.Args) == 1 && len(fc.Funcname) > 0 {
+			name := fc.Funcname[len(fc.Funcname)-1].GetString_().GetSval()
+			return applied(origins(fc.Args[0]), name, len(fc.Funcname) == 1)
+		}
+	}
+	return nil
+}
+
+// applied returns the origins of `name(x)` and `(x).name`, where from has those
+// of x. Both mean the field name of the row x, if name is not qualified, or a
+// cast of x to the type name. The parse tree cannot tell these from a function.
+func applied(from []dialect.ColumnOrigin, name string, field bool) []dialect.ColumnOrigin {
+	var out []dialect.ColumnOrigin
+	add := func(o dialect.ColumnOrigin) {
+		if !slices.ContainsFunc(out, func(p dialect.ColumnOrigin) bool {
+			return slices.Equal(p.Path, o.Path) && slices.Equal(p.Casts, o.Casts)
+		}) {
+			out = append(out, o)
+		}
+	}
+	if field {
+		for _, o := range fields(from, name) {
+			add(o)
+		}
+	}
+	for _, o := range from {
+		o.Path = row(o.Path)
+		if !polymorphic[name] && (name != rowType || !isRow(o)) {
+			o.Casts = append(slices.Clip(o.Casts), name)
+		}
+		add(o)
+	}
+	return out
+}
+
+// fields returns the origins of the field name of a row with the origins from.
+func fields(from []dialect.ColumnOrigin, name string) []dialect.ColumnOrigin {
+	var out []dialect.ColumnOrigin
+	for _, o := range from {
+		if len(o.Casts) == 0 || isRow(o) {
+			out = append(out, dialect.ColumnOrigin{Path: append(slices.Clip(row(o.Path)), name)})
+		}
+	}
+	return out
+}
+
+// row returns the path of the relation in `(t.*).c` and `c(t.*)`.
+func row(path []string) []string {
+	if n := len(path) - 1; n > 0 && path[n] == "*" {
+		return path[:n]
+	}
+	return path
+}
+
+// isRow reports whether o was cast to rowType and nothing else.
+func isRow(o dialect.ColumnOrigin) bool { return len(o.Casts) == 1 && o.Casts[0] == rowType }
 
 // builtinFuncName returns the builtin name of a function
 // call ONLY when the call names a builtin unambiguously: an UNqualified

@@ -370,7 +370,7 @@ func (k nameKeys) column(t *cache.Table, name string) *cache.Column {
 
 // instance is one named, non-guarded skeleton FROM relation resolved
 // against the catalog (nameKeys.tables): table is nil when the name only
-// may denote the tables in may.
+// may denote the tables in may, or a column list renames its columns.
 type instance struct {
 	dialect.RelRef
 	table *cache.Table
@@ -436,8 +436,12 @@ func (r *instanceResolver) elsewhere(inst instance, column string) bool {
 	return first != inst.item || inst.NullableSide && slices.Contains(r.items[first+1:], name)
 }
 
-// add records the relation whose name was appended to items last.
+// add records the relation whose name was appended to items last. Behind a
+// column list a name need not be the catalog column of that name.
 func (r *instanceResolver) add(rel dialect.RelRef, certain *cache.Table, may []*cache.Table) {
+	if len(rel.ColumnAliases) > 0 || rel.JoinColumnsRenamed {
+		certain = nil
+	}
 	r.rels = append(r.rels, instance{RelRef: rel, table: certain, may: may, item: len(r.items) - 1})
 }
 
@@ -515,7 +519,7 @@ func srcVerdict(col dialect.ColumnDesc, cat *cache.Catalog,
 	}
 	if p.poisoned {
 		return Verdict{Nullable: true,
-			Reason: qual + " is exposed through a hazardous subquery (set operation, grouping sets, an aggregate without GROUP BY, a recursive or data-modifying CTE, a CTE read before its definition or redefined where it is read, or on SQLite a selected scalar subquery)"}
+			Reason: qual + " is exposed through a hazardous subquery (set operation, grouping sets, an aggregate without GROUP BY, a recursive or data-modifying CTE, a CTE read before its definition or redefined where it is read, a null-extended LATERAL body that returns it, or on SQLite a selected scalar subquery)"}
 	}
 	if p.inherited {
 		return Verdict{Nullable: true,
@@ -637,6 +641,9 @@ type cteEnv struct {
 	// lateral: inside a LATERAL body, where a name may denote a column of
 	// an enclosing level.
 	lateral bool
+	// outer is the innermost level whose columns are visible to a LATERAL
+	// body here, nil outside one (outerReads).
+	outer *level
 }
 
 // bind makes b visible in env. Slices are never appended in place: cloned
@@ -732,6 +739,7 @@ func (e cteEnv) clone() cteEnv {
 		named:   make(map[string][]*cteBinding, len(e.named)),
 		within:  e.within,
 		lateral: e.lateral,
+		outer:   e.outer,
 	}
 	maps.Copy(out.visible, e.visible)
 	maps.Copy(out.named, e.named)
@@ -762,7 +770,7 @@ func (k nameKeys) scope(t dialect.Tree, env cteEnv) cteEnv {
 			// time, and carried with the binding so a reference from any
 			// depth resolves the body against the same scope. named is
 			// shared, and complete before any body is entered.
-			b := &cteBinding{def: def, bodyEnv: cteEnv{visible: maps.Clone(env.visible), named: env.named, lateral: env.lateral}}
+			b := &cteBinding{def: def, bodyEnv: cteEnv{visible: maps.Clone(env.visible), named: env.named, lateral: env.lateral, outer: env.outer}}
 			// Clip: sibling scopes must not append into one backing array.
 			b.bodyEnv.within = append(slices.Clip(env.within), b)
 			k.bind(env, b)
@@ -787,7 +795,11 @@ func collectPresence(t dialect.Tree, env cteEnv,
 	memo map[memoKey]map[uint32]presence) {
 
 	env = names.scope(t, env)
-	for _, rel := range t.Relations() {
+	here := &level{env: env, rels: t.Relations(), derived: t.DerivedRels()}
+	if nullExt {
+		newOuterReads(names, present).selected(t, here)
+	}
+	for _, rel := range here.rels {
 		if top {
 			res.items = append(res.items, names.relMay(itemName(rel)))
 		}
@@ -867,10 +879,8 @@ func collectPresence(t dialect.Tree, env cteEnv,
 		}
 	}
 
-	for _, d := range t.DerivedRels() {
-		inner := env
-		inner.lateral = env.lateral || d.Lateral
-		descend(d.Tree, false, inner, maxR, names, nullExt || d.NullableSide, true, present, res, memo)
+	for i, d := range here.derived {
+		descend(d.Tree, false, here.inside(i), maxR, names, nullExt || d.NullableSide, true, present, res, memo)
 	}
 }
 
@@ -979,6 +989,7 @@ func descend(sub dialect.Tree, recursive bool, env cteEnv,
 		// nested case (audit-20; PG/MySQL never set Sublink and report no
 		// through-provenance, so this is a no-op there).
 		poison(sub.DeepTables(), env, names, scratch)
+		newOuterReads(names, scratch).body(sub, env)
 	} else {
 		collectPresence(sub, env, maxR, names, nullExt, scratch, res, false, memo)
 	}
