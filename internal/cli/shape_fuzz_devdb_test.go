@@ -5,6 +5,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"math/big"
 	"math/rand/v2"
 	"os"
 	"slices"
@@ -132,7 +133,7 @@ func (g *shapeGen) predicate(rel string) string {
 // fragment, as R9 requires; two fragments may share one.
 func (g *shapeGen) guarded(body func(bind string) string) string {
 	if g.pick(5) == 4 {
-		return "@when(mode = " + g.one("'a'", "'b'") + ")\n" + body("TRUE") + "\n@end\n"
+		return "@when(" + g.one("mode = 'a'", "mode = 'b'", "mode != 'a'", "flag = true", "flag = false", "flag = false") + ")\n" + body("TRUE") + "\n@end\n"
 	}
 	n := g.guards
 	if n > 0 && g.pick(3) == 2 {
@@ -269,12 +270,26 @@ func (e *shapeEngine) check(t *testing.T, raw []byte) (src string, ok bool) {
 		if err := e.alive(); err != nil {
 			t.Fatalf("the engine is gone, so nothing is being checked: %v", err)
 		}
+		e.justified(t, src)
 		return src, false
 	}
 	if diags := e.unsound(t, q, rs); len(diags) != 0 {
 		t.Errorf("check accepts a template with a broken shape:\n%s\n%+v", src, diags)
 	}
 	return src, true
+}
+
+// justified is the converse of the claim: a template that check rejects
+// only because of its interaction renderings must have a broken shape
+// that a call can reach.
+func (e *shapeEngine) justified(t *testing.T, src string) {
+	q, rs, ok := e.accepted(src, func(r ast.Rendering) bool { return r.Kind != ast.RenderInteraction })
+	if !ok || shape.Count(q).Cmp(big.NewInt(shapeFuzzMaxShapes)) > 0 {
+		return
+	}
+	if len(e.unsound(t, q, rs)) == 0 {
+		t.Errorf("check rejects a template although every shape works:\n%s", src)
+	}
 }
 
 func shapeInput(i int) []byte {

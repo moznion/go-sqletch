@@ -14,7 +14,8 @@ import (
 
 // verifyShapes prepares and plans every shape in keys and compares its
 // types with those of the verification renderings rs. It returns how
-// many shapes passed all three.
+// many shapes passed all three. The enumeration treats @when conditions
+// as independent; combinations that no value satisfies are skipped.
 //
 // rs is described again rather than read from the cache: the dev
 // database behind o may have been reset since the entries were written,
@@ -36,6 +37,9 @@ func verifyShapes(ctx context.Context, drv driver, o dialect.Oracle, q *template
 	types := rules.NewShapeTypes(q, rs, pinned, sameShapeType(drv))
 
 	for _, k := range keys {
+		if !ast.GuardsPossible(q, k.Guards) {
+			continue // no call composes it, so its types do not matter
+		}
 		r, err := ast.RenderShape(drv.profile, q, k.Guards, k.Selection(), k.OrderSelection(), k.InSelection())
 		if err != nil {
 			return verified, diags, err

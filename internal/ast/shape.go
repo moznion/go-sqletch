@@ -61,7 +61,8 @@ func assignShapes(q *template.QueryTemplate, rs []Rendering) {
 			names[i], blocks[i] = "tree-empty-"+paramAt(treeParams, r.TreeIdx), r.TreeIdx
 		case RenderInteraction:
 			// Named by interactions. Only @when literals that differ in
-			// bytes a file name cannot carry collide.
+			// bytes a file name cannot carry collide, and blocks that share
+			// a parameter.
 			names[i], blocks[i] = r.Shape, i
 		}
 	}

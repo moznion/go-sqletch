@@ -44,10 +44,11 @@ func NewShapeTypes(q *template.QueryTemplate, rs []ast.Rendering, descs []dialec
 	return s
 }
 
-// Check reports how the description of one shape, which about names in
-// messages ("shape g=1"), departs from the pinned types: SQLETCH210 for result columns, SQLETCH211 for parameters. ok is
-// false for every departing shape, but each column and parameter is
-// reported only for the first one, since the others repeat it.
+// Check reports how the description of one shape departs from the pinned
+// types: SQLETCH210 for result columns, SQLETCH211 for parameters. about
+// names the shape in messages ("shape g=1"). ok is false for every
+// departing shape, but each column and parameter is reported only for the
+// first one, since the others repeat it.
 func (s *ShapeTypes) Check(about string, r ast.Rendering, desc dialect.Desc) (diags []diagnostics.Diagnostic, ok bool) {
 	ok = true
 	report := func(id string, d diagnostics.Diagnostic) {

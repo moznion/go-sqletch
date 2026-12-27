@@ -1736,9 +1736,9 @@ Known limits of prepare-level verification (documented, warned about at
 compile time where detectable):
 
 -   Combinations that fail only when three or more `@choose`/`@order-by`
-    blocks each take a particular case, or when a parameter is bound by
-    every case of three or more blocks, are not among the interactions.
-    `sqletch check --exhaustive` covers them.
+    blocks each take a particular case, or when three or more blocks
+    bind a parameter in every alternative, are not among the
+    interactions. `sqletch check --exhaustive` covers them.
 -   Per-shape constraint outcomes (e.g. omitting a `NOT NULL` insert
     column without a default) surface at execution time.
 -   **Planner-stage errors are invisible to prepare/describe** (e.g.

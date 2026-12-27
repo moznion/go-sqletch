@@ -105,7 +105,7 @@ per *target*).
 | `@in` at arity 0     | `in-empty-<param>`                       |
 | `@filter-tree` empty | `tree-empty-<param>`                     |
 | pair of alternatives | `<name>-with-<name>`, from the names above |
-| shared parameter     | `guards-<params>` or `guards-none`, plus `-case-<param>-<case>` / `-order-key-<param>-<key>` for the part it separates |
+| shared parameter     | `guards-<conditions>` or `guards-none`, plus `-case-<param>-<case>` / `-order-key-<param>-<key>` / `-order-default-<param>` for each block that binds the parameter |
 
 Construct parameters and case names are snake_case identifiers
 (SQLETCH002), so they are path-safe by construction; in the literal of a

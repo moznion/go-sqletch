@@ -1,6 +1,7 @@
 package shape_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/moznion/go-sqletch/internal/ast"
@@ -11,7 +12,9 @@ import (
 
 // check rejects a template whose interaction rendering fails, so each of
 // them must be a shape a caller can reach: otherwise check would refuse
-// templates that work.
+// templates that work. The pairs keep every fragment active, as the
+// maximal query does, so there the conditions of @when may contradict
+// each other.
 func TestInteractionRenderingsAreReachableShapes(t *testing.T) {
 	const src = `-- name: Q :many
 SELECT
@@ -32,6 +35,12 @@ WHERE u.due < :p
 @endif
 @when(mode != 'x')
   AND u.b = :p
+@end
+@when(archived = true)
+  AND u.c = :p
+@end
+@when(archived = false)
+  AND u.d = :p
 @end
 @choose(grp)
 @case(ab)
@@ -56,7 +65,7 @@ ORDER BY u.a
 		t.Fatalf("scan: %+v", diags)
 	}
 	q := file.Queries[0]
-	reachable := map[string]bool{}
+	enumerated, reachable := map[string]bool{}, map[string]bool{}
 	keys, truncated := shape.Enumerate(q, 10000)
 	if truncated {
 		t.Fatal("fixture exceeds the cap")
@@ -66,7 +75,10 @@ ORDER BY u.a
 		if err != nil {
 			t.Fatal(err)
 		}
-		reachable[r.SQL] = true
+		enumerated[r.SQL] = true
+		if ast.GuardsPossible(q, k.Guards) {
+			reachable[r.SQL] = true
+		}
 	}
 	rs, err := ast.Renderings(postgres.Profile{}, q)
 	if err != nil {
@@ -78,7 +90,7 @@ ORDER BY u.a
 			continue
 		}
 		n++
-		if !reachable[r.SQL] {
+		if strings.HasPrefix(r.Shape, "guards-") && !reachable[r.SQL] || !enumerated[r.SQL] {
 			t.Errorf("%s is no reachable shape:\n%s", r.Shape, r.SQL)
 		}
 	}

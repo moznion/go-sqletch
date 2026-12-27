@@ -121,7 +121,7 @@ ORDER BY u.a
 ;
 `), map[string]string{
 		"guards-none-case-sort-x": "SELECT u.id FROM users AS u WHERE TRUE ORDER BY $1::text ;",
-		"guards-g":                "SELECT u.id FROM users AS u WHERE TRUE AND ((u.a = $1 OR u.g = $2)) ORDER BY u.a ;",
+		"guards-g-case-sort-y":    "SELECT u.id FROM users AS u WHERE TRUE AND ((u.a = $1 OR u.g = $2)) ORDER BY u.a ;",
 	})
 	// Every case binds :p, so the guarded part is tried with each.
 	wantInteractions(t, interactionSQL(t, postgres.Profile{}, `-- name: Q :many
@@ -141,10 +141,10 @@ ORDER BY u.b = :p
 @end
 ;
 `), map[string]string{
-		"guards-g-with-case-sort-x": "SELECT u.id FROM users AS u WHERE TRUE AND ((u.a = $1 OR u.g = $2)) ORDER BY u.a = $1 ;",
-		"guards-g-with-case-sort-y": "SELECT u.id FROM users AS u WHERE TRUE AND ((u.a = $1 OR u.g = $2)) ORDER BY u.b = $1 ;",
-		"guards-none-case-sort-x":   "SELECT u.id FROM users AS u WHERE TRUE ORDER BY u.a = $1 ;",
-		"guards-none-case-sort-y":   "SELECT u.id FROM users AS u WHERE TRUE ORDER BY u.b = $1 ;",
+		"guards-g-case-sort-x":    "SELECT u.id FROM users AS u WHERE TRUE AND ((u.a = $1 OR u.g = $2)) ORDER BY u.a = $1 ;",
+		"guards-g-case-sort-y":    "SELECT u.id FROM users AS u WHERE TRUE AND ((u.a = $1 OR u.g = $2)) ORDER BY u.b = $1 ;",
+		"guards-none-case-sort-x": "SELECT u.id FROM users AS u WHERE TRUE ORDER BY u.a = $1 ;",
+		"guards-none-case-sort-y": "SELECT u.id FROM users AS u WHERE TRUE ORDER BY u.b = $1 ;",
 	})
 }
 
@@ -162,7 +162,7 @@ ORDER BY u.c = :p
 @end
 ;
 `), map[string]string{
-		"guards-none":                  "SELECT u.id FROM users AS u WHERE u.a = $1 ORDER BY u.b ;",
+		"guards-none-order-key-sort-y": "SELECT u.id FROM users AS u WHERE u.a = $1 ORDER BY u.b ;",
 		"guards-none-order-key-sort-x": "SELECT u.id FROM users AS u WHERE u.a = $1 ORDER BY u.b = $1 ;",
 	})
 }
@@ -215,5 +215,74 @@ func TestRenderingCount_StopsAtTheLimit(t *testing.T) {
 	}
 	if n := countOnly(t, postgres.Profile{}, q, 6); n <= 6 || n >= 10 {
 		t.Errorf("RenderingCount with limit 6 = %d, want over the limit and short of the full 10", n)
+	}
+}
+
+// A @when parameter always has a value, so a shape in which none of its
+// conditions holds may not exist, and check must not judge it.
+func TestInteractions_SharedParameterInWhens(t *testing.T) {
+	frag := func(cond, col string) string { return "@when(" + cond + ")\n  AND " + col + " = :p\n@end\n" }
+	for _, tc := range []struct {
+		name, body string
+		want       map[string]string
+	}{
+		{"one of two booleans always holds", frag("f = true", "u.a") + frag("f = false", "u.b"), map[string]string{
+			"guards-f-is-true":  "AND (u.a = $1)",
+			"guards-f-is-false": "AND (u.b = $1)",
+		}},
+		{"a third value is possible", frag("m = 'a'", "u.a") + frag("m = 'b'", "u.b"), map[string]string{
+			"guards-none":   "",
+			"guards-m-is-a": "AND (u.a = $1)",
+			"guards-m-is-b": "AND (u.b = $1)",
+		}},
+		{"one condition implies another", frag("m = 'a'", "u.a") + frag("m != 'b'", "u.b"), map[string]string{
+			// m = 'b' is the value that avoids both.
+			"guards-none":    "",
+			"guards-m-not-b": "AND (u.b = $1)",
+		}},
+		{"another part is tried with each value", frag("f = true", "u.a") + frag("f = false", "u.b") +
+			"@if-present(g)\n  AND (u.g = :g OR u.c = :p)\n@endif\n", map[string]string{
+			"guards-f-is-true":    "AND (u.a = $1)",
+			"guards-f-is-false":   "AND (u.b = $1)",
+			"guards-f-is-true-g":  "AND (u.a = $1) AND ((u.g = $2 OR u.c = $1))",
+			"guards-f-is-false-g": "AND (u.b = $1) AND ((u.g = $2 OR u.c = $1))",
+		}},
+		{"a condition that does not bind the parameter", frag("f = true", "u.a") + "@when(f = false)\n  AND u.c = 1\n@end\n", map[string]string{
+			"guards-f-is-false": "AND (u.c = 1)",
+			"guards-f-is-true":  "AND (u.a = $1)",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := map[string]string{}
+			for name, conjunct := range tc.want {
+				want[name] = strings.Join(strings.Fields("SELECT u.id FROM users AS u WHERE u.x = $1 "+conjunct+" ;"), " ")
+			}
+			wantInteractions(t, interactionSQL(t, postgres.Profile{},
+				"-- name: Q :many\nSELECT u.id FROM users AS u\nWHERE u.x = :p\n"+tc.body+";\n"), want)
+		})
+	}
+}
+
+// Shapes that separate two parameters may differ only in the case of a
+// block, and the name (which is also the cache file name) must say so.
+func TestInteractions_NamesTellShapesApart(t *testing.T) {
+	got := interactionSQL(t, postgres.Profile{}, `-- name: Q :many
+SELECT u.id FROM users AS u
+WHERE u.a = :p AND u.b = :q
+@if-present(g)
+  AND u.g = :g
+@endif
+@choose(sort)
+@case(x)
+ORDER BY u.a = :p
+@case(y)
+ORDER BY u.b = :q
+@end
+;
+`)
+	for _, name := range []string{"guards-none-case-sort-x", "guards-none-case-sort-y"} {
+		if got[name] == "" {
+			t.Errorf("no shape %s in %v", name, slices.Sorted(maps.Keys(got)))
+		}
 	}
 }

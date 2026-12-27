@@ -83,10 +83,11 @@ type blocks struct {
 	fragments []*template.IfPresent
 	chooses   []*template.Choose
 	orders    []*template.OrderBy
+	whens     []whenParam
 }
 
 func newBlocks(q *template.QueryTemplate) *blocks {
-	b := &blocks{}
+	b := &blocks{whens: whenParams(q)}
 	for _, it := range q.Items {
 		switch v := it.(type) {
 		case *template.IfPresent:
@@ -284,9 +285,12 @@ func presenceUnits(profile dialect.LexerProfile, q *template.QueryTemplate) ([]u
 // the same occurrence is first there too. If all these shapes give the
 // parameter one type, every shape does.
 //
-// A block whose every alternative binds the parameter cannot be left
-// out, so each of its alternatives is tried with the part. Three or more
-// such blocks are covered two at a time.
+// Where every alternative of a @choose block binds the parameter, each is
+// tried with the part, and likewise for the values of a @when parameter:
+// with f = true and f = false one of the two fragments is always there.
+// Several such choices are varied one at a time. An @order-by block whose
+// every key and @default bind the parameter is tried with the @default
+// only.
 func (b *blocks) sharedParamShapes(units []unit, add func(selection) bool) {
 	var params []string
 	binding := map[string][]unit{}
@@ -324,46 +328,52 @@ func (b *blocks) shapesWith(u unit, binding []unit) []selection {
 		})
 	}
 
+	// One entry per choice a shape has to make. One alternative is enough
+	// if it avoids the parameter; several mean that none does.
+	var varied [][]func(*selection)
 	s := selection{
+		guards: slices.Clone(u.guards),
 		cases:  CaseSelection{},
 		orders: make(OrderSelection, len(b.orders)),
 	}
-	parts, about := []string{"guards-none"}, []string{"the shape without optional fragments"}
-	if u.kind == unitFragment {
-		s.guards = u.guards
-		n := guardsName(u.guards)
-		parts, about = []string{"guards-" + n}, []string{"the shape with only the fragments that " + n + " enables"}
-	}
 
-	var unavoidable []int
-	for i, c := range b.chooses {
-		if u.kind == unitCase && u.block == i {
-			s.cases[i] = u.ord
-			n := b.caseName(i, u.ord)
-			parts, about = append(parts, "case-"+c.Param+"-"+n), append(about, fmt.Sprintf("case %s of @choose(%s)", n, c.Param))
+	// A @when parameter has a value in every shape, so some of its
+	// fragments may be unavoidable too.
+	for _, w := range b.whens {
+		outcomes := b.whenAlternatives(w, u, binding)
+		if len(outcomes) == 1 {
+			s.guards = appendAtoms(s.guards, outcomes[0])
 			continue
 		}
-		s.cases[i] = 0
-		free := -1
+		var alts []func(*selection)
+		for _, held := range outcomes {
+			alts = append(alts, func(v *selection) { v.guards = appendAtoms(v.guards, held) })
+		}
+		varied = append(varied, alts)
+	}
+	for i, c := range b.chooses {
+		var alts []func(*selection)
 		for ord := range maxOrdinal(c) {
+			pick := func(v *selection) { v.cases[i] = ord }
+			if u.kind == unitCase && u.block == i {
+				if u.ord == ord {
+					alts = []func(*selection){pick}
+				}
+				continue
+			}
 			if !binds(unitCase, i, ord) {
-				free = ord
+				alts = []func(*selection){pick}
 				break
 			}
+			alts = append(alts, pick)
 		}
-		if free >= 0 {
-			s.cases[i] = free
-		} else {
-			unavoidable = append(unavoidable, i)
-		}
+		varied = append(varied, alts)
 	}
 	for i, o := range b.orders {
 		s.orders[i] = []uint8{} // the @default, or no clause
 		switch {
 		case u.kind == unitOrderKey && u.block == i:
 			s.orders[i] = []uint8{uint8(u.ord) << 1}
-			n := o.Keys[u.ord].Name
-			parts, about = append(parts, "order-key-"+o.Param+"-"+n), append(about, fmt.Sprintf("key %s of @order-by(%s)", n, o.Param))
 		case u.kind != unitOrderDefault && binds(unitOrderDefault, i, 0):
 			for k := range o.Keys {
 				if !binds(unitOrderKey, i, k) {
@@ -373,27 +383,101 @@ func (b *blocks) shapesWith(u unit, binding []unit) []selection {
 			}
 		}
 	}
-	s.name, s.about = strings.Join(parts, "-"), strings.Join(about, ", ")
-	if len(unavoidable) == 0 {
-		return []selection{s}
-	}
 
-	var out []selection
-	for _, i := range unavoidable {
-		for ord := range maxOrdinal(b.chooses[i]) {
-			v := s
-			v.cases = CaseSelection{}
-			for block, o := range s.cases {
-				v.cases[block] = o
+	// Every choice at its first alternative, then each of the others in
+	// turn.
+	build := func(choice, alternative int) selection {
+		v := s
+		v.guards, v.cases = slices.Clone(s.guards), CaseSelection{}
+		for i, alts := range varied {
+			if i == choice {
+				alts[alternative](&v)
+			} else {
+				alts[0](&v)
 			}
-			v.cases[i] = ord
-			n, param := b.caseName(i, ord), b.chooses[i].Param
-			v.name += "-with-case-" + param + "-" + n
-			v.about += fmt.Sprintf(", case %s of @choose(%s)", n, param)
-			out = append(out, v)
+		}
+		b.describe(&v, binding)
+		return v
+	}
+	out := []selection{build(-1, 0)}
+	for i, alts := range varied {
+		for j := 1; j < len(alts); j++ {
+			out = append(out, build(i, j))
 		}
 	}
 	return out
+}
+
+// whenAlternatives returns the sets of atoms of w that can hold together
+// with u, leaving out those that activate more fragments of binding than
+// another one does.
+func (b *blocks) whenAlternatives(w whenParam, u unit, binding []unit) [][]template.GuardAtom {
+	extra := func(held []template.GuardAtom) (atoms []template.GuardAtom) {
+		for _, a := range held {
+			if !slices.Contains(u.guards, a) && slices.ContainsFunc(binding, func(o unit) bool { return slices.Contains(o.guards, a) }) {
+				atoms = append(atoms, a)
+			}
+		}
+		return atoms
+	}
+	contains := func(all, some []template.GuardAtom) bool {
+		return !slices.ContainsFunc(some, func(a template.GuardAtom) bool { return !slices.Contains(all, a) })
+	}
+	var out [][]template.GuardAtom
+	for _, held := range w.outcomes {
+		if slices.ContainsFunc(u.guards, func(a template.GuardAtom) bool {
+			return a.IsValue() && a.Param == w.param && !slices.Contains(held, a)
+		}) {
+			continue
+		}
+		if slices.ContainsFunc(out, func(o []template.GuardAtom) bool { return contains(extra(held), extra(o)) }) {
+			continue
+		}
+		out = slices.DeleteFunc(out, func(o []template.GuardAtom) bool { return contains(extra(o), extra(held)) })
+		out = append(out, held)
+	}
+	return out
+}
+
+func appendAtoms(to, atoms []template.GuardAtom) []template.GuardAtom {
+	for _, a := range atoms {
+		if !slices.Contains(to, a) {
+			to = append(to, a)
+		}
+	}
+	return to
+}
+
+// describe names s by the conditions that hold and by what the blocks
+// that bind the parameter emit. The other blocks are at their first case
+// or @default, so two shapes never get the same name.
+func (b *blocks) describe(s *selection, binding []unit) {
+	involved := func(block int, kinds ...unitKind) bool {
+		return slices.ContainsFunc(binding, func(o unit) bool { return o.block == block && slices.Contains(kinds, o.kind) })
+	}
+	parts, about := []string{"guards-none"}, []string{"the shape without optional fragments"}
+	if len(s.guards) > 0 {
+		n := guardsName(s.guards)
+		parts, about = []string{"guards-" + n}, []string{"the shape with only the fragments that " + n + " enables"}
+	}
+	for i, c := range b.chooses {
+		if involved(i, unitCase) {
+			n := b.caseName(i, s.cases[i])
+			parts, about = append(parts, "case-"+c.Param+"-"+n), append(about, fmt.Sprintf("case %s of @choose(%s)", n, c.Param))
+		}
+	}
+	for i, o := range b.orders {
+		if !involved(i, unitOrderKey, unitOrderDefault) {
+			continue
+		}
+		if len(s.orders[i]) > 0 {
+			n := o.Keys[s.orders[i][0]>>1].Name
+			parts, about = append(parts, "order-key-"+o.Param+"-"+n), append(about, fmt.Sprintf("key %s of @order-by(%s)", n, o.Param))
+		} else if o.Default != nil {
+			parts, about = append(parts, "order-default-"+o.Param), append(about, fmt.Sprintf("the @default of @order-by(%s)", o.Param))
+		}
+	}
+	s.name, s.about = strings.Join(parts, "-"), strings.Join(about, ", ")
 }
 
 // guardsName spells a guard set for shape names: the parameter names,

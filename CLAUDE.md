@@ -243,11 +243,14 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   exhaustive/property checks.
 - Interaction renderings (`internal/ast/interact.go`, design 02 §1):
   every pair of @choose/@order-by alternatives from two blocks, and on
-  PostgreSQL one shape per part that binds a shared parameter. They must
-  stay reachable shapes (a failing one rejects the template) and must
-  not decide types (`rules.CheckTypeAgreement`). PostgreSQL re-infers
+  PostgreSQL one shape per part that binds a shared parameter. The
+  latter must stay shapes a call can reach, `@when` values included
+  (`ast.whenParams`): `shape.Enumerate` treats @when conditions as
+  independent, so being enumerated is no proof. None of them may
+  decide types (`rules.CheckTypeAgreement`). PostgreSQL re-infers
   parameter types per shape; this check is what upholds P1, and
-  `FuzzShapesSound_Postgres` tests the whole claim.
+  `FuzzShapesSound_Postgres` tests the whole claim in both directions
+  (accepted ⇒ sound, rejected by an interaction ⇒ broken).
 - `EXPLAIN (GENERIC_PLAN)` output must go through pgconn's raw simple
   query (pgx's Query/Exec layers reject bare $n placeholders).
 

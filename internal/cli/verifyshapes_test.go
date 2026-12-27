@@ -132,6 +132,32 @@ func TestVerifyShapes_TypesDependOnAGuard(t *testing.T) {
 	})
 }
 
+// With f = true and f = false one of the two joins is always there. The
+// enumeration also yields the shapes with neither and both; the first has
+// other types, and no call composes it.
+func TestVerifyShapes_SkipsContradictoryWhens(t *testing.T) {
+	drv, q, rs, keys := verifyShapesFixture(t, "postgres", `-- name: Q :many
+SELECT u.id FROM users AS u
+@when(f = true)
+JOIN members AS a ON a.at <= :at
+@end
+@when(f = false)
+JOIN members AS b ON b.at > :at
+@end
+WHERE u.due < :at;
+`)
+	o := &scriptedOracle{describe: func(sql string) (dialect.Desc, error) {
+		if strings.Contains(sql, "members") {
+			return dialect.Desc{Params: []dialect.TypeRef{{OID: 1184, Name: "timestamptz"}}}, nil
+		}
+		return dialect.Desc{Params: []dialect.TypeRef{{OID: 1082, Name: "date"}}}, nil
+	}}
+	n, diags, err := verifyShapes(context.Background(), drv, o, q, rs, keys)
+	if err != nil || len(diags) != 0 || n != 2 || len(keys) != 4 {
+		t.Fatalf("verified=%d of %d diags=%+v err=%v, want 2 of 4 and no diagnostics", n, len(keys), diags, err)
+	}
+}
+
 // A shape the server rejects outright is still SQLETCH202, and does not
 // hide the shapes after it.
 func TestVerifyShapes_DescribeErrorKeepsGoing(t *testing.T) {
