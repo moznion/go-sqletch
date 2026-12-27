@@ -72,7 +72,7 @@ func EnforceWithCatalog(profile dialect.LexerProfile, fe dialect.Frontend, pols 
 	over, overNested := overreadDeep(profile, fe, q, deep)
 	nested := append(tree.NestedDML(), overNested...)
 	applies := func(p *Policy) bool {
-		if _, ok := viewReadFor(p, may, cat, kind, rels, deep, over, conflict); ok {
+		if _, ok := viewReadFor(p, may, cat, kind, rels, deep, over, conflict, nested); ok {
 			return true
 		}
 		return analyzeApplicability(p, may, kind, rels, deep, conflict, nested).active || len(designatedOverread(p, may, over, kind)) > 0
@@ -156,7 +156,7 @@ func EnforceWithCatalog(profile dialect.LexerProfile, fe dialect.Frontend, pols 
 		if _, ok := optOutFor(q, p.Name); ok {
 			continue
 		}
-		if vr, ok := viewReadFor(p, may, cat, kind, rels, deep, over, conflict); ok {
+		if vr, ok := viewReadFor(p, may, cat, kind, rels, deep, over, conflict, nested); ok {
 			d := diagnostics.Errorf(diagnostics.CodePolicyViewRead, q.HeaderSpan,
 				"query reads view %q, which reads policy-designated table %q: policy %q cannot scope a read through a view",
 				vr.view, vr.table, p.Name)
@@ -338,14 +338,15 @@ type viewRead struct {
 // policy p governs without designating it. A view counts when it is
 // read and the policy governs reads of this statement kind, or written
 // and the policy covers the kind (an INSERT target only through a
-// row-modifying conflict arm), the rules analyzeApplicability applies
-// to a designated table. over is the non-maximal overread set
+// row-modifying conflict arm; the target of a data-modifying CTE under
+// that CTE's kind), the rules analyzeApplicability applies to a
+// designated table. over is the non-maximal overread set
 // (overreadDeep): a view read only there is a read too. A name is
 // matched to every catalog view sharing its "may" key, whatever its
 // schema, and a CTE of the same name does not hide the view: both err
 // towards refusing.
 func viewReadFor(p *Policy, may func(string) string, cat *cache.Catalog, kind dialect.StmtKind,
-	rels []topRel, deep []dialect.TableRef, over map[string]bool, conflict conflictArm) (viewRead, bool) {
+	rels []topRel, deep []dialect.TableRef, over map[string]bool, conflict conflictArm, nested []dialect.NestedDML) (viewRead, bool) {
 
 	if cat == nil {
 		return viewRead{}, false
@@ -365,9 +366,24 @@ func viewReadFor(p *Policy, may func(string) string, cat *cache.Catalog, kind di
 			written[may(r.Table)]++
 		}
 	}
+	// The kinds under which the statement's target is modified: its own
+	// kind; for an INSERT only a row-modifying conflict arm; for an
+	// UPDATE also a conflict arm that deletes other rows (SQLite UPDATE
+	// OR REPLACE) — updateConflictTarget's rule.
 	writes := p.appliesTo(kind)
-	if kind == dialect.StmtInsert {
+	switch kind {
+	case dialect.StmtInsert:
 		writes = conflict.governedBy(p)
+	case dialect.StmtUpdate:
+		writes = writes || conflict.del && conflict.governedBy(p)
+	}
+	// A data-modifying CTE writes under its own kind, whatever the
+	// outer statement is.
+	nestedWrite := map[string]bool{}
+	for _, d := range nested {
+		if d.Table != "" && p.coversNested(d) {
+			nestedWrite[may(d.Table)] = true
+		}
 	}
 	reads := p.governsReads(kind)
 	total := map[string]int{}
@@ -388,7 +404,7 @@ func viewReadFor(p *Policy, may func(string) string, cat *cache.Catalog, kind di
 	}
 	slices.Sort(overKeys)
 	for _, k := range append(order, overKeys...) {
-		governed := (written[k] > 0 && writes) || (total[k] > written[k] && reads)
+		governed := (written[k] > 0 && writes) || (total[k] > written[k] && reads) || nestedWrite[k]
 		if !governed {
 			continue
 		}

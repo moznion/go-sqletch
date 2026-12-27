@@ -411,12 +411,17 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   closed over views by `Catalog.SetViewReads`): pg_depend of the
   rewrite rule (PG), `VIEW_TABLE_USAGE` (MySQL), the parsed CREATE VIEW
   text (SQLite). Unknown is REFUSED, never assumed harmless: a
-  `ReadsUnknown` view, and a catalog holding views without
+  `ReadsUnknown` view (unparsable SQLite body, MySQL cross-database
+  reference), and a catalog holding views without
   `Catalog.ViewReads` (written before the record). All fields are
   omitempty and set only when a view exists: view-free catalogs keep
   their bytes.
 - Fail-closed matching: "may" key, every schema, a same-named CTE does
-  not hide the view. Not covered: a function a view calls.
+  not hide the view. `viewReadFor` mirrors `analyzeApplicability` for
+  which occurrences a policy governs (reads, write target, conflict
+  arms, data-modifying CTEs): extend both together. The weaver records
+  no view opt-out, so `cli.policyCoverageOf` adds it for explain. Not
+  covered: a function a view calls.
 
 ## Known decisions: set-operation branch weaving (doc 14 §13)
 

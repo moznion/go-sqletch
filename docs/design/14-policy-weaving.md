@@ -1988,10 +1988,13 @@ and at the names only a non-maximal rendering reads (`overreadDeep`).
 Whether P governs the occurrence follows the rules for a designated
 table: a read needs `governsReads`, a write target the statement's own
 kind, an INSERT target a row-modifying conflict arm
-(`conflictArm.governedBy`).
+(`conflictArm.governedBy`), the target of SQLite `UPDATE OR REPLACE`
+also delete coverage, and the target of a data-modifying CTE that CTE's
+own kind (`Policy.coversNested`).
 
 A query that carries `-- @policy-optout` for P is exempt, and a view
 read makes P apply to the query, so that opt-out is not `SQLETCH126`.
+`sqletch explain` lists it as opted out, like an opt-out on a table.
 
 Names are matched through the "may" relation key, against every view of
 the catalog whatever its schema, and a CTE of the same name does not
@@ -2011,8 +2014,10 @@ The catalog snapshot records, for every view, the relations it reads
 
 `Catalog.ViewReads` states that the snapshot made this record. Two
 states mean "unknown" and are refused: a view marked `ReadsUnknown`
-(SQLite: the frontend cannot parse the body) and a catalog that holds
-views without `ViewReads` (written before the record existed). A
+(SQLite: the frontend cannot parse the body; MySQL: the view names a
+relation of another database, which the snapshot does not hold) and a
+catalog that holds views without `ViewReads` (written before the record
+existed). A
 connected run replaces such a catalog, because its bytes differ from
 the live snapshot.
 

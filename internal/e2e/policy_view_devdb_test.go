@@ -118,6 +118,14 @@ func runPolicyViewCLI(t *testing.T, ctx context.Context, dialectName, serverVers
 		}
 	}
 
+	// The opt-out is in the explain report, like one on a table: the
+	// weaver, which has no catalog, did not record it.
+	if code, text := run(func(o, e *bytes.Buffer) int {
+		return cli.Explain(ctx, configPath, []string{"AllTenantsRecent"}, cli.ExplainOptions{}, o, e)
+	}); code != cli.ExitOK || !strings.Contains(text, "tenant_scope: opted out (operations report across tenants)") {
+		t.Errorf("explain does not report the view opt-out: exit %d\n%s", code, text)
+	}
+
 	// 2. Reading the designated table through a view is refused:
 	// directly, through a view over the view, and through a subquery in
 	// the view's body.

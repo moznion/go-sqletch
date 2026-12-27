@@ -9,6 +9,7 @@ import (
 	"github.com/moznion/go-sqletch/internal/diagnostics"
 	"github.com/moznion/go-sqletch/internal/dialect"
 	"github.com/moznion/go-sqletch/internal/dialect/postgres"
+	"github.com/moznion/go-sqletch/internal/dialect/sqlite"
 	"github.com/moznion/go-sqletch/internal/template"
 )
 
@@ -158,6 +159,51 @@ func TestEnforceViews_KindCoverage(t *testing.T) {
 	wantCodes(t, upd, enforceViews(t, upd, viewCatalog(), onlySelect))
 	wantCodes(t, updRead, enforceViews(t, updRead, viewCatalog(), onlySelect), diagnostics.CodePolicyViewRead)
 	wantCodes(t, ins, enforceViews(t, ins, viewCatalog(), onlySelect), diagnostics.CodePolicyViewRead)
+}
+
+// A data-modifying CTE writes the view under its own kind: a policy
+// that covers only that kind governs it, whatever the outer statement.
+func TestEnforceViews_NestedDML(t *testing.T) {
+	onlyDelete := tenantPolicy()
+	onlyDelete.Kinds = []dialect.StmtKind{dialect.StmtDelete}
+	del := "-- name: Q :many\nWITH d AS (DELETE FROM recent_orders RETURNING id) SELECT d.id FROM d\n"
+	wantCodes(t, del, enforceViews(t, del, viewCatalog(), onlyDelete), diagnostics.CodePolicyViewRead)
+	upd := "-- name: Q :many\nWITH d AS (UPDATE recent_orders SET id = id RETURNING id) SELECT d.id FROM d\n"
+	wantCodes(t, upd, enforceViews(t, upd, viewCatalog(), onlyDelete))
+	ups := "-- name: Q :many\nWITH d AS (INSERT INTO recent_orders (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET id = 2 RETURNING id) SELECT d.id FROM d\n"
+	wantCodes(t, ups, enforceViews(t, ups, viewCatalog(), onlyDelete))
+	onlyUpdate := tenantPolicy()
+	onlyUpdate.Kinds = []dialect.StmtKind{dialect.StmtUpdate}
+	wantCodes(t, ups, enforceViews(t, ups, viewCatalog(), onlyUpdate), diagnostics.CodePolicyViewRead)
+	wantCodes(t, del, enforceViews(t, del, viewCatalog(), onlyUpdate))
+}
+
+// SQLite UPDATE OR REPLACE deletes the rows it collides with: a policy
+// that covers only delete governs its target.
+func TestEnforceViews_UpdateOrReplace(t *testing.T) {
+	onlyDelete := tenantPolicy()
+	onlyDelete.Kinds = []dialect.StmtKind{dialect.StmtDelete}
+	onlyDelete.ParamType = "integer"
+	run := func(src string) []diagnostics.Diagnostic {
+		f, sd := template.NewScanner(sqlite.Profile{}).ScanFile("test.sql", []byte(src))
+		if diagnostics.HasErrors(sd) || len(f.Queries) != 1 {
+			t.Fatalf("scan: %+v", sd)
+		}
+		q := f.Queries[0]
+		r, err := ast.Render(sqlite.Profile{}, q, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tree, err := sqlite.Frontend{}.Parse(r.SQL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return EnforceWithCatalog(sqlite.Profile{}, sqlite.Frontend{}, []Policy{onlyDelete}, q, tree, r, viewCatalog())
+	}
+	repl := "-- name: Q :exec\nUPDATE OR REPLACE recent_orders SET id = 1\n"
+	wantCodes(t, repl, run(repl), diagnostics.CodePolicyViewRead)
+	plain := "-- name: Q :exec\nUPDATE recent_orders SET id = 1\n"
+	wantCodes(t, plain, run(plain))
 }
 
 // An opt-out on a query that reads only the view names an applicable
