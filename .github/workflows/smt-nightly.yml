@@ -1,0 +1,64 @@
+name: SMT placement check (nightly)
+
+# Where the policy weaver puts a tenant conjunct in a join tree decides
+# whether the woven query isolates tenants. The leak fuzzers test that on
+# generated queries with fixed data; this workflow asks an SMT solver the
+# same question for EVERY join tree of up to four relations, all data of
+# a bounded size and every predicate of its model (docs/development/
+# testing.md §7.4, tools/placement-smt/README.md).
+#
+# The solver judges the real weaver: the Go test TestSMTPlacement_Dump
+# weaves each tree and reports the placements. Z3 is a tool of this
+# workflow only, not a dependency of the module or of `go test`.
+
+on:
+  schedule:
+    - cron: "47 18 * * *" # daily, 03:47 JST
+  workflow_dispatch:
+    inputs:
+      rels:
+        description: "Largest number of relations in a join tree (3 or 4)"
+        required: false
+        default: "4"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: smt-nightly
+  cancel-in-progress: false
+
+jobs:
+  placement:
+    name: weaver placements
+    runs-on: ubuntu-latest
+    timeout-minutes: 180 # about 21 min on 10 cores; the runner has 4
+    env:
+      SMT_RELS: ${{ inputs.rels || '4' }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: "go.mod"
+      - name: Install Z3
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --require-hashes -r tools/placement-smt/requirements.txt
+          # run.sh reads these (the runner context is not available in
+          # a job's env block).
+          echo "SMT_PYTHON=$RUNNER_TEMP/venv/bin/python" >> "$GITHUB_ENV"
+          echo "SMT_WORK=$RUNNER_TEMP/smt" >> "$GITHUB_ENV"
+      # Four steps, in tools/placement-smt/run.sh: weave every tree with
+      # the real weaver; check the model against SQLite and PostgreSQL;
+      # check that deliberately wrong placements are found; judge.
+      - name: Judge the weaver's placements
+        run: tools/placement-smt/run.sh
+      - name: Upload cases and placements
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: smt-placement
+          path: ${{ env.SMT_WORK }}/
+          retention-days: 14

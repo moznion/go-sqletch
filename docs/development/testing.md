@@ -295,8 +295,40 @@ files) SHOULD have robustness targets.
 | Nightly (`fuzz-nightly.yml`) | all fourteen, server dialects included | 10 min each (dispatchable) | committed to the `fuzz-corpus` branch, compounding |
 | Seeds in `go test` | every target | — | `f.Add` + `testdata/fuzz/` |
 
+The SMT check of §7.4 is a separate nightly workflow
+(`smt-nightly.yml`).
+
 A nightly crasher fails the run and is uploaded as an artifact; it is
 committed (see §2) together with the fix.
+
+### 7.4 Bounded exhaustive checking with an SMT solver
+
+Fuzzing samples queries and runs them on fixed data. One decision is
+checked for every case instead: where the policy weaver puts a scoping
+conjunct inside a join tree (design 14 §D2). A conjunct in the wrong
+join's ON clause leaks, and one in WHERE instead of ON removes the
+tenant's own rows; both are silent.
+
+`tools/placement-smt` enumerates every join tree of up to four
+relations, weaves each with `policy.Weave` (`TestSMTPlacement_Dump`),
+and asks Z3 whether any tables of two rows and any ON/WHERE predicates
+make the woven query leak or over-restrict.
+
+Rules for this check, and for any further use of a solver:
+
+- **The solver judges the implementation's output**, never a
+  restatement of its rules. A model of the weaver can agree with itself
+  while the weaver is wrong.
+- **The model of the engine is tested against the engine** in the same
+  run (SQLite and PostgreSQL replay), and a dialect whose join grammar
+  the model does not reproduce is out of scope (MySQL).
+- **Deliberately wrong inputs must be found** in the same run.
+- **The solver is not a build or test dependency.** It runs in
+  `smt-nightly.yml` and on demand (`tools/placement-smt/run.sh`).
+  `TestSMTPlacement_Bridge` keeps the Go half working in `go test`.
+
+A finding is reproduced on the real engine, fixed in the weaver, and
+added to the leak tests like a fuzz crasher.
 
 ## 8. Gates before a change is "done"
 
