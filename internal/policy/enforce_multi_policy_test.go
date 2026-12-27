@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -89,38 +90,51 @@ func TestEnforce_LaterPolicyStillJudged(t *testing.T) {
 }
 
 // One bad annotation never hides the next: every `@policy-optout` and
-// every `@policy-apply` gets its own SQLETCH126.
+// every `@policy-apply` gets its own SQLETCH126, at its own line. The
+// lines are compared, not counted: two reports for one annotation must
+// not stand in for a missing report on another.
 func TestEnforce_EveryAnnotationIsChecked(t *testing.T) {
 	cases := []struct {
 		name string
 		src  string
-		want int
+		want []string // the annotation line of each SQLETCH126, in order
 	}{
 		{
 			name: "two unknown opt-outs",
 			src: "-- name: Q :many\n-- @policy-optout: gone_one (a)\n-- @policy-optout: gone_two (b)\n" +
 				"SELECT u.id FROM accounts u\n",
-			want: 2,
+			want: []string{"-- @policy-optout: gone_one (a)", "-- @policy-optout: gone_two (b)"},
 		},
 		{
 			name: "two unknown acknowledgments",
 			src: "-- name: Q :many\n-- @policy-apply: gone_one\n-- @policy-apply: gone_two\n" +
 				"SELECT u.id FROM accounts u\n",
-			want: 2,
+			want: []string{"-- @policy-apply: gone_one", "-- @policy-apply: gone_two"},
 		},
 		{
 			name: "acknowledged and exempted, then an unknown acknowledgment",
 			src: "-- name: Q :many\n-- @policy-optout: tenant_scope (report)\n" +
 				"-- @policy-apply: tenant_scope\n-- @policy-apply: gone_one\n" +
 				"SELECT o.id FROM orders o\n",
-			want: 2,
+			want: []string{"-- @policy-apply: tenant_scope", "-- @policy-apply: gone_one"},
 		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			diags := enforceOn(t, scanOne(t, c.src), tenantPolicy())
-			if got := countCode(diags, diagnostics.CodePolicyBadOptOut); got != c.want {
-				t.Fatalf("want %d SQLETCH126, got %d: %+v", c.want, got, diags)
+			var got []string
+			for _, d := range enforceOn(t, scanOne(t, c.src), tenantPolicy()) {
+				if d.Code != diagnostics.CodePolicyBadOptOut {
+					continue
+				}
+				if d.Span.Start < 0 || d.Span.Start >= len(c.src) {
+					t.Fatalf("SQLETCH126 outside the source: %+v", d)
+				}
+				start := strings.LastIndexByte(c.src[:d.Span.Start], '\n') + 1
+				end := start + strings.IndexByte(c.src[start:], '\n')
+				got = append(got, c.src[start:end])
+			}
+			if !slices.Equal(got, c.want) {
+				t.Fatalf("SQLETCH126 reported at\n%q\nwant\n%q", got, c.want)
 			}
 		})
 	}
