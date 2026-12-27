@@ -3,6 +3,7 @@ package template
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/moznion/go-sqletch/internal/diagnostics"
@@ -15,7 +16,9 @@ import (
 // token is still there, in order. The one permitted addition is the TRUE
 // anchor after a WHERE or HAVING that only optional conjuncts follow.
 func FuzzFormat(f *testing.F) {
-	for _, src := range []string{useCase1, useCase2, whenTemplate, havingTemplate, inTemplate,
+	for _, src := range []string{
+		"-- name: G :many\nSELECT 1 FROM t WHERE true -- why\n@if-present(x)\nAND t.x = :x\n@endif\nGROUP BY t.id HAVING TRUE\n@if-present(n)\nAND count(*) > :n\n@endif;",
+		useCase1, useCase2, whenTemplate, havingTemplate, inTemplate,
 		"-- name: A :many\nSELECT 1 FROM t\nWHERE\n@if-present( x ,y )\n  AND t.x = :x AND t.y = :y @endif\n;\n",
 		"-- name: B :many\nSELECT 1 FROM t WHERE -- why\n@when( f   =false )AND t.v@end;",
 		"-- name: C :many\nSELECT 1 FROM t WHERE TRUE AND @filter-tree!(s)\n@predicate(a)\nt.x = :s_x -- c\n@end;",
@@ -41,19 +44,25 @@ func FuzzFormat(f *testing.F) {
 			if twice, _ := Format(p.profile, "fuzz.sql", once); string(twice) != string(once) {
 				t.Fatalf("%s: not a fixpoint:\nonce  %q\ntwice %q", p.name, once, twice)
 			}
-			want, got := meaning(p.profile, before), meaning(p.profile, after)
+			want, hadAnchor := meaning(p.profile, before)
+			got, hasAnchor := meaning(p.profile, after)
 			if !slices.Equal(got, want) {
 				t.Fatalf("%s: formatting changed the template:\nbefore %q\nafter  %q\nwant %q\ngot  %q", p.name, src, once, want, got)
+			}
+			for i, had := range hadAnchor {
+				if had && !hasAnchor[i] {
+					t.Fatalf("%s: formatting removed a TRUE anchor:\nbefore %q\nafter  %q", p.name, src, once)
+				}
 			}
 		}
 	})
 }
 
 // meaning lists a file's queries, constructs and SQL tokens without the
-// layout and without TRUE anchors.
-func meaning(profile dialect.LexerProfile, file *QueryFile) []string {
-	var out []string
-	last := -1 // the last token that is not a comment
+// layout. The TRUE anchors directly after WHERE or HAVING are left out;
+// anchored says for each optional conjunct whether it had one.
+func meaning(profile dialect.LexerProfile, file *QueryFile) (out []string, anchored []bool) {
+	last, prev := -1, -1 // the last two tokens that are not comments
 	tokens := func(sql string) {
 		src := []byte(sql)
 		for pos := 0; ; {
@@ -64,7 +73,7 @@ func meaning(profile dialect.LexerProfile, file *QueryFile) []string {
 			pos = tok.End
 			if tok.Kind != dialect.KindWhitespace {
 				if tok.Kind != dialect.KindLineComment && tok.Kind != dialect.KindBlockComment {
-					last = len(out)
+					prev, last = last, len(out)
 				}
 				out = append(out, tok.Text)
 			}
@@ -77,8 +86,14 @@ func meaning(profile dialect.LexerProfile, file *QueryFile) []string {
 			case *Skeleton:
 				tokens(v.Text)
 			case *IfPresent:
-				if (v.Slot == SlotWhereConjunct || v.Slot == SlotHavingConjunct) && last >= 0 && out[last] == "TRUE" {
-					out = slices.Delete(out, last, last+1)
+				if v.Slot == SlotWhereConjunct || v.Slot == SlotHavingConjunct {
+					anchor := prev >= 0 && strings.EqualFold(out[last], "TRUE") &&
+						(strings.EqualFold(out[prev], "WHERE") || strings.EqualFold(out[prev], "HAVING"))
+					if anchor {
+						out = slices.Delete(out, last, last+1)
+						last, prev = -1, -1
+					}
+					anchored = append(anchored, anchor)
 				}
 				out = append(out, fmt.Sprintf("guard %v %v %v", v.Guards, v.Sep, v.Slot))
 				tokens(v.Body)
@@ -114,5 +129,5 @@ func meaning(profile dialect.LexerProfile, file *QueryFile) []string {
 			out = append(out, "end")
 		}
 	}
-	return out
+	return out, anchored
 }
