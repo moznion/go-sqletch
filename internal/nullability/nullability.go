@@ -188,6 +188,14 @@ func AnalyzeVerdicts(maxTree dialect.Tree, maxR ast.Rendering, desc dialect.Desc
 	// (trustSrc already excludes the latter).
 	groupedAggs := trustSrc && maxTree.HasGroupBy()
 
+	// A target item's totality is a fact about ONE core's rows, before
+	// super-aggregation. A set operation adds the other branches' rows
+	// (SQLite's target items are the first branch's only; PostgreSQL
+	// reports none), and grouping sets null any grouping EXPRESSION in
+	// super-aggregate rows, total or not — except count, which cannot be
+	// a grouping expression.
+	setOp, groupingSets := maxTree.HasSetOperation(), maxTree.HasGroupingSets()
+
 	out := make([]Verdict, len(desc.Columns))
 	for i, col := range desc.Columns {
 		if v, ok := overrides[col.Name]; ok {
@@ -216,6 +224,9 @@ func AnalyzeVerdicts(maxTree dialect.Tree, maxR ast.Rendering, desc dialect.Desc
 		if aligned {
 			ti := targets[i]
 			switch {
+			case setOp, groupingSets && ti.FuncName != "count":
+				out[i] = Verdict{Nullable: true, Reason: untrusted}
+				continue
 			case funcWhitelist[ti.FuncName]:
 				out[i] = Verdict{Nullable: false,
 					Reason: "total function " + ti.FuncName + "()"}

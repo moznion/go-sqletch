@@ -36,13 +36,15 @@ go test ./internal/dialect/postgres -run '^$' -fuzz=FuzzLexerVsPgScan -fuzztime=
 go test ./internal/dialect/mysql -run '^$' -fuzz=FuzzNativeDescribe -fuzztime=15s
 go test ./internal/pathpat -run '^$' -fuzz=FuzzPattern -fuzztime=15s
 go test ./internal/cli -run '^$' -fuzz=FuzzPolicyWeaveNoLeak_SQLite -fuzztime=15s
+go test ./internal/cli -run '^$' -fuzz=FuzzNullabilitySound_SQLite -fuzztime=15s
 go test -tags devdb ./internal/cli -run '^$' -fuzz=FuzzPolicyWeaveNoLeak_Postgres -fuzztime=60s -parallel=4
 go test -tags devdb ./internal/cli -run '^$' -fuzz=FuzzPolicyWeaveNoLeak_MySQL -fuzztime=60s -parallel=4
+go test -tags devdb ./internal/cli -run '^$' -fuzz=FuzzNullabilitySound_Postgres -fuzztime=60s -parallel=4 -fuzzminimizetime=1x
 ```
 
-The seven plain fuzz targets run in CI for 30s per PR (smoke, empty
+The eight plain fuzz targets run in CI for 30s per PR (smoke, empty
 corpus). `.github/workflows/fuzz-nightly.yml` is the depth half: all
-nine targets (server dialects included) for 10m each, nightly and on
+eleven targets (server dialects included) for 10m each, nightly and on
 demand, with each target's corpus committed to the orphan branch
 `fuzz-corpus` (one directory per target, Go fuzz-cache format; restored
 via `-test.fuzzcachedir`), so coverage compounds and never expires. Only
@@ -243,6 +245,22 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   them. USING/NATURAL joins on a nullable side stay SQLETCH125 (no ON
   expression to extend); enforcement checks the ON clause for those
   occurrences.
+- ON placement (doc 14 §D2): `policy.joinOn` is the one seam Weave and
+  Enforce share, and it credits an ON only when that ON PROVABLY gates
+  the occurrence: its own join's, or that of an INNER/RIGHT join directly
+  over its ON-less inner/cross join. The ON text ends at a further
+  depth-0 ON/USING (stacked ONs) and at every tail keyword that is
+  RESERVED in the dialect, whatever the operand position
+  (`dialect.ReservedClauseKeywords`; `ON o.k = mod ORDER BY`; the WHERE
+  scan shares `endsClause`). ON text that goes on after a construct is
+  refused. BETWEEN's AND never splits conjuncts (`andSplits`). Uncertain ⇒ SQLETCH125/124, on every dialect:
+  left operand of a CROSS JOIN, right operand of a NATURAL join (read
+  from the text by `introducingJoin`; facades fold NATURAL away),
+  SQLite outer join without an ON followed by a join
+  (`dialect.TrailingJoinQual`), text and facade naming different outer
+  joins (TiDB swaps a parenthesized RIGHT JOIN's operands). The leak
+  fuzzers judge both directions: no tenant-2 influence, AND no own row
+  lost on tenant-1-only / empty data (`ownRowsKept`).
 - `Tree.DeepTables()` exists because `Relations()` never descends into
   subqueries; the weaver compares the two by per-name counts. CTE
   names shadowing designated tables are conservatively "touching".
