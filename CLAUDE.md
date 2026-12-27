@@ -45,6 +45,15 @@ go test -tags devdb ./internal/cli -run '^$' -fuzz=FuzzNullabilitySound_MySQL -f
 go test -tags devdb ./internal/cli -run '^$' -fuzz=FuzzShapesSound_Postgres -fuzztime=60s -parallel=4 -fuzzminimizetime=1x
 ```
 
+`tools/placement-smt/run.sh` (nightly in `smt-nightly.yml`, needs
+Python + Z3, never part of `go test`) asks an SMT solver whether the
+weaver's conjunct placement leaks or over-restricts for every join tree
+of up to four relations (testing.md §7.4). It judges the REAL weaver's
+placements (`TestSMTPlacement_Dump`), PostgreSQL and SQLite only; do
+not add a dialect before the model's join grammar is replayed against
+its engine, and never feed the solver a restatement of the weaver's
+rules.
+
 The nine plain fuzz targets run in CI for 30s per PR (smoke, empty
 corpus). `.github/workflows/fuzz-nightly.yml` is the depth half: all
 fourteen targets (server dialects included) for 10m each, nightly and on
