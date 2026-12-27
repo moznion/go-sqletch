@@ -169,8 +169,8 @@ func TestAnalyze_MySQLImplicitAggregate(t *testing.T) {
 }
 
 // The aggregate, the GROUP BY clause (none, plain or with grouping sets) and
-// the bare column can come from different @choose blocks, a combination no
-// verified rendering has.
+// the bare column can come from different @choose blocks, a combination that a
+// verified rendering need not have.
 func TestAnalyzeAll_GroupingAcrossChooseCases(t *testing.T) {
 	const aggregate = "@choose(b)\n@case(one)\n1\n@default\n%s\n@end AS k"
 	const column = "@choose(a)\n@case(one)\n1\n@default\nx.id\n@end AS id"

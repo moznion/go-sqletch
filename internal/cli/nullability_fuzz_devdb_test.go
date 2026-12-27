@@ -131,8 +131,7 @@ func FuzzNullabilitySound_Postgres(f *testing.F) {
 		f.Add(nullMergedInput(i))
 		f.Add(nullOuterInput(i))
 		f.Add(nullCastInput(i))
-		// 1, among others, catches an analyzer that looks for grouping sets in
-		// the rendering at hand only.
+		// 1, among others, has a column and ROLLUP in cases of two blocks.
 		f.Add(nullBlocksInput(i))
 	}
 	// Null extension into a CTE, F1a, UPDATE … RETURNING (see the SQLite

@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1519,11 +1520,11 @@ func acquireMySQLWithSchema(t *testing.T, schema string) (*gomysqlclient.Conn, c
 	return conn, ctx
 }
 
-// chooseNullCase is a template whose @choose blocks combine in a shape that no
-// verified rendering has.
+// chooseNullCase is a template whose @choose blocks combine in a shape that
+// only an interaction rendering has.
 type chooseNullCase struct {
 	name, src string
-	null      string // returns NULL, and only in shapes that are no rendering
+	null      string // returns NULL, but in no rendering before the interactions
 	notNull   string // must be judged non-null
 }
 
@@ -1545,8 +1546,10 @@ func chooseRollupCases(rollup string) []chooseNullCase {
 	}
 }
 
-// runChooseNullCases judges each template as the pipeline does, then executes
-// every shape. query returns, per row, which columns are NULL.
+// runChooseNullCases judges each template twice, then executes every shape:
+// without the interaction renderings, so that the verdict cannot rest on one
+// that has the combination, and with all of them, as the pipeline does. query
+// returns, per row, which columns are NULL.
 func runChooseNullCases(t *testing.T, p dialect.LexerProfile, fe dialect.Frontend, o dialect.Oracle, cases []chooseNullCase,
 	compile func(*testing.T, string) *template.QueryTemplate, query func(t *testing.T, sql string) [][]bool) {
 
@@ -1563,10 +1566,16 @@ func runChooseNullCases(t *testing.T, p dialect.LexerProfile, fe dialect.Fronten
 			if err != nil {
 				t.Fatal(err)
 			}
-			verified := map[string]bool{}
+			base := slices.IndexFunc(rs, func(r ast.Rendering) bool { return r.Kind == ast.RenderInteraction })
+			if base < 0 {
+				t.Fatal("no interaction rendering; the case proves nothing")
+			}
+			single := map[string]bool{}
 			descs := make([]dialect.Desc, len(rs))
 			for i, r := range rs {
-				verified[r.SQL] = true
+				if i < base {
+					single[r.SQL] = true
+				}
 				if descs[i], err = o.Describe(ctx, r.SQL); err != nil {
 					t.Fatalf("describe: %v", err)
 				}
@@ -1574,11 +1583,13 @@ func runChooseNullCases(t *testing.T, p dialect.LexerProfile, fe dialect.Fronten
 			if d := rules.CheckTypeAgreement(q, rs, descs); len(d) != 0 {
 				t.Fatalf("the pipeline rejects the template: %+v", d)
 			}
-			verdict, err := nullability.AnalyzeAll(p, fe, rs, descs, cat, nil)
-			if err != nil {
-				t.Fatal(err)
+			verdicts := map[string][]bool{}
+			for name, n := range map[string]int{"without the interactions": base, "with all renderings": len(rs)} {
+				if verdicts[name], err = nullability.AnalyzeAll(p, fe, rs[:n], descs[:n], cat, nil); err != nil {
+					t.Fatal(err)
+				}
 			}
-			sawNull := make([]bool, len(verdict))
+			sawNull := make([]bool, len(descs[0].Columns))
 			keys, _ := shape.Enumerate(q, 0)
 			for _, k := range keys {
 				r, err := ast.RenderShape(p, q, k.Guards, k.Selection(), k.OrderSelection(), k.InSelection())
@@ -1591,28 +1602,32 @@ func runChooseNullCases(t *testing.T, p dialect.LexerProfile, fe dialect.Fronten
 							continue
 						}
 						sawNull[i] = true
-						if verified[r.SQL] && descs[0].Columns[i].Name == tc.null {
-							t.Errorf("a verified rendering returns NULL, too: %s", r.SQL)
+						if single[r.SQL] && descs[0].Columns[i].Name == tc.null {
+							t.Errorf("a rendering before the interactions returns NULL, too: %s", r.SQL)
 						}
-						if !verdict[i] {
-							t.Errorf("SOUNDNESS VIOLATION: column %d %q claimed non-nullable but shape %s returned NULL:\n%s", i, descs[0].Columns[i].Name, k, r.SQL)
+						for name, verdict := range verdicts {
+							if !verdict[i] {
+								t.Errorf("SOUNDNESS VIOLATION: column %d %q claimed non-nullable (%s) but shape %s returned NULL:\n%s", i, descs[0].Columns[i].Name, name, k, r.SQL)
+							}
 						}
 					}
 				}
 			}
 			requireNull(t, tc.null, descs[0], sawNull)
 			for i, c := range descs[0].Columns {
-				if c.Name == tc.notNull && verdict[i] {
-					t.Errorf("column %q is judged nullable", c.Name)
+				for name, verdict := range verdicts {
+					if c.Name == tc.notNull && verdict[i] {
+						t.Errorf("column %q is judged nullable (%s)", c.Name, name)
+					}
 				}
 			}
 		})
 	}
 }
 
-// One block selects a column, another groups with ROLLUP: every verified
-// rendering has the first case of one of them, so none shows the column's NULL.
-// (SQLite has no grouping sets.)
+// One block selects a column, another groups with ROLLUP: every rendering before
+// the interactions has the first case of one of them, so none shows the column's
+// NULL. (SQLite has no grouping sets.)
 func TestNullabilitySoundness_ChooseBlocksCombine(t *testing.T) {
 	conn, ctx := acquireWithSchema(t, nullSoundSchemaSQL)
 	if _, err := conn.Exec(ctx, nullSoundSeedSQL); err != nil {

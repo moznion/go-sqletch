@@ -186,8 +186,8 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   query's: crediting it to the subquery is a GRANT. MySQL moves `count(*)`
   out of a subquery's WHERE/ON/VALUES (`dialect.StrayAggregator`): whole
   statement off. `AnalyzeAll` judges this and grouping sets over ALL
-  renderings (`nullability.grouping`, design 05 §2d), because @choose blocks
-  combine in shapes no rendering has.
+  renderings (`nullability.grouping`, design 05 §2d): the interaction
+  renderings pair two @choose blocks, a shape can combine more.
 - **Nullability narrows only under provenance trust** (design 05
   §2a/§2b): a SrcRel OID must be accounted for by a
   schema-aware-resolved FROM relation — engines attribute columns
