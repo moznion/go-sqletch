@@ -371,7 +371,10 @@ After all `Desc`s are in hand (from cache or live):
   (`:q::text AS "?column?"`), never a name made from the parameter,
   which can be a reserved word. The facade supplies the alias
   (`OutputRef.ImplicitName`): an item can spell the name as a
-  Unicode-escaped identifier, which is more than one token. `GROUP BY`
+  Unicode-escaped identifier, which is more than one token. For the
+  same reason the facade also reports where the item ends
+  (`OutputRef.End`, from the server's scanner), so the diagnostic
+  covers the item as the template spells it. `GROUP BY`
   also takes its items out of grouping sets and out of rows written
   without `ROW`, at any depth (`GROUP BY (v, u.id)`); a row in
   `ORDER BY` and an explicit `ROW(…)` are expressions over the `FROM`

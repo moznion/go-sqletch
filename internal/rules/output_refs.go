@@ -45,7 +45,11 @@ func checkUntypedOutputRefs(profile dialect.LexerProfile, tree dialect.Tree, r a
 		span := owner.Raw()
 		if tOff, synth := r.Map.ToTemplate(ref.Loc); !synth {
 			span.Start, span.End = tOff, tOff+1
-			if tok, err := profile.NextToken([]byte(r.SQL), ref.Loc); err == nil && tok.End > tok.Start {
+			// The facade knows where the item ends; the profile's token
+			// is the fallback (it reads `U&"…"` as three tokens).
+			if ref.End > ref.Loc && ref.End <= len(r.SQL) {
+				span.End = tOff + ref.End - ref.Loc
+			} else if tok, err := profile.NextToken([]byte(r.SQL), ref.Loc); err == nil && tok.End > tok.Start {
 				span.End = tOff + tok.End - tok.Start
 			}
 		}

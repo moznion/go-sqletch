@@ -75,7 +75,7 @@ func TestUntypedOutputRefs(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			sql, want := unmark(tc.sql)
+			sql, want, ends := unmark(tc.sql)
 			tree, err := Frontend{}.Parse(sql)
 			if err != nil {
 				t.Fatal(err)
@@ -92,6 +92,9 @@ func TestUntypedOutputRefs(t *testing.T) {
 				if ref.ImplicitName != want {
 					t.Errorf("item at %d: ImplicitName = %q, want %q", ref.Loc, ref.ImplicitName, want)
 				}
+				if ref.End != ends[ref.Loc] {
+					t.Errorf("item at %d ends at %d (%q), want %d (%q)", ref.Loc, ref.End, sql[ref.Loc:max(ref.Loc, ref.End)], ends[ref.Loc], sql[ref.Loc:ends[ref.Loc]])
+				}
 				if ref.Param != tc.param {
 					t.Errorf("item at %d: parameter $%d, want $%d", ref.Loc, ref.Param, tc.param)
 				}
@@ -105,20 +108,22 @@ func TestUntypedOutputRefs(t *testing.T) {
 }
 
 // unmark removes the «» marks and returns the offset of every marked
-// text in the result.
-func unmark(s string) (sql string, locs []int) {
+// text in the result, and where each ends.
+func unmark(s string) (sql string, locs []int, ends map[int]int) {
 	var b []byte
+	ends = map[int]int{}
 	for i := 0; i < len(s); {
 		switch {
 		case len(s)-i >= 2 && s[i:i+2] == "«":
 			locs = append(locs, len(b))
 			i += 2
 		case len(s)-i >= 2 && s[i:i+2] == "»":
+			ends[locs[len(locs)-1]] = len(b)
 			i += 2
 		default:
 			b = append(b, s[i])
 			i++
 		}
 	}
-	return string(b), locs
+	return string(b), locs, ends
 }

@@ -137,5 +137,28 @@ func (t *tree) UntypedOutputRefs() []dialect.OutputRef {
 	for _, g := range sel.GroupClause {
 		item(g, true)
 	}
+	t.outputRefEnds(out)
 	return out
+}
+
+// outputRefEnds sets each item's End from the server's scanner: the item
+// is one token there, a Unicode-escaped identifier included, which the
+// lexer profile reads as three.
+func (t *tree) outputRefEnds(refs []dialect.OutputRef) {
+	if len(refs) == 0 || t.sql == "" {
+		return
+	}
+	scan, err := pgquery.Scan(t.sql)
+	if err != nil {
+		return
+	}
+	ends := map[int]int{}
+	for _, tk := range scan.GetTokens() {
+		ends[int(tk.GetStart())] = int(tk.GetEnd())
+	}
+	for i := range refs {
+		if end := ends[refs[i].Loc]; end > refs[i].Loc && end <= len(t.sql) {
+			refs[i].End = end
+		}
+	}
 }

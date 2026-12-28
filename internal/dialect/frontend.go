@@ -157,6 +157,11 @@ type UnsettledQualifiers interface {
 // which is a parameter without a cast (see UntypedOutputReader).
 type OutputRef struct {
 	Loc int // byte offset of the item in the parsed SQL
+	// End is the offset just past the item as it is written, by the
+	// engine's own token boundaries: one name, however it is spelled
+	// (`U&"\003Fcolumn\003F"` is one identifier), or one integer. 0 when
+	// the facade cannot tell.
+	End int
 	// Param is the number of the placeholder that the result column is
 	// (1 for $1).
 	Param int
