@@ -60,7 +60,8 @@ func FuzzFormat(f *testing.F) {
 
 // meaning lists a file's queries, constructs and SQL tokens without the
 // layout. The TRUE anchors directly after WHERE or HAVING are left out;
-// anchored says for each optional conjunct whether it had one.
+// anchored says for each optional conjunct whether it had one. An anchor
+// is a TRUE directly between the keyword and the conjunct.
 func meaning(profile dialect.LexerProfile, file *QueryFile) (out []string, anchored []bool) {
 	last, prev := -1, -1 // the last two tokens that are not comments
 	tokens := func(sql string) {
@@ -127,6 +128,14 @@ func meaning(profile dialect.LexerProfile, file *QueryFile) (out []string, ancho
 				out = append(out, "in "+v.Param)
 			}
 			out = append(out, "end")
+			if _, ok := it.(*Skeleton); !ok {
+				// An anchor stands between its WHERE or HAVING and the
+				// conjunct, with no construct in between: in
+				// `WHERE @if-present(a) … @endif TRUE @if-present(b) …`
+				// the TRUE is not the second conjunct's anchor, and the
+				// formatter rightly adds one for the first.
+				last, prev = -1, -1
+			}
 		}
 	}
 	return out, anchored
