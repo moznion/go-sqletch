@@ -1,6 +1,7 @@
 package codegen
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"github.com/moznion/go-sqletch/internal/diagnostics"
 	"github.com/moznion/go-sqletch/internal/dialect"
 	"github.com/moznion/go-sqletch/internal/dialect/postgres"
+	"github.com/moznion/go-sqletch/internal/template"
 	"github.com/moznion/go-sqletch/runtime"
 )
 
@@ -56,7 +58,7 @@ func TestGenerate_OrderChainDeclarations(t *testing.T) {
 	files := generateOrderChain(t, "created_at", "email", "id")
 	src := string(files["list_users.sql.gen.go"])
 	for _, want := range []string{
-		`type ListUsersSortOrder\[K0, K1, K2 runtime\.OrderKeyState\] struct \{\n\tkeys \[\]ListUsersSortKey\n\}`,
+		`type ListUsersSortOrder\[K0, K1, K2 runtime\.OrderKeyState\] struct \{\n\t_\s+\[0\]struct \{\n\t\t_ K0\n\t\t_ K1\n\t\t_ K2\n\t\}\n\tkeys \[\]ListUsersSortKey\n\}`,
 		`func NewListUsersSortOrder\(\) ListUsersSortOrder\[runtime\.OrderKeyFree, runtime\.OrderKeyFree, runtime\.OrderKeyFree\] \{`,
 		`func \(o ListUsersSortOrder\[K0, K1, K2\]\) Keys\(\) \[\]ListUsersSortKey \{`,
 		`func ListUsersSortByCreatedAt\[K1, K2 runtime\.OrderKeyState\]\(o ListUsersSortOrder\[runtime\.OrderKeyFree, K1, K2\], d runtime\.OrderDirection\) ListUsersSortOrder\[runtime\.OrderKeyUsed, K1, K2\] \{`,
@@ -154,6 +156,33 @@ func TestGenerate_OrderChainNames(t *testing.T) {
 		// @key(x_asc) -> function ListUsersSortByXAsc.
 		collides(t, orderChainInput(t, orderChainQuery("by_x", "x_asc")))
 	})
+	t.Run("two keys of one block map to one Go name", func(t *testing.T) {
+		// @key(id) and @key(i_d) are distinct to the scanner and both
+		// GoName to ID: the constants and the chain function would be
+		// declared twice.
+		in := orderChainInput(t, orderChainQuery("email", "id", "i_d"))
+		_, diags := Generate(Options{Package: "gen"}, postgres.TypeMap{}, []QueryInput{in})
+		var got []diagnostics.Diagnostic
+		for _, d := range diags {
+			if d.Code == diagnostics.CodeNameCollision {
+				got = append(got, d)
+			}
+		}
+		var second diagnostics.Span
+		for _, it := range in.Q.Items {
+			if o, ok := it.(*template.OrderBy); ok {
+				second = o.Keys[2].Span
+			}
+		}
+		if len(got) != 1 || got[0].Span != second {
+			t.Fatalf("want one SQLETCH310 at the second key %+v, got %+v", second, diags)
+		}
+		for _, want := range []string{"@key(id)", "@key(i_d)", "ID"} {
+			if !strings.Contains(got[0].Message, want) {
+				t.Errorf("message %q does not name %s", got[0].Message, want)
+			}
+		}
+	})
 	t.Run("a key named keys is an ordinary key", func(t *testing.T) {
 		src := string(generateOrderChain(t, "email", "keys")["list_users.sql.gen.go"])
 		if !strings.Contains(src, "func ListUsersSortByKeys[") {
@@ -189,6 +218,12 @@ func TestGenerate_OrderChainDuplicateDoesNotCompile(t *testing.T) {
 		"lastkey": "\to := " + orderChainExpr("gen", [2]string{"CreatedAt", asc}, [2]string{"Email", asc}, [2]string{"ID", asc}) + "\n" +
 			"\t_ = gen.ListUsersSortByID(o, runtime.Desc) // DUP\n",
 		"nested": "\t_ = gen.ListUsersSortByEmail(gen.ListUsersSortByEmail(gen.NewListUsersSortOrder(), runtime.Asc), runtime.Desc) // DUP\n",
+		// The states must be distinct underlying types, or a conversion
+		// would hand a used key back: Order[Free, …](chain holding it).
+		"convert": "\to := " + orderChainExpr("gen", [2]string{"Email", asc}) + "\n" +
+			"\t_ = gen.ListUsersSortOrder[runtime.OrderKeyFree, runtime.OrderKeyFree, runtime.OrderKeyFree](o) // DUP\n",
+		"convert1": "\to := gen1.ListUsersSortByEmail(gen1.NewListUsersSortOrder(), runtime.Asc)\n" +
+			"\t_ = gen1.ListUsersSortOrder[runtime.OrderKeyFree](o) // DUP\n",
 		// The one-key block's function has no type parameters, so the
 		// refusal there is an assignability error, not failed inference.
 		"onekey": "\to := gen1.ListUsersSortByEmail(gen1.NewListUsersSortOrder(), runtime.Asc)\n" +
@@ -201,7 +236,7 @@ func TestGenerate_OrderChainDuplicateDoesNotCompile(t *testing.T) {
 	wantLine := map[string]int{}
 	for name, body := range cases {
 		src := head + body + "}\n"
-		if name == "onekey" {
+		if name == "onekey" || name == "convert1" {
 			src = strings.Replace(src, "\"sqletchgen/gen\"", "gen1 \"sqletchgen/gen1\"", 1)
 		}
 		pkgs[name] = map[string][]byte{"main.go": []byte(src)}
@@ -223,8 +258,14 @@ func TestGenerate_OrderChainDuplicateDoesNotCompile(t *testing.T) {
 			continue
 		}
 		at := fmt.Sprintf("%s/main.go:%d:", name, wantLine[name])
-		if !strings.Contains(string(out), at) || !strings.Contains(string(out), "OrderKeyUsed") {
-			t.Errorf("%s: want a type error at %s naming OrderKeyUsed, got:\n%s", name, at, out)
+		// A refused call names the state the chain is in; a refused
+		// conversion says "cannot convert".
+		why := "OrderKeyUsed"
+		if strings.HasPrefix(name, "convert") {
+			why = "cannot convert"
+		}
+		if !strings.Contains(string(out), at) || !strings.Contains(string(out), why) {
+			t.Errorf("%s: want a type error at %s saying %q, got:\n%s", name, at, why, out)
 		}
 		if n := strings.Count(string(out), "main.go:"); n != 1 {
 			t.Errorf("%s: want exactly one error, got %d:\n%s", name, n, out)
@@ -365,21 +406,19 @@ func main() {
 	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(main), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	type result struct {
-		out []byte
-		err error
+	ctx, cancel := context.WithTimeout(context.Background(), orderChainBuildDeadline)
+	defer cancel()
+	out, err := goInModuleContext(ctx, dir, "run", ".")
+	if ctx.Err() != nil {
+		t.Fatalf("the generated module did not build and run within %v: the 64-key chain must compile in time linear in the key count\n%s",
+			orderChainBuildDeadline, out)
 	}
-	done := make(chan result, 1)
-	go func() {
-		out, err := goInModule(dir, "run", ".")
-		done <- result{out, err}
-	}()
-	select {
-	case r := <-done:
-		if r.err != nil {
-			t.Fatalf("chain and slice disagree: %v\n%s", r.err, r.out)
-		}
-	case <-time.After(3 * time.Minute):
-		t.Fatal("the generated module did not build and run within 3 minutes: the 64-key chain must compile in time linear in the key count")
+	if err != nil {
+		t.Fatalf("chain and slice disagree: %v\n%s", err, out)
 	}
 }
+
+// orderChainBuildDeadline bounds the build of the 64-key package. An
+// ordinary build takes seconds; the exponential one it guards against
+// does not finish.
+const orderChainBuildDeadline = 3 * time.Minute

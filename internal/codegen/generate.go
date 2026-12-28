@@ -1773,11 +1773,12 @@ func orderChainFunc(prefix, key string) string {
 
 // writeOrderChain emits one @order-by block's typed key chain (design
 // 27): a generic type with one type parameter per key, a constructor
-// whose every argument is runtime.OrderKeyFree, and one function per
+// whose every type argument is runtime.OrderKeyFree, and one function per
 // key. A key's function accepts only a chain whose parameter for that
 // key is OrderKeyFree and returns the chain with it replaced by
 // OrderKeyUsed, so the result cannot be passed to the same function
-// again.
+// again — nor converted back, since the type's first field makes each
+// state a distinct underlying type.
 //
 // These are functions, not methods, on purpose: the compiler
 // instantiates every method of an instantiated type, and a method
@@ -1806,13 +1807,22 @@ func writeOrderChain(w *strings.Builder, om orderMeta, prefix string) {
 	recv := om.chainName + "[" + strings.Join(all, ", ") + "]"
 
 	fmt.Fprintf(w, "// %s is a %s key selection under construction. Each\n", om.chainName, GoName(om.o.Param))
-	fmt.Fprintf(w, "// %sBy… function adds one key, in priority order, and can be\n", prefix)
+	fmt.Fprintf(w, "// %sBy<Key> function adds one key, in priority order, and can be\n", prefix)
 	fmt.Fprintf(w, "// applied once per selection: adding a key twice does not compile,\n")
 	fmt.Fprintf(w, "// whatever the direction. Keys returns the selection for the params\n")
 	fmt.Fprintf(w, "// struct. A selection computed at run time is written as a\n")
 	fmt.Fprintf(w, "// []%s instead.\n", om.typeName)
-	fmt.Fprintf(w, "type %s[%s runtime.OrderKeyState] struct {\n\tkeys []%s\n}\n\n",
-		om.chainName, strings.Join(all, ", "), om.typeName)
+	// The zero-size first field mentions every type parameter. Without
+	// it all states would share one underlying type, and an explicit
+	// conversion — Order[Free, Free](chainHoldingEmail) — would hand a
+	// used key back. It comes first: a trailing zero-size field would
+	// make the compiler pad the struct.
+	state := make([]string, n)
+	for i := range state {
+		state[i] = "_ " + all[i]
+	}
+	fmt.Fprintf(w, "type %s[%s runtime.OrderKeyState] struct {\n\t_ [0]struct{ %s }\n\tkeys []%s\n}\n\n",
+		om.chainName, strings.Join(all, ", "), strings.Join(state, "; "), om.typeName)
 
 	fmt.Fprintf(w, "// New%s starts an empty selection.\n", om.chainName)
 	fmt.Fprintf(w, "func New%s() %s {\n\treturn %s{}\n}\n\n", om.chainName, fresh, fresh)
@@ -1829,6 +1839,8 @@ func writeOrderChain(w *strings.Builder, om orderMeta, prefix string) {
 			typeParams = "[" + strings.Join(others, ", ") + " runtime.OrderKeyState]"
 		}
 		used := inst(i, "runtime.OrderKeyUsed")
+		fmt.Fprintf(w, "// %s adds the %s key to a selection that does not hold it yet.\n",
+			orderChainFunc(prefix, k.Name), k.Name)
 		fmt.Fprintf(w, "func %s%s(o %s, d runtime.OrderDirection) %s {\n",
 			orderChainFunc(prefix, k.Name), typeParams, inst(i, "runtime.OrderKeyFree"), used)
 		fmt.Fprintf(w, "\treturn %s{keys: runtime.OrderChainAppend(o.keys, %s%sAsc, d)}\n}\n\n",

@@ -1,12 +1,14 @@
 package codegen
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/moznion/go-sqletch/internal/diagnostics"
 	"github.com/moznion/go-sqletch/internal/dialect"
@@ -347,11 +349,26 @@ func scratchModule(t *testing.T, pkgs map[string]map[string][]byte) string {
 }
 
 // goInModule runs the go command in a scratchModule directory.
+func goInModule(dir string, args ...string) ([]byte, error) {
+	return goInModuleContext(context.Background(), dir, args...)
+}
+
+// goInModuleContext is goInModule under a context. When ctx ends, the
+// go command AND the processes it started (the compiler, the program
+// `go run` launched) are killed, and the call returns only after they
+// are gone, so nothing outlives the test or holds the scratch module
+// while t.TempDir removes it.
+//
 // Read-only (the default): the module's require graph is complete, so no
 // module resolution is attempted and GOPROXY=off keeps it hermetic/offline.
-func goInModule(dir string, args ...string) ([]byte, error) {
-	cmd := exec.Command("go", args...)
+func goInModuleContext(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GOFLAGS=-mod=readonly", "GOPROXY=off")
+	killWithChildren(cmd)
+	// A child that survives the kill (no process groups on this
+	// platform) may still hold the output pipe; do not wait for it
+	// forever.
+	cmd.WaitDelay = 10 * time.Second
 	return cmd.CombinedOutput()
 }

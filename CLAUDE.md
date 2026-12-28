@@ -985,9 +985,13 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   alone). `TestGenerate_OrderChainDeclarations` pins "`Keys` is the only
   method"; `TestGenerate_OrderChainMatchesSlice` builds a 64-key block
   under a deadline.
+- The chain struct's zero-size first field (`_ [0]struct{ _ K0; … }`)
+  is what makes each state a distinct underlying type. Without it
+  `Order[Free, Free](chain)` converts a used key back to free. Keep it
+  first (a trailing zero-size field pads the struct).
 - The claim is judged by the Go toolchain
-  (`TestGenerate_OrderChainDuplicateDoesNotCompile`), not by reading the
-  emitted text. Chain names are claimed with `claimType`; a name that is
+  (`TestGenerate_OrderChainDuplicateDoesNotCompile`, conversions
+  included), not by reading the emitted text. Chain names are claimed with `claimType`; a name that is
   both a `@choose`/`@order-by` constant and a generated type/function
   is SQLETCH310 (cross-check in `codegen.Generate`).
 

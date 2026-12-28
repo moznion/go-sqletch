@@ -87,6 +87,7 @@ For `@order-by(sort)` with keys `created_at`, `email`, `id` in query
 
 ```go
 type ListUsersSortOrder[K0, K1, K2 runtime.OrderKeyState] struct {
+    _    [0]struct{ _ K0; _ K1; _ K2 }
     keys []ListUsersSortKey
 }
 
@@ -143,10 +144,18 @@ ListUsersSortByCreatedAt(…, …)     no match: position 0 must be Free
 
 A key's function accepts only a chain whose position for that key is
 `OrderKeyFree`, is generic over every other position, and returns the
-chain with its own position set to `OrderKeyUsed`. The states are
-phantom types: they exist only in the type arguments. The chain's one
-field is unexported, so the functions are the only way to extend a
+chain with its own position set to `OrderKeyUsed`. The chain's fields
+are unexported, so the functions are the only way to extend a
 selection.
+
+The states carry no data, but they must be part of the chain's
+underlying type: Go converts between struct types whose underlying
+types are identical, so a chain made of `keys` alone could be
+converted to the all-free instantiation and given a used key again.
+The zero-size first field mentions every type parameter, which makes
+each state a distinct underlying type and the conversion a compile
+error. It is the first field because a trailing zero-size field makes
+the compiler pad the struct.
 
 Every function appends the key's `…Asc` or `…Desc` constant to a copy
 of the sequence, and `Keys()` returns a copy. A chain value is
@@ -214,8 +223,9 @@ beyond the existing one is involved.
 - **Must not compile**: a generated package plus callers that select a
   key twice (same direction, opposite direction, with another key in
   between, as the last key, nested in one expression, in a one-key
-  block) are built with the Go toolchain, and the test asserts one
-  error at the second call. A caller that selects each key once builds.
+  block) or convert a chain back to the all-free state are built with
+  the Go toolchain, and the test asserts one error at the offending
+  expression. A caller that selects each key once builds.
 - **Equivalence**: for every permutation of every subset of three keys
   and every direction assignment (79 selections), the chain's
   `Keys()` equals the slice written from the constants, and
