@@ -389,6 +389,10 @@ Rules for such a target:
   catalog does not hold, with a catalog that lacks the inheritance
   record), the model states that case instead of loosening the
   comparison.
+- **The weaver's record is read too**: the enforcement pass skips an
+  opted-out policy, so its reports cannot show a conjunct woven for one.
+  An opted-out policy must record no conjunct, and every other policy
+  that applies by name must record one.
 - **Every edge points to an earlier relation**, so each byte string
   decodes to a legal schema and a shrunk input stays one. Edges
   PostgreSQL would refuse (a partition with two parents, an ordinary
