@@ -463,12 +463,13 @@ nothing.
   filters them unless the query opts out. For a statement that changes
   rows the expectation is both tables afterwards; the statement runs in
   a transaction that is rolled back. The expected reports are
-  (code, annotation) pairs: SQLETCH126 for an annotation that names an
-  unknown or inapplicable policy or contradicts another, SQLETCH127 at
-  the query's header.
+  (code, position, policy) triples: SQLETCH126 at an annotation that
+  names an unknown or inapplicable policy or contradicts another,
+  SQLETCH127 at the query's header for each policy that asks for an
+  annotation and has none.
 - **Every permutation of the declarations is run** and compared with
   that one expectation: rows or resulting state, the reports as a
-  multiset of (code, position), and what the weaver records per policy.
+  multiset of those triples, and what the weaver records per policy.
   The woven text and the placeholder numbers may differ between orders.
 - **A refusal instead of rows** (SQLETCH125/124) is accepted only where
   a restricting policy's table is read in a subquery, and it must then

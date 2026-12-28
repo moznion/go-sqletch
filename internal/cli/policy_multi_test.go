@@ -205,13 +205,31 @@ func (c multiCase) active(i int) bool {
 }
 
 type diagKey struct {
-	code  diagnostics.Code
-	start int
+	code   diagnostics.Code
+	start  int
+	policy string
+}
+
+func (k diagKey) String() string { return fmt.Sprintf("%s@%d/%s", k.code, k.start, k.policy) }
+
+// reportedPolicy is the policy a diagnostic's message names (in quotes).
+func reportedPolicy(message string) string {
+	names := []string{"nopol"}
+	for _, pp := range policyPool {
+		names = append(names, pp.name)
+	}
+	for _, n := range names {
+		if strings.Contains(message, strconv.Quote(n)) {
+			return n
+		}
+	}
+	return "?"
 }
 
 // wantDiags are the reports the annotation rules ask for (design 14 §12),
-// as (code, position): position = the annotation's index for SQLETCH126,
-// -1 (the query's header) for SQLETCH127.
+// as (code, position, policy): position = the annotation's index for
+// SQLETCH126, -1 (the query's header) for SQLETCH127; the policy is the
+// one the annotation names, or the one that asks for an annotation.
 func (c multiCase) wantDiags() []diagKey {
 	declared := func(name string) (int, bool) {
 		for i, p := range c.pols {
@@ -226,17 +244,17 @@ func (c multiCase) wantDiags() []diagKey {
 		i, ok := declared(a.name)
 		switch {
 		case !ok:
-			out = append(out, diagKey{diagnostics.CodePolicyBadOptOut, ai})
+			out = append(out, diagKey{diagnostics.CodePolicyBadOptOut, ai, a.name})
 		case !a.optOut && c.annotated(a.name, true):
-			out = append(out, diagKey{diagnostics.CodePolicyBadOptOut, ai})
+			out = append(out, diagKey{diagnostics.CodePolicyBadOptOut, ai, a.name})
 		case !c.applies(i):
-			out = append(out, diagKey{diagnostics.CodePolicyBadOptOut, ai})
+			out = append(out, diagKey{diagnostics.CodePolicyBadOptOut, ai, a.name})
 		}
 	}
 	for i, p := range c.pols {
 		name := policyPool[p].name
 		if c.require[i] && c.applies(i) && !c.annotated(name, true) && !c.annotated(name, false) {
-			out = append(out, diagKey{diagnostics.CodePolicyUnannotated, -1})
+			out = append(out, diagKey{diagnostics.CodePolicyUnannotated, -1, name})
 		}
 	}
 	return out
@@ -356,7 +374,7 @@ func (c multiCase) wantResult() []string {
 
 // multiRun is what one order of the declarations did.
 type multiRun struct {
-	diags   []string // code@position, sorted
+	diags   []string // code@position/policy, sorted
 	refused bool     // the weaver or Enforce refused the query (SQLETCH125/124)
 	woven   []string // name:optedOut:conjuncts, sorted
 	result  []string
@@ -423,7 +441,7 @@ func runMulti(t *testing.T, d leakDialect, eng leakEngine, c multiCase, order []
 		if !ok {
 			pos = 1000 + dg.Span.Start
 		}
-		run.diags = append(run.diags, fmt.Sprintf("%s@%d", dg.Code, pos))
+		run.diags = append(run.diags, diagKey{dg.Code, pos, reportedPolicy(dg.Message)}.String())
 	}
 	slices.Sort(run.diags)
 	for _, w := range wres.Woven {
@@ -495,7 +513,7 @@ func checkMultiPolicy(t *testing.T, d leakDialect, eng leakEngine, c multiCase) 
 	t.Helper()
 	var want []string
 	for _, k := range c.wantDiags() {
-		want = append(want, fmt.Sprintf("%s@%d", k.code, k.start))
+		want = append(want, k.String())
 	}
 	slices.Sort(want)
 	var wantWoven []string
