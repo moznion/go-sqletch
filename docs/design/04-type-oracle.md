@@ -365,7 +365,11 @@ After all `Desc`s are in hand (from cache or live):
 
   What counts as reading the column follows the server: an item that is
   one unqualified name or an integer constant, parenthesized or not. A
-  parameter without an alias has the name `"?column?"`. `GROUP BY`
+  parameter without an alias has the name `"?column?"`; a cast alone
+  gives the column another name, so for an item that reads this name
+  the hint shows the cast with the item's own text as the alias
+  (`:q::text AS "?column?"`), never a name made from the parameter,
+  which can be a reserved word. `GROUP BY`
   also takes its items out of grouping sets and out of rows written
   without `ROW`, at any depth (`GROUP BY (v, u.id)`); a row in
   `ORDER BY` and an explicit `ROW(…)` are expressions over the `FROM`

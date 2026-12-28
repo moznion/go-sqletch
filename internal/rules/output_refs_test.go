@@ -146,15 +146,26 @@ func TestUntypedOutputRef_SpanIsTheItemInTheTemplate(t *testing.T) {
 }
 
 // A cast renames a column without an alias, so for an item that uses the
-// implicit name the hint must give the column a name as well.
+// implicit name the hint must give the column a name as well. It keeps
+// the name the item already reads: a name made from the parameter can be
+// a reserved word (`limit`), which the item could not use unquoted.
 func TestUntypedOutputRef_HintNamesAnUnaliasedColumn(t *testing.T) {
-	src := "-- name: Q :many\nSELECT :q FROM users AS u\n@order-by(sort)\n@key(a)\n\"?column?\"\n@key(b)\n1\n@end\nLIMIT :q::bigint;\n"
-	diags := checkR1(t, src)
-	if len(diags) != 2 {
-		t.Fatalf("diagnostics = %+v, want two", diags)
-	}
-	if byName, byPosition := diags[0].Hint, diags[1].Hint; !strings.Contains(byName, ":q::text AS q") || strings.Contains(byPosition, " AS ") {
-		t.Errorf("hints:\n by name     %q (want a cast and an alias)\n by position %q (want the cast alone)", byName, byPosition)
+	for _, param := range []string{"q", "limit", "order"} {
+		src := "-- name: Q :many\nSELECT :" + param + " FROM users AS u\n@order-by(sort)\n@key(a)\n\"?column?\"\n@key(b)\n1\n@end\nLIMIT :" + param + "::bigint;\n"
+		diags := checkR1(t, src)
+		if len(diags) != 2 {
+			t.Fatalf(":%s: diagnostics = %+v, want two", param, diags)
+		}
+		byName, byPosition := diags[0].Hint, diags[1].Hint
+		if want := "`:" + param + "::text AS \"?column?\"`"; !strings.Contains(byName, want) {
+			t.Errorf(":%s: hint by name %q, want the rewrite %s", param, byName, want)
+		}
+		if strings.Contains(byName, " AS "+param) {
+			t.Errorf(":%s: hint by name %q uses the parameter's name as an unquoted alias", param, byName)
+		}
+		if want := "`:" + param + "::text`"; !strings.Contains(byPosition, want) || strings.Contains(byPosition, " AS ") {
+			t.Errorf(":%s: hint by position %q, want the cast alone (%s)", param, byPosition, want)
+		}
 	}
 }
 

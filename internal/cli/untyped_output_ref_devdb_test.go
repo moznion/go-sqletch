@@ -282,3 +282,47 @@ func TestUntypedOutputRef_ReviewedForms(t *testing.T) {
 		})
 	}
 }
+
+// A parameter may be named like a reserved word. The rewrite the hint
+// shows is applied as written, the keys stay as they are, and every sort
+// selection must then work on the server: an alias made from the
+// parameter's name (`AS limit`) would be a syntax error in ORDER BY.
+func TestUntypedOutputRef_HintWorksForAReservedParameterName(t *testing.T) {
+	e := newShapeEngine(t)
+	for _, param := range []string{"limit", "order", "q"} {
+		t.Run(param, func(t *testing.T) {
+			src := "-- name: Q :many\nSELECT :" + param + " FROM su" + e.sfx + " AS u\n" +
+				"@order-by(sort)\n@key(a)\nu.name\n@key(b)\n\"?column?\"\n@end\nLIMIT :" + param + "::bigint;\n"
+			file, diags := template.NewScanner(e.drv.profile).ScanFile("q.sql", []byte(src))
+			if len(diags) != 0 {
+				t.Fatalf("scan: %+v", diags)
+			}
+			_, _, diags, err := scanChecks(e.drv, nil, file.Queries[0], 4096, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(diags) != 1 || diags[0].Code != diagnostics.CodeUntypedOutputRef {
+				t.Fatalf("diagnostics = %+v, want one SQLETCH135", diags)
+			}
+			// The rewrite is the hint's text between backquotes.
+			hint := diags[0].Hint
+			open := strings.IndexByte(hint, '`')
+			end := strings.LastIndexByte(hint, '`')
+			if open < 0 || end <= open {
+				t.Fatalf("the hint shows no rewrite: %q", hint)
+			}
+			rewrite := hint[open+1 : end]
+			fixed := strings.Replace(src, "SELECT :"+param+" FROM", "SELECT "+rewrite+" FROM", 1)
+			if fixed == src {
+				t.Fatalf("the rewrite %q was not applied", rewrite)
+			}
+			q, rs, ok := e.accepted(fixed, everyRendering)
+			if !ok {
+				t.Fatalf("the hinted rewrite is rejected:\n%s", fixed)
+			}
+			if broken := e.unsound(t, q, rs); len(broken) != 0 {
+				t.Errorf("the hinted rewrite has broken shapes: %+v\n%s", broken, fixed)
+			}
+		})
+	}
+}

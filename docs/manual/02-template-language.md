@@ -877,7 +877,9 @@ returns `runtime.ErrOrderKey` before any SQL is sent.
   for the `ORDER BY` and `GROUP BY` cases of a `@choose`, for a
   parameter without an alias that is sorted by as `"?column?"`, and for
   a `GROUP BY` item inside a row or a grouping set
-  (`GROUP BY (v, u.id)`, `ROLLUP (v)`).
+  (`GROUP BY (v, u.id)`, `ROLLUP (v)`). A cast alone renames a column
+  without an alias, so there keep the name the key reads:
+  `:q::text AS "?column?"`.
 
 ---
 

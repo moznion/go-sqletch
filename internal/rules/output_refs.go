@@ -43,10 +43,12 @@ func checkUntypedOutputRefs(profile dialect.LexerProfile, tree dialect.Tree, r a
 			continue // skeleton text is in every shape
 		}
 		span := owner.Raw()
+		written := "" // the item as the author wrote it
 		if tOff, synth := r.Map.ToTemplate(ref.Loc); !synth {
 			span.Start, span.End = tOff, tOff+1
 			if tok, err := profile.NextToken([]byte(r.SQL), ref.Loc); err == nil && tok.End > tok.Start {
 				span.End = tOff + tok.End - tok.Start
+				written = r.SQL[tok.Start:tok.End]
 			}
 		}
 		if seen[span.Start] {
@@ -57,9 +59,12 @@ func checkUntypedOutputRefs(profile dialect.LexerProfile, tree dialect.Tree, r a
 		d := diagnostics.Errorf(diagnostics.CodeUntypedOutputRef, span,
 			"this item reads the result column that is the parameter %q without a cast: PostgreSQL types the parameter as text when a sort or grouping item reads its column and from the rest of the query otherwise, so its type would depend on whether this part is selected (premise P1)",
 			":"+name)
-		if ref.ImplicitName {
-			// A cast alone renames the column, and the item would name nothing.
-			d = d.WithHint("cast the parameter in the select list and name the column, then use that name here: `:%s::text AS %s`", name, name)
+		if ref.ImplicitName && written != "" {
+			// A cast alone renames the column, and the item would name
+			// nothing. The alias is the item's own text, so the item stays
+			// as it is: a name made from the parameter can be a reserved
+			// word (`limit`), which no item reads unquoted.
+			d = d.WithHint("cast the parameter in the select list and keep the column's name, which a cast alone would change: `:%s::text AS %s`", name, written)
 		} else {
 			d = d.WithHint("cast the parameter in the select list: `:%s::text`", name)
 		}
