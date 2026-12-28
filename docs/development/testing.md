@@ -246,7 +246,9 @@ and template DoS is a known limitation).
 5. Rules that depend on the schema's structure, against a model of that
    structure (§7.5; `FuzzPolicyRelationCoverage`: a query is refused
    exactly when it reads a designated table's rows under another name).
-6. Robustness/determinism of offline oracles (`FuzzNativeDescribe`).
+6. What the runtime composes from a caller's value, against the rows the
+   logical parameters ask for (§7.6; `FuzzPolicyWeaveTreeBinds_SQLite`).
+7. Robustness/determinism of offline oracles (`FuzzNativeDescribe`).
 
 Inputs crossing the trust boundary (LSP inbound frames, committed cache
 files) SHOULD have robustness targets.
@@ -282,7 +284,7 @@ files) SHOULD have robustness targets.
   depends on bind order: with one value for all of them, a rendering
   whose placeholders and bind order disagree runs as intended
   (`bindOrderLeak`, `mutatingBindOrderLeak`,
-  `checkFilterTreeBindOrder`).
+  `checkFilterTreeBindOrder`; §7.6 draws every value separately).
 - **No execution outside a rolled-back transaction for a statement that
   can modify rows**, decided from the statement (its kind, a
   data-modifying CTE), never from whether it returns rows: `DELETE …
@@ -311,8 +313,8 @@ files) SHOULD have robustness targets.
 
 | Lane | Targets | Budget | Corpus |
 |---|---|---|---|
-| PR smoke (`ci.yml`) | the ten plain targets | 30 s each | empty every run |
-| Nightly (`fuzz-nightly.yml`) | all fifteen, server dialects included | 10 min each (dispatchable) | committed to the `fuzz-corpus` branch, compounding |
+| PR smoke (`ci.yml`) | the eleven plain targets | 30 s each | empty every run |
+| Nightly (`fuzz-nightly.yml`) | all sixteen, server dialects included | 10 min each (dispatchable) | committed to the `fuzz-corpus` branch, compounding |
 | Seeds in `go test` | every target | — | `f.Add` + `testdata/fuzz/` |
 
 The SMT check of §7.4 is a separate nightly workflow
@@ -404,6 +406,40 @@ Rules for such a target:
   inheritance, a shared descendant, partitions, views over views,
   unknown reads, a name in two schemas, each catalog age and each query
   form have a floor (`TestPolicyRelationCoverage_GeneratorIsLive`).
+
+### 7.6 Rows computed from the logical parameters
+
+A `@filter-tree` value is built by the caller, so the statement that
+runs exists only after `runtime` composed it, and its binds come from
+three places: the policy's parameter, the template's own parameters and
+each leaf's arguments. `FuzzPolicyWeaveTreeBinds_SQLite`
+(`internal/cli`, with `TestPolicyWeaveNoLeak_TreeBinds_*` on PostgreSQL
+and MySQL) checks the result of that statement, not its text.
+
+- **The expectation is the result, computed in Go**: the fixture's rows
+  are mirrored as Go values (`fixtureOrders`, compared with the engine's
+  table by `TestTreeBinds_FixtureMirror_*`), and a three-valued
+  evaluator applies the tenant, the template's conjuncts and the tree to
+  them. It reads neither the composed SQL nor the bind plan.
+- **Every value is drawn separately**: the tenant, each template
+  parameter and each argument of each leaf. A plan that hands one value
+  to another placeholder returns other rows. Templates put parameters
+  before the tree, inside a join's ON and after the tree, use one
+  parameter twice, and declare predicates with two parameters, with one
+  parameter in two places and with none.
+- **The statement is composed the way generated code composes it**:
+  `codegen.BuildFrags` on the woven template, one shared
+  `runtime.ComposedCache` for all cases (a plan cached for one tree is
+  served to the next tree of the same structure), `runtime.ResolveArgs`
+  with nil in the slots the tree owns. The cached composition is
+  compared with a fresh one.
+- **Trees the runtime must refuse are part of the space**: the zero tree
+  where one is required, trees past the caps (the generator goes to
+  depth 10 and 40 nodes), an undeclared predicate, a wrong number of
+  arguments. The expected error is computed from the tree as the caller
+  wrote it.
+- **Placeholder styles are both run**: numbered on PostgreSQL, one `?`
+  per occurrence on SQLite and MySQL.
 
 ## 8. Gates before a change is "done"
 

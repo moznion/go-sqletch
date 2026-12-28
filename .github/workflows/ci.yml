@@ -110,6 +110,8 @@ jobs:
         run: go test ./internal/policy -run '^$' -fuzz='^FuzzPolicyRelationCoverage$' -fuzztime=30s
       - name: Policy-weave tenant-leak fuzz, SQLite engine (30s)
         run: go test ./internal/cli -run '^$' -fuzz=FuzzPolicyWeaveNoLeak_SQLite -fuzztime=30s
+      - name: Filter-tree bind fuzz, SQLite engine (30s)
+        run: go test ./internal/cli -run '^$' -fuzz='^FuzzPolicyWeaveTreeBinds_SQLite$' -fuzztime=30s
       - name: Nullability verdict soundness fuzz, SQLite engine (30s)
         run: go test ./internal/cli -run '^$' -fuzz=FuzzNullabilitySound_SQLite -fuzztime=30s
       # A crasher is written to testdata/fuzz/<target>/ inside the runner.
