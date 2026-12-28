@@ -57,6 +57,7 @@ jobs:
           - { pkg: ./internal/policy, target: FuzzPolicyRelationCoverage }
           - { pkg: ./internal/cli, target: FuzzPolicyWeaveNoLeak_SQLite }
           - { pkg: ./internal/cli, target: FuzzPolicyWeaveTreeBinds_SQLite }
+          - { pkg: ./internal/cli, target: FuzzPolicySetOrder_SQLite }
           - { pkg: ./internal/cli, target: FuzzNullabilitySound_SQLite }
           # Server dialects: every fuzz worker process starts its own
           # testcontainers database, so keep the worker count small.

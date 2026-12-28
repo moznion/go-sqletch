@@ -81,3 +81,16 @@ func TestPolicyWeaveNoLeak_TreeBinds_MySQL(t *testing.T) {
 	checkFixedTreeCases(t, h)
 	checkTreeBindCorpus(t, h, 1000)
 }
+
+// The policy-set property on the server dialects.
+func TestPolicyWeaveNoLeak_PolicySet_Postgres(t *testing.T) {
+	eng := newPostgresLeakEngine(t)
+	checkFixedMultiCases(t, postgresLeakDialect, eng)
+	checkMultiCorpus(t, postgresLeakDialect, eng, 600)
+}
+
+func TestPolicyWeaveNoLeak_PolicySet_MySQL(t *testing.T) {
+	d, eng := mysqlLeakDialectFor(), newMySQLLeakEngine(t)
+	checkFixedMultiCases(t, d, eng)
+	checkMultiCorpus(t, d, eng, 600)
+}
