@@ -153,6 +153,35 @@ type UnsettledQualifiers interface {
 	UnsettledQualifiers() []string
 }
 
+// OutputRef is one ORDER BY or GROUP BY item that reads a result column
+// which is a parameter without a cast (see UntypedOutputReader).
+type OutputRef struct {
+	Loc int // byte offset of the item in the parsed SQL
+	// Param is the number of the placeholder that the result column is
+	// (1 for $1).
+	Param int
+}
+
+// UntypedOutputReader is an optional Tree capability, for an engine that
+// infers parameter types and lets ORDER BY and GROUP BY read a result
+// column by its name or position. PostgreSQL gives a result column that
+// is nothing but a parameter (`SELECT $1 AS v`) the type text as soon as
+// such an item reads it, and otherwise leaves the type to the clauses
+// analyzed later (LIMIT, OFFSET). An item that is not in every shape
+// therefore makes the parameter's type depend on the shape. Only the
+// PostgreSQL facade has it: the other dialects take parameter types from
+// annotations.
+type UntypedOutputReader interface {
+	// UntypedOutputRefs returns the items of the statement's own ORDER BY
+	// and GROUP BY, grouping sets included, that are a bare name or an
+	// integer and may read such a result column. It over-reports where the
+	// tree does not settle the reading: a GROUP BY name that is also a
+	// column of the FROM clause, and a position behind a star. The query
+	// of an INSERT … SELECT counts as the statement's own. nil for a set
+	// operation, which types its columns before the ORDER BY.
+	UntypedOutputRefs() []OutputRef
+}
+
 // CTEDef is one WITH-list definition.
 type CTEDef struct {
 	Name      string

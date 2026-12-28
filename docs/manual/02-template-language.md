@@ -869,6 +869,12 @@ returns `runtime.ErrOrderKey` before any SQL is sent.
   verified whole.
 - `FETCH FIRST … WITH TIES` makes `ORDER BY` mandatory, so a `@default`
   is required (`SQLETCH123`).
+- On PostgreSQL a key (or a `@default` item) may not read a result
+  column that is a parameter without a cast, by name or by position
+  (`SQLETCH135`). With `SELECT :q AS v`, the key `v` makes the server
+  type `:q` as text; without the key, a later `LIMIT :q` makes it
+  `bigint`, and that shape fails. Write `:q::text AS v`. The same holds
+  for the `ORDER BY` and `GROUP BY` cases of a `@choose`.
 
 ---
 

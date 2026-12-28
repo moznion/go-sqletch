@@ -303,6 +303,16 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   parameter types per shape; this check is what upholds P1, and
   `FuzzShapesSound_Postgres` tests the whole claim in both directions
   (accepted ⇒ sound, rejected by an interaction ⇒ broken).
+- SQLETCH135 (owner decision 2026-12-28, design 04 §5): on PostgreSQL an
+  ORDER BY / GROUP BY item of an @order-by or @choose block may not
+  read, by name or position, a result column that is a bare parameter
+  (`SELECT :q AS v` + key `v`). It makes `:q` text without binding it,
+  so no interaction shape sees it (nightly finding: `LIMIT :q::bigint`
+  failed in every shape without the key). Refused whether or not the
+  parameter occurs again — do not narrow it to a list of later-analyzed
+  clauses. `dialect.UntypedOutputReader` (PostgreSQL facade only,
+  INSERT … SELECT included) over-reports on purpose; skeleton items stay
+  legal. Engine evidence: `TestUntypedOutputRef_EngineClaims`.
 - `EXPLAIN (GENERIC_PLAN)` output must go through pgconn's raw simple
   query (pgx's Query/Exec layers reject bare $n placeholders).
 

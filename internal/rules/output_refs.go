@@ -1,0 +1,63 @@
+package rules
+
+import (
+	"github.com/moznion/go-sqletch/internal/ast"
+	"github.com/moznion/go-sqletch/internal/diagnostics"
+	"github.com/moznion/go-sqletch/internal/dialect"
+	"github.com/moznion/go-sqletch/internal/template"
+)
+
+// checkUntypedOutputRefs upholds premise P1 where no rendering can: a
+// sort or grouping item of an @order-by or @choose block that reads a
+// result column which is a parameter without a cast (SQLETCH135).
+// PostgreSQL types such a parameter as text when the item is there and
+// from the clauses it analyzes later (LIMIT, OFFSET) when it is not, and
+// the item binds no parameter, so the shapes that verify the parameter's
+// occurrences do not tell the two apart.
+//
+// Any such item is refused, whether or not the parameter occurs again:
+// the cast is always a fix, and a list of the clauses that are analyzed
+// after ORDER BY would have to be complete. seen holds the template
+// offsets already reported, so that an item is reported once for all
+// renderings.
+func checkUntypedOutputRefs(profile dialect.LexerProfile, tree dialect.Tree, r ast.Rendering,
+	seen map[int]bool) []diagnostics.Diagnostic {
+
+	reader, ok := tree.(dialect.UntypedOutputReader)
+	if !ok {
+		return nil
+	}
+	var diags []diagnostics.Diagnostic
+	for _, ref := range reader.UntypedOutputRefs() {
+		var owner template.Item
+		for _, fr := range r.Frags {
+			if ref.Loc < fr.Start || ref.Loc >= fr.End {
+				continue
+			}
+			switch fr.Item.(type) {
+			case *template.OrderBy, *template.Choose:
+				owner = fr.Item
+			}
+		}
+		if owner == nil || ref.Param < 1 || ref.Param > len(r.ParamsSeq) {
+			continue // skeleton text is in every shape
+		}
+		span := owner.Raw()
+		if tOff, synth := r.Map.ToTemplate(ref.Loc); !synth {
+			span.Start, span.End = tOff, tOff+1
+			if tok, err := profile.NextToken([]byte(r.SQL), ref.Loc); err == nil && tok.End > tok.Start {
+				span.End = tOff + tok.End - tok.Start
+			}
+		}
+		if seen[span.Start] {
+			continue
+		}
+		seen[span.Start] = true
+		name := r.ParamsSeq[ref.Param-1]
+		diags = append(diags, diagnostics.Errorf(diagnostics.CodeUntypedOutputRef, span,
+			"this item reads the result column that is the parameter %q without a cast: PostgreSQL types the parameter as text when a sort or grouping item reads its column and from the rest of the query otherwise, so its type would depend on whether this part is selected (premise P1)",
+			":"+name).
+			WithHint("cast the parameter in the select list: `:%s::text`", name))
+	}
+	return diags
+}

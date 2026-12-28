@@ -345,6 +345,24 @@ After all `Desc`s are in hand (from cache or live):
   there. The fix is an explicit cast at every occurrence. An interaction
   that the server rejects outright is `SQLETCH201`/`SQLETCH202`, and
   only the first one per query is reported.
+- **Items that decide a type without binding the parameter**
+  (`SQLETCH135`, PostgreSQL). The shapes above follow the parts that
+  bind a parameter. An `ORDER BY` or `GROUP BY` item that reads a
+  result column which is nothing but a parameter (`SELECT $1 AS v …
+  ORDER BY v`, also by position) binds nothing and still makes the
+  server type the parameter as text, before it analyzes `LIMIT` and
+  `OFFSET`. In an `@order-by` or `@choose` block the item is not in
+  every shape, so it is rejected. The check needs no catalog and runs
+  with R1 over every rendering (`rules.checkUntypedOutputRefs`): the
+  facade reports the items (`dialect.UntypedOutputReader`, PostgreSQL
+  only, the query of an `INSERT … SELECT` included), and the rule keeps
+  those that lie in such a block's emission. Skeleton items are in
+  every shape and stay legal. The facade reports an item whenever the
+  tree does not settle what it reads: a `GROUP BY` name that is also a
+  column of the `FROM` clause, and a position behind a star. The rule
+  does not ask whether the parameter occurs again: the cast in the
+  select list is always a fix. `TestUntypedOutputRef_EngineClaims`
+  pins the server behavior.
 
 ## 6. Property test (soundness harness)
 

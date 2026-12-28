@@ -105,6 +105,7 @@ const (
 	CodePolicyBadOptOut   Code = "SQLETCH126" // @policy-optout names an unknown or inapplicable policy
 	CodePolicyUnannotated Code = "SQLETCH127" // require_annotation: the query neither applies nor opts out
 	CodePolicyViewRead    Code = "SQLETCH134" // a view over a designated table is read, and the policy cannot scope it (128–133 are retired lint spellings)
+	CodeUntypedOutputRef  Code = "SQLETCH135" // an @order-by/@choose sort or grouping item reads a result column that is a parameter without a cast (premise P1)
 )
 
 // Performance-lint codes (docs/design/24-performance-lints.md), in
