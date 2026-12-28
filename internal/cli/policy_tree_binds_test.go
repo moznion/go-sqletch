@@ -358,7 +358,15 @@ func decodeTreeCase(data []byte) treeCase {
 	c.required = flags&1 != 0
 	c.variant = (flags >> 1) % 3
 	c.tid = int64(1 + (flags>>3)%2)
-	c.skip = int64(next() % 40)
+	// :skip occurs twice, as `<> :skip` and as `+ 100 <> :skip`. A value
+	// up to 39 can exclude a row through the first occurrence only, one
+	// from 101 through the second only (orders has ids 1 to 36, acc 1 to
+	// 3), so both ranges are drawn.
+	sb := next()
+	c.skip = int64(sb % 40)
+	if sb >= 160 {
+		c.skip = int64(101 + sb%36)
+	}
 	c.jv = int64(next() % 2)
 	c.lim = int64(1 + next()%40)
 	_, preds := treeTemplate(c.kind, c.required)
@@ -561,6 +569,51 @@ func newTreeBinds(tb testing.TB, d leakDialect, eng leakEngine, style runtime.St
 	return h
 }
 
+// fresh is h with an empty composition cache: what a new process holds.
+func (h *treeBinds) fresh() *treeBinds {
+	c := *h
+	c.cache = runtime.NewComposedCache(64)
+	return &c
+}
+
+// repaired is the case with every leaf of a declared predicate given the
+// number of arguments the predicate takes: the tree a caller meant, of
+// the same structure.
+func (c treeCase) repaired() treeCase {
+	_, preds := treeTemplate(c.kind, c.required)
+	var fix func(m *mtree) *mtree
+	fix = func(m *mtree) *mtree {
+		n := &mtree{op: m.op, pred: m.pred, args: slices.Clone(m.args)}
+		if m.op == tLeaf && m.pred >= 0 && m.pred < len(preds) {
+			for len(n.args) < preds[m.pred].arity {
+				n.args = append(n.args, 1)
+			}
+			n.args = n.args[:preds[m.pred].arity]
+		}
+		for _, k := range m.kids {
+			n.kids = append(n.kids, fix(k))
+		}
+		return n
+	}
+	c.tree = fix(c.tree)
+	return c
+}
+
+// checkInput judges one fuzz input from an empty cache, so that the
+// input alone reproduces what it finds. The cache is first filled by the
+// repaired case, then asked for the case itself, twice: a plan cached
+// for a valid tree must not be served to a tree of the same structure
+// that the runtime has to refuse, and a plan the case itself cached must
+// give the same rows again.
+func (h *treeBinds) checkInput(t *testing.T, data []byte) {
+	t.Helper()
+	f := h.fresh()
+	c := decodeTreeCase(data)
+	f.check(t, c.repaired())
+	f.check(t, c)
+	f.check(t, c)
+}
+
 func (h *treeBinds) key(kind int, required bool, variant int) string {
 	return fmt.Sprintf("Q%d_%t_%d", kind, required, variant)
 }
@@ -713,6 +766,11 @@ func fixedTreeCases() []treeCase {
 		with(func(c *treeCase) { c.tree = anyOf(leaf(0, 1), leaf(6)) }),
 		with(func(c *treeCase) { c.tree = anyOf(leaf(0, 1), leaf(1, 4)) }),
 		with(func(c *treeCase) { c.tree = anyOf(leaf(0, 1), leaf(4, 9)) }),
+		// The second occurrence of :skip: 101 excludes id 1 through
+		// `h.id + 100 <> :skip` and nothing through `h.id <> :skip`. A plan
+		// that binds another value there returns id 1.
+		with(func(c *treeCase) { c.tree = &mtree{op: tTrue}; c.skip = 101 }),
+		with(func(c *treeCase) { c.kind = tmplJoin; c.tree = &mtree{op: tTrue}; c.skip = 102 }),
 	}
 }
 
@@ -728,7 +786,7 @@ func checkFixedTreeCases(t *testing.T, h *treeBinds) {
 	t.Helper()
 	wantErrs := map[int]error{1: runtime.ErrFilterRequired, 13: runtime.ErrTreeTooLarge, 15: runtime.ErrTreeTooLarge,
 		16: runtime.ErrTreePredicate, 17: runtime.ErrTreeArity, 18: runtime.ErrTreeArity}
-	wantRows := map[int]int{0: 17, 2: 17, 3: 0, 4: 6, 12: 6, 14: 11}
+	wantRows := map[int]int{0: 17, 2: 17, 3: 0, 4: 6, 12: 6, 14: 11, 19: 17, 20: 4}
 	for i, c := range fixedTreeCases() {
 		o := h.check(t, c)
 		if !errors.Is(o.err, wantErrs[i]) || (wantErrs[i] == nil && o.err != nil) {
@@ -741,6 +799,11 @@ func checkFixedTreeCases(t *testing.T, h *treeBinds) {
 			t.Errorf("case %d returns no row, so it shows nothing\n%s", i, c)
 		}
 		requireFixture(t, h.d, h.eng, c.String())
+	}
+	// Case 19, stated without the model: all of tenant 1's 18 orders but
+	// id 1.
+	if got := fixedTreeCases()[19].wantRows(rowPreds); len(got) != 17 || slices.Contains(got, "1") || !slices.Contains(got, "2") {
+		t.Errorf("case 19: the expectation is %q, want tenant 1's orders without id 1", got)
 	}
 }
 
@@ -794,7 +857,7 @@ func treeBindCorpus(n int) [][]byte {
 // them reach the property with something to show.
 func checkTreeBindCorpus(t *testing.T, h *treeBinds, n int) {
 	t.Helper()
-	var composed, withRows, multiLeaf, repeated, manyArgs int
+	var composed, withRows, multiLeaf, repeated, manyArgs, skipFirst, skipSecond int
 	errs := map[error]int{}
 	kinds := map[int]int{}
 	for _, data := range treeBindCorpus(n) {
@@ -806,6 +869,17 @@ func checkTreeBindCorpus(t *testing.T, h *treeBinds, n int) {
 		}
 		composed++
 		kinds[c.kind]++
+		// The key :skip is compared with: orders' id, or acc's in the join.
+		keys := int64(36)
+		if c.kind == tmplJoin {
+			keys = 3
+		}
+		switch {
+		case c.skip >= 1 && c.skip <= keys:
+			skipFirst++
+		case c.skip >= 101 && c.skip <= 100+keys:
+			skipSecond++
+		}
 		if o.rows > 0 {
 			withRows++
 		}
@@ -835,6 +909,8 @@ func checkTreeBindCorpus(t *testing.T, h *treeBinds, n int) {
 		{"tree past the caps", errs[runtime.ErrTreeTooLarge], n * 1 / 100},
 		{"unknown predicate", errs[runtime.ErrTreePredicate], n * 1 / 100},
 		{"wrong number of arguments", errs[runtime.ErrTreeArity], n * 2 / 100},
+		{"a row excluded through the first :skip", skipFirst, n * 20 / 100},
+		{"a row excluded through the second :skip", skipSecond, n * 15 / 100},
 		{"WHERE template", kinds[tmplWhere], n * 10 / 100},
 		{"LEFT JOIN template", kinds[tmplJoin], n * 10 / 100},
 		{"HAVING template", kinds[tmplHaving], n * 10 / 100},
@@ -842,6 +918,32 @@ func checkTreeBindCorpus(t *testing.T, h *treeBinds, n int) {
 		if c.got < c.want {
 			t.Errorf("%s: %d cases, want at least %d of %d", c.name, c.got, c.want, n)
 		}
+	}
+}
+
+// treeBindCacheSeeds are inputs whose tree the runtime must refuse while
+// the repaired tree of the same structure is valid: a leaf without its
+// argument, with one too many, and inside a combination.
+var treeBindCacheSeeds = [][]byte{
+	{0, 0, 0, 0, 0, 2, 2},
+	{0, 0, 0, 0, 0, 2, 1, 5, 6},
+	{0, 0, 0, 0, 0, 24, 2, 3, 1, 1, 2, 2, 1},
+}
+
+// Each of these inputs, alone and from an empty cache, shows a cache
+// that serves a valid tree's plan to a tree it must refuse.
+func TestTreeBinds_OneInputWarmsAndProbesTheCache_SQLite(t *testing.T) {
+	h := newTreeBinds(t, sqliteLeakDialect, newSQLiteLeakEngine(t), runtime.StyleQuestion)
+	for _, data := range treeBindCacheSeeds {
+		c := decodeTreeCase(data)
+		_, preds := treeTemplate(c.kind, c.required)
+		if err := c.wantErr(preds); !errors.Is(err, runtime.ErrTreeArity) {
+			t.Fatalf("seed %v: the case must be refused for its arity, the model says %v\n%s", data, err, c)
+		}
+		if err := c.repaired().wantErr(preds); err != nil {
+			t.Fatalf("seed %v: the repaired case must be valid, the model says %v\n%s", data, err, c.repaired())
+		}
+		h.checkInput(t, data)
 	}
 }
 
@@ -860,8 +962,11 @@ func FuzzPolicyWeaveTreeBinds_SQLite(f *testing.F) {
 		f.Add(data)
 	}
 	f.Add([]byte{})
+	for _, data := range treeBindCacheSeeds {
+		f.Add(data)
+	}
 	h := newTreeBinds(f, sqliteLeakDialect, newSQLiteLeakEngine(f), runtime.StyleQuestion)
 	f.Fuzz(func(t *testing.T, data []byte) {
-		h.check(t, decodeTreeCase(data))
+		h.checkInput(t, data)
 	})
 }
