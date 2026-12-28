@@ -636,6 +636,45 @@ func OrderSeq[T ~int](vals []T, numKeys int) ([]uint8, error) {
 	return seq, nil
 }
 
+// OrderDirection is the direction argument of a generated @order-by
+// key-chain function (design 27): Asc or Desc.
+type OrderDirection bool
+
+const (
+	Asc  OrderDirection = false
+	Desc OrderDirection = true
+)
+
+// OrderKeyFree and OrderKeyUsed are the two states of one key in the
+// type of a generated @order-by key chain: one type argument per key
+// says whether that key can still be selected. They carry no data.
+type (
+	OrderKeyFree struct{}
+	OrderKeyUsed struct{}
+)
+
+// OrderKeyState constrains a key chain's type parameters to the two
+// states.
+type OrderKeyState interface {
+	OrderKeyFree | OrderKeyUsed
+}
+
+// OrderChainAppend is the body of a generated @order-by key-chain
+// function: it returns keys followed by the selected key's element —
+// asc, or asc+1 (the generated Desc constant) when d is Desc. The
+// result never shares memory with keys, so two chains continued from
+// one prefix stay independent.
+func OrderChainAppend[K ~int](keys []K, asc K, d OrderDirection) []K {
+	e := asc
+	if d == Desc {
+		e = asc + 1
+	}
+	out := make([]K, len(keys)+1)
+	copy(out, keys)
+	out[len(keys)] = e
+	return out
+}
+
 // BuildArgs selects the bind values for a shape from the flattened
 // params-struct values. Pointer values pass through as-is (active
 // guards guarantee non-nil; the driver encodes pointers natively).

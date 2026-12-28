@@ -288,7 +288,11 @@ n, err := q.UpdateUserProfile(ctx, gen.UpdateUserProfileParams{
 })
 
 sorted, err := q.ListUsersSorted(ctx, gen.ListUsersSortedParams{
-	Sort:  []gen.ListUsersSortedSortKey{gen.ListUsersSortedSortCreatedAtDesc},
+	// ORDER BY u.email, u.created_at DESC: first priority innermost
+	Sort: gen.ListUsersSortedSortByCreatedAt(
+		gen.ListUsersSortedSortByEmail(gen.NewListUsersSortedSortOrder(), runtime.Asc),
+		runtime.Desc,
+	).Keys(),
 	Limit: 50,
 })
 
@@ -298,6 +302,11 @@ filtered, err := q.FilterUsers(ctx,
 )
 ```
 
+- An `@order-by` selection written in the source uses the key chain above
+  (`runtime` is `github.com/moznion/go-sqletch/runtime`): selecting a key
+  twice does not compile. Build a selection that depends on run-time input
+  as a `[]gen.ListUsersSortedSortKey` of the `…Asc`/`…Desc` constants
+  instead; a repeated key there is `runtime.ErrOrderKey`.
 - `sqletch.Omittable[T]` (`github.com/moznion/go-sqletch`) means "leave the
   fragment out". `optional.Option[T]` (`github.com/moznion/go-optional`) means
   SQL NULL. An omitted parameter never means `IS NULL`.

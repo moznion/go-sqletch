@@ -970,6 +970,27 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   the Go value's codec for an unregistered enum OID, through the
   underlying type of `type T string`.
 
+## Known decisions: typed @order-by key chains (doc 27)
+
+- Owner decisions 2026-12-28: each `@order-by` block also generates a
+  key chain — `New<Q><P>Order()`, one `<Q><P>By<Key>` FUNCTION per
+  key, `Keys()` — whose type has one `runtime.OrderKeyFree` /
+  `OrderKeyUsed` argument per key, so a key selected twice does not
+  compile. Additive: the `[]<Q><P>Key` params field, the constants and
+  `runtime.OrderSeq` stay (run-time selections, and the authority).
+- **Never turn the key functions into methods.** The compiler
+  instantiates every method of an instantiated type; a method returning
+  another instantiation makes it build all 2^n states of an n-key block
+  (measured: 12 keys = 26s, 14 keys > 2min, for the generated package
+  alone). `TestGenerate_OrderChainDeclarations` pins "`Keys` is the only
+  method"; `TestGenerate_OrderChainMatchesSlice` builds a 64-key block
+  under a deadline.
+- The claim is judged by the Go toolchain
+  (`TestGenerate_OrderChainDuplicateDoesNotCompile`), not by reading the
+  emitted text. Chain names are claimed with `claimType`; a name that is
+  both a `@choose`/`@order-by` constant and a generated type/function
+  is SQLETCH310 (cross-check in `codegen.Generate`).
+
 ## Known decisions: identifier comparison keys (design 01)
 
 - Owner decision 2026-11-17 ("fail closed for both"): every engine-side

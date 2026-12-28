@@ -27,8 +27,11 @@ rows, err := q.SearchUsers(ctx, gen.SearchUsersParams{...})
   nullable columns are
   [go-optional](https://github.com/moznion/go-optional) `Option[T]`
   (`None` binds NULL; guarded ones nest as `Omittable[Option[T]]`);
-  `@choose` is an enum; `@order-by` a key-constant slice; `@in` a
-  slice; `@filter-tree` a `*runtime.Tree`.
+  `@choose` is an enum; `@order-by` a key-constant slice, which a
+  selection fixed in the source builds with the block's key chain
+  (`New<Query><Param>Order()`, `<Query><Param>By<Key>`, `Keys()`) so
+  that a repeated key does not compile; `@in` a slice; `@filter-tree`
+  a `*runtime.Tree`.
 - Row structs: one field per result column; nullable columns are
   `optional.Option[T]` fields (see nullability below). The scan path
   still hands the driver plain `*T` destinations and converts with

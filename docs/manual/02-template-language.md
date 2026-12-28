@@ -858,6 +858,35 @@ The caller's key order is honoured — the one sanctioned reordering in
 the whole composition model. A key selected twice (in either direction)
 returns `runtime.ErrOrderKey` before any SQL is sent.
 
+### Key chains: selections fixed in the source
+
+When the selection is written in the source rather than computed, use
+the block's key chain. It generates one function per key; each adds
+its key to the selection and can be applied once, so selecting a key
+twice is a compile error instead of `runtime.ErrOrderKey`.
+
+```go
+rows, err := q.ListUsersSorted(ctx, gen.ListUsersSortedParams{
+    Sort: gen.ListUsersSortedSortByCreatedAt(
+        gen.ListUsersSortedSortByEmail(gen.NewListUsersSortedSortOrder(), runtime.Asc),
+        runtime.Desc,
+    ).Keys(), // ORDER BY u.email, u.created_at DESC
+    Limit: 20,
+})
+```
+
+| Generated | Name |
+|-----------|------|
+| start an empty selection | `New<Query><Param>Order()` |
+| add a key (first priority innermost) | `<Query><Param>By<Key>(chain, runtime.Asc \| runtime.Desc)` |
+| the slice for the params struct | `chain.Keys()` — nil when no key is selected, which selects `@default` |
+
+The chain's type records which keys it holds
+(`ListUsersSortedSortOrder[runtime.OrderKeyFree, runtime.OrderKeyUsed]`
+after `email`), so it changes with every key and cannot be built in a
+loop. A selection that depends on run-time input — a data grid's sort
+state — stays a `[]<Query><Param>Key` slice.
+
 ### Constraints
 
 - Statement-level `ORDER BY` only.

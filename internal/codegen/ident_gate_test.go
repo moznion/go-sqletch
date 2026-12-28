@@ -283,6 +283,17 @@ t.tenant_id = :scope_tenant_id
 // a scratch module that requires this repository and runs `go build`.
 func buildGenerated(t *testing.T, pkgs map[string]map[string][]byte) {
 	t.Helper()
+	dir := scratchModule(t, pkgs)
+	if out, err := goInModule(dir, "build", "./..."); err != nil {
+		t.Fatalf("generated module failed to build: %v\n%s", err, out)
+	}
+}
+
+// scratchModule materializes each package (directory name -> files) in
+// a scratch module named sqletchgen that requires this repository, and
+// returns its directory. It skips the test where no build can run.
+func scratchModule(t *testing.T, pkgs map[string]map[string][]byte) string {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("compile test skipped in -short")
 	}
@@ -332,12 +343,15 @@ func buildGenerated(t *testing.T, pkgs map[string]map[string][]byte) {
 		t.Fatal(err)
 	}
 
-	// Read-only build (the default): the require graph above is complete, so no
-	// module resolution is attempted and GOPROXY=off keeps it hermetic/offline.
-	cmd := exec.Command("go", "build", "./...")
+	return dir
+}
+
+// goInModule runs the go command in a scratchModule directory.
+// Read-only (the default): the module's require graph is complete, so no
+// module resolution is attempted and GOPROXY=off keeps it hermetic/offline.
+func goInModule(dir string, args ...string) ([]byte, error) {
+	cmd := exec.Command("go", args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GOFLAGS=-mod=readonly", "GOPROXY=off")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("generated module failed to build: %v\n%s", err, out)
-	}
+	return cmd.CombinedOutput()
 }

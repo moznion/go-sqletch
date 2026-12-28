@@ -109,8 +109,10 @@ func Generate(opts Options, tm dialect.TypeMap, queries []QueryInput) (map[strin
 	// Every query Foo also declares ExplainFoo on *Queries (design 22); a
 	// query literally named ExplainFoo would declare it a second time.
 	queryNames := map[string]bool{}
+	headerSpans := map[string]diagnostics.Span{} // query -> its header
 	for _, in := range sorted {
 		queryNames[in.Q.Name] = true
+		headerSpans[in.Q.Name] = in.Q.HeaderSpan
 	}
 	for _, in := range sorted {
 		if strings.HasPrefix(in.Q.Name, "Explain") && queryNames[strings.TrimPrefix(in.Q.Name, "Explain")] {
@@ -157,6 +159,19 @@ func Generate(opts Options, tm dialect.TypeMap, queries []QueryInput) (map[strin
 			diags = append(diags, diagnostics.Errorf(diagnostics.CodeNameCollision, pt.span,
 				"generated type %q collides between query %s and policy parameter %q; rename one",
 				tn, q, pt.param))
+		}
+	}
+
+	// A @choose/@order-by constant and a generated type or function are
+	// claimed in different tables; a name in both is declared twice. The
+	// key-chain functions (design 27) share a prefix with their block's
+	// constants, so the two can meet: @key(by_x) declares the constant
+	// …ByXAsc and @key(x_asc) the function …ByXAsc.
+	for _, n := range sortedKeys(pkgConsts) {
+		if owner, ok := typeNames[n]; ok {
+			diags = append(diags, diagnostics.Errorf(diagnostics.CodeNameCollision, headerSpans[pkgConsts[n]],
+				"generated constant %q of query %s collides with a type or function query %s generates; rename a @choose/@order-by parameter, case or key",
+				n, pkgConsts[n], owner))
 		}
 	}
 
@@ -263,6 +278,10 @@ type chooseMeta struct {
 type orderMeta struct {
 	o        *template.OrderBy
 	typeName string
+	// chainName is the block's typed key chain (design 27); its
+	// constructor is "New" + chainName, its per-key functions are
+	// named by orderChainFunc.
+	chainName string
 }
 
 // field is one generated struct field. optElem, when non-empty, marks
@@ -312,8 +331,18 @@ func (g *queryGen) emit(typeNames map[string]string, policyTypes map[string]*pol
 			claimType(cm.enumName)
 			chooses = append(chooses, cm)
 		case *template.OrderBy:
-			om := orderMeta{o: c, typeName: q.Name + GoName(c.Param) + "Key"}
+			om := orderMeta{o: c, typeName: q.Name + GoName(c.Param) + "Key",
+				chainName: q.Name + GoName(c.Param) + "Order"}
 			claimType(om.typeName)
+			claimType(om.chainName)
+			claimType("New" + om.chainName)
+			if ds := orderChainFuncDiags(c); len(ds) > 0 {
+				diags = append(diags, ds...)
+			} else {
+				for _, k := range c.Keys {
+					claimType(orderChainFunc(q.Name+GoName(c.Param), k.Name))
+				}
+			}
 			orders = append(orders, om)
 		case *template.InExpr:
 			ins = append(ins, c)
@@ -638,6 +667,7 @@ func (g *queryGen) emit(typeNames map[string]string, policyTypes map[string]*pol
 			g.pkgConsts[prefix+GoName(k.Name)+"Desc"] = q.Name
 		}
 		fmt.Fprint(w, ")\n\n")
+		writeOrderChain(w, om, prefix)
 	}
 
 	fmt.Fprintf(w, "type %s struct {\n", paramsName)
@@ -1714,6 +1744,96 @@ var ShapeSpace = map[string]runtime.ShapeSpaceInfo{
 	}
 	b.WriteString("}\n")
 	return b.String()
+}
+
+// orderChainFuncDiags refuses an @order-by block whose keys map to
+// one Go name: their Asc/Desc constants and their chain functions
+// would be declared twice.
+func orderChainFuncDiags(o *template.OrderBy) []diagnostics.Diagnostic {
+	var diags []diagnostics.Diagnostic
+	seen := map[string]string{} // Go name -> key
+	for _, k := range o.Keys {
+		name := GoName(k.Name)
+		if prev, dup := seen[name]; dup {
+			diags = append(diags, diagnostics.Errorf(diagnostics.CodeNameCollision, k.Span,
+				"@key(%s) and @key(%s) of @order-by(%s) both generate the name %s; rename one",
+				prev, k.Name, o.Param, name))
+			continue
+		}
+		seen[name] = k.Name
+	}
+	return diags
+}
+
+// orderChainFunc names the function that selects key in a block's
+// typed key chain (design 27).
+func orderChainFunc(prefix, key string) string {
+	return prefix + "By" + GoName(key)
+}
+
+// writeOrderChain emits one @order-by block's typed key chain (design
+// 27): a generic type with one type parameter per key, a constructor
+// whose every argument is runtime.OrderKeyFree, and one function per
+// key. A key's function accepts only a chain whose parameter for that
+// key is OrderKeyFree and returns the chain with it replaced by
+// OrderKeyUsed, so the result cannot be passed to the same function
+// again.
+//
+// These are functions, not methods, on purpose: the compiler
+// instantiates every method of an instantiated type, and a method
+// returning another instantiation would make it instantiate all 2^n
+// states of an n-key block. A function is instantiated only where it
+// is called.
+func writeOrderChain(w *strings.Builder, om orderMeta, prefix string) {
+	n := len(om.o.Keys)
+	// inst is the chain's type with the key at pos in the given state
+	// and every other key left to its type parameter.
+	inst := func(pos int, state string) string {
+		args := make([]string, n)
+		for i := range args {
+			args[i] = fmt.Sprintf("K%d", i)
+		}
+		args[pos] = state
+		return om.chainName + "[" + strings.Join(args, ", ") + "]"
+	}
+	all := make([]string, n)
+	free := make([]string, n)
+	for i := range all {
+		all[i] = fmt.Sprintf("K%d", i)
+		free[i] = "runtime.OrderKeyFree"
+	}
+	fresh := om.chainName + "[" + strings.Join(free, ", ") + "]"
+	recv := om.chainName + "[" + strings.Join(all, ", ") + "]"
+
+	fmt.Fprintf(w, "// %s is a %s key selection under construction. Each\n", om.chainName, GoName(om.o.Param))
+	fmt.Fprintf(w, "// %sBy… function adds one key, in priority order, and can be\n", prefix)
+	fmt.Fprintf(w, "// applied once per selection: adding a key twice does not compile,\n")
+	fmt.Fprintf(w, "// whatever the direction. Keys returns the selection for the params\n")
+	fmt.Fprintf(w, "// struct. A selection computed at run time is written as a\n")
+	fmt.Fprintf(w, "// []%s instead.\n", om.typeName)
+	fmt.Fprintf(w, "type %s[%s runtime.OrderKeyState] struct {\n\tkeys []%s\n}\n\n",
+		om.chainName, strings.Join(all, ", "), om.typeName)
+
+	fmt.Fprintf(w, "// New%s starts an empty selection.\n", om.chainName)
+	fmt.Fprintf(w, "func New%s() %s {\n\treturn %s{}\n}\n\n", om.chainName, fresh, fresh)
+
+	fmt.Fprintf(w, "// Keys returns the selected keys, first priority first; nil when none\n")
+	fmt.Fprintf(w, "// is selected.\n")
+	fmt.Fprintf(w, "func (o %s) Keys() []%s {\n\treturn append([]%s(nil), o.keys...)\n}\n\n",
+		recv, om.typeName, om.typeName)
+
+	for i, k := range om.o.Keys {
+		others := append(append([]string(nil), all[:i]...), all[i+1:]...)
+		typeParams := ""
+		if len(others) > 0 {
+			typeParams = "[" + strings.Join(others, ", ") + " runtime.OrderKeyState]"
+		}
+		used := inst(i, "runtime.OrderKeyUsed")
+		fmt.Fprintf(w, "func %s%s(o %s, d runtime.OrderDirection) %s {\n",
+			orderChainFunc(prefix, k.Name), typeParams, inst(i, "runtime.OrderKeyFree"), used)
+		fmt.Fprintf(w, "\treturn %s{keys: runtime.OrderChainAppend(o.keys, %s%sAsc, d)}\n}\n\n",
+			used, prefix, GoName(k.Name))
+	}
 }
 
 func anyFilterTree(queries []QueryInput) bool {

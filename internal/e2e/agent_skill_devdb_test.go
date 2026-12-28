@@ -110,6 +110,7 @@ import (
 
 	"github.com/moznion/go-optional"
 	"github.com/moznion/go-sqletch"
+	"github.com/moznion/go-sqletch/runtime"
 
 	"sqletchgen/gen"
 )
