@@ -243,7 +243,10 @@ and template DoS is a known limitation).
    the verified types, and
    `FuzzNullabilitySound_*`: a column judged non-null never returns NULL
    on generated queries over NULL-heavy data).
-5. Robustness/determinism of offline oracles (`FuzzNativeDescribe`).
+5. Rules that depend on the schema's structure, against a model of that
+   structure (§7.5; `FuzzPolicyRelationCoverage`: a query is refused
+   exactly when it reads a designated table's rows under another name).
+6. Robustness/determinism of offline oracles (`FuzzNativeDescribe`).
 
 Inputs crossing the trust boundary (LSP inbound frames, committed cache
 files) SHOULD have robustness targets.
@@ -308,8 +311,8 @@ files) SHOULD have robustness targets.
 
 | Lane | Targets | Budget | Corpus |
 |---|---|---|---|
-| PR smoke (`ci.yml`) | the nine plain targets | 30 s each | empty every run |
-| Nightly (`fuzz-nightly.yml`) | all fourteen, server dialects included | 10 min each (dispatchable) | committed to the `fuzz-corpus` branch, compounding |
+| PR smoke (`ci.yml`) | the ten plain targets | 30 s each | empty every run |
+| Nightly (`fuzz-nightly.yml`) | all fifteen, server dialects included | 10 min each (dispatchable) | committed to the `fuzz-corpus` branch, compounding |
 | Seeds in `go test` | every target | — | `f.Add` + `testdata/fuzz/` |
 
 The SMT check of §7.4 is a separate nightly workflow
@@ -346,6 +349,61 @@ Rules for this check, and for any further use of a solver:
 
 A finding is reproduced on the real engine, fixed in the weaver, and
 added to the leak tests like a fuzz crasher.
+
+### 7.5 Model-based checks of schema-dependent rules
+
+Some rules depend on how the relations of a schema are connected: a
+policy must refuse a read that returns a designated table's rows under
+another name (design 14 §16, §17). The queries the leak fuzzers generate
+run on one fixed schema, so they never vary those connections.
+`FuzzPolicyRelationCoverage` (`internal/policy`) generates the schema
+too.
+
+```
+fuzz bytes ──decode──▶ model: tables, direct inheritance edges, partitions,
+                              views and the relations they name, policies,
+                              one query, the catalog's age
+                         │                              │
+             hand rows to parents until            build the catalog with
+             nothing changes (the model)           the production closures
+                         │                              │
+                  expected reports  ◀── compared ──▶  Weave + EnforceWithCatalog
+```
+
+Rules for such a target:
+
+- **The expectation starts from direct edges and shares no code with the
+  rule.** The model gives every table a row of its own and hands rows to
+  direct parents until nothing changes; two relations share rows when
+  their row sets meet. It never calls `cache.SetInherits`,
+  `InheritedFrom`, `SetViewReads` or a helper of `viewReadFor`.
+- **Both directions are compared**, and the reports in their order: an
+  implementation that never refuses and one that always refuses both
+  fail. Where the specification allows a conservative refusal (a name the
+  catalog does not hold, with a catalog that lacks the inheritance
+  record), the model states that case instead of loosening the
+  comparison.
+- **Every edge points to an earlier relation**, so each byte string
+  decodes to a legal schema and a shrunk input stays one. Edges
+  PostgreSQL would refuse (a partition with two parents, an ordinary
+  table under a partitioned one) are dropped by the decoder. Cycles are
+  given only to the closures themselves
+  (`TestCatalogClosures_EveryGraphOnThreeNodes`).
+- **The fixed cases are models, stored as seeds through the encoder**,
+  and a test requires that each seed decodes to the model it was written
+  as (`TestPolicyRelationCoverage_FixedCases`).
+- **What must not matter is varied in every case**: OIDs, the order of
+  tables and of edges, a repeated edge. The closures and the reports
+  must be the same.
+- **The engine judges the model** (`TestPolicyRelationCoverage_Postgres`,
+  devdb, in a container of its own): each model is created from its DDL,
+  the rows a read of each relation returns must be the model's, the real
+  snapshot's closures must be the model's, and a relation that returns a
+  designated table's row is refused whatever the model says.
+- **The liveness test counts structures, not only reach**: multiple
+  inheritance, a shared descendant, partitions, views over views,
+  unknown reads, a name in two schemas, each catalog age and each query
+  form have a floor (`TestPolicyRelationCoverage_GeneratorIsLive`).
 
 ## 8. Gates before a change is "done"
 

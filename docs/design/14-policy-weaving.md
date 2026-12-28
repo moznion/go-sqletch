@@ -2107,7 +2107,9 @@ A PostgreSQL catalog without `Inheritance` was written before the
 record existed. Nothing in it tells whether two tables share rows (a
 partitioned parent carries no mark of its own), so the second row of
 §17.1 refuses every read of an undesignated relation by a query the
-policy governs, a name the catalog's tables do not hold included.
+policy governs. That includes a name the catalog's tables do not hold:
+a foreign table, and the name of a CTE, whose body can read the table
+that carries the same name.
 
 ### 17.3 Replacing a catalog without a record
 
@@ -2131,6 +2133,10 @@ cache does not make them need a database.
   opt-out, a catalog without the record (table, view, partitioned
   parent, designated child, a name outside its tables), an unrelated
   name outside the tables, a dialect without inheritance.
+- `internal/policy` (`FuzzPolicyRelationCoverage`, testing.md §7.5):
+  generated schemas, policies and queries against a model that hands
+  rows to direct parents; `TestPolicyRelationCoverage_Postgres` (devdb)
+  judges the model, the snapshot and the refusals with the engine.
 - `internal/cli`: which catalogs count as missing.
 - `internal/e2e` (devdb): `TestPostgresPolicyViewCLI`, a child table, a
   view over it and a child of two parents through the CLI, and on a
