@@ -2111,6 +2111,11 @@ policy governs. That includes a name the catalog's tables do not hold:
 a foreign table, and the name of a CTE, whose body can read the table
 that carries the same name.
 
+The closure and the relations behind each name depend on the snapshot
+alone. A run reads them once (`policy.CatalogRelations`) and judges
+every query and policy with that value; a snapshot that replaces the
+catalog is read again.
+
 ### 17.3 Replacing a catalog without a record
 
 The refusals for a missing record (§16.2, §17.2) tell the author to run

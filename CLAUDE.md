@@ -454,6 +454,13 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   refuses every undesignated table: never infer "no inheritance" from
   absent fields (a partitioned parent has no `HasChildren`). It lives
   inside `viewReadFor`: one rule, one occurrence analysis.
+- `policy.CatalogRelations` (`NewCatalogRelations`) is what the check
+  reads of one snapshot (inheritance closure both ways, the relations
+  behind each name), built ONCE per snapshot by `pipeline.Run` and the
+  OfflineChecker and handed to `cli.resolvedChecks`, which takes the
+  catalog only through it. It holds nothing of a policy or a query and
+  is never updated: a replaced catalog gets a new value
+  (`BenchmarkEnforceWithCatalog` measures the pass).
 - A hint that says "run sqletch generate" must work on a warm cache:
   `cli.catalogPredatesPolicyRecords` makes `generate` (only generate:
   `check` and the LSP keep reporting, an old cache must not make them

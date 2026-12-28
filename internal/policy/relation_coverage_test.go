@@ -176,8 +176,17 @@ func relationDiags(t *testing.T, m relModel, pols []Policy, q *template.QueryTem
 	if err != nil {
 		t.Fatalf("the woven statement does not parse: %v\n%s\nmodel:\n%s", err, r.SQL, m)
 	}
+	diags := EnforceWithCatalog(postgres.Profile{}, postgres.Frontend{}, pols, q, tree, r, cat)
+	// Relations read once and used again give the same reports: using
+	// them changes nothing in them.
+	rel := NewCatalogRelations(postgres.Profile{}, cat)
+	for range 2 {
+		if again := EnforceWithRelations(postgres.Profile{}, postgres.Frontend{}, pols, q, tree, r, rel); !reflect.DeepEqual(again, diags) {
+			t.Fatalf("shared relations report\n%+v\na fresh read of the catalog reports\n%+v\nmodel:\n%s", again, diags, m)
+		}
+	}
 	var out []string
-	for _, d := range EnforceWithCatalog(postgres.Profile{}, postgres.Frontend{}, pols, q, tree, r, cat) {
+	for _, d := range diags {
 		name := "?"
 		for _, cand := range append(policyNames(pols), "no_such_policy") {
 			if strings.Contains(d.Message, `"`+cand+`"`) {

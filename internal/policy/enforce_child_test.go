@@ -4,9 +4,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/moznion/go-sqletch/internal/ast"
 	"github.com/moznion/go-sqletch/internal/cache"
 	"github.com/moznion/go-sqletch/internal/diagnostics"
 	"github.com/moznion/go-sqletch/internal/dialect"
+	"github.com/moznion/go-sqletch/internal/dialect/postgres"
 )
 
 // childCatalog holds orders (designated by tenantPolicy) with a child, a
@@ -245,4 +247,67 @@ func TestEnforceChildren_DialectWithoutInheritance(t *testing.T) {
 	if diags := EnforceWithCatalog(sqliteKit.profile, sqliteKit.fe, []Policy{literalTenant()}, q, tree, r, cat); len(diags) != 0 {
 		t.Fatalf("unexpected diagnostics: %+v", diags)
 	}
+}
+
+// The relations read from one snapshot are never used for another: a
+// run that takes a new snapshot reads it again. Here the snapshot loses
+// the edge that made a read refused, then gains one, and every query is
+// judged with the relations of the snapshot it is checked against.
+func TestCatalogRelations_ReplacedSnapshotIsReadAgain(t *testing.T) {
+	pub := func(n string) cache.RelName { return cache.RelName{Schema: "public", Name: n} }
+	snapshot := func(edges map[cache.RelName][]cache.RelName) *cache.Catalog {
+		cat := &cache.Catalog{Tables: []cache.Table{
+			{Schema: "public", Name: "orders", OID: 1},
+			{Schema: "public", Name: "orders_eu", OID: 2},
+			{Schema: "public", Name: "ledger", OID: 3},
+		}}
+		cat.SetInherits(edges)
+		return cat
+	}
+	child := snapshot(map[cache.RelName][]cache.RelName{pub("orders_eu"): {pub("orders")}})
+	apart := snapshot(nil)
+	moved := snapshot(map[cache.RelName][]cache.RelName{pub("ledger"): {pub("orders")}})
+
+	judge := func(rel *CatalogRelations, table string) []diagnostics.Diagnostic {
+		t.Helper()
+		src := "-- name: Q :many\nSELECT c.id FROM " + table + " AS c\n"
+		res := weaveOne(t, src, tenantPolicy())
+		noDiags(t, res)
+		r, err := ast.Render(postgres.Profile{}, res.Query, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tree, err := postgres.Frontend{}.Parse(r.SQL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return EnforceWithRelations(postgres.Profile{}, postgres.Frontend{}, []Policy{tenantPolicy()}, res.Query, tree, r, rel)
+	}
+	for _, c := range []struct {
+		name          string
+		cat           *cache.Catalog
+		eu, ledgerRef bool // refused?
+	}{
+		{"orders_eu inherits from orders", child, true, false},
+		{"no table inherits", apart, false, false},
+		{"ledger inherits from orders", moved, false, true},
+		{"orders_eu inherits from orders, again", child, true, false},
+	} {
+		rel := NewCatalogRelations(postgres.Profile{}, c.cat)
+		if rel.Catalog() != c.cat {
+			t.Fatalf("%s: the relations name another catalog", c.name)
+		}
+		for table, refused := range map[string]bool{"orders_eu": c.eu, "ledger": c.ledgerRef} {
+			var want []diagnostics.Code
+			if refused {
+				want = append(want, diagnostics.CodePolicyViewRead)
+			}
+			wantCodes(t, c.name+": "+table, judge(rel, table), want...)
+		}
+	}
+	// No catalog: no relations, and the check is skipped.
+	if rel := NewCatalogRelations(postgres.Profile{}, nil); rel != nil || rel.Catalog() != nil {
+		t.Fatalf("a nil catalog gives relations %+v", rel)
+	}
+	wantCodes(t, "no catalog", judge(nil, "orders_eu"))
 }
