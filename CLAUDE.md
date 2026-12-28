@@ -40,6 +40,7 @@ go test ./internal/policy -run '^$' -fuzz=FuzzPolicyRelationCoverage -fuzztime=1
 go test ./internal/cli -run '^$' -fuzz=FuzzPolicyWeaveNoLeak_SQLite -fuzztime=15s
 go test ./internal/cli -run '^$' -fuzz=FuzzPolicyWeaveTreeBinds_SQLite -fuzztime=15s
 go test ./internal/cli -run '^$' -fuzz=FuzzPolicySetOrder_SQLite -fuzztime=15s
+go test ./internal/cli -run '^$' -fuzz=FuzzWarmCold_SQLite -fuzztime=60s
 go test ./internal/cli -run '^$' -fuzz=FuzzNullabilitySound_SQLite -fuzztime=15s
 go test -tags devdb ./internal/cli -run '^$' -fuzz=FuzzPolicyWeaveNoLeak_Postgres -fuzztime=60s -parallel=4
 go test -tags devdb ./internal/cli -run '^$' -fuzz=FuzzPolicyWeaveNoLeak_MySQL -fuzztime=60s -parallel=4
@@ -57,9 +58,10 @@ not add a dialect before the model's join grammar is replayed against
 its engine, and never feed the solver a restatement of the weaver's
 rules.
 
-The twelve plain fuzz targets run in CI for 30s per PR (smoke, empty
-corpus). `.github/workflows/fuzz-nightly.yml` is the depth half: all
-seventeen targets (server dialects included) for 10m each, nightly and on
+Twelve of the thirteen plain fuzz targets run in CI for 30s per PR
+(smoke, empty corpus; `FuzzWarmCold_SQLite` is nightly only, one input
+being about ten `generate` runs). `.github/workflows/fuzz-nightly.yml` is the depth half: all
+eighteen targets (server dialects included) for 10m each, nightly and on
 demand, with each target's corpus committed to the orphan branch
 `fuzz-corpus` (one directory per target, Go fuzz-cache format; restored
 via `-test.fuzzcachedir`), so coverage compounds and never expires. Only
