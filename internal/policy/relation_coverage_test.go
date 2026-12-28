@@ -128,16 +128,32 @@ func checkRelationCoverage(t *testing.T, m relModel) relationOutcome {
 	out.badOptOut = len(want) - out.refused
 	out.clean = len(want) == 0
 
-	for i, c := range []*cache.Catalog{cat, shuffled} {
-		got := relationDiags(t, m, pols, res.Query, c)
-		// One report per policy, each naming its policy, in order: the
-		// lists are compared as they are, not sorted.
-		if !slices.Equal(got, want) {
-			fail("catalog %d: enforcement reports %q, the model wants %q", i, got, want)
+	// An opted-out policy contributes no conjunct. The enforcement pass
+	// skips such a policy, so its reports cannot show a predicate woven
+	// for it: the weaver's own record is read. A policy that applies only
+	// through the catalog (a view, a child) has no entry at all.
+	// Every other policy that applies by name stays woven.
+	conjuncts := map[string]int{}
+	for _, w := range res.Woven {
+		conjuncts[w.Policy.Name] += len(w.Conjuncts)
+	}
+	for i, p := range m.pols {
+		switch n := conjuncts[p.name]; {
+		case m.optOut == i+1 && n > 0:
+			fail("policy %s is opted out and the weaver records %d conjunct(s) for it", p.name, n)
+		case m.optOut != i+1 && verdicts[i].applies && n == 0:
+			fail("policy %s applies, is not opted out, and the weaver records no conjunct for it", p.name)
 		}
 	}
-	if a, b := relationDiags(t, m, pols, res.Query, cat), relationDiags(t, m, pols, res.Query, shuffled); !slices.Equal(a, b) {
-		fail("the reports change with OIDs or the order of tables and edges:\n%q\n%q", a, b)
+
+	// Once per catalog. One report per policy, each naming its policy,
+	// in order: the lists are compared as they are, not sorted. Both
+	// equal the model's, so they equal each other, and the reports do not
+	// change with OIDs or the order of tables and edges.
+	for i, c := range []*cache.Catalog{cat, shuffled} {
+		if got := relationDiags(t, m, pols, res.Query, c); !slices.Equal(got, want) {
+			fail("catalog %d: enforcement reports %q, the model wants %q", i, got, want)
+		}
 	}
 	return out
 }
@@ -297,6 +313,10 @@ func fixedRelationCases() []fixedRelationCase {
 		{"opt-out of a refused read", relModel{rels: siblings, pols: onePolicy(0), form: formSelect, r: 1, optOut: 1}, nil},
 		{"opt-out where the policy does not apply", relModel{rels: siblings, pols: onePolicy(1), form: formSelect, r: 2, optOut: 1},
 			[]string{"SQLETCH126 pol0"}},
+		// An UPDATE of a table two policies designate, one of them opted
+		// out: that one adds no conjunct, the other one stays woven.
+		{"opt-out of one of two policies on an UPDATE target", relModel{rels: siblings,
+			pols: []modelPolicy{{name: "pol0", designated: []int{0}}, {name: "pol1", designated: []int{0}}}, form: formUpdate, r: 0, optOut: 1}, nil},
 	}
 }
 
