@@ -460,7 +460,11 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   OfflineChecker and handed to `cli.resolvedChecks`, which takes the
   catalog only through it. It holds nothing of a policy or a query and
   is never updated: a replaced catalog gets a new value
-  (`BenchmarkEnforceWithCatalog` measures the pass).
+  (`BenchmarkEnforceWithCatalog` measures the pass). It computes at the
+  first policy judged (`read`), so no policies = no closure, and the
+  OfflineChecker keeps it in `catalogMemo` beside the catalog: never
+  give it a lifetime other than its catalog's
+  (`BenchmarkOfflineCheckRelations`).
 - A hint that says "run sqletch generate" must work on a warm cache:
   `cli.catalogPredatesPolicyRecords` makes `generate` (only generate:
   `check` and the LSP keep reporting, an old cache must not make them

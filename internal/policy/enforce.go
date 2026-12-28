@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/moznion/go-sqletch/internal/ast"
 	"github.com/moznion/go-sqletch/internal/cache"
@@ -408,13 +410,17 @@ func (v viewRead) inheritance() bool { return v.child || v.parent || v.shared ||
 // computed once: the inheritance closure in both directions and the
 // relations each name of a query can stand for. It depends on the
 // catalog and on the dialect's name comparison, never on a policy or a
-// query, so one value serves every query checked against the snapshot.
-// It is not updated: a catalog that changes or is replaced needs a new
-// value.
+// query, so one value serves every query checked against the snapshot,
+// from any goroutine. It is not updated: a catalog that changes or is
+// replaced needs a new value. The catalog is read at the first policy
+// that asks (read), so a run without policies computes nothing.
 type CatalogRelations struct {
 	cat     *cache.Catalog
 	profile dialect.LexerProfile // whose name comparison keys named and known
-	byName  map[cache.RelName]*cache.Table
+
+	once     sync.Once
+	computed atomic.Bool
+	byName   map[cache.RelName]*cache.Table
 	// ancestors: the relations a relation inherits from, directly or
 	// not; descendants: the reverse, in the order of cat.Inherits.
 	ancestors, descendants map[cache.RelName][]cache.RelName
@@ -430,17 +436,32 @@ type relCandidate struct {
 	tbl  *cache.Table
 }
 
-// NewCatalogRelations reads cat once. A nil catalog gives nil, which
-// skips the catalog check.
+// NewCatalogRelations holds cat for the catalog check, which reads it
+// once. A nil catalog gives nil, which skips the check.
 func NewCatalogRelations(profile dialect.LexerProfile, cat *cache.Catalog) *CatalogRelations {
 	if cat == nil {
 		return nil
 	}
-	may, _ := dialect.RelationFolds(profile)
-	rel := &CatalogRelations{
-		cat: cat, profile: profile, byName: map[cache.RelName]*cache.Table{}, ancestors: cat.InheritedFrom(),
-		descendants: map[cache.RelName][]cache.RelName{}, named: map[string][]relCandidate{}, known: map[string]bool{},
-	}
+	return &CatalogRelations{cat: cat, profile: profile}
+}
+
+// Computed reports whether the catalog has been read: false as long as
+// no policy asked.
+func (rel *CatalogRelations) Computed() bool { return rel != nil && rel.computed.Load() }
+
+// read computes the derived relations, once.
+func (rel *CatalogRelations) read() {
+	rel.once.Do(func() {
+		rel.compute()
+		rel.computed.Store(true)
+	})
+}
+
+func (rel *CatalogRelations) compute() {
+	cat := rel.cat
+	may, _ := dialect.RelationFolds(rel.profile)
+	rel.byName, rel.ancestors = map[cache.RelName]*cache.Table{}, cat.InheritedFrom()
+	rel.descendants, rel.named, rel.known = map[cache.RelName][]cache.RelName{}, map[string][]relCandidate{}, map[string]bool{}
 	for i := range cat.Tables {
 		t := &cat.Tables[i]
 		n := cache.RelName{Schema: t.Schema, Name: t.Name}
@@ -460,7 +481,6 @@ func NewCatalogRelations(profile dialect.LexerProfile, cat *cache.Catalog) *Cata
 			}
 		}
 	}
-	return rel
 }
 
 // Catalog is the snapshot rel was built from (nil for a nil rel).
@@ -488,6 +508,7 @@ func viewReadFor(p *Policy, may func(string) string, inherits bool, rel *Catalog
 	if rel == nil {
 		return viewRead{}, false
 	}
+	rel.read()
 	cat := rel.cat
 	// On a dialect with inheritance, a catalog without the record says
 	// nothing about it: every table may share rows with a designated one.

@@ -347,3 +347,40 @@ func TestCatalogRelations_AnotherDialectIsReadAgain(t *testing.T) {
 		wantCodes(t, "relations read for "+name, got, diagnostics.CodePolicyViewRead)
 	}
 }
+
+// The catalog is read at the first policy judged against it, not when
+// the value is made and not by a check without policies.
+func TestCatalogRelations_ReadAtTheFirstPolicy(t *testing.T) {
+	cat := &cache.Catalog{Tables: []cache.Table{
+		{Schema: "public", Name: "orders", OID: 1},
+		{Schema: "public", Name: "orders_eu", OID: 2},
+	}}
+	cat.SetInherits(map[cache.RelName][]cache.RelName{
+		{Schema: "public", Name: "orders_eu"}: {{Schema: "public", Name: "orders"}},
+	})
+	res := weaveOne(t, "-- name: Q :many\nSELECT c.id FROM orders_eu AS c\n", tenantPolicy())
+	noDiags(t, res)
+	r, err := ast.Render(postgres.Profile{}, res.Query, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, err := postgres.Frontend{}.Parse(r.SQL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rel := NewCatalogRelations(postgres.Profile{}, cat)
+	if rel.Computed() {
+		t.Fatal("the catalog was read before any check")
+	}
+	if diags := EnforceWithRelations(postgres.Profile{}, postgres.Frontend{}, nil, res.Query, tree, r, rel); len(diags) != 0 || rel.Computed() {
+		t.Fatalf("no policy: diagnostics %+v, catalog read = %t; want none and false", diags, rel.Computed())
+	}
+	wantCodes(t, "one policy", EnforceWithRelations(postgres.Profile{}, postgres.Frontend{}, []Policy{tenantPolicy()}, res.Query, tree, r, rel),
+		diagnostics.CodePolicyViewRead)
+	if !rel.Computed() {
+		t.Fatal("a policy was judged, so the catalog must have been read")
+	}
+	if (*CatalogRelations)(nil).Computed() {
+		t.Error("a nil value has read nothing")
+	}
+}
