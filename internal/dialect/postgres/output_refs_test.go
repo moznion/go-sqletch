@@ -32,6 +32,8 @@ func TestUntypedOutputRefs(t *testing.T) {
 		{name: "grouping sets", sql: "SELECT $1 AS v, t.a FROM t GROUP BY GROUPING SETS ((«v»), (t.a))", param: 1},
 		{name: "implicit name of an unaliased parameter", sql: `SELECT $1 FROM t ORDER BY «"?column?"»`, param: 1},
 		{name: "implicit name in group by", sql: `SELECT $1 FROM t GROUP BY «"?column?"»`, param: 1},
+		{name: "implicit name as a Unicode-escaped identifier", sql: `SELECT $1 FROM t ORDER BY «U&"?column?"»`, param: 1},
+		{name: "implicit name with escapes", sql: `SELECT $1 FROM t ORDER BY «U&"\003Fcolumn\003F"»`, param: 1},
 		{name: "row without ROW in group by", sql: "SELECT $1 AS v FROM t GROUP BY («v», t.a)", param: 1},
 		{name: "position in a row", sql: "SELECT $1 AS v FROM t GROUP BY (t.a, «1»)", param: 1},
 		{name: "row in a row", sql: "SELECT $1 AS v FROM t GROUP BY ((«v», t.a), t.b)", param: 1},
@@ -81,8 +83,14 @@ func TestUntypedOutputRefs(t *testing.T) {
 			var got []int
 			for _, ref := range tree.(dialect.UntypedOutputReader).UntypedOutputRefs() {
 				got = append(got, ref.Loc)
-				if want := strings.Contains(sql[ref.Loc:], `"?column?"`) && strings.HasPrefix(sql[ref.Loc:], `"`); ref.ImplicitName != want {
-					t.Errorf("item at %d: ImplicitName = %v, want %v", ref.Loc, ref.ImplicitName, want)
+				// Every item of this table that is not a plain name or a
+				// position spells the implicit name.
+				want := ""
+				if strings.ContainsAny(sql[ref.Loc:ref.Loc+1], `"Uu`) {
+					want = `"?column?"`
+				}
+				if ref.ImplicitName != want {
+					t.Errorf("item at %d: ImplicitName = %q, want %q", ref.Loc, ref.ImplicitName, want)
 				}
 				if ref.Param != tc.param {
 					t.Errorf("item at %d: parameter $%d, want $%d", ref.Loc, ref.Param, tc.param)

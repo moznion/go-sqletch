@@ -148,13 +148,19 @@ func TestUntypedOutputRef_SpanIsTheItemInTheTemplate(t *testing.T) {
 // A cast renames a column without an alias, so for an item that uses the
 // implicit name the hint must give the column a name as well. It keeps
 // the name the item already reads: a name made from the parameter can be
-// a reserved word (`limit`), which the item could not use unquoted.
+// a reserved word (`limit`), which the item could not use unquoted. The
+// name is the engine's, however the item spells it: a Unicode-escaped
+// identifier is several tokens, and its first is not a name.
 func TestUntypedOutputRef_HintNamesAnUnaliasedColumn(t *testing.T) {
-	for _, param := range []string{"q", "limit", "order"} {
-		src := "-- name: Q :many\nSELECT :" + param + " FROM users AS u\n@order-by(sort)\n@key(a)\n\"?column?\"\n@key(b)\n1\n@end\nLIMIT :" + param + "::bigint;\n"
+	for _, tc := range [][2]string{
+		{"q", `"?column?"`}, {"limit", `"?column?"`}, {"order", `"?column?"`},
+		{"limit", `U&"?column?"`}, {"limit", `U&"\003Fcolumn\003F"`}, {"q", `u&"?column\003F"`},
+	} {
+		param, item := tc[0], tc[1]
+		src := "-- name: Q :many\nSELECT :" + param + " FROM users AS u\n@order-by(sort)\n@key(a)\n" + item + "\n@key(b)\n1\n@end\nLIMIT :" + param + "::bigint;\n"
 		diags := checkR1(t, src)
 		if len(diags) != 2 {
-			t.Fatalf(":%s: diagnostics = %+v, want two", param, diags)
+			t.Fatalf(":%s, item %s: diagnostics = %+v, want two", param, item, diags)
 		}
 		byName, byPosition := diags[0].Hint, diags[1].Hint
 		if want := "`:" + param + "::text AS \"?column?\"`"; !strings.Contains(byName, want) {

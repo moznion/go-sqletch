@@ -367,9 +367,11 @@ After all `Desc`s are in hand (from cache or live):
   one unqualified name or an integer constant, parenthesized or not. A
   parameter without an alias has the name `"?column?"`; a cast alone
   gives the column another name, so for an item that reads this name
-  the hint shows the cast with the item's own text as the alias
+  the hint shows the cast with that name as the alias
   (`:q::text AS "?column?"`), never a name made from the parameter,
-  which can be a reserved word. `GROUP BY`
+  which can be a reserved word. The facade supplies the alias
+  (`OutputRef.ImplicitName`): an item can spell the name as a
+  Unicode-escaped identifier, which is more than one token. `GROUP BY`
   also takes its items out of grouping sets and out of rows written
   without `ROW`, at any depth (`GROUP BY (v, u.id)`); a row in
   `ORDER BY` and an explicit `ROW(…)` are expressions over the `FROM`

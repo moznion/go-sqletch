@@ -289,10 +289,15 @@ func TestUntypedOutputRef_ReviewedForms(t *testing.T) {
 // parameter's name (`AS limit`) would be a syntax error in ORDER BY.
 func TestUntypedOutputRef_HintWorksForAReservedParameterName(t *testing.T) {
 	e := newShapeEngine(t)
-	for _, param := range []string{"limit", "order", "q"} {
-		t.Run(param, func(t *testing.T) {
+	for _, tc := range [][2]string{
+		{"limit", `"?column?"`}, {"order", `"?column?"`}, {"q", `"?column?"`},
+		// The same name, spelled as Unicode-escaped identifiers.
+		{"limit", `U&"?column?"`}, {"limit", `U&"\003Fcolumn\003F"`},
+	} {
+		param, item := tc[0], tc[1]
+		t.Run(param+" "+item, func(t *testing.T) {
 			src := "-- name: Q :many\nSELECT :" + param + " FROM su" + e.sfx + " AS u\n" +
-				"@order-by(sort)\n@key(a)\nu.name\n@key(b)\n\"?column?\"\n@end\nLIMIT :" + param + "::bigint;\n"
+				"@order-by(sort)\n@key(a)\nu.name\n@key(b)\n" + item + "\n@end\nLIMIT :" + param + "::bigint;\n"
 			file, diags := template.NewScanner(e.drv.profile).ScanFile("q.sql", []byte(src))
 			if len(diags) != 0 {
 				t.Fatalf("scan: %+v", diags)

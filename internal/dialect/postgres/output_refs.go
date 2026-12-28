@@ -7,9 +7,12 @@ import (
 )
 
 // implicitParamName is the name PostgreSQL gives a result column that is
-// a parameter without an alias (FigureColname). It can be written as
-// `"?column?"`.
-const implicitParamName = "?column?"
+// a parameter without an alias (FigureColname); implicitParamAlias
+// spells it as an identifier.
+const (
+	implicitParamName  = "?column?"
+	implicitParamAlias = `"` + implicitParamName + `"`
+)
 
 // UntypedOutputRefs implements dialect.UntypedOutputReader. It follows
 // findTargetlistEntrySQL92: an ORDER BY or GROUP BY item that is one
@@ -119,7 +122,11 @@ func (t *tree) UntypedOutputRefs() []dialect.OutputRef {
 			}
 		}
 		if param != 0 {
-			out = append(out, dialect.OutputRef{Loc: nodeLoc(n), Param: param, ImplicitName: implicit})
+			ref := dialect.OutputRef{Loc: nodeLoc(n), Param: param}
+			if implicit {
+				ref.ImplicitName = implicitParamAlias
+			}
+			out = append(out, ref)
 		}
 	}
 	for _, sb := range sel.SortClause {
