@@ -202,7 +202,7 @@ func policyNames(pols []Policy) []string {
 type fixedRelationCase struct {
 	name string
 	m    relModel
-	want []string // "<code> <policy>", sorted
+	want []string // "<code> <policy>", in the order reported
 }
 
 func plainTable(parents ...int) modelRel { return modelRel{kind: relPlain, parents: parents} }

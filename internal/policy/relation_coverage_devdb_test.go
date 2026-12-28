@@ -116,7 +116,7 @@ func TestPolicyRelationCoverage_Postgres(t *testing.T) {
 		models = append(models, decodeRelModel(data))
 	}
 
-	var built, leaks, refusals, accepted, partitions, multi, twoSchemas int
+	var built, guarded, refusals, accepted, partitions, multi, twoSchemas int
 	for _, m := range models {
 		// What only a hand-written catalog can hold is left out: an old
 		// catalog and a view whose reads are unknown.
@@ -202,7 +202,7 @@ func TestPolicyRelationCoverage_Postgres(t *testing.T) {
 				case rows[r]&protected != 0 && !refused:
 					t.Fatalf("LEAK: relation %d returns rows %016b of tables policy %s designates, and reading it is accepted\n%s", r, rows[r]&protected, p.name, q)
 				case rows[r]&protected != 0:
-					leaks++
+					guarded++
 				case refused:
 					// No row of this relation shows the reason. Three
 					// are known. A name stands for the relations of
@@ -243,7 +243,7 @@ func TestPolicyRelationCoverage_Postgres(t *testing.T) {
 		}
 	}
 	t.Logf("models %d (partitions %d, multiple inheritance %d, two schemas %d); reads of designated rows refused %d, refused for another reason %d, accepted %d",
-		built, partitions, multi, twoSchemas, leaks, refusals, accepted)
+		built, partitions, multi, twoSchemas, guarded, refusals, accepted)
 	for _, c := range []struct {
 		name      string
 		got, want int
@@ -252,7 +252,7 @@ func TestPolicyRelationCoverage_Postgres(t *testing.T) {
 		{"models with partitions", partitions, 10},
 		{"models with multiple inheritance", multi, 5},
 		{"models with a name in two schemas", twoSchemas, 10},
-		{"reads that return designated rows", leaks, 50},
+		{"reads that return designated rows", guarded, 50},
 		{"accepted reads", accepted, 50},
 	} {
 		if c.got < c.want {
