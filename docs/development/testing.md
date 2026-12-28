@@ -436,7 +436,12 @@ and MySQL) checks the result of that statement, not its text.
   parameter twice, and declare predicates with two parameters, with one
   parameter in two places and with none. A parameter that occurs twice
   is drawn from two ranges, each of which excludes a row through one
-  occurrence only, so each occurrence's bind is observed.
+  occurrence only, so each occurrence's bind is observed. The draw
+  favors a key the query can return (the tenant's own rows, the join's
+  preserved side), and the corpus check counts, per occurrence, the
+  cases whose expected rows differ from those of the same case with a
+  value that matches no key: a value in range that the tenant or the
+  tree hides anyway shows nothing.
 - **The statement is composed the way generated code composes it**:
   `codegen.BuildFrags` on the woven template, one shared
   `runtime.ComposedCache` for all cases (a plan cached for one tree is
