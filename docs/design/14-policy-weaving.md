@@ -2114,9 +2114,12 @@ a foreign table, and the name of a CTE, whose body can read the table
 that carries the same name.
 
 The closure and the relations behind each name depend on the snapshot
-alone. A run reads them once (`policy.CatalogRelations`) and judges
-every query and policy with that value; a snapshot that replaces the
-catalog is read again.
+alone. They are read once per snapshot (`policy.CatalogRelations`), at
+the first policy that is judged against it, and every query and policy
+is judged with that value. The editor's checker keeps the value beside
+the catalog it memoizes, so an edit that leaves the snapshot in place
+computes nothing again; a snapshot that replaces the catalog is read
+again. A project without policies never computes them.
 
 ### 17.3 Replacing a catalog without a record
 
