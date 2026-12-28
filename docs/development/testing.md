@@ -430,13 +430,21 @@ and MySQL) checks the result of that statement, not its text.
   to another placeholder returns other rows. Templates put parameters
   before the tree, inside a join's ON and after the tree, use one
   parameter twice, and declare predicates with two parameters, with one
-  parameter in two places and with none.
+  parameter in two places and with none. A parameter that occurs twice
+  is drawn from two ranges, each of which excludes a row through one
+  occurrence only, so each occurrence's bind is observed.
 - **The statement is composed the way generated code composes it**:
   `codegen.BuildFrags` on the woven template, one shared
   `runtime.ComposedCache` for all cases (a plan cached for one tree is
   served to the next tree of the same structure), `runtime.ResolveArgs`
   with nil in the slots the tree owns. The cached composition is
   compared with a fresh one.
+- **One fuzz input reproduces what it finds**: the fuzz target starts
+  every input from an empty cache, fills it with the input's tree
+  repaired to the arguments its predicates take, then asks for the tree
+  itself, twice. A plan cached for a valid tree and served to a tree of
+  the same structure that must be refused fails from that input alone.
+  The cache shared across cases stays in the deterministic corpus.
 - **Trees the runtime must refuse are part of the space**: the zero tree
   where one is required, trees past the caps (the generator goes to
   depth 10 and 40 nodes), an undeclared predicate, a wrong number of
