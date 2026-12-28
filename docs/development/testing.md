@@ -516,6 +516,14 @@ project through edits and compares every state with a fresh project.
 - **A repeated run** (`check`, `generate`, `check`) on an accepted state
   is offline, has no miss, reports the same diagnostics in the same
   order and changes no file.
+- **A refused run keeps what it found**: the generated files of the
+  last accepted state are read before every `generate`, and after a
+  refused one they must be the same, byte for byte. The cache is not
+  part of this: a run may save entries before it reports an error.
+- **The fixed trajectories state every step**: the project after the
+  start and after each edit, and which of these states a run refuses
+  (`TestWarmCold_FixedTrajectories`), so a seed cannot come to mean
+  another trajectory.
 - **Not compared**: the generated files of an accepted state without
   any query. A target that matches no file is not tracked (design 19
   §5), so its earlier package stays until a query returns.
