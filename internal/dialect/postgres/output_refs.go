@@ -7,9 +7,12 @@ import (
 )
 
 // implicitParamName is the name PostgreSQL gives a result column that is
-// a parameter without an alias (FigureColname). It can be written as
-// `"?column?"`.
-const implicitParamName = "?column?"
+// a parameter without an alias (FigureColname); implicitParamAlias
+// spells it as an identifier.
+const (
+	implicitParamName  = "?column?"
+	implicitParamAlias = `"` + implicitParamName + `"`
+)
 
 // UntypedOutputRefs implements dialect.UntypedOutputReader. It follows
 // findTargetlistEntrySQL92: an ORDER BY or GROUP BY item that is one
@@ -119,7 +122,11 @@ func (t *tree) UntypedOutputRefs() []dialect.OutputRef {
 			}
 		}
 		if param != 0 {
-			out = append(out, dialect.OutputRef{Loc: nodeLoc(n), Param: param, ImplicitName: implicit})
+			ref := dialect.OutputRef{Loc: nodeLoc(n), Param: param}
+			if implicit {
+				ref.ImplicitName = implicitParamAlias
+			}
+			out = append(out, ref)
 		}
 	}
 	for _, sb := range sel.SortClause {
@@ -130,5 +137,28 @@ func (t *tree) UntypedOutputRefs() []dialect.OutputRef {
 	for _, g := range sel.GroupClause {
 		item(g, true)
 	}
+	t.outputRefEnds(out)
 	return out
+}
+
+// outputRefEnds sets each item's End from the server's scanner: the item
+// is one token there, a Unicode-escaped identifier included, which the
+// lexer profile reads as three.
+func (t *tree) outputRefEnds(refs []dialect.OutputRef) {
+	if len(refs) == 0 || t.sql == "" {
+		return
+	}
+	scan, err := pgquery.Scan(t.sql)
+	if err != nil {
+		return
+	}
+	ends := map[int]int{}
+	for _, tk := range scan.GetTokens() {
+		ends[int(tk.GetStart())] = int(tk.GetEnd())
+	}
+	for i := range refs {
+		if end := ends[refs[i].Loc]; end > refs[i].Loc && end <= len(t.sql) {
+			refs[i].End = end
+		}
+	}
 }

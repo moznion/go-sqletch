@@ -143,18 +143,56 @@ func TestUntypedOutputRef_SpanIsTheItemInTheTemplate(t *testing.T) {
 	if !strings.Contains(diags[0].Hint, ":q::text") {
 		t.Errorf("the hint must show the cast of :q: %q", diags[0].Hint)
 	}
+
+	// The span is the whole item as the template spells it, in an
+	// @order-by key and in a @choose case. A Unicode-escaped identifier
+	// is one item; the escaped spelling is longer than the name it
+	// stands for, so its width can only come from the template.
+	for _, item := range []string{`"?column?"`, `U&"?column?"`, `U&"\003Fcolumn\003F"`, `u&"?column\003F"`, "1"} {
+		for _, src := range []string{
+			"-- name: Q :many\nSELECT :q FROM users AS u\n@order-by(sort)\n@key(a)\nu.name\n@key(b)\n" + item + "\n@end\nLIMIT :q::bigint;\n",
+			"-- name: Q :many\nSELECT :q FROM users AS u\n@choose(sort)\n@case(a)\nORDER BY u.name\n@case(b)\nORDER BY u.id, " + item + " DESC\n@end\nLIMIT :q::bigint;\n",
+		} {
+			diags := checkR1(t, src)
+			if len(diags) != 1 || diags[0].Code != diagnostics.CodeUntypedOutputRef {
+				t.Errorf("item %s: diagnostics = %+v, want one SQLETCH135\n%s", item, diags, src)
+				continue
+			}
+			d := diags[0]
+			if got := src[d.Span.Start:d.Span.End]; got != item || d.Span.Start != strings.Index(src, item) {
+				t.Errorf("span %d..%d covers %q, want the item %q at %d\n%s", d.Span.Start, d.Span.End, got, item, strings.Index(src, item), src)
+			}
+		}
+	}
 }
 
 // A cast renames a column without an alias, so for an item that uses the
-// implicit name the hint must give the column a name as well.
+// implicit name the hint must give the column a name as well. It keeps
+// the name the item already reads: a name made from the parameter can be
+// a reserved word (`limit`), which the item could not use unquoted. The
+// name is the engine's, however the item spells it: a Unicode-escaped
+// identifier is several tokens, and its first is not a name.
 func TestUntypedOutputRef_HintNamesAnUnaliasedColumn(t *testing.T) {
-	src := "-- name: Q :many\nSELECT :q FROM users AS u\n@order-by(sort)\n@key(a)\n\"?column?\"\n@key(b)\n1\n@end\nLIMIT :q::bigint;\n"
-	diags := checkR1(t, src)
-	if len(diags) != 2 {
-		t.Fatalf("diagnostics = %+v, want two", diags)
-	}
-	if byName, byPosition := diags[0].Hint, diags[1].Hint; !strings.Contains(byName, ":q::text AS q") || strings.Contains(byPosition, " AS ") {
-		t.Errorf("hints:\n by name     %q (want a cast and an alias)\n by position %q (want the cast alone)", byName, byPosition)
+	for _, tc := range [][2]string{
+		{"q", `"?column?"`}, {"limit", `"?column?"`}, {"order", `"?column?"`},
+		{"limit", `U&"?column?"`}, {"limit", `U&"\003Fcolumn\003F"`}, {"q", `u&"?column\003F"`},
+	} {
+		param, item := tc[0], tc[1]
+		src := "-- name: Q :many\nSELECT :" + param + " FROM users AS u\n@order-by(sort)\n@key(a)\n" + item + "\n@key(b)\n1\n@end\nLIMIT :" + param + "::bigint;\n"
+		diags := checkR1(t, src)
+		if len(diags) != 2 {
+			t.Fatalf(":%s, item %s: diagnostics = %+v, want two", param, item, diags)
+		}
+		byName, byPosition := diags[0].Hint, diags[1].Hint
+		if want := "`:" + param + "::text AS \"?column?\"`"; !strings.Contains(byName, want) {
+			t.Errorf(":%s: hint by name %q, want the rewrite %s", param, byName, want)
+		}
+		if strings.Contains(byName, " AS "+param) {
+			t.Errorf(":%s: hint by name %q uses the parameter's name as an unquoted alias", param, byName)
+		}
+		if want := "`:" + param + "::text`"; !strings.Contains(byPosition, want) || strings.Contains(byPosition, " AS ") {
+			t.Errorf(":%s: hint by position %q, want the cast alone (%s)", param, byPosition, want)
+		}
 	}
 }
 

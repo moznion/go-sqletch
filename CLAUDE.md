@@ -313,7 +313,9 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   clauses. `dialect.UntypedOutputReader` (PostgreSQL facade only,
   INSERT … SELECT included) over-reports on purpose; skeleton items stay
   legal. The facade mirrors findTargetlistEntrySQL92 and
-  flatten_grouping_sets (implicit name `"?column?"`; GROUP BY rows
+  flatten_grouping_sets (implicit name `"?column?"`, which the hint
+  keeps as the alias: a name made from the parameter can be reserved,
+  `TestUntypedOutputRef_HintWorksForAReservedParameterName`; GROUP BY rows
   without ROW and grouping sets at any depth, never ORDER BY rows or
   explicit ROW). PostgreSQL judges that reading:
   `TestUntypedOutputRefs_AgreeWithServer` (devdb) prepares every item
