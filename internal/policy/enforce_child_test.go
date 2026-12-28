@@ -8,7 +8,9 @@ import (
 	"github.com/moznion/go-sqletch/internal/cache"
 	"github.com/moznion/go-sqletch/internal/diagnostics"
 	"github.com/moznion/go-sqletch/internal/dialect"
+	"github.com/moznion/go-sqletch/internal/dialect/mysql"
 	"github.com/moznion/go-sqletch/internal/dialect/postgres"
+	"github.com/moznion/go-sqletch/internal/template"
 )
 
 // childCatalog holds orders (designated by tenantPolicy) with a child, a
@@ -310,4 +312,38 @@ func TestCatalogRelations_ReplacedSnapshotIsReadAgain(t *testing.T) {
 		t.Fatalf("a nil catalog gives relations %+v", rel)
 	}
 	wantCodes(t, "no catalog", judge(nil, "orders_eu"))
+}
+
+// The relations are keyed by one dialect's name comparison. Handed to a
+// check of another dialect they are read again: a key made by the wrong
+// comparison would miss the view, and a read through it would pass.
+func TestCatalogRelations_AnotherDialectIsReadAgain(t *testing.T) {
+	cat := &cache.Catalog{ViewReads: true, Tables: []cache.Table{
+		{Schema: "app", Name: "orders", OID: 1},
+		{Schema: "app", Name: "Orders_View", OID: 2, IsView: true, Reads: []cache.RelName{{Schema: "app", Name: "orders"}}},
+	}}
+	// MySQL may compare table names without case; PostgreSQL does not.
+	src := "-- name: Q :many\nSELECT v.id FROM orders_view AS v\n"
+	f, diags := template.NewScanner(mysql.Profile{}).ScanFile("q.sql", []byte(src))
+	if diagnostics.HasErrors(diags) || len(f.Queries) != 1 {
+		t.Fatalf("scan: %+v", diags)
+	}
+	pols := []Policy{tenantPolicy()}
+	res := Weave(mysql.Profile{}, mysql.Frontend{}, pols, f.Queries[0])
+	noDiags(t, res)
+	r, err := ast.Render(mysql.Profile{}, res.Query, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, err := mysql.Frontend{}.Parse(r.SQL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, rel := range map[string]*CatalogRelations{
+		"the check's own dialect": NewCatalogRelations(mysql.Profile{}, cat),
+		"another dialect":         NewCatalogRelations(postgres.Profile{}, cat),
+	} {
+		got := EnforceWithRelations(mysql.Profile{}, mysql.Frontend{}, pols, res.Query, tree, r, rel)
+		wantCodes(t, "relations read for "+name, got, diagnostics.CodePolicyViewRead)
+	}
 }

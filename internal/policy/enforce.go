@@ -3,6 +3,7 @@ package policy
 import (
 	"cmp"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -67,10 +68,16 @@ func EnforceWithCatalog(profile dialect.LexerProfile, fe dialect.Frontend, pols 
 // EnforceWithRelations is EnforceWithCatalog for a caller that checks
 // many queries against one snapshot: rel is built once
 // (NewCatalogRelations) and shared by all of them. A nil rel skips the
-// catalog check.
+// catalog check. rel's keys are one dialect's name comparison: built for
+// another profile than this check's, it is read again, never used (a
+// key made by the wrong comparison misses a relation, which accepts the
+// read).
 func EnforceWithRelations(profile dialect.LexerProfile, fe dialect.Frontend, pols []Policy, q *template.QueryTemplate,
 	tree dialect.Tree, maxR ast.Rendering, rel *CatalogRelations) []diagnostics.Diagnostic {
 
+	if rel != nil && !reflect.DeepEqual(rel.profile, profile) {
+		rel = NewCatalogRelations(profile, rel.cat)
+	}
 	var diags []diagnostics.Diagnostic
 
 	kind := tree.Kind()
@@ -405,8 +412,9 @@ func (v viewRead) inheritance() bool { return v.child || v.parent || v.shared ||
 // It is not updated: a catalog that changes or is replaced needs a new
 // value.
 type CatalogRelations struct {
-	cat    *cache.Catalog
-	byName map[cache.RelName]*cache.Table
+	cat     *cache.Catalog
+	profile dialect.LexerProfile // whose name comparison keys named and known
+	byName  map[cache.RelName]*cache.Table
 	// ancestors: the relations a relation inherits from, directly or
 	// not; descendants: the reverse, in the order of cat.Inherits.
 	ancestors, descendants map[cache.RelName][]cache.RelName
@@ -430,7 +438,7 @@ func NewCatalogRelations(profile dialect.LexerProfile, cat *cache.Catalog) *Cata
 	}
 	may, _ := dialect.RelationFolds(profile)
 	rel := &CatalogRelations{
-		cat: cat, byName: map[cache.RelName]*cache.Table{}, ancestors: cat.InheritedFrom(),
+		cat: cat, profile: profile, byName: map[cache.RelName]*cache.Table{}, ancestors: cat.InheritedFrom(),
 		descendants: map[cache.RelName][]cache.RelName{}, named: map[string][]relCandidate{}, known: map[string]bool{},
 	}
 	for i := range cat.Tables {
