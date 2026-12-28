@@ -74,6 +74,123 @@ func TestUntypedOutputRef_EngineClaims(t *testing.T) {
 	}
 }
 
+// The facade reads ORDER BY and GROUP BY items the way it believes the
+// server does. Here the server is the judge: for every item of a small
+// grammar, in every position of it, the statement
+//
+//	SELECT <list> FROM su AS u <ORDER BY|GROUP BY> <item> LIMIT $1::bigint
+//
+// prepares only if the item gave $1 its type, because without such an
+// item LIMIT decides first and the select list disagrees (42P08). An
+// item that types the parameter and is not reported is a hole in
+// SQLETCH135; a reported item that does not type it is a needless
+// rejection, allowed only where the facade says it over-reports.
+// A form the server accepts in these clauses belongs in this grammar
+// before it is handled in the facade.
+func TestUntypedOutputRefs_AgreeWithServer(t *testing.T) {
+	e := newShapeEngine(t)
+	su := "su" + e.sfx
+	type wrap struct {
+		order, group bool
+		of           func(x string) string
+	}
+	both := func(format string) wrap {
+		return wrap{true, true, func(x string) string { return strings.ReplaceAll(format, "X", x) }}
+	}
+	only := func(group bool, format string) wrap {
+		w := both(format)
+		w.order, w.group = !group, group
+		return w
+	}
+	atoms := []string{"v", `"?column?"`, "1", "2", "u.id", "u.name", "name", "w", "'x'", "1.5", "NULL", "u.v"}
+	wraps := []wrap{
+		both("(X)"), both("(X, u.id)"), both("(u.id, X)"), both("ROW(X, u.id)"), both("ROW(X)"),
+		both("X, u.id"), both("u.id, X"), both("lower(X)"), both("X || 'x'"), both("X::text"),
+		both(`X COLLATE "C"`), both("+X"), both("(X) IS NULL"),
+		only(true, "ROLLUP (X)"), only(true, "ROLLUP (X, u.id)"), only(true, "CUBE (u.id, X)"),
+		only(true, "GROUPING SETS (X)"), only(true, "GROUPING SETS ((X), (u.id))"), only(true, "GROUPING SETS ((), X)"),
+		only(false, "X DESC"), only(false, "X NULLS FIRST"), only(false, "X USING <"),
+	}
+	lists := []struct {
+		sql       string
+		overOrder bool // the facade may report an item that does not type $1
+		overGroup bool
+	}{
+		{sql: "$1 AS v"},
+		{sql: "$1"},
+		{sql: "$1 AS v, u.name AS w"},
+		{sql: "u.id, $1 AS v"},
+		{sql: "$1 AS name", overGroup: true}, // GROUP BY name reads the FROM clause's column
+		{sql: "u.*, $1 AS v", overOrder: true, overGroup: true}, // positions behind a star
+	}
+
+	typed, untyped, reported := 0, 0, 0
+	var holes, needless []string
+	check := func(list string, over bool, clause, item string) {
+		sql := "SELECT " + list + " FROM " + su + " AS u " + clause + " " + item + " LIMIT $1::bigint"
+		_, err := e.oracle.Describe(e.ctx, sql)
+		oe, refused := errors.AsType[*dialect.OracleError](err)
+		if err != nil && !refused {
+			t.Fatal(err)
+		}
+		reports := false
+		if tree, perr := e.drv.frontend.Parse(sql); perr == nil {
+			reports = len(tree.(dialect.UntypedOutputReader).UntypedOutputRefs()) > 0
+		} else if err == nil {
+			t.Fatalf("the server accepts what the frontend does not parse: %v\n%s", perr, sql)
+		}
+		if reports {
+			reported++
+		}
+		switch {
+		case err == nil:
+			typed++
+			if !reports {
+				holes = append(holes, sql)
+			}
+		case oe.SQLState == "42P08":
+			untyped++
+			if reports && !over {
+				needless = append(needless, sql)
+			}
+		}
+	}
+	for _, l := range lists {
+		for _, group := range []bool{false, true} {
+			clause, over := "ORDER BY", l.overOrder
+			if group {
+				clause, over = "GROUP BY", l.overGroup
+			}
+			var usable []wrap
+			for _, w := range wraps {
+				if group && w.group || !group && w.order {
+					usable = append(usable, w)
+				}
+			}
+			for _, a := range atoms {
+				check(l.sql, over, clause, a)
+				for _, w1 := range usable {
+					check(l.sql, over, clause, w1.of(a))
+					for _, w2 := range usable {
+						check(l.sql, over, clause, w2.of(w1.of(a)))
+					}
+				}
+			}
+		}
+	}
+	t.Logf("%d items type the parameter, %d leave it to LIMIT, %d reported", typed, untyped, reported)
+	if typed < 500 || untyped < 500 {
+		t.Errorf("too few statements reach the comparison")
+	}
+	report := func(what string, sqls []string) {
+		if len(sqls) > 0 {
+			t.Errorf("%d items %s, the first:\n%s", len(sqls), what, strings.Join(sqls[:min(len(sqls), 15)], "\n"))
+		}
+	}
+	report("type the parameter and are not reported", holes)
+	report("are reported and do not type the parameter", needless)
+}
+
 // The template of the nightly FuzzShapesSound_Postgres finding
 // (2026-12-27, testdata/fuzz/FuzzShapesSound_Postgres/d57adbc634690d8c):
 // check must refuse it with SQLETCH135, the hinted cast must make it
@@ -103,5 +220,65 @@ func TestUntypedOutputRef_FindingAndItsFix(t *testing.T) {
 	}
 	if broken := e.unsound(t, q, rs); len(broken) != 0 {
 		t.Errorf("the hinted rewrite has broken shapes: %+v", broken)
+	}
+}
+
+// The readings that the review of the first version found missing: the
+// implicit name of a parameter without an alias, and rows without ROW in
+// GROUP BY. Each must be SQLETCH135 at the item, and the hinted rewrite
+// must leave no broken shape on the server.
+func TestUntypedOutputRef_ReviewedForms(t *testing.T) {
+	e := newShapeEngine(t)
+	su := "su" + e.sfx
+	tests := []struct {
+		name  string
+		src   string
+		items []string // the text of every reported span
+		fix   [2]string
+	}{
+		{
+			name:  "implicit name",
+			src:   "-- name: Q :many\nSELECT :q FROM " + su + " AS u\n@order-by(sort)\n@key(a)\nu.name\n@key(b)\n\"?column?\"\n@end\nLIMIT :q::bigint;\n",
+			items: []string{`"?column?"`},
+			fix:   [2]string{"SELECT :q FROM", `SELECT :q::text AS "?column?" FROM`},
+		},
+		{
+			name:  "rows in GROUP BY cases",
+			src:   "-- name: Q :many\nSELECT :q AS v FROM " + su + " AS u\n@choose(grp)\n@case(a)\nGROUP BY (v, u.id)\n@case(b)\nGROUP BY (1, u.id)\n@end\nLIMIT :q::bigint;\n",
+			items: []string{"v", "1"},
+			fix:   [2]string{":q AS v", ":q::text AS v"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			file, diags := template.NewScanner(e.drv.profile).ScanFile("q.sql", []byte(tc.src))
+			if len(diags) != 0 {
+				t.Fatalf("scan: %+v", diags)
+			}
+			_, _, diags, err := scanChecks(e.drv, nil, file.Queries[0], 4096, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var items []string
+			for _, d := range diags {
+				if d.Code != diagnostics.CodeUntypedOutputRef {
+					t.Errorf("unexpected %+v", d)
+					continue
+				}
+				items = append(items, tc.src[d.Span.Start:d.Span.End])
+			}
+			if strings.Join(items, "|") != strings.Join(tc.items, "|") {
+				t.Fatalf("SQLETCH135 at %q, want %q", items, tc.items)
+			}
+
+			fixed := strings.Replace(tc.src, tc.fix[0], tc.fix[1], 1)
+			q, rs, ok := e.accepted(fixed, everyRendering)
+			if !ok {
+				t.Fatalf("the rewrite is rejected:\n%s", fixed)
+			}
+			if broken := e.unsound(t, q, rs); len(broken) != 0 {
+				t.Errorf("the rewrite has broken shapes: %+v", broken)
+			}
+		})
 	}
 }

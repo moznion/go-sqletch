@@ -160,6 +160,10 @@ type OutputRef struct {
 	// Param is the number of the placeholder that the result column is
 	// (1 for $1).
 	Param int
+	// ImplicitName reports that the item names the column by the name the
+	// engine gives a parameter without an alias (PostgreSQL `"?column?"`).
+	// A cast changes that name, so the fix needs an alias as well.
+	ImplicitName bool
 }
 
 // UntypedOutputReader is an optional Tree capability, for an engine that

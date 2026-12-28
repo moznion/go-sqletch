@@ -361,8 +361,24 @@ After all `Desc`s are in hand (from cache or live):
   tree does not settle what it reads: a `GROUP BY` name that is also a
   column of the `FROM` clause, and a position behind a star. The rule
   does not ask whether the parameter occurs again: the cast in the
-  select list is always a fix. `TestUntypedOutputRef_EngineClaims`
-  pins the server behavior.
+  select list is always a fix.
+
+  What counts as reading the column follows the server: an item that is
+  one unqualified name or an integer constant, parenthesized or not. A
+  parameter without an alias has the name `"?column?"`. `GROUP BY`
+  also takes its items out of grouping sets and out of rows written
+  without `ROW`, at any depth (`GROUP BY (v, u.id)`); a row in
+  `ORDER BY` and an explicit `ROW(…)` are expressions over the `FROM`
+  clause. The server is the judge of this reading:
+  `TestUntypedOutputRefs_AgreeWithServer` (devdb) builds every item of
+  a small grammar up to two levels deep, in both clauses and under
+  several select lists, and prepares each with a `LIMIT $1::bigint`
+  behind it. The statement prepares only if the item typed the
+  parameter, so each one tells whether the facade must report it. An
+  unreported item that types the parameter fails the test, and so does
+  a reported one that does not, outside the two over-reports above. A
+  form the server accepts in these clauses is added to that grammar
+  before the facade handles it.
 
 ## 6. Property test (soundness harness)
 

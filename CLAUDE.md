@@ -312,7 +312,13 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   parameter occurs again — do not narrow it to a list of later-analyzed
   clauses. `dialect.UntypedOutputReader` (PostgreSQL facade only,
   INSERT … SELECT included) over-reports on purpose; skeleton items stay
-  legal. Engine evidence: `TestUntypedOutputRef_EngineClaims`.
+  legal. The facade mirrors findTargetlistEntrySQL92 and
+  flatten_grouping_sets (implicit name `"?column?"`; GROUP BY rows
+  without ROW and grouping sets at any depth, never ORDER BY rows or
+  explicit ROW). PostgreSQL judges that reading:
+  `TestUntypedOutputRefs_AgreeWithServer` (devdb) prepares every item
+  of a grammar and fails on a miss AND on a needless report. Add a new
+  form to that grammar first, never to the facade alone.
 - `EXPLAIN (GENERIC_PLAN)` output must go through pgconn's raw simple
   query (pgx's Query/Exec layers reject bare $n placeholders).
 

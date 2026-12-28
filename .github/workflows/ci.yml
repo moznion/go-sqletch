@@ -50,12 +50,13 @@ jobs:
       - name: Oracle ground-truth corpus (server re-derivation, -tags devdb)
         run: go test -tags devdb -v ./internal/corpus/
       # The server-dialect fuzz harnesses (policy-weave leak on
-      # PostgreSQL/MySQL, nullability verdicts and shape soundness on PostgreSQL): their
+      # PostgreSQL/MySQL, nullability verdicts and shape soundness on PostgreSQL,
+      # plus the comparison of SQLETCH135's reading with the server's): their
       # liveness guards, historic counterexamples and committed seed
       # inputs (fuzzing itself is nightly). Together they need more than
       # go test's default timeout of 10 minutes.
       - name: Policy-weave leak, nullability and shape harnesses on the server dialects (-tags devdb)
-        run: go test -tags devdb -timeout 20m -run 'PolicyWeaveNoLeak|NullabilitySound|ShapesSound' -v ./internal/cli/
+        run: go test -tags devdb -timeout 20m -run 'PolicyWeaveNoLeak|NullabilitySound|ShapesSound|UntypedOutputRef' -v ./internal/cli/
       # The AST registry records clauses the native oracle accepts and the
       # server refuses; this asks the server.
       - name: Native oracle gaps against the server (-tags devdb)

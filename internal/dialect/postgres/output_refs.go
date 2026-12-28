@@ -6,12 +6,22 @@ import (
 	"github.com/moznion/go-sqletch/internal/dialect"
 )
 
+// implicitParamName is the name PostgreSQL gives a result column that is
+// a parameter without an alias (FigureColname). It can be written as
+// `"?column?"`.
+const implicitParamName = "?column?"
+
 // UntypedOutputRefs implements dialect.UntypedOutputReader. It follows
 // findTargetlistEntrySQL92: an ORDER BY or GROUP BY item that is one
 // unqualified name reads the result column of that name, and one that is
 // an integer constant reads the column at that position. The parser drops
 // parentheses, so `(v)` and `(1)` read them too; any other expression
-// reads the FROM clause.
+// reads the FROM clause. GROUP BY takes its items out of grouping sets
+// and out of rows written without ROW (flatten_grouping_sets), at any
+// depth: `GROUP BY (v, u.id)` and `ROLLUP ((1, u.id))` read the column,
+// `GROUP BY ROW(v, u.id)` and `ORDER BY (v, u.id)` do not.
+// TestUntypedOutputRefs_AgreeWithServer compares this reading with the
+// server's for every item of a small grammar.
 func (t *tree) UntypedOutputRefs() []dialect.OutputRef {
 	sel := t.sel()
 	if sel == nil {
@@ -24,9 +34,10 @@ func (t *tree) UntypedOutputRefs() []dialect.OutputRef {
 	// A set operation has no select list of its own, so nothing below
 	// finds a parameter in it.
 	type target struct {
-		name  string
-		param int // placeholder number when the item is a bare parameter
-		star  bool
+		name     string
+		param    int  // placeholder number when the item is a bare parameter
+		implicit bool // name is the engine's, not an alias
+		star     bool
 	}
 	var targets []target
 	untyped := false
@@ -39,6 +50,9 @@ func (t *tree) UntypedOutputRefs() []dialect.OutputRef {
 		if p := rt.Val.GetParamRef(); p != nil {
 			tg.param = int(p.Number)
 			untyped = true
+			if tg.name == "" {
+				tg.name, tg.implicit = implicitParamName, true
+			}
 		}
 		if cr := rt.Val.GetColumnRef(); cr != nil {
 			for _, f := range cr.Fields {
@@ -53,13 +67,13 @@ func (t *tree) UntypedOutputRefs() []dialect.OutputRef {
 	if !untyped {
 		return nil
 	}
-	byName := func(name string) int {
+	byName := func(name string) (param int, implicit bool) {
 		for _, tg := range targets {
 			if tg.param != 0 && tg.name == name {
-				return tg.param
+				return tg.param, tg.implicit
 			}
 		}
-		return 0
+		return 0, false
 	}
 	// A star stands for a number of columns that only the catalog knows,
 	// so behind one every position may be any of the later items.
@@ -81,18 +95,23 @@ func (t *tree) UntypedOutputRefs() []dialect.OutputRef {
 	}
 
 	var out []dialect.OutputRef
-	var item func(n *pgquery.Node)
-	item = func(n *pgquery.Node) {
-		param := 0
+	var item func(n *pgquery.Node, grouping bool)
+	item = func(n *pgquery.Node, grouping bool) {
+		param, implicit := 0, false
 		switch {
-		case n.GetGroupingSet() != nil:
+		case grouping && n.GetGroupingSet() != nil:
 			for _, c := range n.GetGroupingSet().Content {
-				item(c)
+				item(c, true)
+			}
+			return
+		case grouping && n.GetRowExpr().GetRowFormat() == pgquery.CoercionForm_COERCE_IMPLICIT_CAST:
+			for _, c := range n.GetRowExpr().Args {
+				item(c, true)
 			}
 			return
 		case n.GetColumnRef() != nil:
 			if f := n.GetColumnRef().Fields; len(f) == 1 && f[0].GetString_() != nil {
-				param = byName(f[0].GetString_().Sval)
+				param, implicit = byName(f[0].GetString_().Sval)
 			}
 		case n.GetAConst() != nil:
 			if c := n.GetAConst(); !c.Isnull && c.GetIval() != nil {
@@ -100,16 +119,16 @@ func (t *tree) UntypedOutputRefs() []dialect.OutputRef {
 			}
 		}
 		if param != 0 {
-			out = append(out, dialect.OutputRef{Loc: nodeLoc(n), Param: param})
+			out = append(out, dialect.OutputRef{Loc: nodeLoc(n), Param: param, ImplicitName: implicit})
 		}
 	}
 	for _, sb := range sel.SortClause {
 		if s := sb.GetSortBy(); s != nil {
-			item(s.Node)
+			item(s.Node, false)
 		}
 	}
 	for _, g := range sel.GroupClause {
-		item(g)
+		item(g, true)
 	}
 	return out
 }

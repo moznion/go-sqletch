@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/moznion/go-sqletch/internal/dialect"
@@ -29,6 +30,15 @@ func TestUntypedOutputRefs(t *testing.T) {
 		{name: "group by position", sql: "SELECT $1 AS v FROM t GROUP BY «1»", param: 1},
 		{name: "rollup", sql: "SELECT $1 AS v FROM t GROUP BY ROLLUP («v»)", param: 1},
 		{name: "grouping sets", sql: "SELECT $1 AS v, t.a FROM t GROUP BY GROUPING SETS ((«v»), (t.a))", param: 1},
+		{name: "implicit name of an unaliased parameter", sql: `SELECT $1 FROM t ORDER BY «"?column?"»`, param: 1},
+		{name: "implicit name in group by", sql: `SELECT $1 FROM t GROUP BY «"?column?"»`, param: 1},
+		{name: "row without ROW in group by", sql: "SELECT $1 AS v FROM t GROUP BY («v», t.a)", param: 1},
+		{name: "position in a row", sql: "SELECT $1 AS v FROM t GROUP BY (t.a, «1»)", param: 1},
+		{name: "row in a row", sql: "SELECT $1 AS v FROM t GROUP BY ((«v», t.a), t.b)", param: 1},
+		{name: "row in rollup", sql: "SELECT $1 AS v FROM t GROUP BY ROLLUP ((«v», t.a))", param: 1},
+		{name: "row in grouping sets", sql: "SELECT $1 AS v FROM t GROUP BY GROUPING SETS ((«v», t.a))", param: 1},
+		{name: "row in cube", sql: "SELECT $1 AS v FROM t GROUP BY CUBE ((«1», t.a))", param: 1},
+		{name: "grouping set in grouping sets", sql: "SELECT $1 AS v FROM t GROUP BY GROUPING SETS (ROLLUP («v»), (t.a, «1»))", param: 1},
 		{name: "group by and order by", sql: "SELECT $1 AS v FROM t GROUP BY «v» ORDER BY «v»", param: 1},
 		{name: "position behind a star", sql: "SELECT t.*, $1 AS v FROM t ORDER BY «2»", param: 1},
 		{name: "position behind a qualified star of a row", sql: "SELECT (t).*, $1 AS v FROM t ORDER BY «7»", param: 1},
@@ -38,6 +48,12 @@ func TestUntypedOutputRefs(t *testing.T) {
 
 		{name: "insert of values", sql: "INSERT INTO t (a) VALUES ($1) RETURNING $1 AS v"},
 		{name: "insert from a set operation", sql: "INSERT INTO t (a) SELECT $1 AS v FROM t UNION ALL SELECT t.a FROM t ORDER BY v"},
+		{name: "explicit ROW in group by reads the FROM clause", sql: "SELECT $1 AS v FROM t GROUP BY ROW(v, t.a)"},
+		{name: "explicit ROW in a row", sql: "SELECT $1 AS v FROM t GROUP BY (ROW(v, 1), t.a)"},
+		{name: "row in order by reads the FROM clause", sql: "SELECT $1 AS v FROM t ORDER BY (v, t.a)"},
+		{name: "position in a row in order by", sql: "SELECT $1 AS v FROM t ORDER BY (1, t.a)"},
+		{name: "implicit name of an aliased parameter", sql: `SELECT $1 AS v FROM t ORDER BY "?column?"`},
+		{name: "implicit name of another expression", sql: `SELECT $1::text, t.a + 1 FROM t ORDER BY "?column?"`},
 		{name: "cast parameter", sql: "SELECT $1::text AS v FROM t ORDER BY v"},
 		{name: "parameter in an expression", sql: "SELECT coalesce($1, t.a) AS v FROM t ORDER BY v"},
 		{name: "another result column", sql: "SELECT $1 AS v, t.a AS w FROM t ORDER BY w"},
@@ -65,6 +81,9 @@ func TestUntypedOutputRefs(t *testing.T) {
 			var got []int
 			for _, ref := range tree.(dialect.UntypedOutputReader).UntypedOutputRefs() {
 				got = append(got, ref.Loc)
+				if want := strings.Contains(sql[ref.Loc:], `"?column?"`) && strings.HasPrefix(sql[ref.Loc:], `"`); ref.ImplicitName != want {
+					t.Errorf("item at %d: ImplicitName = %v, want %v", ref.Loc, ref.ImplicitName, want)
+				}
 				if ref.Param != tc.param {
 					t.Errorf("item at %d: parameter $%d, want $%d", ref.Loc, ref.Param, tc.param)
 				}

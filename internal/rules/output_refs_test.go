@@ -74,6 +74,22 @@ func TestUntypedOutputRef(t *testing.T) {
 			src:  head + "SELECT :q AS v, count(*) AS n FROM users AS u\n@choose(grp)\n@case(a)\nGROUP BY v\n@case(b)\nGROUP BY ROLLUP (1)\n@end\n;\n",
 			want: []string{"v", "1"},
 		},
+		// Review of the first version: two readings it missed.
+		{
+			name: "implicit name of an unaliased parameter",
+			src:  head + "SELECT :q FROM users AS u\n@order-by(sort)\n@key(a)\nu.name\n@key(b)\n\"?column?\"\n@end\nLIMIT :q::bigint;\n",
+			want: []string{`"?column?"`},
+		},
+		{
+			name: "rows without ROW in GROUP BY cases",
+			src:  head + "SELECT :q AS v FROM users AS u\n@choose(grp)\n@case(a)\nGROUP BY (v, u.id)\n@case(b)\nGROUP BY (1, u.id)\n@end\nLIMIT :q::bigint;\n",
+			want: []string{"v", "1"},
+		},
+		{
+			name: "rows inside grouping sets",
+			src:  head + "SELECT :q AS v FROM users AS u\n@choose(grp)\n@case(a)\nGROUP BY ROLLUP ((v, u.id))\n@case(b)\nGROUP BY GROUPING SETS ((v, u.id))\n@case(c)\nGROUP BY CUBE ((1, u.id))\n@end\nLIMIT :q::bigint;\n",
+			want: []string{"v", "v", "1"},
+		},
 		{
 			name: "insert from a query",
 			src:  "-- name: Q :exec\nINSERT INTO users (name) SELECT :q AS v FROM users AS u\n@order-by(sort)\n@key(a)\nu.id\n@key(b)\nv\n@end\nLIMIT :q::bigint;\n",
@@ -84,6 +100,18 @@ func TestUntypedOutputRef(t *testing.T) {
 		{name: "parameter in an expression", src: orderBy("coalesce(:q, u.name) AS v", "@key(a)\nv")},
 		{name: "key reads another column", src: orderBy(":q AS v, u.name AS w", "@key(a)\nw\n@key(b)\n2")},
 		{name: "key is an expression over the name", src: orderBy(":q AS v", "@key(a)\nu.v\n@key(b)\nlower(v)")},
+		{
+			name: "explicit ROW in GROUP BY cases reads the FROM clause",
+			src:  head + "SELECT :q AS v FROM users AS u\n@choose(grp)\n@case(a)\nGROUP BY ROW(v, u.id)\n@case(b)\nGROUP BY u.id\n@end\nLIMIT :q::bigint;\n",
+		},
+		{
+			name: "row in an ORDER BY case reads the FROM clause",
+			src:  head + "SELECT :q AS v FROM users AS u\n@choose(sort)\n@case(a)\nORDER BY (v, u.id)\n@case(b)\nORDER BY (1, u.id)\n@end\nLIMIT :q::bigint;\n",
+		},
+		{
+			name: "implicit name when the parameter has an alias",
+			src:  head + "SELECT :q AS v FROM users AS u\n@order-by(sort)\n@key(a)\n\"?column?\"\n@end\nLIMIT :q::bigint;\n",
+		},
 		{
 			name: "sort item in the skeleton is in every shape",
 			src:  head + "SELECT :q AS v FROM users AS u\nWHERE TRUE\n@if-present(x)\n  AND u.id = :x\n@endif\nORDER BY v\nLIMIT :q::bigint;\n",
@@ -114,6 +142,19 @@ func TestUntypedOutputRef_SpanIsTheItemInTheTemplate(t *testing.T) {
 	}
 	if !strings.Contains(diags[0].Hint, ":q::text") {
 		t.Errorf("the hint must show the cast of :q: %q", diags[0].Hint)
+	}
+}
+
+// A cast renames a column without an alias, so for an item that uses the
+// implicit name the hint must give the column a name as well.
+func TestUntypedOutputRef_HintNamesAnUnaliasedColumn(t *testing.T) {
+	src := "-- name: Q :many\nSELECT :q FROM users AS u\n@order-by(sort)\n@key(a)\n\"?column?\"\n@key(b)\n1\n@end\nLIMIT :q::bigint;\n"
+	diags := checkR1(t, src)
+	if len(diags) != 2 {
+		t.Fatalf("diagnostics = %+v, want two", diags)
+	}
+	if byName, byPosition := diags[0].Hint, diags[1].Hint; !strings.Contains(byName, ":q::text AS q") || strings.Contains(byPosition, " AS ") {
+		t.Errorf("hints:\n by name     %q (want a cast and an alias)\n by position %q (want the cast alone)", byName, byPosition)
 	}
 }
 

@@ -54,10 +54,16 @@ func checkUntypedOutputRefs(profile dialect.LexerProfile, tree dialect.Tree, r a
 		}
 		seen[span.Start] = true
 		name := r.ParamsSeq[ref.Param-1]
-		diags = append(diags, diagnostics.Errorf(diagnostics.CodeUntypedOutputRef, span,
+		d := diagnostics.Errorf(diagnostics.CodeUntypedOutputRef, span,
 			"this item reads the result column that is the parameter %q without a cast: PostgreSQL types the parameter as text when a sort or grouping item reads its column and from the rest of the query otherwise, so its type would depend on whether this part is selected (premise P1)",
-			":"+name).
-			WithHint("cast the parameter in the select list: `:%s::text`", name))
+			":"+name)
+		if ref.ImplicitName {
+			// A cast alone renames the column, and the item would name nothing.
+			d = d.WithHint("cast the parameter in the select list and name the column, then use that name here: `:%s::text AS %s`", name, name)
+		} else {
+			d = d.WithHint("cast the parameter in the select list: `:%s::text`", name)
+		}
+		diags = append(diags, d)
 	}
 	return diags
 }
