@@ -361,11 +361,23 @@ func decodeTreeCase(data []byte) treeCase {
 	// :skip occurs twice, as `<> :skip` and as `+ 100 <> :skip`. A value
 	// up to 39 can exclude a row through the first occurrence only, one
 	// from 101 through the second only (orders has ids 1 to 36, acc 1 to
-	// 3), so both ranges are drawn.
+	// 3), so both ranges are drawn. Only a key the query can return shows
+	// a lost bind: the tenant's own half of orders (1 to 18, 19 to 36), or
+	// one of acc's three in the join. Three of four draws for the second
+	// occurrence name such a key; the rest name any id, which mostly must
+	// change nothing.
 	sb := next()
 	c.skip = int64(sb % 40)
 	if sb >= 160 {
-		c.skip = int64(101 + sb%36)
+		k := int64(sb - 160)
+		switch {
+		case k >= 72:
+			c.skip = 101 + k%36
+		case c.kind == tmplJoin:
+			c.skip = 101 + k%3
+		default:
+			c.skip = 101 + (c.tid-1)*18 + k%18
+		}
 	}
 	c.jv = int64(next() % 2)
 	c.lim = int64(1 + next()%40)
@@ -858,6 +870,7 @@ func treeBindCorpus(n int) [][]byte {
 func checkTreeBindCorpus(t *testing.T, h *treeBinds, n int) {
 	t.Helper()
 	var composed, withRows, multiLeaf, repeated, manyArgs, skipFirst, skipSecond int
+	var seenFirst, seenSecond int
 	errs := map[error]int{}
 	kinds := map[int]int{}
 	for _, data := range treeBindCorpus(n) {
@@ -874,11 +887,25 @@ func checkTreeBindCorpus(t *testing.T, h *treeBinds, n int) {
 		if c.kind == tmplJoin {
 			keys = 3
 		}
+		// In range is not yet a case that would show a lost bind: the
+		// tenant, the tree or the join can exclude the row anyway. Seen =
+		// the model's rows differ from those of the same case with a
+		// :skip that matches no key.
+		_, preds := treeTemplate(c.kind, c.required)
+		none := c
+		none.skip = 0
+		seen := !slices.Equal(c.wantRows(preds), none.wantRows(preds))
 		switch {
 		case c.skip >= 1 && c.skip <= keys:
 			skipFirst++
+			if seen {
+				seenFirst++
+			}
 		case c.skip >= 101 && c.skip <= 100+keys:
 			skipSecond++
+			if seen {
+				seenSecond++
+			}
 		}
 		if o.rows > 0 {
 			withRows++
@@ -896,6 +923,8 @@ func checkTreeBindCorpus(t *testing.T, h *treeBinds, n int) {
 	requireFixture(t, h.d, h.eng, "tree bind corpus")
 	t.Logf("cases %d: composed %d, with rows %d, two or more leaves %d, one predicate with different arguments %d, three or more leaf arguments %d; errors %v; templates %v",
 		n, composed, withRows, multiLeaf, repeated, manyArgs, errs, kinds)
+	t.Logf(":skip names a key through its first occurrence in %d cases (%d change the rows), through its second in %d (%d change the rows)",
+		skipFirst, seenFirst, skipSecond, seenSecond)
 	for _, c := range []struct {
 		name      string
 		got, want int
@@ -911,6 +940,8 @@ func checkTreeBindCorpus(t *testing.T, h *treeBinds, n int) {
 		{"wrong number of arguments", errs[runtime.ErrTreeArity], n * 2 / 100},
 		{"a row excluded through the first :skip", skipFirst, n * 20 / 100},
 		{"a row excluded through the second :skip", skipSecond, n * 15 / 100},
+		{"rows changed by the first :skip", seenFirst, n * 3 / 100},
+		{"rows changed by the second :skip", seenSecond, n * 5 / 100},
 		{"WHERE template", kinds[tmplWhere], n * 10 / 100},
 		{"LEFT JOIN template", kinds[tmplJoin], n * 10 / 100},
 		{"HAVING template", kinds[tmplHaving], n * 10 / 100},
