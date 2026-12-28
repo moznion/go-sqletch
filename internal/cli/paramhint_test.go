@@ -9,6 +9,7 @@ import (
 	"github.com/moznion/go-sqletch/internal/config"
 	"github.com/moznion/go-sqletch/internal/diagnostics"
 	"github.com/moznion/go-sqletch/internal/dialect"
+	"github.com/moznion/go-sqletch/internal/policy"
 	"github.com/moznion/go-sqletch/internal/template"
 )
 
@@ -48,7 +49,7 @@ func runResolvedChecksLint(t *testing.T, lint bool, dialectName, src string, par
 			Columns: []dialect.ColumnDesc{{Name: "id", Type: dialect.TypeRef{OID: 20, Name: "int8"}, SrcRel: 101, SrcAtt: 1}},
 		}
 	}
-	types, d, err := resolvedChecks(drv, dialectName, nil, file.Queries[0], rs, descs, hintCatalog(), lint)
+	types, d, err := resolvedChecks(drv, dialectName, nil, file.Queries[0], rs, descs, policy.NewCatalogRelations(drv.profile, hintCatalog()), lint)
 	if err != nil {
 		t.Fatal(err)
 	}

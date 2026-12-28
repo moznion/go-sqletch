@@ -356,6 +356,7 @@ func (c *OfflineChecker) Check(overlay map[string][]byte) (WorkspaceCheck, error
 	// partial oracle data must not produce half-true agreement
 	// diagnostics.
 	if cat, store, fp, ok := c.loadCatalog(); ok {
+		rel := policy.NewCatalogRelations(c.drv.profile, cat)
 		for _, p := range paths {
 			m := c.memo[p]
 			if m.rends == nil || diagnostics.HasErrors(res.Diags[p]) {
@@ -377,7 +378,7 @@ func (c *OfflineChecker) Check(overlay map[string][]byte) (WorkspaceCheck, error
 				if !hit {
 					continue
 				}
-				_, d, err := resolvedChecks(c.drv, c.cfg.Dialect, c.pols, wq, rs, descs, cat, c.cfg.Lint)
+				_, d, err := resolvedChecks(c.drv, c.cfg.Dialect, c.pols, wq, rs, descs, rel, c.cfg.Lint)
 				if err != nil {
 					continue // internal re-parse failure; the CLI will surface it
 				}
@@ -512,17 +513,20 @@ func loadDescs(drv driver, store *cache.Store, fp, slug, query string, rs []ast.
 // the editor), Tier 1 type agreement and parameter resolution,
 // `-- @param` hint validation, and Tier 2 missing-annotation
 // enforcement. Offline once the descs are in hand. q must be the
-// WOVEN template.
+// WOVEN template. rel carries the catalog: a caller builds it once per
+// snapshot (policy.NewCatalogRelations) and passes it for every query,
+// so no query is judged with another snapshot's relations.
 func resolvedChecks(drv driver, dialectName string, pols []policy.Policy, q *template.QueryTemplate, rs []ast.Rendering,
-	descs []dialect.Desc, cat *cache.Catalog, lintOn bool) (map[string]dialect.TypeRef, []diagnostics.Diagnostic, error) {
+	descs []dialect.Desc, rel *policy.CatalogRelations, lintOn bool) (map[string]dialect.TypeRef, []diagnostics.Diagnostic, error) {
 
+	cat := rel.Catalog()
 	tree, err := drv.frontend.Parse(rs[0].SQL)
 	if err != nil {
 		return nil, nil, fmt.Errorf("internal: maximal rendering re-parse: %w", err)
 	}
 	var diags []diagnostics.Diagnostic
 	diags = append(diags, rules.CheckResolved(drv.profile, q, rs[0], tree, cat)...)
-	diags = append(diags, policy.EnforceWithCatalog(drv.profile, drv.frontend, pols, q, tree, rs[0], cat)...)
+	diags = append(diags, policy.EnforceWithRelations(drv.profile, drv.frontend, pols, q, tree, rs[0], rel)...)
 	diags = append(diags, directiveHygieneDiags(q, descs[0])...)
 	paramTypes := map[string]dialect.TypeRef{}
 	if !drv.annotationsRequired {
