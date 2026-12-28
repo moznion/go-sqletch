@@ -67,15 +67,26 @@ func TestOperandKeywords_KeywordColumnAfterEachDoesNotEndTheClause(t *testing.T)
 					}
 					return f.Queries[0]
 				}
-				q := scan("-- name: Q :many\nSELECT o.id FROM orders o WHERE o.a " + kw + " offset OR o.b = 1\n")
-				if cs := whereClause(p.prof, q); !cs.lexOK || !cs.hasOR {
+				// hasOR alone does not show that the reader went past
+				// `offset`: for XOR it is already set before the word.
+				// So each clause is followed by another one, and the
+				// reader must end exactly where that one starts.
+				src := "-- name: Q :many\nSELECT o.id FROM orders o WHERE o.a " + kw + " offset OR o.b = 1 ORDER BY o.id\n"
+				cs := whereClause(p.prof, scan(src))
+				if !cs.lexOK || !cs.hasOR {
 					t.Errorf("WHERE: the OR after `%s offset` is not seen (lexOK=%v hasOR=%v)", kw, cs.lexOK, cs.hasOR)
 				}
+				if want := strings.Index(src, " ORDER BY o.id"); cs.end != want {
+					t.Errorf("WHERE: the clause ends at offset %d, want %d (before ORDER BY): %q", cs.end, want, src[:min(max(cs.end, 0), len(src))])
+				}
 
-				src := "-- name: Q :many\nSELECT o.id FROM acc a LEFT JOIN orders o ON o.a " + kw + " offset OR o.b = 1\n"
+				src = "-- name: Q :many\nSELECT o.id FROM acc a LEFT JOIN orders o ON o.a " + kw + " offset OR o.b = 1 WHERE a.id > 0\n"
 				res := joinOn(p.prof, scan(src), strings.Index(src, "orders o ON"), dialect.JoinLeft)
 				if !res.found || !res.cs.lexOK || !res.cs.hasOR {
 					t.Errorf("ON: the OR after `%s offset` is not seen (found=%v lexOK=%v hasOR=%v)", kw, res.found, res.cs.lexOK, res.cs.hasOR)
+				}
+				if want := strings.Index(src, " WHERE a.id"); res.cs.end != want {
+					t.Errorf("ON: the clause ends at offset %d, want %d (before WHERE): %q", res.cs.end, want, src[:min(max(res.cs.end, 0), len(src))])
 				}
 			})
 		}

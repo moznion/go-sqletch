@@ -94,3 +94,9 @@ func TestPolicyWeaveNoLeak_PolicySet_MySQL(t *testing.T) {
 	checkFixedMultiCases(t, d, eng)
 	checkMultiCorpus(t, d, eng, 600)
 }
+
+// Keyword-named operands in statements MySQL accepts (see
+// policy_keyword_operand_test.go).
+func TestPolicyWeaveNoLeak_KeywordOperands_MySQL(t *testing.T) {
+	checkKeywordOperands(t, mysqlLeakDialectFor(), newMySQLLeakEngine(t), kwBetween, kwInterval)
+}
