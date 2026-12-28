@@ -374,8 +374,10 @@ func diffTrees(a, b map[string]string) string {
 
 type wcOutcome struct {
 	states, clean, refused int
-	emptied                int // accepted states without any query
-	recovered              int // a clean state right after a refused one
+	emptied                int    // accepted states without any query
+	recovered              int    // a clean state right after a refused one
+	kept                   int    // refused states that had generated files to keep
+	trace                  []bool // per state, in order: refused?
 	offlineChecks          int
 	changed                map[string]int
 }
@@ -397,6 +399,9 @@ func checkWarmCold(t *testing.T, data []byte) wcOutcome {
 		}
 		where := strings.Join(history, "\n")
 		writeState(t, warm, st.to)
+		// What the last accepted state generated: a refused run must
+		// leave it as it is.
+		before := readTree(t, filepath.Join(warm, "gen"))
 		got := runState(t, warm, ModeGenerate)
 
 		cold := t.TempDir()
@@ -417,7 +422,19 @@ func checkWarmCold(t *testing.T, data []byte) wcOutcome {
 			if len(want.gen) != 0 {
 				t.Fatalf("a refused run wrote generated files: %v\n%s", want.gen, where)
 			}
+			// The edited project keeps the files of its last accepted
+			// state, byte for byte: a failed generate neither removes nor
+			// rewrites them. (The cache is not compared here: a run may
+			// save entries before it reports an error.)
+			if d := diffTrees(got.gen, before); d != "" {
+				d = strings.NewReplacer("the fresh project", "the files before the run", "the edited project", "the files after the run").Replace(d)
+				t.Fatalf("a refused run changed the generated files it found:\n%s\n%s", d, where)
+			}
+			if len(before) > 0 {
+				out.kept++
+			}
 			out.refused++
+			out.trace = append(out.trace, true)
 			prevRefused = true
 			continue
 		}
@@ -433,6 +450,7 @@ func checkWarmCold(t *testing.T, data []byte) wcOutcome {
 			t.Fatalf("committed cache:\n%s\n%s", d, where)
 		}
 		out.clean++
+		out.trace = append(out.trace, false)
 		if prevRefused {
 			out.recovered++
 		}
@@ -474,42 +492,101 @@ func warmColdCorpus(n int) [][]byte {
 }
 
 // fixedWarmCold are trajectories named by what they are about; each is
-// the bytes decodeWarmCold reads (TestWarmCold_FixedTrajectories checks
-// that they still decode to that).
+// the bytes decodeWarmCold reads. states is the project after the start
+// and after every edit, and refused says which of them a run refuses:
+// TestWarmCold_FixedTrajectories checks that the bytes still decode to
+// exactly that, so a seed cannot come to mean another trajectory.
 var fixedWarmCold = []struct {
-	name  string
-	data  []byte
-	start string
-	edits []string
+	name    string
+	data    []byte
+	edits   []string
+	states  []string
+	refused []bool
 }{
-	{"a policy is added, then removed", []byte{0, 0, 1, 0, 1, 1, 0, 2, 0, 1, 0, 1, 1, 13},
-		"schema 0, policies 0, queries [1 0 1 1 0 2 0 1 0]", []string{"policies", "policies"}},
+	// The tenant policy is declared and removed again: the last state is
+	// the first one.
+	{"a policy is added, then removed", []byte{0, 0, 1, 0, 1, 1, 0, 2, 0, 1, 0, 1, 1, 9},
+		[]string{"policies", "policies"},
+		[]string{
+			"schema 0, policies 0, queries [1 0 1 1 0 2 0 1 0]",
+			"schema 0, policies 1, queries [1 0 1 1 0 2 0 1 0]",
+			"schema 0, policies 0, queries [1 0 1 1 0 2 0 1 0]",
+		}, []bool{false, false, false}},
 	{"a column becomes nullable", []byte{0, 1, 1, 1, 1, 1, 0, 2, 1, 1, 0, 0, 0},
-		"schema 0, policies 1, queries [1 1 1 1 0 2 1 1 0]", []string{"schema"}},
+		[]string{"schema"},
+		[]string{
+			"schema 0, policies 1, queries [1 1 1 1 0 2 1 1 0]",
+			"schema 1, policies 1, queries [1 1 1 1 0 2 1 1 0]",
+		}, []bool{false, false}},
+	// users.note goes; UserNote reads it in both of its texts, so the
+	// project stays refused and keeps the files of its first state.
 	{"a column a query reads is dropped, then the query is edited", []byte{0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1, 4, 6},
-		"schema 0, policies 0, queries [1 1 0 0 0 0 0 0 0]", []string{"schema", "query"}},
+		[]string{"schema", "query 1"},
+		[]string{
+			"schema 0, policies 0, queries [1 1 0 0 0 0 0 0 0]",
+			"schema 2, policies 0, queries [1 1 0 0 0 0 0 0 0]",
+			"schema 2, policies 0, queries [1 2 0 0 0 0 0 0 0]",
+		}, []bool{false, true, true}},
 	{"a query is removed and another one edited", []byte{1, 2, 1, 1, 1, 1, 0, 2, 0, 1, 0, 1, 2 | 3<<2 | 1<<6, 2},
-		"schema 1, policies 2, queries [1 1 1 1 0 2 0 1 0]", []string{"query", "query"}},
+		[]string{"query 1", "query 0"},
+		[]string{
+			"schema 1, policies 2, queries [1 1 1 1 0 2 0 1 0]",
+			"schema 1, policies 2, queries [1 0 1 1 0 2 0 1 0]",
+			"schema 1, policies 2, queries [2 0 1 1 0 2 0 1 0]",
+		}, []bool{false, false, false}},
+	// BigOrders reads big_orders, which exists from schema 3 on. Policy
+	// set 1 designates orders only (the read of the view is refused), set
+	// 3 designates the view too.
 	{"a view is designated after the view appears", []byte{0, 1, 0, 0, 0, 0, 1, 2, 0, 0, 0, 2, 8, 5, 1},
-		"schema 0, policies 1, queries [0 0 0 0 1 2 0 0 0]", []string{"schema", "policies", "policies"}},
+		[]string{"schema", "policies", "policies"},
+		[]string{
+			"schema 0, policies 1, queries [0 0 0 0 1 2 0 0 0]",
+			"schema 3, policies 1, queries [0 0 0 0 1 2 0 0 0]",
+			"schema 3, policies 3, queries [0 0 0 0 1 2 0 0 0]",
+			"schema 3, policies 0, queries [0 0 0 0 1 2 0 0 0]",
+		}, []bool{true, true, false, false}},
+	// AllOrders opts out of the policy "tenant", which policy set 0 does
+	// not declare.
 	{"a refused opt-out becomes valid when the policy is declared", []byte{0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1},
-		"schema 0, policies 0, queries [1 0 0 0 0 0 1 0 0]", []string{"policies"}},
+		[]string{"policies"},
+		[]string{
+			"schema 0, policies 0, queries [1 0 0 0 0 0 1 0 0]",
+			"schema 0, policies 1, queries [1 0 0 0 0 0 1 0 0]",
+		}, []bool{true, false}},
 }
 
 func TestWarmCold_FixedTrajectories(t *testing.T) {
-	for _, c := range fixedWarmCold {
+	for i, c := range fixedWarmCold {
 		t.Run(c.name, func(t *testing.T) {
 			start, steps := decodeWarmCold(c.data)
-			var edits []string
+			states, edits := []string{start.String()}, []string(nil)
 			for _, s := range steps {
-				edits = append(edits, strings.Fields(s.what)[0])
+				edits = append(edits, s.what)
+				states = append(states, s.to.String())
 			}
-			if start.String() != c.start || !slices.Equal(edits, c.edits) {
-				t.Fatalf("decodes to %s with edits %v, want %s with %v", start, edits, c.start, c.edits)
+			if !slices.Equal(states, c.states) || !slices.Equal(edits, c.edits) {
+				t.Fatalf("decodes to\n%s\nwith edits %q, want\n%s\nwith %q",
+					strings.Join(states, "\n"), edits, strings.Join(c.states, "\n"), c.edits)
 			}
 			o := checkWarmCold(t, c.data)
+			if !slices.Equal(o.trace, c.refused) {
+				t.Fatalf("the states are refused as %v, want %v", o.trace, c.refused)
+			}
 			if o.clean == 0 {
 				t.Fatalf("no state of this trajectory is accepted, so no output was compared: %+v", o)
+			}
+			switch i {
+			case 0:
+				// Added and removed: the project is back where it started.
+				if states[len(states)-1] != states[0] || states[1] == states[0] {
+					t.Fatalf("the trajectory does not return to its first state: %q", states)
+				}
+			case 2:
+				// An accepted state, then refused ones: there were
+				// generated files to keep, and they were compared.
+				if o.kept != 2 {
+					t.Fatalf("%d refused states had generated files to keep, want 2", o.kept)
+				}
 			}
 		})
 	}
@@ -528,14 +605,15 @@ func TestWarmCold_GeneratorIsLive(t *testing.T) {
 		total.clean += o.clean
 		total.refused += o.refused
 		total.recovered += o.recovered
+		total.kept += o.kept
 		total.emptied += o.emptied
 		total.offlineChecks += o.offlineChecks
 		for k, v := range o.changed {
 			total.changed[k] += v
 		}
 	}
-	t.Logf("trajectories %d: states %d (accepted %d, of which without a query %d; refused %d; accepted right after a refused one %d), repeated runs %d, edits %v",
-		n, total.states, total.clean, total.emptied, total.refused, total.recovered, total.offlineChecks, total.changed)
+	t.Logf("trajectories %d: states %d (accepted %d, of which without a query %d; refused %d; accepted right after a refused one %d; refused with generated files to keep %d), repeated runs %d, edits %v",
+		n, total.states, total.clean, total.emptied, total.refused, total.recovered, total.kept, total.offlineChecks, total.changed)
 	for _, c := range []struct {
 		name      string
 		got, want int
@@ -543,6 +621,7 @@ func TestWarmCold_GeneratorIsLive(t *testing.T) {
 		{"accepted states with a query", total.clean - total.emptied, n / 2},
 		{"refused states", total.refused, n / 2},
 		{"accepted right after a refused one", total.recovered, n / 15},
+		{"refused with generated files to keep", total.kept, n / 15},
 		{"schema edits", total.changed["schema"], n / 6},
 		{"policy edits", total.changed["policies"], n / 6},
 		{"query edits", total.changed["query"], n / 3},
