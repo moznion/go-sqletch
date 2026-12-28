@@ -444,8 +444,8 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   designated one inherits from it, or a third table inherits from both
   (multiple inheritance). The same for a view reading such a table;
   `FROM ONLY` is not credited. `cache.Catalog.Inherits` (pg_inherits
-  edges of EVERY relkind, written by `Catalog.SetInherits`, closure by
-  `InheritedFrom`) carries it at catalog level, never per table: a
+  edges of every TABLE relkind, r/p/f, never an index's; written by
+  `Catalog.SetInherits`, closure by `InheritedFrom`) carries it at catalog level, never per table: a
   foreign table can be a child or partition and is not in
   `Catalog.Tables`. `Catalog.Inheritance` = `cache.InheritanceVersion`
   says the record was taken, in inheritance-free catalogs too (the one

@@ -153,9 +153,11 @@ func (o *Oracle) Snapshot(ctx context.Context) (*cache.Catalog, error) {
 }
 
 // inheritsQuery lists every inheritance child and every partition with
-// its direct parents. No relation kind is left out: a foreign table can
+// its direct parents. Every kind of table is kept: a foreign table can
 // be a child or a partition, and its rows are returned by a read of its
-// parents like any other child's.
+// parents like any other child's. pg_inherits also links a partition's
+// index to the partitioned index; an index returns no rows, so those
+// edges are left out.
 const inheritsQuery = `
 SELECT cn.nspname, c.relname, pn.nspname, p.relname
 FROM pg_inherits i
@@ -163,6 +165,7 @@ JOIN pg_class c ON c.oid = i.inhrelid
 JOIN pg_namespace cn ON cn.oid = c.relnamespace
 JOIN pg_class p ON p.oid = i.inhparent
 JOIN pg_namespace pn ON pn.oid = p.relnamespace
+WHERE c.relkind IN ('r', 'p', 'f') AND p.relkind IN ('r', 'p', 'f')
 ORDER BY 1, 2, 3, 4`
 
 // inherits records which relations inherit from which
