@@ -502,6 +502,7 @@ func runMulti(t *testing.T, d leakDialect, eng leakEngine, c multiCase, order []
 
 type multiOutcome struct {
 	ran, refused, reported bool
+	refusedReported        bool // refused, with an annotation report beside the refusal
 	activeSameTable        int
 	optedOut               bool
 	perms                  int
@@ -548,13 +549,32 @@ func checkMultiPolicy(t *testing.T, d leakDialect, eng leakEngine, c multiCase) 
 			!slices.Equal(run.result, first.result) || run.ran != first.ran {
 			t.Fatalf("declaration order %v changes the outcome:\n%+v\nin the order written:\n%+v\n%s", order, run, first, c)
 		}
+		// An opted-out policy records no conjunct, refused or not. The
+		// rows cannot show this: the record is what explain reports.
+		for _, w := range run.woven {
+			if parts := strings.Split(w, ":"); parts[1] == "true" && parts[2] != "0" {
+				t.Fatalf("order %v: policy %s is opted out and the weaver records %s conjunct(s) for it\n%s", order, parts[0], parts[2], c)
+			}
+		}
 		if run.refused {
 			// A table read where nothing can be woven: a refusal instead
 			// of rows is allowed, and only there.
 			if !hiddenActive {
 				t.Fatalf("the query is refused (%v), and no policy restricts a table it reads in a subquery\n%s", run.diags, c)
 			}
+			// The refusal hides no annotation report: without the
+			// refusals themselves, the reports are the expected ones.
+			var rest []string
+			for _, d := range run.diags {
+				if !strings.HasPrefix(d, string(diagnostics.CodePolicyUnweavable)+"@") && !strings.HasPrefix(d, string(diagnostics.CodePolicyUnscoped)+"@") {
+					rest = append(rest, d)
+				}
+			}
+			if !slices.Equal(rest, want) {
+				t.Fatalf("order %v: beside the refusal the query reports %v, want %v\n%s", order, rest, want, c)
+			}
 			out.refused = true
+			out.refusedReported = out.refusedReported || len(want) > 0
 			continue
 		}
 		if !slices.Equal(run.diags, want) {
@@ -599,7 +619,7 @@ func multiCorpus(n int) [][]byte {
 
 func checkMultiCorpus(t *testing.T, d leakDialect, eng leakEngine, n int) {
 	t.Helper()
-	var ran, refused, reported, two, three, opted, mutating, perms int
+	var ran, refused, refusedReported, reported, two, three, opted, mutating, perms int
 	tmpls := map[int]int{}
 	for _, data := range multiCorpus(n) {
 		c := decodeMultiCase(data)
@@ -608,6 +628,9 @@ func checkMultiCorpus(t *testing.T, d leakDialect, eng leakEngine, n int) {
 		switch {
 		case o.refused:
 			refused++
+			if o.refusedReported {
+				refusedReported++
+			}
 		case o.reported:
 			reported++
 		case o.ran:
@@ -628,8 +651,8 @@ func checkMultiCorpus(t *testing.T, d leakDialect, eng leakEngine, n int) {
 		}
 	}
 	requireFixture(t, d, eng, "policy set corpus")
-	t.Logf("cases %d, runs %d: executed %d (changing rows %d, two policies on one table %d, three %d, with an opt-out %d), reported %d, refused %d; templates %v",
-		n, perms, ran, mutating, two, three, opted, reported, refused, tmpls)
+	t.Logf("cases %d, runs %d: executed %d (changing rows %d, two policies on one table %d, three %d, with an opt-out %d), reported %d, refused %d (with an annotation report beside the refusal %d); templates %v",
+		n, perms, ran, mutating, two, three, opted, reported, refused, refusedReported, tmpls)
 	for _, c := range []struct {
 		name      string
 		got, want int
@@ -640,6 +663,8 @@ func checkMultiCorpus(t *testing.T, d leakDialect, eng leakEngine, n int) {
 		{"with an honored opt-out", opted, n * 2 / 100},
 		{"annotation reports", reported, n * 20 / 100},
 		{"more than one order", perms, n * 5 / 2},
+		// Only a dialect that cannot weave the subquery refuses at all.
+		{"refusals with an annotation report beside them", refusedReported, refused / 4},
 	} {
 		if c.got < c.want {
 			t.Errorf("%s: %d, want at least %d of %d", c.name, c.got, c.want, n)
@@ -679,6 +704,13 @@ func fixedMultiCases() []multiCase {
 		{tmpl: 9, pols: []int{3, 4}, kinds: []int{0, 0}, require: []bool{true, true}, vals: v},
 		// A table read in a subquery.
 		{tmpl: 6, pols: []int{0, 3}, kinds: []int{0, 0}, require: []bool{false, false}, vals: v},
+		// The same, and the policy on the outer table asks for an
+		// annotation the query lacks: where the subquery's policy refuses
+		// the query, the report for the other policy still comes.
+		{tmpl: 6, pols: []int{3, 0}, kinds: []int{0, 0}, require: []bool{false, true}, vals: v},
+		// And an annotation naming no policy beside the refusal.
+		{tmpl: 6, pols: []int{0, 3}, kinds: []int{0, 0}, require: []bool{false, false},
+			annots: []multiAnnot{{optOut: true, name: "nopol"}}, vals: v},
 	}
 }
 
@@ -691,7 +723,7 @@ func checkFixedMultiCases(t *testing.T, d leakDialect, eng leakEngine) {
 	}
 	wants := []want{
 		{ran: true, rows: 6}, {ran: true, rows: 6}, {ran: true, rows: 6}, {reported: true}, {reported: true},
-		{ran: true, rows: 39}, {ran: true, rows: 38}, {ran: true, rows: 39}, {ran: true, rows: 40}, {},
+		{ran: true, rows: 39}, {ran: true, rows: 38}, {ran: true, rows: 39}, {ran: true, rows: 40}, {}, {}, {},
 	}
 	for i, c := range fixedMultiCases() {
 		o := checkMultiPolicy(t, d, eng, c)
@@ -699,6 +731,14 @@ func checkFixedMultiCases(t *testing.T, d leakDialect, eng leakEngine) {
 		if i == 9 {
 			if !o.ran && !o.refused {
 				t.Errorf("case %d neither ran nor was refused\n%s", i, c)
+			}
+			continue
+		}
+		if i >= 10 {
+			// Refused where the subquery cannot be woven (then with the
+			// annotation report beside the refusal), reported elsewhere.
+			if !o.reported && !o.refusedReported {
+				t.Errorf("case %d: no annotation report was compared (%+v)\n%s", i, o, c)
 			}
 			continue
 		}

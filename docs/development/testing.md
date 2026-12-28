@@ -475,7 +475,11 @@ nothing.
   The woven text and the placeholder numbers may differ between orders.
 - **A refusal instead of rows** (SQLETCH125/124) is accepted only where
   a restricting policy's table is read in a subquery, and it must then
-  be the outcome in every order.
+  be the outcome in every order. The refusal hides nothing: without
+  the SQLETCH125/124 reports themselves, the reports beside it are the
+  expected annotation reports.
+- **An opted-out policy records no conjunct**, in every order, refused
+  or not; a restricting policy records at least one.
 
 ### 7.8 An edited project against a fresh one
 
