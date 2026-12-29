@@ -434,6 +434,17 @@ parameter's underlying type is an ordinary `int64` or `string`, and
 its zero is an ordinary value of that type. There is no type-level way
 to exclude it.
 
+A query may use the policy parameter's name itself only as a plain
+value parameter (`WHERE o.owner_id = :tenant_id`). The policy then
+binds that parameter of the query: it stays a field of the params
+struct, and it is never `Option[T]`, even when the query also writes
+it to a nullable column. Every other use of the name in a query the
+policy applies to is rejected (`SQLETCH125`), because it gives the
+name another Go type or makes the value optional: an `@in(:tenant_id)`
+list, an `@if-present` guard, a `@when` value, the control parameter
+of a `@choose`, `@order-by` or `@filter-tree`, or a `@predicate`
+argument. Rename the query's own parameter.
+
 Adding a policy therefore breaks every call site of every query it
 touches, on purpose: a security control that could be adopted without
 anyone revisiting the callers would be one whose absence nobody

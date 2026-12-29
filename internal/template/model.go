@@ -229,6 +229,13 @@ type Param struct {
 	// The latter is a required argument of the generated method rather
 	// than a params-struct field, so omitting it cannot compile.
 	Policy string
+	// PolicyBound names a policy whose woven conjunct binds this
+	// author-written parameter too (design 14 §11.4). The conjunct is
+	// synthesized text and adds no Occurrence, so anything that judges a
+	// parameter by its occurrences alone must read this field as one
+	// more plain scalar bind in a WHERE or ON clause. Set only on the
+	// woven template's copy of the parameter.
+	PolicyBound string
 }
 
 type QueryTemplate struct {

@@ -79,6 +79,23 @@ func deriveFor(t *testing.T, d deriveDialect, q *template.QueryTemplate, cat *ca
 	return names
 }
 
+// A parameter a policy's woven conjunct also binds (design 14 §11.4) is
+// the policy's required scalar value: its author-written occurrences
+// alone never make it nullable, because the woven occurrence is not one
+// of them.
+func TestDeriveNullableParams_PolicyBoundNeverDerives(t *testing.T) {
+	for _, d := range []deriveDialect{derivePG, deriveMySQL, deriveSQLite} {
+		t.Run(d.name, func(t *testing.T) {
+			q := scanFor(t, d, "-- name: SetNickname :exec\nUPDATE users SET nickname = :nickname WHERE id = :id;\n")
+			assertNullable(t, deriveFor(t, d, q, nullableParamsCatalog(d.schema)), "nickname")
+			bound := *q.Params["nickname"]
+			bound.PolicyBound = "tenant_scope"
+			q.Params["nickname"] = &bound
+			assertNullable(t, deriveFor(t, d, q, nullableParamsCatalog(d.schema)))
+		})
+	}
+}
+
 func assertNullable(t *testing.T, got []string, want ...string) {
 	t.Helper()
 	if len(got) == 0 && len(want) == 0 {

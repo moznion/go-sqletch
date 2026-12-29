@@ -1222,7 +1222,9 @@ func splice(q *template.QueryTemplate, ins []insertion) *template.QueryTemplate 
 // registerParams makes each woven policy's parameter an ordinary
 // parameter of the woven template (D3(a)) and injects its declared
 // type as a `-- @param`-equivalent hint when the query has none
-// (design 14 §11.4). Conflicting hints were rejected before weaving.
+// (design 14 §11.4). Conflicting hints were rejected before weaving. A
+// name the author already declared stays the author's parameter and is
+// marked PolicyBound.
 func registerParams(woven *template.QueryTemplate, wps []WovenPolicy) {
 	for _, wp := range wps {
 		p := wp.Policy
@@ -1239,6 +1241,15 @@ func registerParams(woven *template.QueryTemplate, wps []WovenPolicy) {
 				Name: p.ParamName, GuardBit: -1, Policy: p.Name,
 			}
 			woven.ParamOrder = append(woven.ParamOrder, p.ParamName)
+		} else if existing := woven.Params[p.ParamName]; existing.Policy == "" && existing.PolicyBound == "" {
+			// The author declared the name as a plain value parameter
+			// (policyParamRoleConflict refused every other role) and the
+			// woven conjunct binds it once more, without an Occurrence.
+			// Record that on a copy: the map was cloned, the *Param is
+			// still the unwoven template's, which scans memoize.
+			bound := *existing
+			bound.PolicyBound = p.Name
+			woven.Params[p.ParamName] = &bound
 		}
 		if p.ParamType != "" {
 			if _, ok := woven.TypeHints[p.ParamName]; !ok {
