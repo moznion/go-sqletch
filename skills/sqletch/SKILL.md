@@ -40,7 +40,10 @@ SQL is written only with the constructs below.
    when the query has several constructs.
 6. Update the callers, then run `go build ./...` and the project's tests.
 7. Run `sqletch check`. After a successful `generate` it reports
-   `offline: yes`.
+   `offline: yes`. It also compares the generated files with what
+   `generate` would write: after any later edit of a template, the
+   schema or `sqletch.yaml`, run `generate` again before `check`
+   (SQLETCH323 otherwise). Commit the generated files with the cache.
 
 Exit code 1 means the templates or config need a fix. Exit code 2 means the
 environment failed (no Docker, database unreachable): do not change templates
@@ -351,6 +354,7 @@ filtered, err := q.FilterUsers(ctx,
 | SQLETCH211 | A parameter has different types in different shapes. Write the same cast at every occurrence. |
 | SQLETCH213, SQLETCH216 | The annotation contradicts the database. Correct or remove it. |
 | SQLETCH311 | Add the missing `-- @param` or `-- @column`, or cast to a supported type. |
+| SQLETCH323 | A generated file is out of date, missing or left over. Run `sqletch generate`, then `sqletch check` again. Never edit a `*.gen.go` file. |
 
 `SQLETCHLnnn` codes are performance warnings. Prefer the rewrite in `help:`; if
 the finding is intended, add `-- @nolint SQLETCHL003 (reason)` after the header.
@@ -373,7 +377,8 @@ targets:
 ```
 
 Unknown keys are errors and `${VAR}` is not expanded. Add `sqletch check` to CI;
-it needs no database while the committed cache is complete. sqletch can run
+it needs no database while the committed cache is complete, and it fails
+(SQLETCH323) when the committed generated files are not what `generate` writes. sqletch can run
 beside sqlc: generate into a different package and share the connection.
 
 ## Full manual

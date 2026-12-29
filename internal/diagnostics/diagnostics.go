@@ -220,6 +220,12 @@ const (
 	// write outside the project, bypassing SQLETCH306 (security audit
 	// F15).
 	CodeSQLiteFileAccess Code = "SQLETCH322"
+
+	// CodeGeneratedStale: `check` found a generated file on disk that
+	// is not what `generate` writes for the current templates, schema
+	// and config — different bytes, missing, or a leftover *.gen.go
+	// (docs/design/07-cli-config.md "Generated-code currency").
+	CodeGeneratedStale Code = "SQLETCH323"
 )
 
 type Diagnostic struct {

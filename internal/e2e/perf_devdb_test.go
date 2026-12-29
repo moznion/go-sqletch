@@ -103,6 +103,12 @@ cache:
 	// Lints are opt-in; enable them the way `check --lint` does.
 	lint := true
 	var out, errW bytes.Buffer
+	// check compares the generated files (SQLETCH323): generate first.
+	if code := cli.Generate(ctx, filepath.Join(dir, "sqletch.yaml"), false, cli.RunOptions{AllowDestructive: true}, &out, &errW); code != cli.ExitOK {
+		t.Fatalf("generate: exit %d\n%s%s", code, out.String(), errW.String())
+	}
+	out.Reset()
+	errW.Reset()
 	code := cli.Check(ctx, filepath.Join(dir, "sqletch.yaml"), false, true, cli.RunOptions{AllowDestructive: true, Lint: &lint}, &out, &errW)
 	if code != cli.ExitOK {
 		t.Fatalf("check must pass (performance lints are warnings): exit %d\n%s%s", code, out.String(), errW.String())
