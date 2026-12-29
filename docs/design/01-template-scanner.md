@@ -324,7 +324,11 @@ Every `ParamRef` token inside skeleton and bodies is recorded into
 whether each occurrence is inside a guarded block (and which guards).
 This is raw data for R9 (P3); the scanner itself only rejects
 malformed names (`SQLETCH002`) and positional refs (`$1`, `?` —
-`SQLETCH011`, "named parameters only").
+`SQLETCH011`, "named parameters only"). The token kind is the lexer
+profile's to assign, and a profile gives it to every spelling its
+engine reads as a bind variable: SQLite also to `?1`, `$name`, `@name`
+and `:1`, because SQLite binds NULL to a variable that sqletch did not
+bind instead of failing.
 
 ## 8. Guard-bit assignment and encoding limits
 

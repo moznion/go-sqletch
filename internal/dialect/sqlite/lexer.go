@@ -73,9 +73,9 @@ func isIdentStart(c byte) bool {
 func isIdentCont(c byte) bool { return isIdentStart(c) || isDigit(c) || c == '$' }
 
 // SQLite operator characters, minus paren/comma handled separately.
-// '@' is included: template constructs are matched by the scanner
-// *before* this profile ever sees the '@'; native @name parameters lex
-// as operator + ident, which is fine for boundary purposes.
+// '@' is included for a bare one: template constructs are matched by
+// the scanner *before* this profile ever sees the '@', and an '@' in
+// front of an identifier character is an engine variable (NextToken).
 func isOpChar(c byte) bool {
 	switch c {
 	case '+', '-', '*', '/', '<', '>', '=', '~', '!', '@', '%', '^', '&', '|':
@@ -173,6 +173,19 @@ func (Profile) NextToken(src []byte, pos int) (dialect.Token, error) {
 	case c == '?':
 		i := pos + 1
 		for i < len(src) && isDigit(src[i]) {
+			i++
+		}
+		return mk(dialect.KindPositionalParam, i)
+
+	// The engine's other bind variables (tokenize.c CC_DOLLAR and
+	// CC_VARALPHA: `$`, `@` or `:` and at least one identifier
+	// character). sqletch binds only its own `:name`, and SQLite binds
+	// NULL to a variable nobody bound, so they share the token kind of
+	// `?`, which the scanner refuses.
+	case (c == '$' || c == '@' || c == ':') && pos+1 < len(src) && isIdentCont(src[pos+1]) &&
+		(c != ':' || !isIdentStart(src[pos+1])):
+		i := pos + 1
+		for i < len(src) && isIdentCont(src[i]) {
 			i++
 		}
 		return mk(dialect.KindPositionalParam, i)
