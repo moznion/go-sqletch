@@ -308,6 +308,72 @@ every connected run — the price of correctness, accepted (owner
 decision 2026-10-16) over translating identities across epochs inside
 the provenance check. Pinned by `TestCatalogEpoch_*` (cli, devdb).
 
+### 4.1 Re-verification of the committed cache (`check --exhaustive`)
+
+The flow above trusts a committed file whose keys match: an entry is a
+hit on `(schema_fp, rendered_sql)`, the catalog on `schema_fp`. The
+rest of the file — a column's type, its provenance, a catalog column's
+`not_null`, a view's reads — decides the generated types and the
+policy checks, and no key covers it. An edit of those bytes (a hand
+change, a badly resolved merge conflict) therefore passes every offline
+run. `check --exhaustive` is the command that asks the database:
+
+```
+if mode == exhaustive && catalog loaded {
+    conn := devdb.Acquire(...)
+    live := oracle.Snapshot()
+    if form(cat) != form(live)            -> SQLETCH205 at the config
+    for each hit h {
+        desc := oracle.Describe(h.rendering.SQL)
+        if form(h.entry) != form(entry(desc))  -> SQLETCH205 at the query
+    }
+}
+```
+
+- **What is compared**: the committed catalog with a live snapshot, and
+  every committed entry the run uses (every hit, interaction renderings
+  included) with a fresh `Describe` of its rendering. Both sides are
+  compared as the bytes the store writes (`cache.EncodeCatalog`,
+  `cache.EncodeOracle`), so every recorded field takes part.
+- **It writes nothing and runs first**: before the flow above adopts a
+  snapshot or fills a miss. A mismatch stops the run with the committed
+  tree as it was. With no committed catalog there is nothing to verify,
+  and the flow above describes every rendering itself.
+- **Entries are not compared under a catalog that differs**: their
+  provenance only means something against the catalog, so the catalog
+  mismatch is the one diagnostic.
+- **Attribution**: the catalog belongs to no query, so its mismatch is
+  reported at the config path; an entry's mismatch at the query's
+  header. The message names the cache file and the first difference.
+- **The fix the hint gives is "delete the named file, run `sqletch
+  generate`"**: `generate` reads a missing file from the database, but
+  a file that is present and keyed right is a hit that a warm
+  `generate` never rewrites.
+- `check` without the flag, the LSP and `generate` do not verify:
+  the first two never connect, and `generate` follows the flow above.
+
+**Epoch-neutral form (PostgreSQL).** A reset database gives relations
+and user-defined types new OIDs, so on PostgreSQL the committed bytes
+and the live ones differ although nobody edited anything. Both sides
+are therefore rewritten the same way before the comparison
+(`postgres.EpochNeutral`, the driver's `epochNeutral` hook):
+
+| field | rewritten to |
+| --- | --- |
+| `Table.OID`; an entry column's `SrcRel` naming a snapshot relation | the relation's position in its own snapshot (ordered by schema, name), offset into the user OID range |
+| `SrcRel` in the user OID range that the snapshot does not list | one fixed value |
+| a user-defined type OID (catalog column, entry parameter, entry column) | one fixed value; the type's name, schema, kind and labels stay and are compared |
+| built-in type OIDs, system relation OIDs, everything else | unchanged |
+
+Each side resolves `SrcRel` through its own catalog, so a committed
+entry is read against the committed catalog and a live one against the
+live snapshot. The rewritten values resolve in no catalog; nothing but
+this comparison uses them. MySQL and SQLite assign identical identities
+for identical DDL and are compared without a rewrite.
+
+Pinned by `TestCacheVerify_*` (cli on SQLite; e2e devdb on a reset
+PostgreSQL database) and `TestEpochNeutral_*`.
+
 Describe errors are mapped through the rendering's source map; the
 postgres driver pattern-matches "could not determine data type of
 parameter $n" and attaches the `:param::type` hint (`SQLETCH201`).

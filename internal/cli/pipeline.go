@@ -292,11 +292,13 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 		ri int
 	}
 	var misses []miss
+	var hits []committedEntry // what the run takes from the committed tree
 	for _, cq := range queries {
 		cq.descs = make([]dialect.Desc, len(cq.rs))
 		for i, r := range cq.rs {
 			if e, ok := loadOracleEntry(drv, store, oracleRef(cq.slug, cq.q.Name, r), fp, r.SQL); ok {
 				cq.descs[i] = dialect.DescFromEntry(e)
+				hits = append(hits, committedEntry{cq: cq, ri: i, entry: e})
 				res.OracleHits++
 			} else {
 				misses = append(misses, miss{cq, i})
@@ -354,29 +356,69 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 		}
 	}()
 
-	if !haveCat || len(misses) > 0 {
+	// connect acquires the oracle and turns the acquisition failures
+	// that are the user's to fix into diagnostics (ok=false: stop the
+	// run, res.Diags says why).
+	connect := func() (dialect.Oracle, bool, error) {
 		o, err := acquireOracle()
-		if d, ok := acquireDiag(cfg, err); ok {
-			res.Diags = append(res.Diags, d)
-			return res, nil
-		}
-		if d, ok := nativeDDLDiag(err); ok {
-			res.Diags = append(res.Diags, d)
-			return res, nil
-		}
-		if d, ok := sqliteFileAccessDiag(err); ok {
-			res.Diags = append(res.Diags, d)
-			return res, nil
+		if err == nil {
+			return o, true, nil
 		}
 		if errors.Is(err, errServerDrift) {
-			return res, nil // SQLETCH203 is already in res.Diags
+			return nil, false, nil // SQLETCH203 is already in res.Diags
 		}
-		if d, ok := cacheSymlinkDiag(cfg, err); ok {
+		d, ok := acquireDiag(cfg, err)
+		if !ok {
+			d, ok = nativeDDLDiag(err)
+		}
+		if !ok {
+			d, ok = sqliteFileAccessDiag(err)
+		}
+		if !ok {
+			d, ok = cacheSymlinkDiag(cfg, err)
+		}
+		if ok {
 			res.Diags = append(res.Diags, d)
-			return res, nil
+			return nil, false, nil
 		}
+		return nil, false, err
+	}
+
+	// check --exhaustive re-verifies the committed cache (design 04
+	// §4.1): the catalog against a live snapshot, every committed entry
+	// the run uses against a fresh Describe. It runs before anything
+	// below can adopt a snapshot or fill a miss, so a mismatch
+	// (SQLETCH205) leaves the tree as it was committed.
+	var liveCat *cache.Catalog
+	if mode == ModeCheckExhaustive && haveCat {
+		o, ok, err := connect()
 		if err != nil {
 			return nil, err
+		}
+		if !ok {
+			return res, nil
+		}
+		if liveCat, err = o.Snapshot(ctx); err != nil {
+			return nil, err
+		}
+		liveCat.SchemaFP = fp
+		d, err := verifyCommittedCache(ctx, drv, cfg, o, cat, liveCat, hits)
+		if err != nil {
+			return nil, err
+		}
+		res.Diags = append(res.Diags, d...)
+		if diagnostics.HasErrors(res.Diags) {
+			return res, nil
+		}
+	}
+
+	if !haveCat || len(misses) > 0 {
+		o, ok, err := connect()
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return res, nil
 		}
 		// The catalog and every entry this run uses must come from ONE
 		// database epoch: provenance (SrcRel) and user-defined type OIDs
@@ -386,13 +428,14 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 		// hits only when the committed catalog is byte-identical to it
 		// (a fresh container, MySQL and SQLite always are); otherwise
 		// adopt the snapshot and re-describe every rendering.
-		live, err := o.Snapshot(ctx)
-		if err != nil {
-			return nil, err
+		if liveCat == nil {
+			if liveCat, err = o.Snapshot(ctx); err != nil {
+				return nil, err
+			}
+			liveCat.SchemaFP = fp
 		}
-		live.SchemaFP = fp
-		if !haveCat || !sameCatalog(cat, live) {
-			cat = live
+		if !haveCat || !sameCatalog(cat, liveCat) {
+			cat = liveCat
 			if err := store.SaveCatalog(cat); err != nil {
 				if d, ok := cacheSymlinkDiag(cfg, err); ok {
 					res.Diags = append(res.Diags, d)
@@ -472,28 +515,12 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 	// ---- exhaustive: prepare + plan every shape -------------------------
 	if mode == ModeCheckExhaustive {
 		res.NativePlan = cfg.NativeOracle()
-		o, err := acquireOracle()
-		if d, ok := acquireDiag(cfg, err); ok {
-			res.Diags = append(res.Diags, d)
-			return res, nil
-		}
-		if d, ok := nativeDDLDiag(err); ok {
-			res.Diags = append(res.Diags, d)
-			return res, nil
-		}
-		if d, ok := sqliteFileAccessDiag(err); ok {
-			res.Diags = append(res.Diags, d)
-			return res, nil
-		}
-		if errors.Is(err, errServerDrift) {
-			return res, nil // SQLETCH203 is already in res.Diags
-		}
-		if d, ok := cacheSymlinkDiag(cfg, err); ok {
-			res.Diags = append(res.Diags, d)
-			return res, nil
-		}
+		o, ok, err := connect()
 		if err != nil {
 			return nil, err
+		}
+		if !ok {
+			return res, nil
 		}
 		for _, cq := range queries {
 			keys, truncated := shape.EnumerateExpand(cq.q, cfg.Verification.MaxShapes, drv.expandIn)

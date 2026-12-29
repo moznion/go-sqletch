@@ -347,6 +347,7 @@ filtered, err := q.FilterUsers(ctx,
 | SQLETCH202 | The database rejected the SQL. Check names and types against the schema files. If the message names two cases, those cases of different `@choose`/`@order-by` blocks do not fit together. |
 | SQLETCH203 | The cache came from another server version. Ask whether to regenerate the whole cache or to match the version. |
 | SQLETCH204 | sqletch refused to drop the schema at `database.dsn`. Ask the user; an empty `dsn` uses a disposable database. |
+| SQLETCH205 | `check --exhaustive` found a committed cache file that differs from the database. Delete the file the message names and run `sqletch generate`; never edit cache JSON by hand. |
 | SQLETCH210 | The result columns differ between shapes. Give every `@choose` projection case the same names and types, and cast a projected parameter (`:param::text`). |
 | SQLETCH211 | A parameter has different types in different shapes. Write the same cast at every occurrence. |
 | SQLETCH213, SQLETCH216 | The annotation contradicts the database. Correct or remove it. |

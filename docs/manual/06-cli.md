@@ -6,7 +6,7 @@ JSON lines on stderr), `--version` (print the version and exit).
 | Command | What it does |
 | --- | --- |
 | `sqletch generate` | Full pipeline: scan → rules → oracle (cache-aware) → nullability → emit Go into each target's `output.path`. Unchanged files keep their mtime; `*.gen.go` files the run did not write are removed. |
-| `sqletch check` | Everything except writing output. `--exhaustive` additionally prepares AND plans **every enumerable shape** against the dev database and compares its parameter and column types with the verified ones (the compositional-verification claim, checked mechanically; needs the database), up to `verification.max_shapes` per query — a query reaching more fails (SQLETCH304) rather than being verified partway. |
+| `sqletch check` | Everything except writing output. `--exhaustive` first compares the committed cache with the dev database — the catalog with a fresh snapshot, every committed entry the run uses with a fresh describe — and reports a difference as SQLETCH205 without rewriting anything; it then prepares AND plans **every enumerable shape** against the dev database and compares its parameter and column types with the verified ones (the compositional-verification claim, checked mechanically; needs the database), up to `verification.max_shapes` per query — a query reaching more fails (SQLETCH304) rather than being verified partway. |
 | `sqletch explain` | Per-query summary: guard bits, cases, shape count, parameter and column types, [policy coverage](12-policies.md) (woven / opted out with reason), maximal SQL (reads the data written by the last generate; a name defined in several targets prints once per target, under a `# target <path>` heading). `--enumerate` prints every shape's SQL (cap 4096). `--analyze` runs the dialect's plan explainer on every shape against the dev database (cap 64). `--max-shapes N` raises either cap; stopping at one is SQLETCH304 — a warning under `--enumerate`, an error (exit 1) under `--analyze`. |
 | `sqletch fmt` | Canonicalizes construct layout and inserts missing `TRUE` anchors. Skeleton SQL is preserved byte-for-byte; fmt∘fmt = fmt. `--check` lists files that would change (exit 1) instead of writing. |
 | `sqletch lsp` | The language server over stdio ([editors](09-editors.md)). Strictly offline. |
@@ -46,3 +46,10 @@ sqletch: 6 queries ok (oracle cache: 10 hits, 0 misses; offline: yes)
 committed cache covers every rendering and the schema fingerprint
 matches. `check --exhaustive` and `explain --analyze` always need the
 database.
+
+An offline run trusts the committed cache: `check` and `generate`
+compare a cache file's keys (schema fingerprint, rendered SQL), not the
+rest of its content. `check --exhaustive` is the command that compares
+the content with the database (SQLETCH205), so run it in a CI lane that
+has a database when cache files can change without a `generate` — a
+hand edit or a merge conflict resolved by hand.
