@@ -267,6 +267,12 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   go-mysql result strings are zero-copy over pooled buffers: anything
   retained past res.Close() must strings.Clone (a corrupted catalog
   silently un-marks null-extended tables).
+- **A not-null constraint that is not validated is nullable** (design 04,
+  catalog model; PostgreSQL 18 `NOT NULL … NOT VALID`): `attnotnull` is true while the
+  old rows keep their NULLs, so `postgres.snapshotQuery` also requires that
+  no `pg_constraint` row (`contype = 'n'`) of the column is unvalidated.
+  Never read `attnotnull` alone. The suites run on PostgreSQL 16:
+  `TestPostgres18NotValidNotNull` starts its own 18 server.
 - **Determinism everywhere**: byte-identical outputs for identical
   inputs (renderings, cache JSON, generated Go, composed SQL). Never
   range over a map into output without sorting.

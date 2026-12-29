@@ -98,11 +98,24 @@ func (o *Oracle) PlanText(ctx context.Context, sql string) (string, error) {
 	return b.String(), nil
 }
 
+// snapshotQuery reads the tables and their columns. A column counts as NOT
+// NULL only when no row can hold a NULL in it: PostgreSQL 18 sets attnotnull
+// for a not-null constraint added NOT VALID too, which leaves the NULLs of
+// the rows that were there, so a column with such a constraint is nullable
+// until the constraint is validated. PostgreSQL 16 and 17 keep no not-null
+// constraint in pg_constraint (contype 'n'), and there attnotnull decides
+// alone.
 const snapshotQuery = `
 SELECT n.nspname, c.relname, c.oid,
        (c.relhassubclass AND c.relkind = 'r') AS has_children,
        (c.relkind IN ('v', 'm')) AS is_view,
-       a.attname, a.attnum, a.atttypid, t.typname, a.attnotnull, a.atthasdef
+       a.attname, a.attnum, a.atttypid, t.typname,
+       (a.attnotnull AND NOT EXISTS (
+           SELECT 1 FROM pg_constraint k
+           WHERE k.conrelid = c.oid AND k.contype = 'n'
+             AND NOT k.convalidated AND a.attnum = ANY (k.conkey)
+       )) AS not_null,
+       a.atthasdef
 FROM pg_class c
 JOIN pg_namespace n ON n.oid = c.relnamespace
 JOIN pg_attribute a ON a.attrelid = c.oid

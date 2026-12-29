@@ -313,6 +313,8 @@ filtered, err := q.FilterUsers(ctx,
     list such as `members AS m(k, org)` (PostgreSQL): rename it in the
     outermost select list instead
   - a `UNION`/`INTERSECT`/`EXCEPT`, or `ROLLUP`/`CUBE`/`GROUPING SETS`
+  - a `NOT NULL` constraint added with `NOT VALID` (PostgreSQL 18): add
+    `ALTER TABLE … VALIDATE CONSTRAINT` to the schema once the rows comply
 - A parameter from a `policies` entry is a separate method argument with its
   own type, such as `gen.TenantID(id)`. The compiler adds the predicate, so do
   not add it to the template. A policy for `select` also scopes a table that
