@@ -86,7 +86,7 @@ installs it before any repo SQL runs and applies schema inputs through
 its prepare as SQLETCH202. Loadable extensions and fileio functions do
 not exist in the engine build (pinned by `TestRestrict_NoFileFunctions`).
 
-### 2.1 Destructive-reset guard (`SQLETCH204`)
+### 2.1 User-supplied database guard (`SQLETCH204`)
 
 Applying the schema first **resets** it — `DROP SCHEMA public CASCADE`
 on PostgreSQL, drop every table and view on MySQL and on
@@ -94,26 +94,34 @@ SQLite — so runs are idempotent. That is safe only for a *disposable*
 database, but `database.dsn` comes from `sqletch.yaml`, which is
 repo-controlled: a cloned project could aim it at a database the
 developer cares about, and a cold `generate`/`check`/`explain --analyze`
-would wipe it before printing anything.
+would wipe it before printing anything. With schema files that hold no
+statement nothing is reset, but the run describes queries against
+whatever the database holds and writes its tables into the committed
+`catalog.json`.
 
-So the reset is gated:
+So the use of the database is gated, independent of the schema:
 
 - **A database sqletch provisioned itself** (empty `dsn` → a fresh
   container, temp file, or `:memory:`) is disposable by construction and
-  always resets. This is the common path and is unchanged.
-- **A user-supplied `dsn`** does NOT reset by default: `devdb`'s
+  is never gated. This is the common path.
+- **A user-supplied `dsn`** is NOT used by default: `devdb`'s
   `Acquire*` returns `*DestructiveResetError` (mapped to `SQLETCH204`
   against `config.Path` by `cli.destructiveResetDiag`, in both
-  `pipeline.Run` and `explain --analyze`). Nothing is dropped.
+  `pipeline.Run` and `explain --analyze`), whether or not the schema
+  inputs hold a statement. Nothing is dropped and nothing is described.
 - The escape hatch is **`--allow-destructive`** — a flag, deliberately
   not a config key (same reasoning as `--allow-server-drift` in §3.1: a
   repo-controlled key could disarm the guard invisibly). It threads
   through `RunOptions`/`ExplainOptions` → `devdb.Config.AllowDestructive`
-  and confirms the operator accepts the reset.
+  and states that the database is a disposable dev database: the
+  operator accepts the reset and the recording of its tables.
 
-The guard sits immediately before the reset, after connecting and the
-version check (both of which write nothing), so a refusal leaves the
-target untouched. `SQLETCH204` reaches `--json`/editors like any coded
+`Config.guardReset` is the one expression all three `Acquire*` judge.
+PostgreSQL and MySQL judge it before the DSN is parsed or dialed, so a
+refused DSN receives no connection and no credentials. SQLite judges it
+after opening the file and the version check, before any statement
+runs; `:memory:` holds nothing persistent and is exempt. A refusal
+leaves the target's data untouched. `SQLETCH204` reaches `--json`/editors like any coded
 diagnostic. The error carries only the engine name, never the DSN
 (which may embed credentials).
 

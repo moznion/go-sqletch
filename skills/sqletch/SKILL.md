@@ -20,8 +20,9 @@ SQL is written only with the constructs below.
 - Commit `.sqletch/cache/` together with the generated code.
   Ignore `.sqletch/explain/` and `.sqletch/expanded/` in git.
 - Ask the user before you do any of these. Each one removes a protection:
-  - pass `--allow-destructive` (sqletch **drops the schema** of the database
-    at `database.dsn`) or `--allow-server-drift`
+  - pass `--allow-destructive` (it states that the database at
+    `database.dsn` is a disposable dev database: sqletch **drops its
+    schema** and records its tables in the cache) or `--allow-server-drift`
   - add `-- @policy-optout` (the query then reads across tenants, or whatever
     the policy scopes)
   - add `-- @nullable col: false` (an unchecked claim; a NULL then fails at
@@ -346,7 +347,7 @@ filtered, err := q.FilterUsers(ctx,
 | SQLETCH201 | PostgreSQL cannot infer the type. Add a cast: `:param::text`. |
 | SQLETCH202 | The database rejected the SQL. Check names and types against the schema files. If the message names two cases, those cases of different `@choose`/`@order-by` blocks do not fit together. |
 | SQLETCH203 | The cache came from another server version. Ask whether to regenerate the whole cache or to match the version. |
-| SQLETCH204 | sqletch refused to drop the schema at `database.dsn`. Ask the user; an empty `dsn` uses a disposable database. |
+| SQLETCH204 | sqletch refused to use the database at `database.dsn` (it drops the schema there and records the database's tables in the cache). Ask the user; an empty `dsn` uses a disposable database. |
 | SQLETCH210 | The result columns differ between shapes. Give every `@choose` projection case the same names and types, and cast a projected parameter (`:param::text`). |
 | SQLETCH211 | A parameter has different types in different shapes. Write the same cast at every occurrence. |
 | SQLETCH213, SQLETCH216 | The annotation contradicts the database. Correct or remove it. |

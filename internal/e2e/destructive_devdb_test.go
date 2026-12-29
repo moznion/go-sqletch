@@ -5,6 +5,7 @@ package e2e_test
 import (
 	"bytes"
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -70,6 +71,49 @@ cache:
 	code = cli.Check(ctx, configPath, false, false, cli.RunOptions{AllowDestructive: true}, &out, &errW)
 	if code != cli.ExitOK {
 		t.Fatalf("cold check with --allow-destructive: exit %d\n%s%s",
+			code, out.String(), errW.String())
+	}
+
+	// The database now holds `users`. A second project aims at it with a
+	// schema file that holds no statement: nothing would be reset, but
+	// the run would describe its query against the database's own table
+	// and write that table into the committed catalog. Same refusal.
+	dir2 := t.TempDir()
+	writeFile(t, dir2, "db/schema.sql", "")
+	writeFile(t, dir2, "queries/q.sql", "-- name: GetUser :one\nSELECT u.id, u.email FROM users AS u WHERE u.id = :id;\n")
+	writeFile(t, dir2, "sqletch.yaml", `version: 1
+dialect: postgres
+server_version: "16"
+database:
+  dsn: `+dsn+`
+schema:
+  files: [db/schema.sql]
+targets:
+  - queries: [queries/*.sql]
+    output:
+      package: gen
+      path: gen
+cache:
+  path: .sqletch/cache
+`)
+	configPath2 := filepath.Join(dir2, "sqletch.yaml")
+	out.Reset()
+	errW.Reset()
+	code = cli.Generate(ctx, configPath2, false, cli.RunOptions{}, &out, &errW)
+	if code != cli.ExitDiagnostics || !strings.Contains(errW.String(), string(diagnostics.CodeDestructiveReset)) {
+		t.Fatalf("generate with an empty schema and no --allow-destructive: exit %d, want %d with %s\n%s%s",
+			code, cli.ExitDiagnostics, diagnostics.CodeDestructiveReset, out.String(), errW.String())
+	}
+	if _, err := os.Stat(filepath.Join(dir2, ".sqletch", "cache", "catalog.json")); err == nil {
+		t.Error("the database's schema was written to the committed catalog despite the refusal")
+	}
+
+	// With the flag the database is used as it is.
+	out.Reset()
+	errW.Reset()
+	code = cli.Generate(ctx, configPath2, false, cli.RunOptions{AllowDestructive: true}, &out, &errW)
+	if code != cli.ExitOK {
+		t.Fatalf("generate with an empty schema and --allow-destructive: exit %d\n%s%s",
 			code, out.String(), errW.String())
 	}
 }
