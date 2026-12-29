@@ -15,12 +15,16 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -429,3 +433,79 @@ func main() {
 	fmt.Println("ENUM-OK")
 }
 `
+
+// A quoted PostgreSQL identifier may contain a line break, and the
+// enum's name is written into a comment of enums.gen.go. With a real
+// type of such a name (and a label that carries a quote, a backquote and
+// a line break) the generated file must declare the enum type and its
+// constants only: the rest of the name stays comment text.
+func TestPgEnumHostileTypeName(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+
+	dsn, cleanup, err := devdb.AcquireDSN(ctx, devdb.Config{
+		DSN:           os.Getenv("SQLETCH_TEST_DSN"),
+		ServerVersion: "16",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+
+	const typname = "sev\nfunc init() { panic(\"INJECTED\") }\n//"
+	const label = "hi\"\n`gh"
+	quoted := `"` + strings.ReplaceAll(typname, `"`, `""`) + `"`
+	dir := t.TempDir()
+	writeFile(t, dir, "db/schema.sql", "CREATE TYPE "+quoted+" AS ENUM ('low', '"+label+"');\n"+
+		"CREATE TABLE incident (id bigint PRIMARY KEY, sev "+quoted+" NOT NULL);\n")
+	writeFile(t, dir, "queries/incident.sql", "-- name: ListIncidents :many\nSELECT id, sev FROM incident ORDER BY id LIMIT 10;\n")
+	writeFile(t, dir, "sqletch.yaml", `version: 1
+dialect: postgres
+server_version: "16"
+database:
+  dsn: `+dsn+`
+schema:
+  files: [db/schema.sql]
+targets:
+  - queries: [queries/*.sql]
+    output:
+      package: gen
+      path: gen
+cache:
+  path: .sqletch/cache
+`)
+	var out, errW bytes.Buffer
+	if code := cli.Generate(ctx, filepath.Join(dir, "sqletch.yaml"), false, cli.RunOptions{AllowDestructive: true}, &out, &errW); code != cli.ExitOK {
+		t.Fatalf("generate: exit %d\n%s%s", code, out.String(), errW.String())
+	}
+
+	src := readFile(t, dir, "gen/enums.gen.go")
+	f, err := parser.ParseFile(token.NewFileSet(), "enums.gen.go", src, parser.ParseComments|parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatalf("enums.gen.go does not parse: %v\n%s", err, src)
+	}
+	var decls, lits []string
+	for _, d := range f.Decls {
+		gd, ok := d.(*ast.GenDecl)
+		if !ok {
+			t.Fatalf("enums.gen.go declares a function: the type name left its comment\n%s", src)
+		}
+		decls = append(decls, gd.Tok.String())
+	}
+	if !slices.Equal(decls, []string{"type", "const"}) {
+		t.Fatalf("enums.gen.go declares %q, want one type and one const block\n%s", decls, src)
+	}
+	ast.Inspect(f, func(n ast.Node) bool {
+		if bl, ok := n.(*ast.BasicLit); ok && bl.Kind == token.STRING {
+			lits = append(lits, bl.Value)
+		}
+		return true
+	})
+	if want := []string{`"low"`, strconv.Quote(label)}; !slices.Equal(lits, want) {
+		t.Errorf("label constants = %q, want %q", lits, want)
+	}
+	// The comment names the type on one line, as a Go string literal.
+	if want := "is the database enum public." + strconv.Quote(typname) + "."; !strings.Contains(src, want) {
+		t.Errorf("enums.gen.go does not name the enum as %s\n%s", want, src)
+	}
+}
