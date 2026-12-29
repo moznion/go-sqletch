@@ -16,7 +16,11 @@ over SQL highlighting instead of re-implementing it**:
   `:params`, and the `-- name:` / `-- @param` / `-- @column`
   directives win over the base grammar's comment/operator rules.
   Ships as a VS Code extension (`editors/vscode`) that also starts
-  `sqletch lsp` for diagnostics and go-to-definition.
+  `sqletch lsp` for diagnostics and go-to-definition. The binary it
+  starts comes from the user-level `sqletch.path` only (`machine`
+  scope, restricted in untrusted workspaces, and read through
+  `command.js`, which ignores workspace values): opening a SQL file
+  of a cloned repository must not run a program the repository names.
 - **tree-sitter** (`editors/tree-sitter-sqletch`): a grammar that
   parses the *template structure* — query headers, construct blocks
   with their bodies, parameter references, directives — and treats SQL

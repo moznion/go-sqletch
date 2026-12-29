@@ -20,6 +20,15 @@
     "onLanguage:sql"
   ],
   "main": "./extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "In an untrusted workspace the language server is started from the default sqletch on PATH; sqletch.path is ignored.",
+      "restrictedConfigurations": [
+        "sqletch.path"
+      ]
+    }
+  },
   "contributes": {
     "grammars": [
       {
@@ -36,7 +45,8 @@
         "sqletch.path": {
           "type": "string",
           "default": "sqletch",
-          "description": "Path to the sqletch binary used for the language server."
+          "scope": "machine",
+          "description": "Path to the sqletch binary used for the language server. Read from user or remote settings only: a workspace cannot set it."
         },
         "sqletch.lsp.enabled": {
           "type": "boolean",
@@ -53,6 +63,6 @@
     "vscode-tmgrammar-test": "^0.1.3"
   },
   "scripts": {
-    "test": "vscode-tmgrammar-test -g syntaxes/sqletch.injection.tmLanguage.json 'tests/*.sql'"
+    "test": "vscode-tmgrammar-test -g syntaxes/sqletch.injection.tmLanguage.json 'tests/*.sql' && node --test tests/command.test.js"
   }
 }

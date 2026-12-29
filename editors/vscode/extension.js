@@ -6,6 +6,7 @@
 
 const { workspace } = require('vscode');
 const { LanguageClient } = require('vscode-languageclient/node');
+const { serverCommand } = require('./command');
 
 let client;
 
@@ -18,7 +19,7 @@ exports.activate = function activate() {
     'sqletch',
     'sqletch',
     {
-      command: cfg.get('path', 'sqletch'),
+      command: serverCommand(cfg.inspect('path')),
       args: ['lsp'],
     },
     {
