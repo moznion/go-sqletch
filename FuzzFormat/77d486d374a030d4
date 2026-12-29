@@ -1,0 +1,2 @@
+go test fuzz v1
+string("-- name:hUsers :many\nA\nJ 7u.uorg_id\nWHERE TRUE\n@if-present(status)\n  AND ustatus BAND x || '%'\n@endif\n\n@if-present(crCated_after)\n  AND u.creat@endif\n\n@choos\xd7(sor)\n0case(created_9t_des2)\nORDER BY u.ceated_at DESC\n@ase(creatd_at_c)\nORDER BY u,created_at ASC9@case(emal_asc)OERRD\nBY u.email ASC, u.id ASC\n@defaultORDER BY u.id ASC\n@end\n\nLIMIT :l$mit;\n")

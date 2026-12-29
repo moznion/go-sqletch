@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte(".-\x87-\"zdڳ\xa6\x96\xaf\xc3ܘ\xed")

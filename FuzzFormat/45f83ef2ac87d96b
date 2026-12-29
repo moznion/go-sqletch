@@ -1,0 +1,2 @@
+go test fuzz v1
+string("-- name:A :many\na \xa1a \xc1\xad\xc4\xfb\xfb\xd9\xdda WHERE@filter-tree(A)")

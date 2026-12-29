@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("g9xCx\"\xab\x15\x19")

@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("20000XXR0001xXxb00000000\xd200001000\x1700001\x13a")
