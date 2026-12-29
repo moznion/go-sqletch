@@ -67,8 +67,45 @@ func TestSQLiteDSNPath(t *testing.T) {
 		{"file:", "file:", "empty file: path is an in-memory database"},
 	} {
 		cfg.Database.DSN = tc.dsn
-		if got := sqliteDSNPath(cfg); got != tc.want {
-			t.Errorf("sqliteDSNPath(%q) = %q, want %q (%s)", tc.dsn, got, tc.want, tc.why)
+		if got, err := sqliteDSNPath(cfg); err != nil || got != tc.want {
+			t.Errorf("sqliteDSNPath(%q) = %q, %v, want %q (%s)", tc.dsn, got, err, tc.want, tc.why)
+		}
+	}
+}
+
+// A config loaded by a relative path has a relative Dir ("." for the
+// default `--config sqletch.yaml`). The rebuilt `file:` URI must still
+// carry the absolute path of the file next to the config: a relative
+// one would be read as an authority.
+func TestSQLiteDSNPath_RelativeConfigDir(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ cfgDir, dsn, want string }{
+		{".", "file:dev.db", "file://" + filepath.ToSlash(filepath.Join(wd, "dev.db"))},
+		{".", "file:db/dev.db?mode=rwc", "file://" + filepath.ToSlash(filepath.Join(wd, "db", "dev.db")) + "?mode=rwc"},
+		{"sub", "file:dev.db", "file://" + filepath.ToSlash(filepath.Join(wd, "sub", "dev.db"))},
+		{".", "file:localhost/abs/x.db", "file://" + filepath.ToSlash(filepath.Join(wd, "localhost", "abs", "x.db"))},
+	} {
+		cfg := config.Config{Dir: tc.cfgDir}
+		cfg.Database.DSN = tc.dsn
+		if got, err := sqliteDSNPath(cfg); err != nil || got != tc.want {
+			t.Errorf("Dir %q: sqliteDSNPath(%q) = %q, %v, want %q", tc.cfgDir, tc.dsn, got, err, tc.want)
+		}
+	}
+}
+
+// A `file:` URI the shared classifier cannot prove safe is refused by
+// config.Load (SQLETCH306); the resolver never hands one to the engine.
+func TestSQLiteDSNPath_UnsafeIsNeverOpened(t *testing.T) {
+	cfg := config.Config{Dir: "/proj"}
+	for _, dsn := range []string{"file://darkstar/x.db", "file:dev%00/x.db", "file:%zz"} {
+		cfg.Database.DSN = dsn
+		if got, err := sqliteDSNPath(cfg); err == nil {
+			t.Errorf("sqliteDSNPath(%q) = %q, want an error", dsn, got)
 		}
 	}
 }
@@ -288,5 +325,81 @@ func TestRun_PostgresDSNPolicyIsDiagnostic(t *testing.T) {
 				t.Errorf("%s: SQLETCH321 must carry the compliant rewrite as a hint", dsn)
 			}
 		}
+	}
+}
+
+// The shipped default is `--config sqletch.yaml`: the config is loaded
+// with a relative path, so cfg.Dir is ".". A relative `file:` DSN must
+// still open the file next to sqletch.yaml — the path config.Load
+// checked — and not a path rebuilt from a relative directory, which
+// SQLite reads as an authority and opens at the filesystem root. The
+// engine is the judge: the test looks at which file it created.
+func TestRun_SQLiteFileURIWithRelativeConfigPath(t *testing.T) {
+	for _, tc := range []struct{ dsn, created string }{
+		{"file:dev.db", "dev.db"},
+		{"file:db/dev.db?mode=rwc", "db/dev.db"},
+		{"file:./dev.db", "dev.db"},
+		{"file:with%20space.db", "with space.db"},
+	} {
+		t.Run(tc.dsn, func(t *testing.T) {
+			dir := t.TempDir()
+			writeSQLiteProject(t, dir, "3", `"`+tc.dsn+`"`)
+			t.Chdir(dir)
+
+			cfg, diags := config.Load("sqletch.yaml")
+			if diagnostics.HasErrors(diags) {
+				t.Fatalf("config: %v", diags)
+			}
+			res, err := Run(context.Background(), cfg, ModeCheck, RunOptions{AllowDestructive: true})
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if diagnostics.HasErrors(res.Diags) {
+				t.Fatalf("unexpected diagnostics: %v", res.Diags)
+			}
+			if !sqliteFileHasTable(t, filepath.Join(dir, tc.created), "users") {
+				t.Errorf("the dev database was not created at %s next to sqletch.yaml", tc.created)
+			}
+		})
+	}
+}
+
+// `file:localhost/abs/x.db` is a RELATIVE path whose first segment is
+// named "localhost": config.Load checks it as <project>/localhost/abs/x.db.
+// The engine must open that same file, never /abs/x.db (which is what
+// `file://localhost/abs/x.db` names).
+func TestRun_SQLiteFileURILocalhostSegmentStaysInProject(t *testing.T) {
+	for _, configPath := range []string{"relative", "absolute"} {
+		t.Run(configPath+" config path", func(t *testing.T) {
+			dir, victim := t.TempDir(), t.TempDir()
+			writeSQLiteProject(t, dir, "3", `"file:localhost`+filepath.ToSlash(victim)+`/esc.db"`)
+			inProject := filepath.Join(dir, "localhost", victim)
+			if err := os.MkdirAll(inProject, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "sqletch.yaml")
+			if configPath == "relative" {
+				t.Chdir(dir)
+				path = "sqletch.yaml"
+			}
+
+			cfg, diags := config.Load(path)
+			if diagnostics.HasErrors(diags) {
+				t.Fatalf("config: %v", diags)
+			}
+			res, err := Run(context.Background(), cfg, ModeCheck, RunOptions{AllowDestructive: true})
+			if _, statErr := os.Stat(filepath.Join(victim, "esc.db")); statErr == nil {
+				t.Fatalf("the engine created %s, outside the project", filepath.Join(victim, "esc.db"))
+			}
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if diagnostics.HasErrors(res.Diags) {
+				t.Fatalf("unexpected diagnostics: %v", res.Diags)
+			}
+			if !sqliteFileHasTable(t, filepath.Join(inProject, "esc.db"), "users") {
+				t.Error("the dev database was not created at the in-project path config.Load checked")
+			}
+		})
 	}
 }
