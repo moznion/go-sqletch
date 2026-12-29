@@ -131,6 +131,11 @@ runtime's nil/`Unscoped` composition. One block per query remains.
   `@default` when skeleton has `FETCH FIRST … WITH TIES`
   (`SQLETCH123`) — both detectable from the tree facade
   (`HasDistinctOn`, add `HasFetchWithTies`).
+- rules: a `@key` body must be one sort key both as written and with
+  ` DESC` appended (`SQLETCH102`). The verified renderings hold the
+  ascending form only, and the descending form is the body plus
+  ` DESC`, so a body with its own direction or NULLS placement is
+  refused by the second probe.
 - runtime: key-sequence composition (the one sanctioned reordering,
   P2); shape key gains the key sequence.
 
