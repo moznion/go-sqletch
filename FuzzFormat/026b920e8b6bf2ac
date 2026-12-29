@@ -1,0 +1,2 @@
+go test fuzz v1
+string("0-- @param a:\xdb\xdb\xdb0\xbc\xf2\xfd˅Њ")

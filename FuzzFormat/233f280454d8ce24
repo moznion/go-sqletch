@@ -1,0 +1,2 @@
+go test fuzz v1
+string("-- name:fycX :one\n1Yo9()\n@if-present(y81Xb)1(@endif\n@if-present(a,b)10A*0XA")

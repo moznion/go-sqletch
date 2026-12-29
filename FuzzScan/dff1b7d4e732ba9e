@@ -1,0 +1,2 @@
+go test fuzz v1
+string("-- \U000fcf3c00000\n-- \U000fcf3c000000000")

@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("AC$9*Y008!\xc37!0y\xff90b&AAX72Z0Z")

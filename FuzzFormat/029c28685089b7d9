@@ -1,0 +1,2 @@
+go test fuzz v1
+string("--name:A :many\nA000000 WHERE A00(A@filter-tree(A)")

@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("\xe8\xa6֧\xa90\x06K[\x03ˤя\x86O")

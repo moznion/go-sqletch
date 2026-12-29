@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("09a0170201A2\x179")

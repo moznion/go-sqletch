@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("\xccHI\x06_j\xaa\xdc\xc5\"\"\"\"\x00\"\"\"\"\"\xd0\xd0\"\"\"\"\"\"\"\"\"#\"\xc4")

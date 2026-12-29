@@ -1,0 +1,2 @@
+go test fuzz v1
+string("--name:A :many\nWHERE@choose(A)@case(A)\n0\n@case(A)\n0\n@default@endLIMIT")

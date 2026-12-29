@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("28\xff00Ba\x05")

@@ -1,0 +1,2 @@
+go test fuzz v1
+string("0@if-present0@end@if-present0@end@if-present@end@if-present0@end@choose0@case0@case")

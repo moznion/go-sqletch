@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("\"21199A!\x1b*Zc7B+")

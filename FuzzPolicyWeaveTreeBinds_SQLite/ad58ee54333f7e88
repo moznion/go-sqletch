@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("08000,\xb4a\xb6<01\x130")

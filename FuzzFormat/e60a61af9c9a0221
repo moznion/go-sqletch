@@ -1,0 +1,2 @@
+go test fuzz v1
+string("--name:A :one\nUPDATE 0SET 0 0 0 0@if-present(a),0 0 0@endif@if-present(a),0 0 0@endif 0 0 0 0 0 0 0 0 0 0")

@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("#07 0b7012!7X0Z2BY")

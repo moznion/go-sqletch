@@ -1,0 +1,2 @@
+go test fuzz v1
+string("-- name:A00000000000000000 :one\n:a0000000000000A#:a0")

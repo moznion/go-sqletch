@@ -1,0 +1,2 @@
+go test fuzz v1
+string("-- name:A :many\n:a WHERE @if-present(a0!:a@if-present(a):a@endif@if-present(a):a@endif@choose(a)@case(a)\n0\n@case(a0)\n0\n@case(b)\n0\n@default\n0\n@endLIMIT")

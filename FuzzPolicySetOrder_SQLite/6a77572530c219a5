@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("\"8Y2<0x1c7C2C2")

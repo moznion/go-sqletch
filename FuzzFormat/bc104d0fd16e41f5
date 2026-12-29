@@ -1,0 +1,2 @@
+go test fuzz v1
+string("-- name:A :many\n;0@when0@end@when@end@when0@end")

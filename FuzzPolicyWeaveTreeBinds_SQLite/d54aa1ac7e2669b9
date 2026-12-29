@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("00000888XxxxX00000001100011102001XXX1")
