@@ -259,6 +259,25 @@ joins, PATCH-style updates, cursor pagination.
 @endif
 ```
 
+The node ends at `@endif`. The statement continues there with the
+next item of the same list or with the next clause, never with text
+that extends the fragment (`SQLETCH008`): after `@endif IS NOT TRUE`
+the operator would apply to the fragment when the parameter is present
+and to the conjunct before it when it is absent.
+
+| Fragment | What may follow `@endif` |
+|---|---|
+| `WHERE`/`HAVING` conjunct | `AND`, the next clause (`GROUP BY`, `ORDER BY`, `LIMIT`, `UNION`, `RETURNING`, …), `;` |
+| Join | the next join, `WHERE` or a later clause, `;` |
+| `SET` item | `,`, `WHERE`, `FROM`, `RETURNING`, `ORDER BY`, `LIMIT`, `;` |
+| `INSERT` column or value | `)` |
+
+Another construct may follow directly, except an inline `@in`. After
+an optional join that has no `ON`/`USING` (`CROSS JOIN v`), a keyword
+the dialect does not reserve (such as `OFFSET` on MySQL and SQLite)
+is refused too, because the engine would read it as an alias. The same
+holds for `@when` … `@end`.
+
 ### 4a. Optional WHERE conjunct
 
 **Template**

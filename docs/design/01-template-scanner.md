@@ -294,6 +294,43 @@ Bodies not starting with `AND`: `SQLETCH008` ("write the conjunct as
 `SepNone`. (Comma lifting arrives with SET/INSERT slots in v0.2 — the
 `Sep` enum already includes `SepComma`.)
 
+The end of a guarded fragment is anchored the same way
+(`checkGuardTail`, run when the query is finalized). The first
+significant skeleton token after the end marker — comments skipped,
+identifiers ASCII-uppercased, quoted identifiers and strings never
+keywords — must be one that cannot extend the fragment's last node.
+Anything else is `SQLETCH008`: the text would attach to the fragment
+when its guard is on and to the item before it when the guard is off,
+and both shapes can be valid SQL (`AND b = :x @endif IS NOT TRUE`).
+
+| Slot | Tokens accepted after the end marker |
+|---|---|
+| WHERE/HAVING conjunct | `AND`, `GROUP`, `HAVING`, `WINDOW`, `ORDER`, `LIMIT`, `OFFSET`, `FETCH`, `FOR`, `UNION`, `INTERSECT`, `EXCEPT`, `RETURNING`, `ON`, `LOCK`, `;` |
+| Join item | `JOIN`, `INNER`, `LEFT`, `RIGHT`, `CROSS`, `NATURAL`, `FULL`, `STRAIGHT_JOIN`, `WHERE`, the clause keywords of the conjunct row except `ON` and `LOCK`, `;` |
+| SET item | `,`, `WHERE`, `FROM`, `RETURNING`, `ORDER`, `LIMIT`, `;` |
+| INSERT column / VALUES item | `)` (a comma is left to R7, `SQLETCH119`) |
+
+The end of the statement and a following guarded fragment,
+`@choose` or `@order-by` are accepted in every slot: each emits a
+complete clause item of its own. A following inline `@in` is refused,
+because it renders an operator applied to the fragment's last operand.
+
+None of the conjunct and SET tokens is an operator in any dialect, so
+after a complete expression none of them continues it, reserved or
+not. A join item can end in a relation name (`CROSS JOIN v`), where a
+word the dialect does not reserve is read as that relation's alias. A
+join-slot keyword is therefore accepted unconditionally only when it
+can never be an alias: `JOIN`, `INNER`, `LEFT`, `RIGHT`, `CROSS`,
+`NATURAL`, `WHERE`, and the clause keywords the profile reports
+through `dialect.ReservedClauseKeywords`. Any other listed keyword
+(`FULL` on MySQL, `OFFSET` on MySQL and SQLite, …) is accepted only
+when the fragment holds an `ON` or `USING` at paren depth 0, after
+which no identifier can follow. `@filter-tree` shares the conjunct
+row and the `@in` refusal (`checkFilterTreeTail`).
+
+The tail check judges only the token after the fragment. That the
+fragment itself is one complete node is R1's probe (02 §4).
+
 The stored `Body` is the verbatim bytes after the lifted separator,
 trimmed of leading/trailing blank lines but **not** re-indented
 (fragment bytes are sacred; P2 premise).

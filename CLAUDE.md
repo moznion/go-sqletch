@@ -295,6 +295,16 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   are constructor arguments, never struct fields; composition caches
   bind PLANS (positions), never values; generated code sets key.Trees
   before composing so OnQuery logs the `;t=` segment.
+- Guarded fragments are anchored at BOTH ends (design 01 §5): the lifted
+  `AND`/comma in front, and `checkGuardTail` behind — the skeleton token
+  after `@endif`/`@end` must be one that cannot extend the fragment's
+  last node (SQLETCH008; per-slot whitelists, a following `@in` refused).
+  R1's conjunct membership compares expression STARTS on TiDB/rqlite and
+  cannot see a tail (`@endif IS NOT TRUE`), so never drop the lexical
+  check in favor of it. A join item can end in a relation name: a
+  keyword the dialect does not reserve is an ALIAS there, so it passes
+  only via `dialect.ReservedClauseKeywords` or after a depth-0 ON/USING
+  (`TestGuardTail_Counterexample_*` pins the words on the engines).
 - @order-by: verification = maximal + @default renderings only (plus the
   interactions below); the full permutation space is enumerated for
   exhaustive/property checks.

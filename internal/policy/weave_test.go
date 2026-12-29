@@ -33,6 +33,27 @@ func scanOne(t *testing.T, src string) *template.QueryTemplate {
 	return f.Queries[0]
 }
 
+// scanTailRefused scans a template whose guarded fragment is followed
+// by text that would extend it. The scanner refuses that layout
+// (SQLETCH008); the weaver must not depend on it and is tested on the
+// scanned query all the same.
+func scanTailRefused(t *testing.T, profile dialect.LexerProfile, src string) *template.QueryTemplate {
+	t.Helper()
+	f, diags := template.NewScanner(profile).ScanFile("test.sql", []byte(src))
+	if len(diags) == 0 {
+		t.Fatalf("the scanner accepted text after the end marker:\n%s", src)
+	}
+	for _, d := range diags {
+		if d.Code != diagnostics.CodeConjunctNeedsAnd {
+			t.Fatalf("scan diagnostics: %+v", diags)
+		}
+	}
+	if len(f.Queries) != 1 {
+		t.Fatalf("got %d queries", len(f.Queries))
+	}
+	return f.Queries[0]
+}
+
 func weaveOne(t *testing.T, src string, pols ...Policy) Result {
 	t.Helper()
 	q := scanOne(t, src)

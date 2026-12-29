@@ -148,6 +148,9 @@ LIMIT :limit;
 
 - Each fragment is exactly one conjunct, join, or list item, and a conjunct
   starts with its own `AND`. Two conjuncts need two blocks.
+- A fragment ends at `@endif`/`@end`. Continue there with `AND`, a comma, the
+  next join or the next clause. Text that extends the fragment, such as
+  `@endif IS NOT TRUE` or `@endif + 10`, is SQLETCH008.
 - If every conjunct is optional, write `WHERE TRUE`.
 - Blocks do not nest. Use `@if-present(a, b)` to require both.
 - An optional join is `INNER` or `LEFT` and only filters. Its columns may be
@@ -330,7 +333,7 @@ filtered, err := q.FilterUsers(ctx,
 | Code | Fix |
 |---|---|
 | SQLETCH006, SQLETCH007 | The construct is in a position that does not allow it. Move it to the top level of the statement. |
-| SQLETCH008 | Start the optional conjunct with `AND`, or the optional list item with a comma. |
+| SQLETCH008 | Start the optional conjunct with `AND`, or the optional list item with a comma. If the message says "is followed by": after `@endif`/`@end` continue with `AND`, a comma, the next join or the next clause; move any other text into the item it belongs to. |
 | SQLETCH011 | Replace `$1` or `?` with `:name`. |
 | SQLETCH012 | Replace nested blocks with `@if-present(a, b)`. |
 | SQLETCH102 | Split the block so that each holds one conjunct or item. |
