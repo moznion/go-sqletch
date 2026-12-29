@@ -289,6 +289,18 @@ WHERE/HAVING subquery, its own WHERE clause — **in every reachable shape**
 (`SQLETCH124` otherwise). It runs in the same pass the LSP uses, so a
 violation appears live in your editor.
 
+### Names the schema does not have
+
+Every name in a policy's `tables:` must be a table or a view of the
+schema. A name that matches none (`order` for `orders`) is an error at
+`sqletch.yaml` (`SQLETCH135`), and the run generates nothing: the
+policy would scope no query through that name, and the table it was
+meant for would be read unscoped with no other diagnostic. The hint
+lists similar names of the schema. Names are compared the way the
+database compares them, so on MySQL and SQLite a table that differs
+from the designated name only in case matches. The editor reports the
+error once the committed cache holds the schema snapshot.
+
 ### Views
 
 A policy names tables, and a query names whatever it reads. A view over

@@ -477,6 +477,20 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   helper of `viewReadFor`; a new way two relations can share rows is
   added to the model (and to its PostgreSQL DDL) first.
 
+## Known decisions: unknown designated tables (doc 14 §19)
+
+- Owner decision 2026-12-29: a policy `tables:` name that matches no
+  relation of the snapshot is SQLETCH135, an ERROR at the config path
+  (like SQLETCH303), once per (policy, name). `policy.UnknownDesignations`
+  judges the policy set against a `CatalogRelations`, so it runs once
+  per snapshot beside the `cli.resolvedChecks` loop (`pipeline.Run`;
+  the OfflineChecker keeps the result in `catalogMemo`), never per
+  query, and not at all without a catalog.
+- A name matches through the "may" key, in any schema, against tables,
+  views and inheritance-only relations (`CatalogRelations.named`): the
+  comparison `Policy.designates` uses. Never report a name that some
+  server configuration matches to a relation.
+
 ## Known decisions: set-operation branch weaving (doc 14 §13)
 
 - Owner decision 2026-09-29: statement-level UNION/INTERSECT/EXCEPT

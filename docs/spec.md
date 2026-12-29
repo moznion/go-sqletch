@@ -1366,6 +1366,11 @@ what a view reads. A function, whether a view or the
 query calls it, is outside these rules: what it reads is not visible to
 the snapshot.
 
+A designated name that no table or view of the schema snapshot carries
+is rejected at the configuration (`SQLETCH135`): such a policy scopes
+nothing through that name, and a misspelling would leave the intended
+table unscoped without any query-level finding.
+
 The opt-out is a per-query annotation with a mandatory reason:
 
 ```sql

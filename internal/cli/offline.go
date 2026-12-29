@@ -154,10 +154,15 @@ type catalogMemo struct {
 	// rel is what the policy check reads of cat. It lives exactly as
 	// long as cat does, so a Check of an unchanged snapshot computes
 	// nothing again and a replaced snapshot never meets the old value.
-	rel   *policy.CatalogRelations
-	store *cache.Store
-	fp    string
-	ok    bool
+	rel *policy.CatalogRelations
+	// designationDiags are the SQLETCH135s of the policy set against
+	// cat, computed at the first Check that has the catalog
+	// (designated) and kept as long as cat is.
+	designated       bool
+	designationDiags []diagnostics.Diagnostic
+	store            *cache.Store
+	fp               string
+	ok               bool
 }
 
 func statSchema(paths []string) []schemaStat {
@@ -360,6 +365,16 @@ func (c *OfflineChecker) Check(overlay map[string][]byte) (WorkspaceCheck, error
 	// partial oracle data must not produce half-true agreement
 	// diagnostics.
 	if rel, store, fp, ok := c.loadCatalog(); ok {
+		// The policy set against the snapshot (SQLETCH135): judged once
+		// per snapshot and, like the other config findings, republished
+		// at the config file on every Check.
+		if m := c.catMemo; !m.designated {
+			m.designated, m.designationDiags = true, policy.UnknownDesignations(c.pols, rel, c.cfg.Path)
+		}
+		if d := c.catMemo.designationDiags; len(d) > 0 {
+			cfgKey := absClean(c.cfg.Path)
+			res.Diags[cfgKey] = append(res.Diags[cfgKey], d...)
+		}
 		for _, p := range paths {
 			m := c.memo[p]
 			if m.rends == nil || diagnostics.HasErrors(res.Diags[p]) {

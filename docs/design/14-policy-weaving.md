@@ -749,6 +749,7 @@ otherwise.
 | `SQLETCH124` | A query touches a policy-designated table without the scoping conjunct in every shape, and has no opt-out. |
 | `SQLETCH125` | A policy applies to this query but cannot be woven: the designated table is in a position sqletch cannot scope (subquery/CTE per D6, nullable outer-join side whose own `ON` is missing or not certain per D2, guarded-join relation per D5, a set-operation operand with no WHERE slot or a branch split the parser and the weaver do not agree on per §13), its bound name is not a bare identifier (§11.3), its columns are renamed by a column alias list (§11.12), or the query already declares the policy's parameter name with a conflicting *type* (§11.4) or a conflicting *kind* — an optional `@if-present`/`@when` control parameter or a `@filter-tree` `@predicate` argument (§11.4). Opt out explicitly or restructure. |
 | `SQLETCH126` | `-- @policy-optout` names an unknown policy, or one that does not apply to this query. |
+| `SQLETCH135` | A policy designates a table the schema snapshot does not have (§19). Reported at the config path. |
 | `SQLETCH303` | A policy declaration in `sqletch.yaml` is malformed, or its predicate does not parse as one complete boolean node. |
 
 ## 7. Cache impact — none
@@ -2164,3 +2165,50 @@ expression) can read a designated table. PostgreSQL records no
 dependency for a function whose body is a string, so no snapshot states
 what a function reads, and the policy pass does not look at function
 calls. A read through a function is outside what policies cover.
+
+## 19. Designated names the schema does not have
+
+A policy designates tables by name, and the weaver has no catalog. A
+name in `tables:` that no relation of the schema carries (a
+misspelling, a table that was renamed or dropped) scopes nothing, and
+no query-level check notices: the queries that read the intended table
+touch no designated name.
+
+### 19.1 The rule
+
+A designated name that matches no relation of the schema snapshot is
+`SQLETCH135`, an error. The finding is about the declaration, not
+about a query, so it is attributed to the config path like
+`SQLETCH303`: one diagnostic per (policy, name), in declaration order,
+naming the policy and the name. The hint lists up to three relation
+names within two edits of the designated one.
+
+A name matches when a relation of the snapshot shares its "may" key
+(`dialect.RelationFolds`), in any schema. This is the comparison
+`Policy.designates` applies to the names a query writes, so a name is
+reported only when no query can designate anything through it: on
+MySQL a table whose name differs in case matches (it is the same table
+under `lower_case_table_names=1`), on PostgreSQL a quoted mixed-case
+table does not match the lowercase name a policy can spell. The
+relations are the snapshot's tables and views (a policy may designate a
+view, §16) and the relations only the inheritance record names (§17).
+
+### 19.2 Where the check runs
+
+`policy.UnknownDesignations` reads the same `CatalogRelations` value
+as the view and inheritance rules. It judges the policy set against a
+snapshot, not a query, so it runs once per snapshot beside the
+`cli.resolvedChecks` loop of both callers: `pipeline.Run` once per run
+after the catalog is settled, and the `OfflineChecker` once per catalog
+it loads, republishing the result at the config file on every Check.
+Without a catalog (a cold cache in the editor) nothing is judged. A run
+that reports it generates nothing.
+
+### 19.3 Tests
+
+- `internal/policy/designation_test.go`: the refusal and its hint,
+  tables, views and inheritance-only relations accepted, the name
+  comparison per dialect, no catalog and no policies, determinism.
+- `internal/cli/policy_unknown_table_test.go`: `generate` and `check`
+  refuse at the config path and generate nothing; a designated table
+  and view pass; the editor reports it with a committed catalog only.
