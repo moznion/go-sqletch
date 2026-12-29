@@ -298,6 +298,10 @@ filtered, err := q.FilterUsers(ctx,
 )
 ```
 
+- A `@filter-tree` value has the query's own type, `gen.<Query><Param>`
+  (`gen.FilterUsersScope`). Build it with that query's predicate constructors,
+  `gen.And` / `gen.Or` and `gen.<Query>Unscoped()`. A tree of another query does
+  not compile, and neither does `gen.And()` without operands.
 - `sqletch.Omittable[T]` (`github.com/moznion/go-sqletch`) means "leave the
   fragment out". `optional.Option[T]` (`github.com/moznion/go-optional`) means
   SQL NULL. An omitted parameter never means `IS NULL`.

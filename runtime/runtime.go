@@ -13,9 +13,7 @@
 // Two audiences share this package:
 //
 //   - The USER API — what application code is expected to touch:
-//     [Tree] and its constructors ([And], [Or], [Unscoped]; the typed
-//     per-predicate constructors are generated into your package),
-//     [TreeCaps], and the sentinel errors [ErrFilterRequired],
+//     [TreeCaps] and the sentinel errors [ErrFilterRequired],
 //     [ErrChooseRequired], [ErrOrderKey], [ErrTreeTooLarge],
 //     [ErrTreePredicate], [ErrTreeArity]. These follow Go API
 //     compatibility for all v1 releases.

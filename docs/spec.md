@@ -536,6 +536,12 @@ constructors, so injection remains impossible.
 
 Specification details:
 
+-   Each query has **its own tree type**, and the combinators take and
+    return one query's type. Inside a tree a predicate is identified by
+    its position in the query's predicate list, which means nothing in
+    another query, so a tree built from another query's constructors is
+    refused at compile time: as an argument, as an operand, and through
+    a type conversion.
 -   The composer wraps **every predicate and every subtree in
     parentheses** — a predicate containing a top-level `OR` can never
     change the meaning of its neighbors (P2).

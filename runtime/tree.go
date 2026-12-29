@@ -8,19 +8,22 @@ import (
 
 // Tree is a runtime-composed boolean combination over a query's closed
 // predicate vocabulary. Values are opaque to the composer: they travel
-// exclusively as bind parameters. Construct trees only through the
-// generated per-query predicate constructors plus And/Or/Unscoped.
+// exclusively as bind parameters.
 //
-// Tree is a value type, not a pointer, so that `nil` is not a Tree —
-// passing it to a required @filter-tree! argument does not compile:
+// Application code does not use Tree directly. Generated code wraps it
+// in one type per query (gen.FilterUsersScope) with that query's
+// predicate constructors, its Unscoped() and the package's And / Or. A
+// leaf holds a predicate INDEX, which means nothing outside its query,
+// so the per-query type is what keeps a leaf out of another query's
+// tree; a Tree built by hand has no such protection.
 //
-//	cannot use nil as runtime.Tree value in argument to FilterUsers
-//
-// That matters because `nil` is the shape a forgotten scope takes. The
-// only zero Tree that survives compilation is one written out as
-// `runtime.Tree{}`, which nobody types by accident; it is still refused
-// at runtime with ErrFilterRequired, and Unscoped() remains the way to
-// say "no scope" on purpose.
+// Tree is a value type, not a pointer, and so are the generated
+// wrappers, so that `nil` is not a tree — passing it to a required
+// @filter-tree! argument does not compile. That matters because `nil`
+// is the shape a forgotten scope takes. The only zero that survives
+// compilation is one written out in full, which nobody types by
+// accident; it is still refused at runtime with ErrFilterRequired, and
+// the generated Unscoped() remains the way to say "no scope" on purpose.
 type Tree struct{ n *node }
 
 // node is the internal representation. Keeping it unexported is what
