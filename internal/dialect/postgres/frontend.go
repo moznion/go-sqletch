@@ -303,6 +303,106 @@ func (t *tree) HasConflictUpdate() bool {
 	return ins.OnConflictClause.Action == pgquery.OnConflictAction_ONCONFLICT_UPDATE
 }
 
+// oldRow and newRow are the names PostgreSQL 18 gives the row before and the
+// row after the change in a RETURNING list. The bundled parser predates
+// `RETURNING WITH (OLD AS o, NEW AS n)`, which gives them other names, and
+// rejects it.
+const oldRow, newRow = "old", "new"
+
+// ReturningItems implements dialect.ReturningRows. PostgreSQL adds the two
+// names only where the statement has no relation of that name; a relation
+// inside an aliased join group is not visible and does not count.
+func (t *tree) ReturningItems() []dialect.ReturningItem {
+	n := t.stmt()
+	var list []*pgquery.Node
+	switch {
+	case n == nil:
+		return nil
+	case n.GetInsertStmt() != nil:
+		list = n.GetInsertStmt().ReturningList
+	case n.GetUpdateStmt() != nil:
+		list = n.GetUpdateStmt().ReturningList
+	case n.GetDeleteStmt() != nil:
+		list = n.GetDeleteStmt().ReturningList
+	}
+	if len(list) == 0 {
+		return nil
+	}
+	taken := map[string]bool{}
+	for _, rel := range t.Relations() {
+		if rel.JoinAliasHidden {
+			continue
+		}
+		name := rel.Alias
+		if name == "" {
+			name = rel.Table
+		}
+		taken[name] = true
+	}
+	out := make([]dialect.ReturningItem, len(list))
+	for i, item := range list {
+		val := item.GetResTarget().GetVal()
+		if val == nil {
+			// Not an item this facade knows: it may read either row.
+			out[i] = dialect.ReturningItem{Star: true, Old: !taken[oldRow], New: !taken[newRow]}
+			continue
+		}
+		var rows []string
+		collectRowQualifiers(val.ProtoReflect(), &rows)
+		out[i] = dialect.ReturningItem{
+			Star: isStarItem(val),
+			Old:  !taken[oldRow] && slices.Contains(rows, oldRow),
+			New:  !taken[newRow] && slices.Contains(rows, newRow),
+		}
+	}
+	return out
+}
+
+// isStarItem reports whether a list item expands to several columns: `*`,
+// `t.*`, or `(expr).*`.
+func isStarItem(val *pgquery.Node) bool {
+	if cr := val.GetColumnRef(); cr != nil {
+		return slices.ContainsFunc(cr.Fields, func(f *pgquery.Node) bool { return f.GetAStar() != nil })
+	}
+	ind := val.GetAIndirection().GetIndirection()
+	return len(ind) > 0 && ind[len(ind)-1].GetAStar() != nil
+}
+
+// collectRowQualifiers appends the first name of every column reference
+// under m that can name a row: a qualifier (`old.c`, `old.*`), or a whole
+// reference that an indirection reads a field of (`(old).c`). A reference
+// of one name that stands alone is a column, or a row that has no source.
+// Subqueries are walked too: an extra name only costs an Option.
+func collectRowQualifiers(m protoreflect.Message, out *[]string) {
+	first := func(cr *pgquery.ColumnRef, min int) {
+		if len(cr.GetFields()) >= min {
+			if s := cr.Fields[0].GetString_(); s != nil {
+				*out = append(*out, s.Sval)
+			}
+		}
+	}
+	switch v := m.Interface().(type) {
+	case *pgquery.ColumnRef:
+		first(v, 2)
+		return
+	case *pgquery.A_Indirection:
+		first(v.Arg.GetColumnRef(), 1)
+	}
+	m.Range(func(fd protoreflect.FieldDescriptor, val protoreflect.Value) bool {
+		switch {
+		case fd.Kind() != protoreflect.MessageKind || fd.IsMap():
+		case fd.IsList():
+			l := val.List()
+			for i := 0; i < l.Len(); i++ {
+				collectRowQualifiers(l.Get(i).Message(), out)
+			}
+		default:
+			collectRowQualifiers(val.Message(), out)
+		}
+		return true
+	})
+}
+
 // NestedDML reports every data-modifying statement nested inside the
 // top-level one. PostgreSQL admits them only as WITH-list bodies (a
 // data-modifying CTE), but the walk is the whole protobuf tree — like
