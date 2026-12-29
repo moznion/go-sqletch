@@ -249,6 +249,13 @@ LIMIT :limit;
 
 One per query, directly after an unconditional `AND`.
 
+Callers combine the generated predicate constructors with `And` / `Or`.
+Only the generated `<Query>Unscoped()` removes the filter. `And()`
+without operands is the zero `Tree` (`ErrFilterRequired` on
+`@filter-tree!`), and `Or()` without operands returns
+`ErrTreeEmptyOr`: when the operands come from a list, return early for
+the empty list instead of running the query.
+
 ### List membership
 
 ```sql
