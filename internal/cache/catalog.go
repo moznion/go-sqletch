@@ -36,7 +36,16 @@ type Catalog struct {
 	// partition): the rows of a child are returned by a read of each
 	// relation it inherits from, whatever the child is.
 	Inherits []Inherit `json:"inherits,omitempty"`
-	Tables   []Table   `json:"tables"`
+	// ShadowedBuiltins lists, sorted, the builtin function names the
+	// nullability analyzer grants under (dialect.NullabilityBuiltins)
+	// that a user-defined function of this schema carries too. On
+	// PostgreSQL such a function can win overload resolution for an
+	// unqualified call (count(bigint) beats count("any")) and return
+	// NULL, so the analyzer grants nothing under a listed name (design
+	// 05 §2b). omitempty, and set only when such a function exists,
+	// keeps every other catalog byte-identical.
+	ShadowedBuiltins []string `json:"shadowed_builtins,omitempty"`
+	Tables           []Table  `json:"tables"`
 }
 
 // Inherit is one relation and the relations it inherits from directly,
@@ -186,6 +195,24 @@ func (c *Catalog) SetInherits(direct map[RelName][]RelName) {
 		}
 	}
 	slices.SortFunc(c.Inherits, func(a, b Inherit) int { return relNameCmp(a.Child, b.Child) })
+}
+
+// SetShadowedBuiltins records the builtin function names that a
+// user-defined function carries (ShadowedBuiltins).
+func (c *Catalog) SetShadowedBuiltins(names []string) {
+	c.ShadowedBuiltins = nil
+	if len(names) == 0 {
+		return
+	}
+	ns := slices.Clone(names)
+	slices.Sort(ns)
+	c.ShadowedBuiltins = slices.Compact(ns)
+}
+
+// ShadowsBuiltin reports whether a user-defined function carries the
+// builtin function name (compared exactly, as the engine reports it).
+func (c *Catalog) ShadowsBuiltin(name string) bool {
+	return slices.Contains(c.ShadowedBuiltins, name)
 }
 
 // InheritedFrom returns, for every relation that inherits, all the

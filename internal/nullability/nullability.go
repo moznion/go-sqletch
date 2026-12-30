@@ -24,6 +24,11 @@ import (
 //   - count: always returns a bigint, 0 on empty input
 //   - now:   always returns the transaction timestamp
 //
+// A name is trusted only while no user-defined function carries it
+// (cache.Catalog.ShadowedBuiltins): every name here and in strictAggs
+// must be listed in dialect.NullabilityBuiltins, which is what the
+// snapshot looks for.
+//
 // Deliberately absent: coalesce (null when ALL args are null —
 // needs argument analysis), sum/min/max (NULL on empty input).
 var funcWhitelist = map[string]bool{
@@ -147,6 +152,13 @@ func analyzeShape(profile dialect.LexerProfile, maxTree dialect.Tree, maxR ast.R
 	case shapes.stray:
 		untrusted = "narrowing disabled: MySQL moves an aggregate without a column out of a subquery's WHERE, ON or VALUES to a query around it, which then returns a row even when no input row matches"
 	}
+	// A RETURNING item that reads a row the statement does not have is NULL
+	// whatever the catalog says (§3b). The items match the described columns
+	// by position unless one is a star; then no column can be told from it.
+	absent := absentRows(maxTree, len(desc.Columns))
+	if untrusted == "" && absent.any && absent.items == nil {
+		untrusted = "narrowing disabled: " + absentRowReason
+	}
 	trustSrc := untrusted == ""
 
 	// present: source OIDs accounted for by skeleton FROM relations —
@@ -253,6 +265,10 @@ func analyzeShape(profile dialect.LexerProfile, maxTree dialect.Tree, maxR ast.R
 			out[i] = v
 			continue
 		}
+		if absent.items != nil && absent.items[i] {
+			out[i] = Verdict{Nullable: true, Reason: absentRowReason}
+			continue
+		}
 		// Direct column reference: catalog NOT NULL, provided the
 		// source relation is trusted, present, and not null-extended. A
 		// scalar-subquery projection is NOT a direct reference — SQLite
@@ -280,6 +296,13 @@ func analyzeShape(profile dialect.LexerProfile, maxTree dialect.Tree, maxR ast.R
 		// Expression column: nullable unless provably total.
 		if aligned {
 			ti := targets[i]
+			if ti.FuncName != "" && cat != nil && cat.ShadowsBuiltin(ti.FuncName) {
+				// A user function of this name exists and can be the one
+				// the call resolves to: no builtin's guarantee applies.
+				out[i] = Verdict{Nullable: true,
+					Reason: "a user-defined function named " + ti.FuncName + " can be the one this call resolves to"}
+				continue
+			}
 			switch {
 			case setOp, shapes.sets && ti.FuncName != "count":
 				out[i] = Verdict{Nullable: true, Reason: untrusted}
@@ -305,6 +328,51 @@ func analyzeShape(profile dialect.LexerProfile, maxTree dialect.Tree, maxR ast.R
 		}
 		out[i] = Verdict{Nullable: true,
 			Reason: "expression column without a totality proof"}
+	}
+	return out
+}
+
+const absentRowReason = "RETURNING reads the row before an INSERT or the row after a DELETE, which is all NULL"
+
+// absentRow is what a RETURNING list reads of a row the statement does not
+// have: any says that some item does, and items says which, per described
+// column; items is nil when the items do not match the columns by position.
+type absentRow struct {
+	any   bool
+	items []bool
+}
+
+// absentRows judges the RETURNING list of t (dialect.ReturningRows) by the
+// statement's kind. An INSERT has no row before the change, except for the
+// rows its conflict arm updates; a DELETE has none after it. An UPDATE has
+// both for every row it returns. Any other statement is not known to have
+// either.
+func absentRows(t dialect.Tree, columns int) absentRow {
+	r, ok := t.(dialect.ReturningRows)
+	if !ok {
+		return absentRow{}
+	}
+	var noOld, noNew bool
+	switch t.Kind() {
+	case dialect.StmtInsert:
+		noOld = true
+	case dialect.StmtDelete:
+		noNew = true
+	case dialect.StmtUpdate:
+		return absentRow{}
+	default:
+		noOld, noNew = true, true
+	}
+	items := r.ReturningItems()
+	out := absentRow{items: make([]bool, len(items))}
+	aligned := len(items) == columns
+	for i, item := range items {
+		out.items[i] = item.Old && noOld || item.New && noNew
+		out.any = out.any || out.items[i]
+		aligned = aligned && !item.Star
+	}
+	if !aligned || !out.any {
+		out.items = nil
 	}
 	return out
 }

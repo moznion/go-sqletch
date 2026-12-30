@@ -274,6 +274,19 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   go-mysql result strings are zero-copy over pooled buffers: anything
   retained past res.Close() must strings.Clone (a corrupted catalog
   silently un-marks null-extended tables).
+- **A not-null constraint that is not validated is nullable** (design 04,
+  catalog model; PostgreSQL 18 `NOT NULL … NOT VALID`): `attnotnull` is true while the
+  old rows keep their NULLs, so `postgres.snapshotQuery` also requires that
+  no `pg_constraint` row (`contype = 'n'`) of the column is unvalidated.
+  Never read `attnotnull` alone. The suites run on PostgreSQL 16:
+  `TestPostgres18NotValidNotNull` starts its own 18 server.
+- **PostgreSQL 18 `old`/`new` in RETURNING** (design 05 §3b): the server
+  reports `old.c`/`new.c` with the target table as source, but `old` is all
+  NULL for an INSERT (upserts included) and `new` for a DELETE.
+  `dialect.ReturningRows` reports the items, `nullability.absentRows`
+  makes them nullable (a star in the list: the whole statement). A relation
+  of the statement named `old`/`new` is that relation. The suites run on
+  PostgreSQL 16: `TestPostgres18ReturningOldNew` starts its own 18 server.
 - **Determinism everywhere**: byte-identical outputs for identical
   inputs (renderings, cache JSON, generated Go, composed SQL). Never
   range over a map into output without sorting.
@@ -1029,6 +1042,14 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   `"COUNT"` / unquoted `mİn` are user functions — lowering them narrowed
   NULL results on a real server), MySQL/SQLite `dialect.ASCIILower`
   (MySQL 8.4 matches builtins ASCII-only). Never TiDB's `FnName.L`.
+- A builtin name grants only while no user function carries it (design
+  05 §2b): on PostgreSQL `count(bigint)` beats `count("any")` for an
+  unqualified call. The snapshot records the collisions
+  (`cache.Catalog.ShadowedBuiltins`, omitempty: catalogs without one
+  keep their bytes) for the names in `dialect.NullabilityBuiltins`; a
+  name added to `funcWhitelist`/`strictAggs` must be added there too
+  (`TestNullabilityBuiltinsCoverEveryGrantingName`). MySQL needs no
+  record (`TestMySQLStoredFunctionNeverShadowsBuiltin`).
 - Type names (2026-11-21): `TypeByName` on all three dialects and SQLite
   `AffinityRef` (engine decltypes) fold with `dialect.ASCIILower` /
   `ASCIIUpper` — `İnt4`/`bİgint` are unknown types (SQLETCH311), and

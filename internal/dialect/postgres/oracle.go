@@ -98,11 +98,24 @@ func (o *Oracle) PlanText(ctx context.Context, sql string) (string, error) {
 	return b.String(), nil
 }
 
+// snapshotQuery reads the tables and their columns. A column counts as NOT
+// NULL only when no row can hold a NULL in it: PostgreSQL 18 sets attnotnull
+// for a not-null constraint added NOT VALID too, which leaves the NULLs of
+// the rows that were there, so a column with such a constraint is nullable
+// until the constraint is validated. PostgreSQL 16 and 17 keep no not-null
+// constraint in pg_constraint (contype 'n'), and there attnotnull decides
+// alone.
 const snapshotQuery = `
 SELECT n.nspname, c.relname, c.oid,
        (c.relhassubclass AND c.relkind = 'r') AS has_children,
        (c.relkind IN ('v', 'm')) AS is_view,
-       a.attname, a.attnum, a.atttypid, t.typname, a.attnotnull, a.atthasdef
+       a.attname, a.attnum, a.atttypid, t.typname,
+       (a.attnotnull AND NOT EXISTS (
+           SELECT 1 FROM pg_constraint k
+           WHERE k.conrelid = c.oid AND k.contype = 'n'
+             AND NOT k.convalidated AND a.attnum = ANY (k.conkey)
+       )) AS not_null,
+       a.atthasdef
 FROM pg_class c
 JOIN pg_namespace n ON n.oid = c.relnamespace
 JOIN pg_attribute a ON a.attrelid = c.oid
@@ -149,7 +162,45 @@ func (o *Oracle) Snapshot(ctx context.Context) (*cache.Catalog, error) {
 	if err := o.inherits(ctx, cat); err != nil {
 		return nil, err
 	}
+	if err := o.shadowedBuiltins(ctx, cat); err != nil {
+		return nil, err
+	}
 	return cat, nil
+}
+
+// shadowedBuiltinsQuery lists the names in $1 that a function outside
+// the system schemas carries, whatever its kind, arguments or schema: an
+// unqualified call resolves through the session's search_path, which the
+// snapshot cannot know, to the best argument match.
+const shadowedBuiltinsQuery = `
+SELECT DISTINCT p.proname::text
+FROM pg_proc p
+JOIN pg_namespace n ON n.oid = p.pronamespace
+WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+  AND p.proname::text = ANY($1::text[])
+ORDER BY 1`
+
+// shadowedBuiltins records which builtin names of the nullability
+// analyzer a user-defined function carries (cache.Catalog.ShadowedBuiltins).
+func (o *Oracle) shadowedBuiltins(ctx context.Context, cat *cache.Catalog) error {
+	rows, err := o.conn.Query(ctx, shadowedBuiltinsQuery, dialect.NullabilityBuiltins())
+	if err != nil {
+		return mapOracleErr(err)
+	}
+	defer rows.Close()
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return err
+		}
+		names = append(names, name)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	cat.SetShadowedBuiltins(names)
+	return nil
 }
 
 // inheritsQuery lists every inheritance child and every partition with

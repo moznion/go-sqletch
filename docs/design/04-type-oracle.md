@@ -251,6 +251,15 @@ Snapshot query: single SELECT over `pg_class` ⋈ `pg_attribute` ⋈
 `pg_namespace` (user schemas only, `attnum > 0`, not dropped), plus a
 `pg_type` name map. Serialized to `catalog.json`.
 
+`Column.NotNull` states that no row holds a NULL in the column.
+PostgreSQL 18 sets `pg_attribute.attnotnull` also for a not-null
+constraint added with `NOT VALID`, which leaves the NULLs of the rows that
+were there. The snapshot therefore reads such a column as nullable until
+the constraint is validated (`pg_constraint`, `contype = 'n'`,
+`convalidated`). PostgreSQL 16 and 17 have no such constraint rows, and
+`attnotnull` decides alone. `TestPostgres18NotValidNotNull`
+(`internal/e2e`) starts a PostgreSQL 18 server of its own for this.
+
 A relation that is a view is marked (`Table.IsView`), and the snapshot
 records the relations it reads, directly or through other views
 (`Table.Reads`; `Catalog.ViewReads` states that the record was made).
@@ -266,6 +275,12 @@ to refuse a read of a designated table's rows under another relation's
 name (design 14 §17), and the nullability analysis reads the edges to
 find the tables with a foreign descendant (design 05 §2a). MySQL and
 SQLite catalogs carry neither field.
+
+The PostgreSQL catalog also lists the builtin function names of the
+nullability analyzer that a user-defined function carries
+(`Catalog.ShadowedBuiltins`, from `pg_proc`; design 05 §2b). The field
+exists only in the catalog of a schema that has such a function, and a
+catalog without it is read as having none.
 
 For `generate`, a committed catalog that lacks a record the declared
 policies read (`ViewReads` with views present, `Inheritance` on
