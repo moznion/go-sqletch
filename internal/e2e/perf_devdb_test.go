@@ -103,6 +103,12 @@ cache:
 	// Lints are opt-in; enable them the way `check --lint` does.
 	lint := true
 	var out, errW bytes.Buffer
+	// check compares the generated files (SQLETCH323): generate first.
+	if code := cli.Generate(ctx, filepath.Join(dir, "sqletch.yaml"), false, cli.RunOptions{AllowDestructive: true}, &out, &errW); code != cli.ExitOK {
+		t.Fatalf("generate: exit %d\n%s%s", code, out.String(), errW.String())
+	}
+	out.Reset()
+	errW.Reset()
 	code := cli.Check(ctx, filepath.Join(dir, "sqletch.yaml"), false, true, cli.RunOptions{AllowDestructive: true, Lint: &lint}, &out, &errW)
 	if code != cli.ExitOK {
 		t.Fatalf("check must pass (performance lints are warnings): exit %d\n%s%s", code, out.String(), errW.String())
@@ -165,7 +171,7 @@ CREATE INDEX p_f ON p (f);
 	}
 	flagged := perfCheckFlagged(t, ctx, "postgres", "16", dsn, schema, cases, "p")
 
-	conn, closeConn, err := devdb.Acquire(ctx, devdb.Config{DSN: dsn})
+	conn, closeConn, err := devdb.Acquire(ctx, devdb.Config{DSN: dsn, AllowDestructive: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +230,7 @@ func TestPerfTypeMismatchMySQL(t *testing.T) {
 	}
 	flagged := perfCheckFlagged(t, ctx, "mysql", "8.4", dsn, schema, cases, "m")
 
-	conn, closeConn, err := devdb.AcquireMySQL(ctx, devdb.Config{DSN: dsn})
+	conn, closeConn, err := devdb.AcquireMySQL(ctx, devdb.Config{DSN: dsn, AllowDestructive: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,7 +280,7 @@ func TestPerfTypeMismatchSQLite(t *testing.T) {
 	}
 	flagged := perfCheckFlagged(t, ctx, "sqlite", "3", dbPath, schema, cases, "m")
 
-	conn, closeConn, err := devdb.AcquireSQLite(ctx, devdb.Config{DSN: dbPath})
+	conn, closeConn, err := devdb.AcquireSQLite(ctx, devdb.Config{DSN: dbPath, AllowDestructive: true})
 	if err != nil {
 		t.Fatal(err)
 	}

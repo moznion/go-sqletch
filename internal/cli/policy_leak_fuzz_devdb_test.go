@@ -112,7 +112,7 @@ func newPostgresLeakEngineAt(tb testing.TB, dsn string) leakEngine {
 	tb.Cleanup(cancel)
 	// No SchemaSQL: nothing is reset; this process confines itself to
 	// its own schema below.
-	conn, cleanup, err := devdb.Acquire(ctx, devdb.Config{DSN: dsn})
+	conn, cleanup, err := devdb.Acquire(ctx, devdb.Config{DSN: dsn, AllowDestructive: true})
 	if err != nil {
 		tb.Fatalf("acquire PostgreSQL: %v", err)
 	}
@@ -233,8 +233,9 @@ func newMySQLLeakEngine(tb testing.TB) leakEngine {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	tb.Cleanup(cancel)
 	conn, cleanup, err := devdb.AcquireMySQL(ctx, devdb.Config{
-		DSN:           os.Getenv("SQLETCH_TEST_MYSQL_DSN"),
-		ServerVersion: "8.4",
+		DSN:              os.Getenv("SQLETCH_TEST_MYSQL_DSN"),
+		AllowDestructive: true,
+		ServerVersion:    "8.4",
 	})
 	if err != nil {
 		tb.Fatalf("acquire MySQL: %v", err)

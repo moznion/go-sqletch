@@ -106,7 +106,7 @@ CREATE INDEX u_created ON u (created_at);
 		{name: "l002_trigram", where: "body LIKE '%' || :v", planSQL: "body LIKE '%' || $1", lint: diagnostics.CodePerfLeadingLike, usesIdx: true},
 	}
 
-	conn, closeConn, err := devdb.Acquire(ctx, devdb.Config{DSN: dsn})
+	conn, closeConn, err := devdb.Acquire(ctx, devdb.Config{DSN: dsn, AllowDestructive: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +161,7 @@ func TestPerfRewritesMySQL(t *testing.T) {
 		{name: "l002_range", where: "email >= :lo AND email < :hi", hint: "lo: varchar(64)\nhi: varchar(64)", planSQL: "email >= ? AND email < ?", args: []any{"ab", "ac"}, index: "m_email", usesIdx: true},
 	}
 
-	conn, closeConn, err := devdb.AcquireMySQL(ctx, devdb.Config{DSN: dsn})
+	conn, closeConn, err := devdb.AcquireMySQL(ctx, devdb.Config{DSN: dsn, AllowDestructive: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +218,7 @@ CREATE INDEX s_alt_lower ON s (lower(alt));
 	}
 
 	checkRewrites(t, ctx, "sqlite", "3", dbPath, schema, "s", cases, func(c rewriteCase) (string, bool) {
-		conn, closeConn, err := devdb.AcquireSQLite(ctx, devdb.Config{DSN: dbPath})
+		conn, closeConn, err := devdb.AcquireSQLite(ctx, devdb.Config{DSN: dbPath, AllowDestructive: true})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -20,8 +20,9 @@ SQL is written only with the constructs below.
 - Commit `.sqletch/cache/` together with the generated code.
   Ignore `.sqletch/explain/` and `.sqletch/expanded/` in git.
 - Ask the user before you do any of these. Each one removes a protection:
-  - pass `--allow-destructive` (sqletch **drops the schema** of the database
-    at `database.dsn`) or `--allow-server-drift`
+  - pass `--allow-destructive` (it states that the database at
+    `database.dsn` is a disposable dev database: sqletch **drops its
+    schema** and records its tables in the cache) or `--allow-server-drift`
   - add `-- @policy-optout` (the query then reads across tenants, or whatever
     the policy scopes)
   - add `-- @nullable col: false` (an unchecked claim; a NULL then fails at
@@ -40,7 +41,10 @@ SQL is written only with the constructs below.
    when the query has several constructs.
 6. Update the callers, then run `go build ./...` and the project's tests.
 7. Run `sqletch check`. After a successful `generate` it reports
-   `offline: yes`.
+   `offline: yes`. It also compares the generated files with what
+   `generate` would write: after any later edit of a template, the
+   schema or `sqletch.yaml`, run `generate` again before `check`
+   (SQLETCH323 otherwise). Commit the generated files with the cache.
 
 Exit code 1 means the templates or config need a fix. Exit code 2 means the
 environment failed (no Docker, database unreachable): do not change templates
@@ -349,12 +353,14 @@ filtered, err := q.FilterUsers(ctx,
 | SQLETCH201 | PostgreSQL cannot infer the type. Add a cast: `:param::text`. |
 | SQLETCH202 | The database rejected the SQL. Check names and types against the schema files. If the message names two cases, those cases of different `@choose`/`@order-by` blocks do not fit together. |
 | SQLETCH203 | The cache came from another server version. Ask whether to regenerate the whole cache or to match the version. |
-| SQLETCH204 | sqletch refused to drop the schema at `database.dsn`. Ask the user; an empty `dsn` uses a disposable database. |
+| SQLETCH204 | sqletch refused to use the database at `database.dsn` (it drops the schema there and records the database's tables in the cache). Ask the user; an empty `dsn` uses a disposable database. |
+| SQLETCH205 | `check --exhaustive` found a committed cache file that differs from the database. Delete the file the message names and run `sqletch generate`; never edit cache JSON by hand. |
 | SQLETCH206 | The MySQL server at `database.dsn` has a global `sql_mode` that changes how statements are parsed (the message names the modes). Ask the user to remove them on that server; an empty `dsn` uses a disposable database. |
 | SQLETCH210 | The result columns differ between shapes. Give every `@choose` projection case the same names and types, and cast a projected parameter (`:param::text`). |
 | SQLETCH211 | A parameter has different types in different shapes. Write the same cast at every occurrence. |
 | SQLETCH213, SQLETCH216 | The annotation contradicts the database. Correct or remove it. |
 | SQLETCH311 | Add the missing `-- @param` or `-- @column`, or cast to a supported type. |
+| SQLETCH323 | A generated file is out of date, missing or left over. Run `sqletch generate`, then `sqletch check` again. Never edit a `*.gen.go` file. |
 
 `SQLETCHLnnn` codes are performance warnings. Prefer the rewrite in `help:`; if
 the finding is intended, add `-- @nolint SQLETCHL003 (reason)` after the header.
@@ -377,7 +383,8 @@ targets:
 ```
 
 Unknown keys are errors and `${VAR}` is not expanded. Add `sqletch check` to CI;
-it needs no database while the committed cache is complete. sqletch can run
+it needs no database while the committed cache is complete, and it fails
+(SQLETCH323) when the committed generated files are not what `generate` writes. sqletch can run
 beside sqlc: generate into a different package and share the connection.
 
 ## Full manual

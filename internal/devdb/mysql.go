@@ -38,6 +38,10 @@ func AcquireMySQL(ctx context.Context, cfg Config) (*gomysqlclient.Conn, func(),
 }
 
 func acquireMySQL(ctx context.Context, cfg Config) (*gomysqlclient.Conn, string, func(), error) {
+	if cfg.guardReset() {
+		// Before the DSN is parsed or dialed: nothing of it is used.
+		return nil, "", func() {}, &DestructiveResetError{Server: "MySQL"}
+	}
 	stopContainer := func() {}
 	dsn := cfg.DSN
 	if dsn == "" {
@@ -99,10 +103,6 @@ func acquireMySQL(ctx context.Context, cfg Config) (*gomysqlclient.Conn, string,
 	}
 
 	if hasSchema(cfg.SchemaSQL) {
-		if cfg.guardReset() {
-			closeAll()
-			return nil, "", func() {}, &DestructiveResetError{Server: "MySQL"}
-		}
 		if err := resetMySQL(conn); err != nil {
 			closeAll()
 			return nil, "", func() {}, fmt.Errorf("reset dev database schema: %w", err)

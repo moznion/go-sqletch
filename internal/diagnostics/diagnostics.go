@@ -150,6 +150,7 @@ const (
 	CodeOracleFailure         Code = "SQLETCH202" // prepare/describe failed
 	CodeCacheServerDrift      Code = "SQLETCH203" // committed cache was generated against a different server version
 	CodeDestructiveReset      Code = "SQLETCH204" // refused to reset a user-supplied database's schema (pass --allow-destructive)
+	CodeCacheMismatch         Code = "SQLETCH205" // check --exhaustive: the committed cache differs from what the database reports
 	CodeDevSQLMode            Code = "SQLETCH206" // MySQL dev database session has a sql_mode that changes how statements are parsed
 	CodeColumnAgreement       Code = "SQLETCH210" // renderings disagree on result columns
 	CodeParamAgreement        Code = "SQLETCH211" // renderings disagree on a param's type
@@ -221,6 +222,12 @@ const (
 	// write outside the project, bypassing SQLETCH306 (security audit
 	// F15).
 	CodeSQLiteFileAccess Code = "SQLETCH322"
+
+	// CodeGeneratedStale: `check` found a generated file on disk that
+	// is not what `generate` writes for the current templates, schema
+	// and config — different bytes, missing, or a leftover *.gen.go
+	// (docs/design/07-cli-config.md "Generated-code currency").
+	CodeGeneratedStale Code = "SQLETCH323"
 )
 
 type Diagnostic struct {
