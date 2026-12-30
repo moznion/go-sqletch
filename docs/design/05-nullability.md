@@ -602,6 +602,44 @@ escape hatches pinned by the adversarial suite:
 columns; the per-case nullable-most union becomes real work only with
 the v0.2 projection slot (08).
 
+## 3b. `old` and `new` in RETURNING (PostgreSQL 18)
+
+PostgreSQL 18 reads the row before the change as `old` and the row after
+it as `new` in a RETURNING list, and reports such a column with the target
+table as its source, like a plain `RETURNING col`. The row that the
+statement does not have is all NULL, whatever the catalog declares:
+
+| Statement | `old` | `new` |
+|---|---|---|
+| INSERT, also with `ON CONFLICT … DO UPDATE` | NULL for every inserted row | present |
+| UPDATE | present | present |
+| DELETE | present | NULL |
+
+The facade reports, per RETURNING item, whether it reads `old` or `new`
+anywhere in its expression (`dialect.ReturningRows`; `old.c`, `old.*`,
+`(old).c`, quoted or not). PostgreSQL gives the two names their meaning
+only when no relation of the statement has that name, so a target or a
+USING/FROM relation named `old` or `new` is that relation and is not
+reported; a relation inside an aliased join group is not visible under its
+name and does not count.
+
+The analyzer (`absentRows`) decides before rule 2 of §3:
+
+- An item that reads the absent row of its statement kind is nullable. The
+  items match the described columns by position.
+- When the list has a star, or its length differs from the described
+  columns, the positions are unknown: one such item switches source-based
+  narrowing off for the whole statement.
+- A statement kind other than INSERT, UPDATE and DELETE is not known to
+  have either row.
+
+A plain column, and `old`/`new` in an UPDATE, keep the verdict of §3. A
+data-modifying CTE needs no rule here: its target table is poisoned (§2b).
+`RETURNING WITH (OLD AS o, NEW AS n)`, which renames the two rows, is
+rejected by the bundled parser. The server's side is
+`TestPostgres18ReturningOldNew` (`internal/e2e`), which starts a
+PostgreSQL 18 server of its own.
+
 ## 4. Output usage
 
 P6 maps `nullable=false` → value field + direct `Scan`; `nullable=true`

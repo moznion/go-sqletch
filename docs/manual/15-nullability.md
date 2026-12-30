@@ -65,6 +65,12 @@ For each result column, in order:
      either side of `FULL JOIN`);
    - sqletch can trust where the database says the column came from
      (see [Provenance](#provenance-when-sqletch-stops-trusting-the-database)).
+   On PostgreSQL 18, `RETURNING old.col` of an `INSERT` (also an upsert)
+   and `RETURNING new.col` of a `DELETE` are always nullable: the row
+   before an insert and the row after a delete do not exist, and the
+   server returns NULL for each of their columns. `old.*` or `new.*`
+   there makes every column of the statement nullable. In an `UPDATE`
+   both rows exist and the columns keep their verdict.
 3. **An unconditional `col IS NOT NULL` conjunct** in the WHERE clause
    makes that column non-null even when it would otherwise be nullable,
    because WHERE runs after the joins. "Unconditional" means skeleton
@@ -228,6 +234,10 @@ What this means in practice:
   `count("any")`). Every call under that name is then nullable, the
   `pg_catalog.`-qualified one included. Give the function another name
   to get the builtin's verdict back.
+- **PostgreSQL `NOT NULL … NOT VALID`** (PostgreSQL 18): a constraint
+  added with `NOT VALID` does not check the rows that were there, so the
+  column stays nullable until `ALTER TABLE … VALIDATE CONSTRAINT` is in
+  the schema too.
 - **Scalar subqueries in the select list** return NULL when they match
   no row, so they are nullable, whatever column they read.
 - **Views** on PostgreSQL and MySQL are fine: the view itself is
