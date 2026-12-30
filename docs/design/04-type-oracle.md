@@ -259,8 +259,8 @@ a view (design 14 §16). These fields exist only in the catalog of a
 schema that has a view.
 
 On PostgreSQL the catalog lists every inheritance child and partition
-with its direct parents (`Catalog.Inherits`, from `pg_inherits`,
-relations of every kind), and `Catalog.Inheritance` states the version
+with its direct parents (`Catalog.Inherits`, from `pg_inherits`:
+ordinary, partitioned and foreign tables, not indexes), and `Catalog.Inheritance` states the version
 of that record, also when no table inherits. The policy pass uses both
 to refuse a read of a designated table's rows under another relation's
 name (design 14 §17). MySQL and SQLite catalogs carry neither field.

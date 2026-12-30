@@ -2095,8 +2095,10 @@ refused unless designated: orders_2026, orders_2026_q1, orders_audit
 The PostgreSQL snapshot reads `pg_inherits`, which holds inheritance
 children and partitions alike, and records every child with its direct
 parents (`cache.Catalog.Inherits`, written by `Catalog.SetInherits`;
-`Catalog.InheritedFrom` gives the closure). The record covers relations
-of every kind, also those the catalog's tables leave out. It also
+`Catalog.InheritedFrom` gives the closure). The record covers every
+kind of table (ordinary, partitioned, foreign), also those the catalog's
+tables leave out; the edges `pg_inherits` holds between indexes are not
+recorded. It also
 records that it asked: `Catalog.Inheritance` holds the version of this
 record (`cache.InheritanceVersion`), in the catalog of a schema without
 inheritance too. MySQL partitions and SQLite have no separately named
@@ -2107,7 +2109,17 @@ A PostgreSQL catalog without `Inheritance` was written before the
 record existed. Nothing in it tells whether two tables share rows (a
 partitioned parent carries no mark of its own), so the second row of
 §17.1 refuses every read of an undesignated relation by a query the
-policy governs, a name the catalog's tables do not hold included.
+policy governs. That includes a name the catalog's tables do not hold:
+a foreign table, and the name of a CTE, whose body can read the table
+that carries the same name.
+
+The closure and the relations behind each name depend on the snapshot
+alone. They are read once per snapshot (`policy.CatalogRelations`), at
+the first policy that is judged against it, and every query and policy
+is judged with that value. The editor's checker keeps the value beside
+the catalog it memoizes, so an edit that leaves the snapshot in place
+computes nothing again; a snapshot that replaces the catalog is read
+again. A project without policies never computes them.
 
 ### 17.3 Replacing a catalog without a record
 
@@ -2131,6 +2143,13 @@ cache does not make them need a database.
   opt-out, a catalog without the record (table, view, partitioned
   parent, designated child, a name outside its tables), an unrelated
   name outside the tables, a dialect without inheritance.
+- `internal/policy` (`FuzzPolicyRelationCoverage`, testing.md §7.5):
+  generated schemas, policies and queries against a model that hands
+  rows to direct parents; `TestPolicyRelationCoverage_Postgres` (devdb)
+  judges the model, the snapshot and the refusals with the engine;
+  `TestPolicyRelationCoverage_PostgresSnapshotLeavesIndexEdgesOut`
+  (devdb): a partitioned table with an index, ordinary and multiple
+  inheritance and a foreign child give table edges only.
 - `internal/cli`: which catalogs count as missing.
 - `internal/e2e` (devdb): `TestPostgresPolicyViewCLI`, a child table, a
   view over it and a child of two parents through the CLI, and on a

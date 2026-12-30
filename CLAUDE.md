@@ -36,7 +36,11 @@ go test ./internal/dialect/postgres -run '^$' -fuzz=FuzzProvenanceFlags -fuzztim
 go test ./internal/dialect/postgres -run '^$' -fuzz=FuzzLexerVsPgScan -fuzztime=15s
 go test ./internal/dialect/mysql -run '^$' -fuzz=FuzzNativeDescribe -fuzztime=15s
 go test ./internal/pathpat -run '^$' -fuzz=FuzzPattern -fuzztime=15s
+go test ./internal/policy -run '^$' -fuzz=FuzzPolicyRelationCoverage -fuzztime=15s
 go test ./internal/cli -run '^$' -fuzz=FuzzPolicyWeaveNoLeak_SQLite -fuzztime=15s
+go test ./internal/cli -run '^$' -fuzz=FuzzPolicyWeaveTreeBinds_SQLite -fuzztime=15s
+go test ./internal/cli -run '^$' -fuzz=FuzzPolicySetOrder_SQLite -fuzztime=15s
+go test ./internal/cli -run '^$' -fuzz=FuzzWarmCold_SQLite -fuzztime=60s
 go test ./internal/cli -run '^$' -fuzz=FuzzNullabilitySound_SQLite -fuzztime=15s
 go test -tags devdb ./internal/cli -run '^$' -fuzz=FuzzPolicyWeaveNoLeak_Postgres -fuzztime=60s -parallel=4
 go test -tags devdb ./internal/cli -run '^$' -fuzz=FuzzPolicyWeaveNoLeak_MySQL -fuzztime=60s -parallel=4
@@ -54,9 +58,10 @@ not add a dialect before the model's join grammar is replayed against
 its engine, and never feed the solver a restatement of the weaver's
 rules.
 
-The nine plain fuzz targets run in CI for 30s per PR (smoke, empty
-corpus). `.github/workflows/fuzz-nightly.yml` is the depth half: all
-fourteen targets (server dialects included) for 10m each, nightly and on
+Twelve of the thirteen plain fuzz targets run in CI for 30s per PR
+(smoke, empty corpus; `FuzzWarmCold_SQLite` is nightly only, one input
+being about ten `generate` runs). `.github/workflows/fuzz-nightly.yml` is the depth half: all
+eighteen targets (server dialects included) for 10m each, nightly and on
 demand, with each target's corpus committed to the orphan branch
 `fuzz-corpus` (one directory per target, Go fuzz-cache format; restored
 via `-test.fuzzcachedir`), so coverage compounds and never expires. Only
@@ -457,8 +462,8 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   designated one inherits from it, or a third table inherits from both
   (multiple inheritance). The same for a view reading such a table;
   `FROM ONLY` is not credited. `cache.Catalog.Inherits` (pg_inherits
-  edges of EVERY relkind, written by `Catalog.SetInherits`, closure by
-  `InheritedFrom`) carries it at catalog level, never per table: a
+  edges of every TABLE relkind, r/p/f, never an index's; written by
+  `Catalog.SetInherits`, closure by `InheritedFrom`) carries it at catalog level, never per table: a
   foreign table can be a child or partition and is not in
   `Catalog.Tables`. `Catalog.Inheritance` = `cache.InheritanceVersion`
   says the record was taken, in inheritance-free catalogs too (the one
@@ -467,12 +472,28 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   refuses every undesignated table: never infer "no inheritance" from
   absent fields (a partitioned parent has no `HasChildren`). It lives
   inside `viewReadFor`: one rule, one occurrence analysis.
+- `policy.CatalogRelations` (`NewCatalogRelations`) is what the check
+  reads of one snapshot (inheritance closure both ways, the relations
+  behind each name), built ONCE per snapshot by `pipeline.Run` and the
+  OfflineChecker and handed to `cli.resolvedChecks`, which takes the
+  catalog only through it. It holds nothing of a policy or a query and
+  is never updated: a replaced catalog gets a new value
+  (`BenchmarkEnforceWithCatalog` measures the pass). It computes at the
+  first policy judged (`read`), so no policies = no closure, and the
+  OfflineChecker keeps it in `catalogMemo` beside the catalog: never
+  give it a lifetime other than its catalog's
+  (`BenchmarkOfflineCheckRelations`).
 - A hint that says "run sqletch generate" must work on a warm cache:
   `cli.catalogPredatesPolicyRecords` makes `generate` (only generate:
   `check` and the LSP keep reporting, an old cache must not make them
   need a database) treat a catalog without a record the declared
   policies read (view reads, inheritance) as missing, so it connects.
   Extend it with every new catalog record a policy check reads.
+- `FuzzPolicyRelationCoverage` (testing.md §7.5) judges these rules
+  against a model that hands rows to direct parents. Never compute its
+  expectation with `SetInherits`/`InheritedFrom`/`SetViewReads` or a
+  helper of `viewReadFor`; a new way two relations can share rows is
+  added to the model (and to its PostgreSQL DDL) first.
 
 ## Known decisions: set-operation branch weaving (doc 14 §13)
 

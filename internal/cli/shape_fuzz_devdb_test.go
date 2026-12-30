@@ -20,6 +20,7 @@ import (
 	"github.com/moznion/go-sqletch/internal/diagnostics"
 	"github.com/moznion/go-sqletch/internal/dialect"
 	"github.com/moznion/go-sqletch/internal/dialect/postgres"
+	"github.com/moznion/go-sqletch/internal/policy"
 	"github.com/moznion/go-sqletch/internal/shape"
 	"github.com/moznion/go-sqletch/internal/template"
 )
@@ -248,7 +249,7 @@ func (e *shapeEngine) accepted(src string, keep func(ast.Rendering) bool) (*temp
 			return nil, nil, false
 		}
 	}
-	_, diags, err = resolvedChecks(e.drv, "postgres", nil, wres.Query, rs, descs, e.cat, false)
+	_, diags, err = resolvedChecks(e.drv, "postgres", nil, wres.Query, rs, descs, policy.NewCatalogRelations(e.drv.profile, e.cat), false)
 	return wres.Query, rs, err == nil && !diagnostics.HasErrors(diags)
 }
 
