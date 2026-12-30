@@ -568,6 +568,10 @@ against a compile-time literal, evaluated in Go before any SQL is sent.
 Literals are strings (`'…'`, with `''` escapes), integers, or booleans.
 The literal fixes the parameter's Go type; the parameter does not need
 to bind in SQL at all — this is the sanctioned *pure control parameter*.
+A parameter has one Go type, so every `@when` literal compared with it
+in a query must be of one kind: `@when(mode = 'a')` beside
+`@when(mode = 1)` is `SQLETCH025`. Use one kind, or a separate
+parameter.
 
 **Template**
 

@@ -79,6 +79,12 @@ const (
 // from the engine's (security audit F11/F12; docs/design/01 §1).
 const CodeLoneCR Code = "SQLETCH024"
 
+// CodeWhenLiteralKinds reports @when conditions that compare one parameter
+// with literals of two kinds (string, integer, boolean) in one query. The
+// parameter has one Go type, taken from the literal, so the generated
+// comparison against the other kind would not compile.
+const CodeWhenLiteralKinds Code = "SQLETCH025"
+
 // Rules-phase codes (R1 runs in P2's pipeline position; see
 // docs/design/02-rendering.md and 03-structural-rules.md).
 const (
