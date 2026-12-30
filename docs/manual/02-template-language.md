@@ -261,6 +261,25 @@ joins, PATCH-style updates, cursor pagination.
 @endif
 ```
 
+The node ends at `@endif`. The statement continues there with the
+next item of the same list or with the next clause, never with text
+that extends the fragment (`SQLETCH008`): after `@endif IS NOT TRUE`
+the operator would apply to the fragment when the parameter is present
+and to the conjunct before it when it is absent.
+
+| Fragment | What may follow `@endif` |
+|---|---|
+| `WHERE`/`HAVING` conjunct | `AND`, the next clause (`GROUP BY`, `ORDER BY`, `LIMIT`, `UNION`, `RETURNING`, …), `;` |
+| Join | the next join, `,` and the next table, `WHERE` or a later clause, `;` |
+| `SET` item | `,`, `WHERE`, `FROM`, `RETURNING`, `ORDER BY`, `LIMIT`, `;` |
+| `INSERT` column or value | `)` |
+
+Another construct may follow directly, except an inline `@in`. After
+an optional join that has no `ON`/`USING` (`CROSS JOIN v`), a keyword
+the dialect does not reserve (such as `OFFSET` on MySQL and SQLite)
+is refused too, because the engine would read it as an alias. The same
+holds for `@when` … `@end`.
+
 ### 4a. Optional WHERE conjunct
 
 **Template**
@@ -403,6 +422,19 @@ JOIN organization_users AS ou ON ou.user_id = u.id
 WHERE TRUE
   AND organization_id = :organization_id   -- SQLETCH115: resolves to ou.organization_id
 ```
+
+A reference to the relation itself counts as well: its row on
+PostgreSQL (`ou IS NOT NULL`, `count(ou)`, `to_jsonb(ou)`,
+`(ou).user_id`, `row_to_json(ou.*)`) and its name in a locking clause
+(`FOR UPDATE OF ou`).
+
+Two forms of the row reference are not detected: a bare `ou` inside a
+subquery (`EXISTS (SELECT 1 FROM t WHERE t.id = (ou).user_id)`), and a
+bare `ou` in a query that also joins, unconditionally, a relation whose
+column names sqletch does not know (a CTE, a table function, a derived
+table with `*` or an unnamed expression, a relation with a column alias
+list). The shape without the join then fails to prepare at run time;
+`sqletch check --exhaustive` prepares every shape and reports it.
 
 ### 4c. Optional `SET` item (PATCH semantics)
 
@@ -808,7 +840,7 @@ past any hand-written query.
 ```
 @order-by(param)
 @key(name)
-  <sort expression>       -- no ORDER BY keyword, no ASC/DESC
+  <sort expression>       -- no ORDER BY keyword, no ASC/DESC/NULLS (SQLETCH102)
 @key(other)
   <sort expression>
 @default

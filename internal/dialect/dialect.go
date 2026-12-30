@@ -300,6 +300,26 @@ func ProvenanceIsNamed(profile LexerProfile) bool {
 	return ok && p.NamedProvenance()
 }
 
+// RowReferences is implemented by lexer profiles whose engine reads an
+// unqualified name that is no column as the row of the FROM item of that
+// name (PostgreSQL: `WHERE o IS NOT NULL`, `count(o)`, `to_jsonb(o)`,
+// `(o).name`, `name(o)`). A column of that name always wins. MySQL and
+// SQLite read such a name only as a column (SQLite also reads a
+// double-quoted one as a string), so they leave it unimplemented.
+type RowReferences interface {
+	// RowReference reports whether name, as the parser returns it, can be
+	// read as a row. It cannot when the engine gives every table a column
+	// of that name (a system column).
+	RowReference(name string) bool
+}
+
+// NameReadsRow reports whether profile's engine can read the unqualified
+// name, when it is no column, as the row of a relation.
+func NameReadsRow(profile LexerProfile, name string) bool {
+	p, ok := profile.(RowReferences)
+	return ok && p.RowReference(name)
+}
+
 // LexError is returned for unterminated strings/comments; the scanner
 // converts it into a diagnostic at Pos.
 type LexError struct {

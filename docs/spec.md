@@ -145,8 +145,10 @@ here because the implementation must uphold them:
     readability); the remaining fragment body is the complete AST node
     R1 demands, and verification renderings and runtime composition
     wrap it in the same parentheses — **what is verified is byte-wise
-    what is composed**. Fragments are joined with single newlines, so
-    a trailing line comment can never swallow a neighboring fragment.
+    what is composed**. Fragments are joined with single newlines, and
+    a fragment body that ends in a line comment keeps the newline that
+    ends the comment, so a trailing line comment can never swallow a
+    neighboring fragment or synthesized text.
 
 ------------------------------------------------------------------------
 
@@ -816,7 +818,8 @@ name is a compile diagnostic.
 -   SQL comments are legal anywhere the dialect allows them; `-- @param`
     comments are compiler directives. Fragment bytes, including
     comments, are preserved verbatim in composed SQL (P2's newline
-    joining keeps trailing line comments safe).
+    joining, and the newline kept after a body's trailing line comment,
+    keep such comments from reaching the text that follows).
 -   Whitespace is preserved inside fragments and normalized to single
     newlines between them — this is what makes "byte-identical composed
     SQL per shape key" well-defined.
@@ -1349,15 +1352,18 @@ Rules, settled deliberately (D1–D6 in the design record):
   is conservatively treated as touching it.
 - **A designated table introduced by a guarded (`@if-present`) join is
   rejected** (`SQLETCH125`): it cannot be unconditionally scoped.
-- **A parameter-name collision with an incompatible kind is rejected**
-  (`SQLETCH125`): the woven parameter is a *required* value bound
-  unconditionally, so it may share a name only with a plain required
+- **A parameter-name collision with an incompatible role is rejected**
+  (`SQLETCH125`): the woven parameter is a *required* scalar value
+  bound unconditionally, so it may share a name only with a plain
   value parameter the author already declared. A collision with an
   optional (`@if-present`) parameter would bind `NULL` in every shape a
-  caller omits it (silently emptying the result), and a collision with
-  a control parameter (`@when`, presence guard, or `@filter-tree`
-  `@predicate` argument) would bind a value where a control parameter
-  belongs — both rejected loudly rather than woven.
+  caller omits it (silently emptying the result); a collision with a
+  control parameter (`@when`, presence guard, `@choose`, `@order-by`,
+  `@filter-tree` or its `@predicate` argument) would bind a value
+  where a control parameter belongs; a collision with an `@in` list
+  would bind the whole list to a scalar — all rejected loudly rather
+  than woven, and never credited by enforcement (`SQLETCH124`). A
+  shared parameter is never derived nullable.
 - **The policy parameter is an ordinary parameter**: it appears in the
   affected queries' generated `Params` structs, typed by the oracle
   (Tier 1, where `param.type` is asserted like a `-- @param` hint) or
@@ -1395,6 +1401,11 @@ which tables inherit from which is treated like one that does not state
 what a view reads. A function, whether a view or the
 query calls it, is outside these rules: what it reads is not visible to
 the snapshot.
+
+A designated name that no table or view of the schema snapshot carries
+and that no query names is rejected at the configuration (`SQLETCH136`): such a policy scopes
+nothing through that name, and a misspelling would leave the intended
+table unscoped without any query-level finding.
 
 The opt-out is a per-query annotation with a mandatory reason:
 

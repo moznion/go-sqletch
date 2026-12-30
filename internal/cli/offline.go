@@ -3,6 +3,7 @@ package cli
 import (
 	"crypto/sha256"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -191,6 +192,11 @@ type fileMemo struct {
 	// wovenq maps query name -> woven template; the catalog-dependent
 	// pass must consume it, never the scanned original.
 	wovenq map[string]*template.QueryTemplate
+	// queried holds the "may" keys of the relations the file's
+	// renderings name (queriedRelations), computed when the SQLETCH136
+	// judgement first asks; nil while it has not, or when a query of
+	// the file has no renderings.
+	queried map[string]bool
 }
 
 // WorkspaceCheck is one consistent snapshot of the workspace's
@@ -360,6 +366,26 @@ func (c *OfflineChecker) Check(overlay map[string][]byte) (WorkspaceCheck, error
 	// partial oracle data must not produce half-true agreement
 	// diagnostics.
 	if rel, store, fp, ok := c.loadCatalog(); ok {
+		// The policy set against the snapshot and every query of the
+		// workspace (SQLETCH136): like the other config findings,
+		// republished at the config file on every Check. The queries are
+		// read only when the snapshot lacks a designated name, and each
+		// file's names are kept with its memo.
+		queried := func() map[string]bool {
+			keys := map[string]bool{}
+			for _, p := range paths {
+				fk := c.fileQueried(c.memo[p])
+				if fk == nil {
+					return nil
+				}
+				maps.Copy(keys, fk)
+			}
+			return keys
+		}
+		if d := policy.UnknownDesignations(c.pols, rel, queried, c.cfg.Path); len(d) > 0 {
+			cfgKey := absClean(c.cfg.Path)
+			res.Diags[cfgKey] = append(res.Diags[cfgKey], d...)
+		}
 		// A catalog written under older nullability rules is reported
 		// once, at the catalog file; the editor never connects.
 		if d, old := staleCatalogDiag(c.cfg, c.drv.profile, c.catMemo.cat); old {
@@ -399,6 +425,44 @@ func (c *OfflineChecker) Check(overlay map[string][]byte) (WorkspaceCheck, error
 		diagnostics.Sort(res.Diags[p])
 	}
 	return res, nil
+}
+
+// fileQueried returns the "may" keys of the relations the file's
+// queries name, or nil when they cannot all be seen: the file has scan
+// errors, or one of its queries has no renderings.
+func (c *OfflineChecker) fileQueried(m *fileMemo) map[string]bool {
+	if m == nil || m.rends == nil {
+		return nil
+	}
+	if m.queried != nil {
+		return m.queried
+	}
+	keys := map[string]bool{}
+	for _, q := range m.file.Queries {
+		rs := m.rends[q.Name]
+		if rs == nil || !queriedRelations(c.drv, rs, keys) {
+			return nil
+		}
+	}
+	m.queried = keys
+	return keys
+}
+
+// queriedRelations adds to keys the "may" key of every relation the
+// renderings of one query name (policy.AddQueriedRelations), for the
+// SQLETCH136 judgement of pipeline.Run and the OfflineChecker. The
+// verification renderings hold every fragment of the template, so no
+// shape names a relation they do not. It reports false when a rendering
+// does not parse: the query's relations are then not known.
+func queriedRelations(drv driver, rs []ast.Rendering, keys map[string]bool) bool {
+	for _, r := range rs {
+		tree, err := drv.frontend.Parse(r.SQL)
+		if err != nil {
+			return false
+		}
+		policy.AddQueriedRelations(keys, drv.profile, tree)
+	}
+	return true
 }
 
 // maxMemoEntries caps the per-file memo. It is keyed by path and never

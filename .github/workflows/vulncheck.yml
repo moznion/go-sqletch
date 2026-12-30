@@ -1,0 +1,49 @@
+name: Vulnerability check
+
+# govulncheck reports a known vulnerability only when the code can reach
+# the vulnerable symbol. It runs on every change and once a day, because
+# a vulnerability is published without anything changing here.
+#
+# The Go toolchain is the latest stable one, not the minimum go.mod
+# names: a consumer builds with a toolchain of its own, and a standard
+# library vulnerability of an older patch release is fixed by updating
+# Go, not this module. The scanner's version is pinned and maintained by
+# hand; its database is always the current one.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "27 19 * * *" # daily, 04:27 JST
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vulncheck-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GOVULNCHECK: golang.org/x/vuln/cmd/govulncheck@v1.11.0
+
+jobs:
+  govulncheck:
+    name: govulncheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version: stable
+          check-latest: true
+      # The devdb files are all test files, which govulncheck leaves out
+      # unless -test is given: -test with the tag covers the
+      # real-database suites and the dependencies only tests use.
+      - name: Root module
+        run: go run "$GOVULNCHECK" -test -tags devdb ./...
+      - name: contrib/otel (separate module)
+        run: go run "$GOVULNCHECK" -C contrib/otel -test ./...

@@ -155,6 +155,9 @@ LIMIT :limit;
 
 - Each fragment is exactly one conjunct, join, or list item, and a conjunct
   starts with its own `AND`. Two conjuncts need two blocks.
+- A fragment ends at `@endif`/`@end`. Continue there with `AND`, a comma, the
+  next join or the next clause. Text that extends the fragment, such as
+  `@endif IS NOT TRUE` or `@endif + 10`, is SQLETCH008.
 - If every conjunct is optional, write `WHERE TRUE`.
 - Blocks do not nest. Use `@if-present(a, b)` to require both.
 - An optional join is `INNER` or `LEFT` and only filters. Its columns may be
@@ -346,6 +349,10 @@ filtered, err := q.FilterUsers(ctx,
   - `RETURNING old.col` of an `INSERT` or `RETURNING new.col` of a `DELETE`
     (PostgreSQL 18): that row does not exist and is NULL. Name the columns
     instead of `old.*`/`new.*`, which makes every column `Option[T]`
+  - a cast (PostgreSQL): only a literal, or a cast PostgreSQL ships, to a
+    type spelled as a SQL keyword (`'0'::bigint`, `0::numeric`) or with
+    `pg_catalog.` (`''::pg_catalog.text`) is non-null. `''::text`,
+    `1::text` and `col::int` are not: use `coalesce(<cast>, <literal>)`
 - A parameter from a `policies` entry is a separate method argument with its
   own type, such as `gen.TenantID(id)`. The compiler adds the predicate, so do
   not add it to the template. A policy for `select` also scopes a table that
@@ -374,7 +381,7 @@ filtered, err := q.FilterUsers(ctx,
 | Code | Fix |
 |---|---|
 | SQLETCH006, SQLETCH007 | The construct is in a position that does not allow it. Move it to the top level of the statement. |
-| SQLETCH008 | Start the optional conjunct with `AND`, or the optional list item with a comma. |
+| SQLETCH008 | Start the optional conjunct with `AND`, or the optional list item with a comma. If the message says "is followed by": after `@endif`/`@end` continue with `AND`, a comma, the next join or the next clause; move any other text into the item it belongs to. |
 | SQLETCH011 | Replace `$1` or `?` with `:name`. |
 | SQLETCH012 | Replace nested blocks with `@if-present(a, b)`. |
 | SQLETCH025 | Write every `@when` literal for the parameter in one kind (string, integer or boolean), or compare a separate parameter. |
@@ -383,11 +390,12 @@ filtered, err := q.FilterUsers(ctx,
 | SQLETCH111 | The guard parameter is not bound in its block. Bind it, or use `@when`. |
 | SQLETCH113 | Add `WHERE TRUE` (`sqletch fmt` does it). |
 | SQLETCH114 | Qualify the column with its table alias. |
-| SQLETCH115, SQLETCH117 | The column belongs to an optional join. Guard the reference identically, or make the join unconditional. |
+| SQLETCH115, SQLETCH117 | The column belongs to an optional join. Guard the reference identically, or make the join unconditional. SQLETCH115 also covers the relation itself: its row (`ou IS NOT NULL`, `count(ou)`, `to_jsonb(ou)`, `ou.*` in an expression) and `FOR UPDATE OF ou`. A bare `ou` inside a subquery, or beside an unconditional CTE, table function or `SELECT *` derived table, is not detected: run `check --exhaustive`. |
 | SQLETCH118 | Keep one unconditional `SET` or `INSERT` item. |
 | SQLETCH119 | Guard the `INSERT` column and value identically, in the same order, at the end. |
-| SQLETCH124, SQLETCH125 | A policy cannot scope this query. Usual causes: the scoped table is in a subquery or CTE, behind an optional join, on the nullable side of an outer join next to a `CROSS JOIN`, `NATURAL` or `USING` join (give every join its own `ON`), or has a column alias list (`orders AS o(x, y)`; rename in the select list). Restructure the query (`12-policies.md`); do not opt out without asking. |
+| SQLETCH124, SQLETCH125 | A policy cannot scope this query. Usual causes: the scoped table is in a subquery or CTE, behind an optional join, on the nullable side of an outer join next to a `CROSS JOIN`, `NATURAL` or `USING` join (give every join its own `ON`), or has a column alias list (`orders AS o(x, y)`; rename in the select list). Another cause: the query uses the policy parameter's name for an `@in` list, a guard, a `@when` value or a control parameter (rename the query's own parameter). Restructure the query (`12-policies.md`); do not opt out without asking. |
 | SQLETCH134 | The query reads a view over a table that a policy scopes. Read the table directly. If the message says the snapshot does not know what the view reads, or does not record which tables inherit from which, run `sqletch generate` against the dev database. For a child table or partition (PostgreSQL), read the table the policy names. Do not add the view or table to the policy or opt out without asking. |
+| SQLETCH136 | A policy's `tables:` in `sqletch.yaml` names a table or view that the schema does not have and no query reads or writes (a foreign table or a table of another database counts once a query names it). Correct the name (the hint lists similar ones). Do not remove the entry or the policy without asking: the name is probably a misspelling of a table that must be scoped. |
 | SQLETCH201 | PostgreSQL cannot infer the type. Add a cast: `:param::text`. |
 | SQLETCH202 | The database rejected the SQL. Check names and types against the schema files. If the message names two cases, those cases of different `@choose`/`@order-by` blocks do not fit together. |
 | SQLETCH203 | The cache came from another server version. Ask whether to regenerate the whole cache or to match the version. |

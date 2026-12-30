@@ -137,6 +137,99 @@ range contains the ColRef's location (source-map lookup); skeleton and
 `SQLETCH115` (the spec's flagship error message — resolved column,
 join span, guard hint).
 
+### References to a relation that are not column references
+
+A statement can read an optional join's relation without naming one of
+its columns. Each of these prepares while the join is present and fails
+without it, so the maximal rendering cannot reveal it; the facades
+report them in `ColumnRefs` and the same R3 check judges them.
+
+| Form | Engines | Reported as | Resolved to |
+|---|---|---|---|
+| Row of a relation: `WHERE ou IS NOT NULL`, `count(ou)`, `to_jsonb(ou)`, `(ou).user_id`, `(ou).*`, `user_id(ou)` | PostgreSQL | an unqualified `ColRef` | the relation of that name, when no column has the name |
+| `ou.*` in an expression or in a subquery: `row_to_json(ou.*)`, `EXISTS (SELECT ou.* …)` | PostgreSQL | a `ColRef` with `Star` | the relation of that name, innermost-first like a qualifier |
+| Locking clause table list: `FOR UPDATE OF ou` | PostgreSQL, MySQL | a `ColRef` with `Relation` | the relation of that name in the statement's own FROM |
+
+A top-level `ou.*` select item stays R2's finding and is not reported a
+second time. A locking clause inside a subquery names only that
+subquery's relations and is not reported.
+
+**Row of a relation.** PostgreSQL reads an unqualified name as a column
+first, and as an output column before it reads a row in one place only:
+a GROUP BY or ORDER BY item that is the name and nothing else (see
+"Output aliases" below). `dialect.RowReferences` (PostgreSQL profile only) says that the
+engine has the row reading at all; system column names are excluded,
+because every table has them as columns. MySQL and SQLite read such a
+name only as a column, so the maximal rendering already fails there.
+The resolver takes the row reading only when nothing else can define
+the name:
+
+- no relation's catalog columns contain it (otherwise it is the column
+  reference above);
+- it is no output alias read at a position where the engine reads an
+  output column;
+- every relation whose column names the catalog does not give — a
+  derived table, a CTE, a table function, a table missing from the
+  catalog, a relation with a column alias list — either cannot define
+  the name or is itself an optional join whose guard does not cover the
+  reference. A relation of that kind that can define the name and is in
+  every shape of the reference may be what the name reads, and then the
+  reference is not reported.
+
+A relation cannot define the name in two cases:
+
+- it is a derived table whose select list states every output name
+  (each item has an alias or is a bare column; no star, no set
+  operation, no VALUES, no column alias list on the relation) and the
+  name is not among them;
+- it is a table function and the reference stands in its own arguments
+  (`RelRef.ArgRefs`: `JOIN LATERAL jsonb_each(to_jsonb(ou)) AS e`),
+  where the function's output columns are not visible.
+
+Known limits: the row reading stays unreported when a CTE, a table
+function, a table missing from the catalog, a relation with a column
+alias list, or a derived table whose output names are not all stated is
+in every shape of the reference; and an unqualified name inside a
+subquery scope is not resolved at all (`EXISTS (SELECT 1 FROM t WHERE
+t.id = (ou).user_id)`). The shape without the join then fails to
+prepare, and only `check --exhaustive` reports it.
+
+**Star in a subquery.** `ou.*` inside a subquery reads the nearest
+relation of that name, so a subquery scope that has the name takes it.
+A schema-qualified star (`public.orgs.*`) binds only to a table without
+an alias and passes by an alias of that spelling (`FROM audits AS
+orgs`). The scope takes it only when the statement also references a
+table of that name beyond its own FROM clause (`Tree.DeepTables`);
+otherwise it is judged against the statement's own relation.
+
+**Output aliases.** A select-list alias can have the name of the
+optional join or of one of its columns. It takes an unqualified name
+away from R3 only at a position where the engine reads an output column
+before anything of the FROM clause. The facades report those positions
+(`Tree.OrderByNameLocs`, `Tree.GroupByNameLocs`): the statement-level
+items that are one unqualified name, parentheses apart (and, in a
+SQLite ORDER BY, a COLLATE around it). At any other position the name
+is judged as a column or a row.
+
+| Position of the bare name | PostgreSQL | MySQL | SQLite | R3 |
+|---|---|---|---|---|
+| ORDER BY item: `ORDER BY x`, `(x)`, `x DESC` | output column | output column | output column | not judged |
+| ORDER BY item with a collation: `ORDER BY x COLLATE nocase` | column or row | treated as an expression | output column | SQLite: not judged; PostgreSQL, MySQL: judged |
+| GROUP BY item: `GROUP BY x`, `(x)` | column, then output column, never a row | column or output column | column first | judged as a column; with no such column, not judged |
+| Inside an ORDER BY or GROUP BY expression: `ORDER BY x IS NULL`, `x::text`, `lower(x)` | column or row | column first | column first | judged |
+| WHERE, HAVING, select list, window definition | column or row | column (HAVING: column or output column) | column first | judged |
+
+PostgreSQL also reads an output column in `DISTINCT ON (x)` and inside
+a grouping set (`ROLLUP (x)`). The facades do not report these
+positions, so a name there is judged, and a name that is only the
+optional join's alias is SQLETCH115.
+
+**MySQL locations.** The TiDB parser gives the locked table names no
+offsets. `lockedNameLocs` reads them from the token stream (the names
+after the last depth-0 `FOR UPDATE OF` / `FOR SHARE OF`); the tree
+decides which names are locked. When the two disagree on the count, the
+references are reported at the query header.
+
 Also here: `FOR UPDATE`/`FOR SHARE` (Tree.HasLockingClause) combined
 with any guarded LEFT join → `SQLETCH116` (planner-sensitive
 combination, per spec's known-list; the list lives in one table in
@@ -231,6 +324,27 @@ test cheap to build.
   join (must fail — the empty-guard-set path), unqualified ref
   resolving to a guarded join (must fail), same ref with proper guard
   (must pass).
+- R3 for references that are not column references: one unit test per
+  form and dialect (`TestCheckResolved_R3_RowReference_*`,
+  `TestCheckResolved_R3_LockingClause_MySQL`), the readings that are
+  not the optional join (a same-named column, output alias, derived
+  table column), and the devdb tests
+  `TestRowReference_GuardOffShapeFails_*` /
+  `TestRowReference_EngineReadsColumnFirst_Postgres`, where the engine
+  shows that the guard-off shape fails and which reading it takes.
+- Output aliases: one unit test per position
+  (`TestCheckResolved_R3_RowReference_OutputAlias_Postgres`,
+  `TestCheckResolved_R3_OutputAliasInOrderBy` on all three dialects,
+  `TestOutputNameLocs` per facade) and the devdb tests
+  `TestOutputAlias_RowReference_Postgres` /
+  `TestOutputAlias_OrderByReadings`, where each engine shows at which
+  positions it reads the output column.
+- Relations of unknown columns and schema-qualified stars:
+  `TestCheckResolved_R3_RowReference_UnknownColumns_Postgres`,
+  `TestCheckResolved_R3_SchemaQualifiedStarInSubquery`, and the devdb
+  tests `TestRowReference_UnknownColumns_Postgres` (which also pins
+  the known limits: the engine fails the shape, R3 reports nothing) and
+  `TestRowReference_SchemaQualifiedStar_Postgres`.
 - R9 truth table test: (unguarded?, self-guarded?, other-guarded?,
   is-guard?, binds-under-self?) × expected classification/diagnostic.
 - Enumeration: Use Case 1 counts 64; iteration is duplicate-free and

@@ -288,6 +288,7 @@ func EnforceWithRelations(profile dialect.LexerProfile, fe dialect.Frontend, pol
 		// stronger placement). Mirror that emission rule here: check
 		// WHERE presence for every occurrence of such a predicate.
 		hasPlaceholder := strings.Contains(p.Predicate, Placeholder)
+		before := len(diags)
 		for _, r := range a.topOcc {
 			if hasPlaceholder && !bareIdentRe.MatchString(boundName(r.RelRef)) {
 				// The weaver refuses a non-bare bound name (SQLETCH125,
@@ -358,6 +359,17 @@ func EnforceWithRelations(profile dialect.LexerProfile, fe dialect.Frontend, pol
 					WithHint("expected an unconditional conjunct `%s` in the %s; a copy inside @if-present does not count — it vanishes in guard-off shapes", conjunct, clause))
 				break
 			}
+		}
+		if len(diags) != before {
+			continue
+		}
+		if why := policyParamRoleConflict(q, p.ParamName); why != "" {
+			// §11.4: every conjunct is in place, but its parameter is not
+			// the required scalar the policy declares, so none is proved
+			// to scope this query (the weaver refuses it with SQLETCH125).
+			diags = append(diags, diagnostics.Errorf(diagnostics.CodePolicyUnscoped, paramDeclSpan(q, p.ParamName),
+				"policy %q applies to this query but cannot be proved to scope it: %s", p.Name, why).
+				WithHint("%s", paramRoleHint(p)))
 		}
 	}
 	return diags

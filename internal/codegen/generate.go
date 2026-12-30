@@ -807,7 +807,7 @@ func policyFile(pkg string, types map[string]*policyType) string {
 		if len(pols) > 1 {
 			label = "policies " + strings.Join(pols, ", ")
 		}
-		fmt.Fprintf(&b, "// %s is the %q argument woven by %s.\n", tn, pt.param, label)
+		fmt.Fprintf(&b, "// %s is the %q argument woven by %s.\n", tn, pt.param, commentText(label))
 		fmt.Fprint(&b, "// A distinct type keeps same-typed policy arguments from being\n")
 		fmt.Fprintf(&b, "// swapped at a call site; construct it explicitly: %s(v).\n", tn)
 		fmt.Fprintf(&b, "type %s %s\n\n", tn, pt.underlying)
@@ -1002,7 +1002,7 @@ func (g *queryGen) writeFilterConstructors(w *strings.Builder, filter *template.
 			continue
 		}
 		fmt.Fprintf(w, "// %s%s builds the %q predicate of @filter-tree(%s).\n",
-			q.Name, GoName(pr.Name), pr.Name, filter.Param)
+			q.Name, GoName(pr.Name), pr.Name, commentText(filter.Param))
 		fmt.Fprintf(w, "func %s%s(%s) %s {\n\treturn %s{tree: runtime.NewLeaf(%d",
 			q.Name, GoName(pr.Name), strings.Join(params, ", "), typ, typ, i)
 		for _, a := range args {
@@ -1178,7 +1178,7 @@ func (g *queryGen) writeFunc(w *strings.Builder, paramsName, rowName string,
 	params := methodParams(requiredArgs, paramsName)
 	sig := fmt.Sprintf("%s(%s) %s", q.Name, strings.Join(params, ", "), ret)
 	for _, ra := range requiredArgs {
-		fmt.Fprintf(w, "// %s is required (%s).\n", ra.name, ra.doc)
+		fmt.Fprintf(w, "// %s is required (%s).\n", ra.name, commentText(ra.doc))
 	}
 	fmt.Fprintf(w, "func (q *Queries) %s {\n", sig)
 	switch q.Annotation {

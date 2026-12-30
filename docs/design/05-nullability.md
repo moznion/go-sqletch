@@ -574,14 +574,81 @@ escape hatches pinned by the adversarial suite:
 1. **Total expressions** (`TargetItem.Total`, per-dialect classifier):
    non-NULL literals, `EXISTS`, `IS [NOT] NULL` / boolean tests,
    non-null value functions (`current_schema` excluded — NULL under an
-   empty search_path), casts of total expressions (MySQL excluded —
-   its CAST yields NULL on conversion failure), and `coalesce` with at
+   empty search_path), casts (below), and `coalesce` with at
    least one total argument. Data-INDEPENDENT forms only: a column
    argument never makes an expression total, so `coalesce(a, b)` over
    two nullable columns stays nullable (the §3 doc's
    "coalesce with a non-nullable column argument" variant remains
    deliberately unimplemented — it would need the instance resolution
    below plus argument-position analysis for marginal gain).
+   Casts differ per dialect. SQLite: a cast of a total expression is
+   total. MySQL: no cast is (its CAST yields NULL on conversion
+   failure). PostgreSQL (`postgres.totalCast`): a cast function can
+   return NULL for a non-null argument. `'null'::jsonb::int` does on
+   PostgreSQL 18, the built-in `'infinity'::timestamp::time` does, and
+   so can a `CREATE CAST … WITH FUNCTION`, which a user can define for
+   every pair of types pg_cast holds no row for: two built-in types
+   included, and the pairs the engine otherwise converts through the
+   types' I/O functions (`1::text`, `'5'::text::int`) or refuses
+   (`1::date`). What a one-part type name denotes is also the
+   session's decision: a type of `pg_temp`, or of a schema that
+   `search_path` puts before `pg_catalog`, takes the name `text`,
+   `date` or `int8`.
+
+   A cast is therefore total only when its target is one of the scalar
+   types in `castScalarTypes` (`json`, `jsonb`, arrays and user types
+   are not among them), written as the two-part name
+   `pg_catalog.<name>` (`postgres.castScalarType`). The parser writes
+   that form for the SQL spellings — `bigint`, `int`, `smallint`,
+   `boolean`, `real`, `double precision`, `numeric`, `char`,
+   `varchar`, `bit`, `timestamp`, `time` (with or without time zone),
+   `interval` — and an author writes it for the others
+   (`x::pg_catalog.text`, `pg_catalog.date`, `pg_catalog.bytea`). A
+   one-part name (`text`, `date`, `int8`, `timestamptz`, `uuid`, a
+   quoted `"bigint"`) is not a known type, as a target or as the source
+   of a further cast. Given such a target, one of two cases must hold.
+   - The cast is written directly on a string literal (`'5'::int`,
+     `interval '1 day'`, `'abc'::varchar(2)`): the type's input
+     function reads the literal and returns a value for every string it
+     accepts, and a type modifier adds the type's own length coercion,
+     a pair of `builtinCasts`. A user type gives no such guarantee
+     (its length coercion is a user-defined cast, and a domain applies
+     the one of its base type), so `'a'::mood` is not total.
+   - Its argument is total with a type the syntax alone fixes to one
+     of `castScalarTypes` (`postgres.knownType`), and the two types are
+     the same or a pair of `builtinCasts`. An argument of a known type
+     is: a typed constant (`1`, `1.5`, `TRUE`, `B'1'`);
+     `IS [NOT] NULL`, a boolean test, `EXISTS`, and `AND`/`OR`/`NOT`
+     over these; or a cast that is total by this rule, so a chain is
+     judged link by link (`'2026-01-01'::timestamp::pg_catalog.date`
+     and `(x IS NULL)::int::bigint` are total; `'5'::varchar::int`,
+     `'2026-01-01'::date::timestamp`, `'null'::jsonb::int` and
+     `'infinity'::timestamp::time` are not).
+
+   `builtinCasts` holds the pairs of `castScalarTypes` for which
+   PostgreSQL 16's pg_cast has a built-in row and whose cast returned a
+   value for every sample argument. A pair with a built-in row cannot
+   get a user-defined cast: `CREATE CAST` refuses a pair that has a
+   row, and `DROP CAST` refuses a built-in row. A cast of a type to
+   itself is total too: a type that takes a modifier (`numeric(5, 2)`)
+   has its length coercion in the table, and for every other type the
+   engine applies nothing, a user-defined cast of the type to itself
+   included. `TestBuiltinCastTableMatchesServer` derives the table
+   from a server and asks the engine for each of these facts, and that
+   a string literal typed as each of the types never gives NULL;
+   `TestCastTotality_Postgres18` checks that PostgreSQL 18 still holds
+   every pair.
+
+   A column, an operator expression (operators can be user-defined),
+   `coalesce`, a value function or any function call under a cast is
+   not total (`count(*)::int` included: `count` and `now` are never
+   NULL only while no user function takes the name, which the facade
+   cannot see), and neither is a cast from or to a user type. The same
+   rule decides each `coalesce` argument.
+   `TestCastTotality_Postgres18` judges it on a PostgreSQL 18 server,
+   `TestCastTotality_UserCasts` against user-defined casts, and
+   `TestCastTotality_ShadowedTypeNames` against user types that take a
+   built-in type's name or coerce a string literal to NULL.
 2. **Strict aggregates under GROUP BY**: `sum`/`min`/`max`/`avg` over
    a single bare-column argument are non-null when (a) the statement
    has a GROUP BY in every shape (every output row's group is non-empty) with no

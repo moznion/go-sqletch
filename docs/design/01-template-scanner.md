@@ -180,7 +180,10 @@ or at end of input; the server's test is `my_isspace || my_iscntrl`
 `\n` `\v` `\f` `\r` space, 0x85, 0xA0). The profile opens a comment on
 the bytes both agree on (`\t`–`\r`, space, EOF) and **refuses** the
 disputed ones (other control bytes, 0x7F, 0x85, 0xA0) with a lex error
-(SQLETCH001): no reading can match both, so it fails closed.
+(SQLETCH001): no reading can match both, so it fails closed. The same
+test applies inside a run of operator characters, because the server
+lexes each `-` on its own: `1+--<VT>:x` is `1+` followed by a comment,
+and `:x` is no parameter.
 
 **A lone `\r` (CR not followed by LF) outside a string literal or
 quoted identifier is SQLETCH024, on every dialect.** The engines
@@ -297,9 +300,61 @@ Bodies not starting with `AND`: `SQLETCH008` ("write the conjunct as
 `SepNone`. (Comma lifting arrives with SET/INSERT slots in v0.2 — the
 `Sep` enum already includes `SepComma`.)
 
+The end of a guarded fragment is anchored the same way
+(`checkGuardTail`, run when the query is finalized). The first
+significant skeleton token after the end marker — comments skipped,
+identifiers ASCII-uppercased, quoted identifiers and strings never
+keywords — must be one that cannot extend the fragment's last node.
+Anything else is `SQLETCH008`: the text would attach to the fragment
+when its guard is on and to the item before it when the guard is off,
+and both shapes can be valid SQL (`AND b = :x @endif IS NOT TRUE`).
+
+| Slot | Tokens accepted after the end marker |
+|---|---|
+| WHERE/HAVING conjunct | `AND`, `GROUP`, `HAVING`, `WINDOW`, `ORDER`, `LIMIT`, `OFFSET`, `FETCH`, `FOR`, `UNION`, `INTERSECT`, `EXCEPT`, `RETURNING`, `ON`, `LOCK`, `;` |
+| Join item | `JOIN`, `INNER`, `LEFT`, `RIGHT`, `CROSS`, `NATURAL`, `FULL`, `STRAIGHT_JOIN`, `,`, `WHERE`, the clause keywords of the conjunct row except `ON` and `LOCK`, `;` |
+| SET item | `,`, `WHERE`, `FROM`, `RETURNING`, `ORDER`, `LIMIT`, `;` |
+| INSERT column / VALUES item | `)` (a comma is left to R7, `SQLETCH119`) |
+
+The end of the statement and a following guarded fragment,
+`@choose` or `@order-by` are accepted in every slot: each emits a
+complete clause item of its own. A `@choose` with an empty `@default`
+and an `@order-by` without a non-empty `@default` can emit nothing, so
+the token behind them is judged as well, as if the construct were not
+there. A following inline `@in` is refused,
+because it renders an operator applied to the fragment's last operand.
+
+None of the conjunct and SET tokens is an operator in any dialect, so
+after a complete expression none of them continues it, reserved or
+not. A join item can end in a relation name (`CROSS JOIN v`), where a
+word the dialect does not reserve is read as that relation's alias. A
+join-slot keyword is therefore accepted unconditionally only when it
+can never be an alias: `JOIN`, `INNER`, `LEFT`, `RIGHT`, `CROSS`,
+`NATURAL`, `WHERE`, and the clause keywords the profile reports
+through `dialect.ReservedClauseKeywords`. Any other listed keyword
+(`FULL` on MySQL, `OFFSET` on MySQL and SQLite, …) is accepted only
+when the fragment holds an `ON` or `USING` at paren depth 0, after
+which no identifier can follow. A comma is accepted after every join
+item: it ends the FROM item in every dialect (it binds looser than a
+join on PostgreSQL and MySQL and is a join operator of its own on
+SQLite), so it extends neither a join qualification nor a relation
+name. `@filter-tree` shares the conjunct
+row and the `@in` refusal (`checkFilterTreeTail`).
+
+The tail check judges only the token after the fragment. That the
+fragment itself is one complete node is R1's probe (02 §4).
+
 The stored `Body` is the verbatim bytes after the lifted separator,
 trimmed of leading/trailing blank lines but **not** re-indented
 (fragment bytes are sacred; P2 premise).
+
+A body whose last token is a line comment keeps the newline that ends
+the comment (`closeLineComment`, every body kind: guarded fragments,
+`@case`/`@default`, `@key`, `@predicate`). The renderer and the
+runtime put text directly after a body (`)`, `, `, ` DESC`, the
+skeleton text on the terminator's line); without the newline the engine
+reads that text as part of the comment. The body's span names the
+trimmed text, and the formatter writes the body without this newline.
 
 Nested constructs inside a body (a guard within a guard, R5) are
 `SQLETCH012`, with the multi-parameter-guard rewrite as the hint; the
@@ -327,7 +382,16 @@ Every `ParamRef` token inside skeleton and bodies is recorded into
 whether each occurrence is inside a guarded block (and which guards).
 This is raw data for R9 (P3); the scanner itself only rejects
 malformed names (`SQLETCH002`) and positional refs (`$1`, `?` —
-`SQLETCH011`, "named parameters only").
+`SQLETCH011`, "named parameters only"). The token kind is the lexer
+profile's to assign, and a profile gives it to every spelling its
+engine reads as a bind variable. For SQLite that is `?` with digits,
+and `$`, `@`, `#` or `:` followed by identifier characters, with `::`
+allowed among them and an optional parenthesized suffix (`$name`,
+`@name`, `#name`, `:1`, `$::name`, `$name(x)`); a `:` directly before
+an identifier start is a sqletch parameter. SQLite binds NULL to a
+variable that sqletch did not bind instead of failing, so the profile
+follows the engine's tokenizer and a test prepares every spelling
+class on the bundled engine to compare the two.
 
 ## 8. Guard-bit assignment and encoding limits
 

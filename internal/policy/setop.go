@@ -213,14 +213,16 @@ func setOpElems(profile dialect.LexerProfile, q *template.QueryTemplate) ([]soEl
 			if tok.Kind == dialect.KindIdent {
 				e.up = dialect.ASCIIUpper(tok.Text)
 			}
-			if tok.Kind == dialect.KindRParen {
+			// Square brackets and braces nest like parentheses (nesting).
+			n := nesting(tok)
+			if n < 0 {
 				if depth == 0 {
 					return nil, false
 				}
 				depth--
 			}
 			e.depth = depth
-			if tok.Kind == dialect.KindLParen {
+			if n > 0 {
 				depth++
 			}
 			out = append(out, e)

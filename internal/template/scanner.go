@@ -1450,6 +1450,7 @@ func (fs *fileScan) finishGuardBlock(pos, afterArgs int, guards []GuardAtom, mar
 			"@%s is not allowed in the %s position; allowed slots: WHERE/HAVING conjunct, SET item, INSERT column/value pair, FROM join item", markerName, ctx)
 	}
 
+	item.Body = fs.closeLineComment(item.Body)
 	qb.q.Items = append(qb.q.Items, item)
 	qb.skelStart = endPos
 	return endPos
@@ -1524,7 +1525,7 @@ func (fs *fileScan) parseChoose(pos, nameEnd int) int {
 			caseNames[names[0]] = true
 			caseBodyEnd, _ := fs.peekBodyEnd(afterCase, terminators)
 			body, bodyOff := trimEdges(fs.src, afterCase, caseBodyEnd)
-			cs := ChooseCase{Name: names[0], Body: body, Span: fs.span(bodyOff, bodyOff+len(body))}
+			cs := ChooseCase{Name: names[0], Body: fs.closeLineComment(body), Span: fs.span(bodyOff, bodyOff+len(body))}
 			item.Cases = append(item.Cases, cs)
 			p = afterCase
 			continue
@@ -1536,7 +1537,7 @@ func (fs *fileScan) parseChoose(pos, nameEnd int) int {
 			sawDefault = true
 			caseBodyEnd, _ := fs.peekBodyEnd(markerEnd, terminators)
 			body, bodyOff := trimEdges(fs.src, markerEnd, caseBodyEnd)
-			cs := ChooseCase{Body: body, Span: fs.span(bodyOff, bodyOff+len(body))}
+			cs := ChooseCase{Body: fs.closeLineComment(body), Span: fs.span(bodyOff, bodyOff+len(body))}
 			item.Default = &cs
 			p = markerEnd
 			continue
@@ -1644,7 +1645,7 @@ func (fs *fileScan) parseOrderBy(pos, nameEnd int) int {
 				fs.errorf(diagnostics.CodeChooseStructure, fs.span(afterKey, afterKey+1),
 					"@key body must be a non-empty sort expression")
 			}
-			item.Keys = append(item.Keys, OrderKey{Name: names[0], Body: body,
+			item.Keys = append(item.Keys, OrderKey{Name: names[0], Body: fs.closeLineComment(body),
 				Span: fs.span(bodyOff, bodyOff+len(body))})
 			p = afterKey
 			continue
@@ -1660,7 +1661,7 @@ func (fs *fileScan) parseOrderBy(pos, nameEnd int) int {
 				fs.errorf(diagnostics.CodeChooseStructure, fs.span(bodyOff, bodyOff+len(body)),
 					"the @order-by @default body must be a whole `ORDER BY …` clause (or empty)")
 			}
-			item.Default = &ChooseCase{Body: body, Span: fs.span(bodyOff, bodyOff+len(body))}
+			item.Default = &ChooseCase{Body: fs.closeLineComment(body), Span: fs.span(bodyOff, bodyOff+len(body))}
 			p = markerEnd
 			continue
 		}
@@ -1774,7 +1775,7 @@ func (fs *fileScan) parseFilterTree(pos, nameEnd int) int {
 					"@predicate body must be a non-empty boolean expression")
 			}
 			item.Predicates = append(item.Predicates, Predicate{
-				Name: names[0], Body: body,
+				Name: names[0], Body: fs.closeLineComment(body),
 				Params: fs.distinctParams(body),
 				Span:   fs.span(bodyOff, bodyOff+len(body)),
 			})
@@ -2055,6 +2056,32 @@ func (qb *queryBuilder) flushSkeleton(fs *fileScan, upTo int) {
 	qb.skelStart = -1
 }
 
+// closeLineComment returns body with a newline appended when its last
+// token is a line comment, and body itself otherwise. Trimming a body
+// removes the newline that ends such a comment, and the text composed
+// directly after a body (a list separator, ` DESC`, a closing
+// parenthesis, the skeleton text on the terminator's line) would then
+// be read by the engine as part of the comment. BodySpan keeps naming
+// the trimmed text; the newline stands at the offset just past it.
+func (fs *fileScan) closeLineComment(body string) string {
+	src := []byte(body)
+	last := dialect.KindEOF
+	for pos := 0; pos < len(src); {
+		tok, err := fs.profile.NextToken(src, pos)
+		if err != nil || tok.Kind == dialect.KindEOF || tok.End <= pos {
+			break
+		}
+		if tok.Kind != dialect.KindWhitespace {
+			last = tok.Kind
+		}
+		pos = tok.End
+	}
+	if last == dialect.KindLineComment {
+		return body + "\n"
+	}
+	return body
+}
+
 // trimEdges trims whitespace-only edges of src[start:end], returning
 // the trimmed text and its absolute start offset.
 func trimEdges(src []byte, start, end int) (string, int) {
@@ -2076,6 +2103,7 @@ func (fs *fileScan) finalize(file *QueryFile, upTo int) {
 	}
 	qb.flushSkeleton(fs, upTo)
 	fs.checkFilterTreeTail(qb.q)
+	fs.checkGuardTail(qb.q)
 	fs.checkEncodingLimits(qb.q)
 	fs.assignGuardBits(qb.q)
 	file.Queries = append(file.Queries, qb.q)
@@ -2108,39 +2136,208 @@ func (fs *fileScan) lastSignificantToken(from, to int) string {
 	}
 }
 
-// filterTreeTailTokens are the tokens allowed to follow a @filter-tree
-// block: the next conjunct's AND, a clause keyword, or the end of the
-// statement. Anything else would splice the construct into a larger
-// expression, and the empty tree's TRUE rendering would no longer
-// substitute one whole conjunct (R1).
-var filterTreeTailTokens = map[string]bool{
+// conjunctTailTokens are the tokens allowed to follow a WHERE/HAVING
+// conjunct construct (@filter-tree, or a guarded conjunct): the next
+// conjunct's AND, a keyword that starts the next clause, or the end of
+// the statement. None of them is an operator in any dialect, so after a
+// complete conjunct none can continue its expression, reserved or not.
+// Anything else would splice the construct into a larger expression: a
+// guarded conjunct's last operand would regroup with the text after it,
+// and the empty tree's TRUE rendering would no longer substitute one
+// whole conjunct (R1).
+var conjunctTailTokens = map[string]bool{
 	"AND": true, "GROUP": true, "HAVING": true, "WINDOW": true,
 	"ORDER": true, "LIMIT": true, "OFFSET": true, "FETCH": true,
 	"FOR": true, "UNION": true, "INTERSECT": true, "EXCEPT": true,
 	"RETURNING": true, ";": true,
+	// INSERT … SELECT … WHERE … ON CONFLICT / ON DUPLICATE KEY, and
+	// MySQL's LOCK IN SHARE MODE.
+	"ON": true, "LOCK": true,
+}
+
+// joinTailJoinKeywords start the next join after a guarded join item.
+// The value says the word can never be a bare table alias in any
+// supported dialect; FULL (MySQL) and STRAIGHT_JOIN (PostgreSQL,
+// SQLite) can.
+var joinTailJoinKeywords = map[string]bool{
+	"JOIN": true, "INNER": true, "LEFT": true, "RIGHT": true,
+	"CROSS": true, "NATURAL": true,
+	"FULL": false, "STRAIGHT_JOIN": false,
+}
+
+// joinTailClauseKeywords start the clause after the FROM items.
+var joinTailClauseKeywords = map[string]bool{
+	"WHERE": true, "GROUP": true, "HAVING": true, "WINDOW": true,
+	"ORDER": true, "LIMIT": true, "OFFSET": true, "FETCH": true,
+	"FOR": true, "UNION": true, "INTERSECT": true, "EXCEPT": true,
+	"RETURNING": true,
+}
+
+// setTailTokens follow a guarded SET item: the next item's comma or the
+// clause after the SET list.
+var setTailTokens = map[string]bool{
+	",": true, "WHERE": true, "FROM": true, "RETURNING": true,
+	"ORDER": true, "LIMIT": true, ";": true,
+}
+
+// insertTailTokens follow a guarded INSERT column or VALUES item. The
+// list's closing paren is the only legal one; a comma is accepted here
+// because the unconditional item it introduces is R7's to report.
+var insertTailTokens = map[string]bool{")": true, ",": true}
+
+// tailAfter returns the first significant token that follows
+// q.Items[i] in the rendered statement: a skeleton token (identifiers
+// ASCII-uppercased), "@in" for an inline @in construct, or "" at the
+// end of the statement and before a construct that emits a complete
+// clause item of its own (a guarded fragment starts with its separator
+// or join keyword, @choose/@order-by with a clause keyword).
+//
+// A @choose or @order-by that can emit nothing (an empty @default, an
+// @order-by without one) is looked past: in the shapes where it is
+// empty, the text behind it follows q.Items[i] directly. Guarded
+// fragments and @filter-tree are not, as each has a tail check of its
+// own that refuses the same text.
+func (fs *fileScan) tailAfter(q *QueryTemplate, i int) string {
+	for j := i + 1; j < len(q.Items); j++ {
+		switch v := q.Items[j].(type) {
+		case *Skeleton:
+			if first := fs.firstSignificantToken(v.Text); first != "" {
+				return first
+			}
+		case *InExpr:
+			return "@in"
+		case *Choose:
+			if v.Default == nil || v.Default.Body != "" {
+				return ""
+			}
+		case *OrderBy:
+			if v.Default != nil && v.Default.Body != "" {
+				return ""
+			}
+		default:
+			return ""
+		}
+	}
+	return ""
 }
 
 // checkFilterTreeTail enforces the closing half of the conjunct-anchor
 // discipline (the opening half — the preceding unconditional `AND` —
-// is checked at parse time in parseFilterTree). A following construct
-// is fine: every construct emits its own complete clause item.
+// is checked at parse time in parseFilterTree).
 func (fs *fileScan) checkFilterTreeTail(q *QueryTemplate) {
 	for i, it := range q.Items {
 		ft, ok := it.(*FilterTree)
-		if !ok || i+1 >= len(q.Items) {
-			continue
-		}
-		sk, ok := q.Items[i+1].(*Skeleton)
 		if !ok {
 			continue
 		}
-		first := fs.firstSignificantToken(sk.Text)
-		if first == "" || filterTreeTailTokens[first] {
+		first := fs.tailAfter(q, i)
+		if first == "" || conjunctTailTokens[first] {
 			continue
 		}
 		fs.emit(diagnostics.Errorf(diagnostics.CodeConjunctNeedsAnd, ft.Span,
 			"@filter-tree must end its conjunct but is followed by %q; its empty tree renders TRUE, which must substitute one whole conjunct", first).
 			WithHint("continue with `AND`, a clause keyword, or `;` after @end"))
+	}
+}
+
+// checkGuardTail enforces the closing half of the separator discipline
+// for guarded fragments (the opening half — the lifted `AND` / comma —
+// is checked in finishGuardBlock). A fragment must be one complete node
+// of its slot in EVERY shape (R1), so the skeleton token after its end
+// marker must be one that cannot extend the fragment's last node:
+// otherwise `AND b = :x @endif IS NOT TRUE` applies the tail to the
+// fragment when the guard is on and to the conjunct before it when the
+// guard is off, and both shapes are valid SQL.
+func (fs *fileScan) checkGuardTail(q *QueryTemplate) {
+	for i, it := range q.Items {
+		g, ok := it.(*IfPresent)
+		if !ok {
+			continue
+		}
+		first := fs.tailAfter(q, i)
+		if first == "" {
+			continue
+		}
+		var what, hint string
+		switch g.Slot {
+		case SlotWhereConjunct, SlotHavingConjunct:
+			if conjunctTailTokens[first] {
+				continue
+			}
+			what = "an optional conjunct must end its conjunct"
+			hint = "continue with `AND`, a clause keyword, or `;` after the end marker; move the rest of the expression into the conjunct it belongs to"
+		case SlotJoinItem:
+			if fs.joinTailOK(g, first) {
+				continue
+			}
+			what = "an optional join must end its join item"
+			hint = "continue with the next join, `,`, a clause keyword, or `;` after the end marker; an `ON` condition belongs inside the block, a filter on other relations in WHERE"
+		case SlotSetItem:
+			if setTailTokens[first] {
+				continue
+			}
+			what = "an optional SET item must end its assignment"
+			hint = "continue with `,`, a clause keyword, or `;` after the end marker"
+		case SlotInsertColumn, SlotInsertValue:
+			if insertTailTokens[first] {
+				continue
+			}
+			what = "an optional INSERT item must end its list item"
+			hint = "close the list with `)` after the end marker"
+		default:
+			continue // not in a slot: already SQLETCH007
+		}
+		fs.emit(diagnostics.Errorf(diagnostics.CodeConjunctNeedsAnd, g.Span,
+			"%s but is followed by %q; the text after the end marker would attach to the fragment when its guard is on and to the item before it when the guard is off (R1)", what, first).
+			WithHint("%s", hint))
+	}
+}
+
+// joinTailOK reports whether first may follow the guarded join item g.
+// A join item can end in a relation name (`CROSS JOIN v`), and a word
+// the dialect does not reserve would then be read as that relation's
+// alias — and as the previous relation's when the guard is off. Such a
+// word is accepted only after a join qualification, which no
+// identifier can follow. A comma ends the FROM item in every dialect
+// (it binds looser than a join, or as a join of its own on SQLite), so
+// it extends neither a qualification nor a relation name
+// (checkJoinTailComma pins that on the engines).
+func (fs *fileScan) joinTailOK(g *IfPresent, first string) bool {
+	if first == ";" || first == "," {
+		return true
+	}
+	neverAlias, isJoin := joinTailJoinKeywords[first]
+	if !isJoin && !joinTailClauseKeywords[first] {
+		return false
+	}
+	if neverAlias || first == "WHERE" || dialect.ClauseKeywordIsReserved(fs.profile, first) {
+		return true
+	}
+	return fs.hasJoinQualification(g.Body)
+}
+
+// hasJoinQualification reports whether body holds an ON or USING at
+// paren depth 0 (both are reserved in every supported dialect).
+func (fs *fileScan) hasJoinQualification(body string) bool {
+	src := []byte(body)
+	depth := 0
+	pos := 0
+	for {
+		tok, err := fs.profile.NextToken(src, pos)
+		if err != nil || tok.Kind == dialect.KindEOF {
+			return false
+		}
+		switch tok.Kind {
+		case dialect.KindLParen:
+			depth++
+		case dialect.KindRParen:
+			depth--
+		case dialect.KindIdent:
+			if up := dialect.ASCIIUpper(tok.Text); depth == 0 && (up == "ON" || up == "USING") {
+				return true
+			}
+		}
+		pos = tok.End
 	}
 }
 

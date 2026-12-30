@@ -198,6 +198,42 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   must be byte-identical to `ast.RenderShape` for every shape, with
   identical bind order. `TestComposeConformance` pins it; any emission
   change must touch both sides.
+- **A PostgreSQL cast is total only where no cast function can return
+  NULL** (design 05 §3a, `postgres.totalCast`). The target must be one
+  of `castScalarTypes` written as the TWO-PART name `pg_catalog.<name>`
+  (`postgres.castScalarType`): the parser writes that for the SQL
+  spellings (`bigint`, `int`, `boolean`, `numeric`, `varchar(3)`,
+  `timestamp`, `interval` …) and an author can (`x::pg_catalog.text`).
+  A one-part name (`text`, `date`, `int8`, `uuid`, `timestamptz`, a
+  quoted `"bigint"`) is resolved by the session — `pg_temp`, or a schema
+  `search_path` puts before `pg_catalog`, takes it — so it is never a
+  known type, as target or as source; never resolve one through the
+  `-- @param` table (`typesByName`). Given such a target, the cast is
+  total directly over a string literal (input function plus the type's
+  own listed length coercion; NOT for a user type or domain, whose
+  length coercion is a user cast), or from a total argument whose type
+  the syntax fixes to one of `castScalarTypes` (`postgres.knownType`:
+  typed constants, NullTest/BooleanTest/EXISTS and BoolExpr over them,
+  such a cast again) to the same type or over a pair of `builtinCasts`.
+  A cast function can return NULL for a non-null argument:
+  `'null'::jsonb::int` on PostgreSQL 18, built-in
+  `'infinity'::timestamp::time`, and a user `CREATE CAST` wherever
+  pg_cast has no row for the pair — between two built-in types too,
+  which is also where the engine converts through I/O functions
+  (`1::pg_catalog.text` is NOT total). `builtinCasts`
+  (`cast_table.go`) is derived by `TestBuiltinCastTableMatchesServer`
+  (devdb; `SQLETCH_UPDATE_CASTTABLE=1` rewrites it): built-in pg_cast
+  rows between the listed types whose cast returned no NULL for the
+  test's sample values. Never add a pair by hand, never accept a pair
+  for being "between built-in types", and add a type to
+  `castScalarTypes` only with samples that reach every NULL its
+  built-in casts return. Never admit a column, an A_Expr (user
+  operators), COALESCE, a function call (`count`/`now` included: a user
+  function can take the name, and the facade has no catalog),
+  json/jsonb or a user type into a chain.
+  `TestCastTotality_UserCasts` and `TestCastTotality_ShadowedTypeNames`
+  hold the counterexamples; `TestCastTotality_Postgres18` runs on a
+  PostgreSQL 18 server (SQLETCH_TEST_PG18_DSN or a container).
 - **Nullability never narrows from guarded fragments.** The analyzer
   intentionally ignores guarded joins/predicates (review
   counterexamples F1a/F1b are permanent must-stay-nullable tests).
@@ -357,6 +393,18 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   trees, at any depth (it matches nothing and no FALSE rendering
   exists; `checkCaps` refuses it on every entry point, after the caps).
   Only `Unscoped()` renders TRUE on purpose.
+- Guarded fragments are anchored at BOTH ends (design 01 §5): the lifted
+  `AND`/comma in front, and `checkGuardTail` behind — the skeleton token
+  after `@endif`/`@end` must be one that cannot extend the fragment's
+  last node (SQLETCH008; per-slot whitelists, a following `@in` refused).
+  R1's conjunct membership compares expression STARTS on TiDB/rqlite and
+  cannot see a tail (`@endif IS NOT TRUE`), so never drop the lexical
+  check in favor of it. A join item can end in a relation name: a
+  keyword the dialect does not reserve is an ALIAS there, so it passes
+  only via `dialect.ReservedClauseKeywords` or after a depth-0 ON/USING
+  (`TestGuardTail_Counterexample_*` pins the words on the engines). A
+  comma is accepted after every join item: it ends the FROM item on
+  all three engines (`checkJoinTailComma`).
 - @order-by: verification = maximal + @default renderings only (plus the
   interactions below); the full permutation space is enumerated for
   exhaustive/property checks.
@@ -440,6 +488,15 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   (`dialect.ASCIILower` — PG downcases ASCII only, so `"É"` does not
   fold); Enforce also refuses a non-bare bound name (SQLETCH124),
   mirroring the weaver's SQLETCH125 (doc 14 §11.10).
+- Policy parameter roles (doc 14 §11.4): a query may share the policy
+  parameter's name only as a plain value parameter. Every other role
+  (@in list, guard, @when value, @choose/@order-by/@filter-tree control,
+  @predicate argument) is SQLETCH125, and Enforce never credits such a
+  query (SQLETCH124); `policy.policyParamRoleConflict` is the one
+  check both share. R9 runs on the UNWOVEN template and a woven bind
+  adds no `Occurrence`: a shared parameter is marked
+  `Param.PolicyBound` on the woven copy, and anything that judges a
+  parameter by its occurrences (doc-20 nullability) must read it.
 - Enforcement (SQLETCH124) re-derives conjunct presence from the woven
   template inside cli.resolvedChecks — do not "optimize" it into
   trusting the weaver's own record; catching weaver regressions is its
@@ -555,6 +612,28 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   expectation with `SetInherits`/`InheritedFrom`/`SetViewReads` or a
   helper of `viewReadFor`; a new way two relations can share rows is
   added to the model (and to its PostgreSQL DDL) first.
+
+## Known decisions: unknown designated tables (doc 14 §19)
+
+- Owner decision 2026-12-29: a policy `tables:` name that matches no
+  relation of the snapshot and that no query of the run names is
+  SQLETCH136, an ERROR at the config path
+  (like SQLETCH303), once per (policy, name). `policy.UnknownDesignations`
+  judges the policy set against a `CatalogRelations` and ALL queries,
+  so it runs once beside the `cli.resolvedChecks` loop (`pipeline.Run`
+  and every OfflineChecker Check), never per query, and not at all
+  without a catalog.
+- A name matches through the "may" key, in any schema, against tables,
+  views and inheritance-only relations (`CatalogRelations.named`): the
+  comparison `Policy.designates` uses. Never report a name that some
+  server configuration matches to a relation.
+- The snapshot is not every relation a query can read (a standalone
+  PostgreSQL foreign table, a MySQL table of another database): a name
+  some rendering reads or writes (`Tree.DeepTables()`, "may" key,
+  collected by `cli.queriedRelations` for both callers) is known. The
+  queries are read only when the snapshot lacks a name, and the editor
+  reports nothing unless it sees every query (a file with scan errors
+  hides its relations). Never judge from the snapshot alone again.
 
 ## Known decisions: set-operation branch weaving (doc 14 §13)
 
@@ -1255,6 +1334,27 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   checked. UNqualified refs inside subquery scopes are still skipped
   (bare-column innermost resolution unmodeled). The exhaustive/property
   tests are the backstop.
+- R3 also judges references to a relation that name no column (design 03
+  §6): the facades report `alias.*` (`ColRef.Star`) and the statement's
+  own locking list (`ColRef.Relation`, PG and MySQL), and a bare name
+  that is no catalog column is the relation's row where
+  `dialect.RowReferences` says so (PostgreSQL only: SQLite reads `"o"`
+  as a string). The engine reads a column first: a relation whose columns
+  the catalog does not give (derived table, CTE, column alias list) and
+  that is in every shape keeps the name unreported. An output alias takes
+  a bare name from R3 ONLY at a position a facade reports
+  (`Tree.OrderByNameLocs` / `GroupByNameLocs`: a statement-level item
+  that is the name and nothing else): WHERE, HAVING, the select list and
+  ORDER BY/GROUP BY expressions read the FROM clause on every engine.
+  Never exempt by alias name alone, or by a clause-wide location. A
+  relation of unknown columns suppresses the row reading only when it can
+  define the name (`resolver.mayDefine`: not a derived table whose select
+  list states other names, not the table function holding the reference)
+  and is in every shape; a schema-qualified star in a subquery is the
+  scope's only when `DeepTables` shows a further table of that name
+  (`resolver.starInScope`: it passes by an alias of that spelling). Never report the row reading without that
+  check (false SQLETCH115), and never drop the top-level `alias.*` skip
+  (R2 owns it).
 - Indeterminate-parameter detection covers SQLSTATE 42P18 and 42725;
   bare `SELECT $1` is NOT an error on modern PostgreSQL.
 - The numeric OID maps to float64 (lossy, documented in typemap.go).

@@ -36,7 +36,13 @@ The extension in `editors/vscode` bundles both halves:
   grammar (`@…` constructs, `:param` refs, `-- name:` / `-- @param` /
   `-- @column` / `-- @timeout` / `-- @nullable` directives);
 - an LSP client for `sqletch lsp` (`sqletch.path` to locate the
-  binary, `sqletch.lsp.enabled` to toggle).
+  binary, `sqletch.lsp.enabled` to toggle). `sqletch.path` is read
+  from user or remote settings only; a workspace's
+  `.vscode/settings.json` cannot set it, whether the workspace is
+  trusted or not. Without a user-level value the server is `sqletch`
+  on PATH. It is started in your home directory, not in the
+  workspace, and is given the `sqletch.yaml` of the first workspace
+  folder (`--config`).
 
 ## tree-sitter (Neovim, Helix, Zed, …)
 
