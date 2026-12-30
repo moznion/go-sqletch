@@ -267,6 +267,12 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   go-mysql result strings are zero-copy over pooled buffers: anything
   retained past res.Close() must strings.Clone (a corrupted catalog
   silently un-marks null-extended tables).
+- **A not-null constraint that is not validated is nullable** (design 04,
+  catalog model; PostgreSQL 18 `NOT NULL … NOT VALID`): `attnotnull` is true while the
+  old rows keep their NULLs, so `postgres.snapshotQuery` also requires that
+  no `pg_constraint` row (`contype = 'n'`) of the column is unvalidated.
+  Never read `attnotnull` alone. The suites run on PostgreSQL 16:
+  `TestPostgres18NotValidNotNull` starts its own 18 server.
 - **PostgreSQL 18 `old`/`new` in RETURNING** (design 05 §3b): the server
   reports `old.c`/`new.c` with the target table as source, but `old` is all
   NULL for an INSERT (upserts included) and `new` for a DELETE.
@@ -515,6 +521,23 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   need a database) treat a catalog without a record the declared
   policies read (view reads, inheritance) as missing, so it connects.
   Extend it with every new catalog record a policy check reads.
+- **A PostgreSQL snapshot rule that feeds nullability is versioned**
+  (design 04 §3): `cache.Catalog.Nullability` = `cache.NullabilityVersion`
+  (profile `dialect.NullabilityRecord`; MySQL/SQLite catalogs keep their
+  bytes). The fingerprint does not move when such a rule changes, so
+  `cli.catalogPredatesNullabilityRecord` makes `generate` (only generate,
+  with or without policies) treat a catalog of a lower version as missing:
+  it connects once and rewrites catalog, entries and code. Raise the
+  version with every change of what the snapshot reads for the analyzer
+  (a column's NOT NULL, a new record), regenerate
+  examples/postgres, and add an old-warm-cache case with
+  `runStaleNullabilityRecord` (internal/e2e). Never bump
+  `cache.FormatVersion` for this. Plain `check` and the LSP never
+  connect for it: `cli.staleCatalogDiag` reports SQLETCH207 once at
+  `catalog.json`, and `check` stops there (the SQLETCH323 comparison is
+  computed from the same old catalog and would pass or mislead).
+  `check --exhaustive` names both versions in SQLETCH205
+  (`nullabilityRecordDifference`, compared first).
 - `FuzzPolicyRelationCoverage` (testing.md §7.5) judges these rules
   against a model that hands rows to direct parents. Never compute its
   expectation with `SetInherits`/`InheritedFrom`/`SetViewReads` or a

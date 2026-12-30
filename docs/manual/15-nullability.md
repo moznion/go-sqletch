@@ -231,6 +231,10 @@ What this means in practice:
 - **PostgreSQL inheritance**: a child table can drop an inherited
   `NOT NULL`, so a parent with children narrows only under `FROM ONLY`.
   (Partitioned tables are unaffected; partitions cannot drop it.)
+- **PostgreSQL `NOT NULL … NOT VALID`** (PostgreSQL 18): a constraint
+  added with `NOT VALID` does not check the rows that were there, so the
+  column stays nullable until `ALTER TABLE … VALIDATE CONSTRAINT` is in
+  the schema too.
 - **Scalar subqueries in the select list** return NULL when they match
   no row, so they are nullable, whatever column they read.
 - **Views** on PostgreSQL and MySQL are fine: the view itself is

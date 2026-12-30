@@ -151,6 +151,7 @@ const (
 	CodeCacheServerDrift      Code = "SQLETCH203" // committed cache was generated against a different server version
 	CodeDestructiveReset      Code = "SQLETCH204" // refused to reset a user-supplied database's schema (pass --allow-destructive)
 	CodeCacheMismatch         Code = "SQLETCH205" // check --exhaustive: the committed cache differs from what the database reports
+	CodeCatalogStale          Code = "SQLETCH207" // check/LSP: the committed catalog was written under older nullability rules (run generate)
 	CodeColumnAgreement       Code = "SQLETCH210" // renderings disagree on result columns
 	CodeParamAgreement        Code = "SQLETCH211" // renderings disagree on a param's type
 	CodeOptionalInsertNotNull Code = "SQLETCH212" // optional NOT NULL column without default (warning)

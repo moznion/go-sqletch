@@ -238,6 +238,9 @@ the hint ``run `sqletch generate` ``:
 
 Rules:
 
+- **A catalog of an older nullability record is not a basis.** Plain
+  `check` reports `SQLETCH207` for it and does not compare (design 04
+  §3): bytes computed from that catalog equal the files written from it.
 - **One producer.** The compared bytes are the map `generate` writes
   in the same place of `pipeline.Run`; the mode only decides between
   writing and comparing (`cli.staleGenerated` is the read-only
