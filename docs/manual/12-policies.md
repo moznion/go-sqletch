@@ -299,9 +299,15 @@ it). A name that matches none (`order` for `orders`) is an error at
 `sqletch.yaml` (`SQLETCH136`), and the run generates nothing: the
 policy would scope no query through that name, and the table it was
 meant for would be read unscoped with no other diagnostic. The hint
-lists similar names of the schema. Names are compared the way the
-database compares them, so on MySQL and SQLite a table that differs
-from the designated name only in case matches. The editor reports the
+lists similar names of the schema that `tables:` accepts. The check
+does not connect to the server, so it does not necessarily compare
+names the way the connected server does: a name is accepted when some
+server configuration matches it to a table. On SQLite a table that
+differs from the designated name only in case matches, as in the
+engine. On MySQL it matches too, although a server running with
+`lower_case_table_names=0` distinguishes `Orders` from `orders`;
+a policy on `orders` is then accepted with only `Orders` in the
+schema, and it scopes the queries that name either spelling. The editor reports the
 error once the committed cache holds the schema snapshot.
 
 ### Views

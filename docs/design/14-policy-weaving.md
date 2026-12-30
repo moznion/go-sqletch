@@ -2181,7 +2181,11 @@ that no query of the run names is `SQLETCH136`, an error. The finding is about t
 about a query, so it is attributed to the config path like
 `SQLETCH303`: one diagnostic per (policy, name), in declaration order,
 naming the policy and the name. The hint lists up to three relation
-names within two edits of the designated one.
+names within two edits of the designated one, each in a spelling that
+`tables:` accepts and that designates the relation: lower case where
+the dialect matches the name that way, and no suggestion for a name
+that has no such spelling (a PostgreSQL quoted mixed-case table, a name
+that needs quoting).
 
 A name matches when a relation of the snapshot shares its "may" key
 (`dialect.RelationFolds`), in any schema. This is the comparison

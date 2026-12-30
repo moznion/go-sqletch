@@ -234,3 +234,56 @@ func TestUnknownDesignations_Deterministic(t *testing.T) {
 		t.Errorf("no near match exists, the hint must not suggest one: %q", first[1].Hint)
 	}
 }
+
+// The hint suggests only names `tables:` accepts and that designate
+// the relation: a candidate is spelled in lower case where the dialect
+// matches it that way, and left out where no valid spelling names it
+// (a PostgreSQL quoted mixed-case table, a name that needs quoting).
+func TestUnknownDesignations_HintSuggestsOnlyValidDesignations(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		profile dialect.LexerProfile
+		tables  []string
+		want    []string
+		not     []string
+	}{
+		{"postgres mixed case", postgres.Profile{}, []string{"Orders", "orderz"}, []string{`"orderz"`}, []string{"Orders", `"orders"`}},
+		{"postgres only mixed case", postgres.Profile{}, []string{"Orders"}, nil, []string{"did you mean"}},
+		{"mysql mixed case", mysql.Profile{}, []string{"Orderz"}, []string{`"orderz"`}, []string{"Orderz"}},
+		{"sqlite mixed case", sqlite.Profile{}, []string{"ORDERZ"}, []string{`"orderz"`}, []string{"ORDERZ"}},
+		{"sqlite case variants are one suggestion", sqlite.Profile{}, []string{"Orderz", "orderz"}, []string{`did you mean "orderz"?`}, []string{"Orderz"}},
+		{"needs quoting", sqlite.Profile{}, []string{"order s", "order$", "1rders"}, nil, []string{"did you mean"}},
+		{"non-ASCII", mysql.Profile{}, []string{"ordérs"}, nil, []string{"did you mean"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			diags := unknownDesignations(tc.profile, designationCatalog(tc.tables...), designating("tenant_scope", "orders"))
+			if len(diags) != 1 {
+				t.Fatalf("want one SQLETCH136, got %+v", diags)
+			}
+			hint := diags[0].Hint
+			for _, w := range tc.want {
+				if !strings.Contains(hint, w) {
+					t.Errorf("hint lacks %s: %q", w, hint)
+				}
+			}
+			for _, n := range tc.not {
+				if strings.Contains(hint, n) {
+					t.Errorf("hint holds %s: %q", n, hint)
+				}
+			}
+			// Every suggestion passes validation and designates a relation.
+			if i := strings.Index(hint, "did you mean "); i >= 0 {
+				for _, q := range strings.Split(strings.TrimSuffix(hint[i+len("did you mean "):], "?"), ", ") {
+					name := strings.Trim(q, `"`)
+					p := designating("tenant_scope", name)
+					if !lowerIdentRe.MatchString(name) {
+						t.Errorf("suggestion %q is not a valid designation", name)
+					}
+					if d := unknownDesignations(tc.profile, designationCatalog(tc.tables...), p); len(d) != 0 {
+						t.Errorf("suggestion %q designates nothing: %+v", name, d)
+					}
+				}
+			}
+		})
+	}
+}

@@ -100,10 +100,11 @@ func AddQueriedRelations(keys map[string]bool, profile dialect.LexerProfile, tre
 	}
 }
 
-// nearNames lists up to maxNearMatches relation names of the snapshot
-// whose "may" key is within two edits of key, closest first, then by
-// name. rel must have been read.
+// nearNames lists up to maxNearMatches valid designations of relations
+// of the snapshot whose "may" key is within two edits of key, closest
+// first, then by name. rel must have been read.
 func (rel *CatalogRelations) nearNames(key string) []string {
+	may, _ := dialect.RelationFolds(rel.profile)
 	type cand struct {
 		name string
 		dist int
@@ -115,7 +116,16 @@ func (rel *CatalogRelations) nearNames(key string) []string {
 			continue
 		}
 		for _, r := range rs {
-			cands = append(cands, cand{r.name.Name, d})
+			// Only a spelling that `tables:` accepts (Validate) and
+			// that designates this relation is a suggestion: lower
+			// case where the dialect matches the name that way, and
+			// nothing where it does not (a PostgreSQL quoted
+			// mixed-case table, a name that needs quoting).
+			name := dialect.ASCIILower(r.name.Name)
+			if !lowerIdentRe.MatchString(name) || may(name) != k {
+				continue
+			}
+			cands = append(cands, cand{name, d})
 		}
 	}
 	// rel.named is a map: the order below is total, so the result does
@@ -129,7 +139,7 @@ func (rel *CatalogRelations) nearNames(key string) []string {
 	var out []string
 	for _, c := range cands {
 		if len(out) > 0 && out[len(out)-1] == c.name {
-			continue // the same name in two schemas
+			continue // the same name in two schemas, or in two cases
 		}
 		if len(out) == maxNearMatches {
 			break
