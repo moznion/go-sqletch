@@ -387,3 +387,23 @@ func TestResolveTargets_RecordsDirsForMemoization(t *testing.T) {
 		}
 	}
 }
+
+// Two malformed references in one target are two SQLETCH301 at one span,
+// which diagnostics.Sort keeps in the order they were reported: that
+// order must not come from a map.
+func TestValidateTarget_MalformedRefsInFixedOrder(t *testing.T) {
+	target := Target{
+		Queries: []string{"q/*.sql"},
+		Output:  Output{Path: "gen/$x", Package: "p$"},
+	}
+	for range 200 {
+		diags := Config{}.validateTarget(diagnostics.Span{}, 0, target)
+		if len(diags) != 2 {
+			t.Fatalf("got %d diagnostics, want 2: %v", len(diags), diags)
+		}
+		if !strings.Contains(diags[0].Message, "targets[0].output.path:") ||
+			!strings.Contains(diags[1].Message, "targets[0].output.package:") {
+			t.Fatalf("order is not path, package:\n%s\n%s", diags[0].Message, diags[1].Message)
+		}
+	}
+}
