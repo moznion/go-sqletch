@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/format"
 	"go/token"
+	"go/types"
 	"math"
 	"regexp"
 	"sort"
@@ -77,6 +78,16 @@ type Options struct {
 // any diagnostics mean the emission is incomplete and must not be
 // written.
 func Generate(opts Options, tm dialect.TypeMap, queries []QueryInput) (map[string][]byte, []diagnostics.Diagnostic) {
+	files, diags, _ := generatePackage(opts, tm, queries)
+	return files, diags
+}
+
+// generatePackage is Generate plus the package's name registry: every
+// package-level identifier that was claimed for the emitted files. The
+// registry is what turns two constructs producing one name into
+// SQLETCH310 instead of a package that does not compile, so a test
+// compares it with the identifiers the generated Go really declares.
+func generatePackage(opts Options, tm dialect.TypeMap, queries []QueryInput) (map[string][]byte, []diagnostics.Diagnostic, map[string]bool) {
 	files := map[string][]byte{}
 	var diags []diagnostics.Diagnostic
 
@@ -94,7 +105,7 @@ func Generate(opts Options, tm dialect.TypeMap, queries []QueryInput) (map[strin
 	explainDialect, err := resolveExplainDialect(opts)
 	if err != nil {
 		return nil, []diagnostics.Diagnostic{diagnostics.Errorf(diagnostics.CodeNameCollision,
-			diagnostics.Span{}, "internal: %v", err)}
+			diagnostics.Span{}, "internal: %v", err)}, nil
 	}
 
 	typeNames := map[string]string{}        // generated type name -> query
@@ -189,7 +200,25 @@ func Generate(opts Options, tm dialect.TypeMap, queries []QueryInput) (map[strin
 		}
 	}
 
-	return files, append(diags, formatFiles(files)...)
+	claimed := map[string]bool{}
+	for n := range generatedPkgNames {
+		claimed[n] = true
+	}
+	for n := range typeNames {
+		claimed[n] = true
+	}
+	for n := range policyTypes {
+		claimed[n] = true
+	}
+	for n := range enums {
+		claimed[n] = true
+	}
+	for _, names := range enumConsts {
+		for _, n := range names {
+			claimed[n] = true
+		}
+	}
+	return files, append(diags, formatFiles(files)...), claimed
 }
 
 // resolveExplainDialect pins the Explain<Query> vocabulary to the
@@ -315,6 +344,11 @@ func (g *queryGen) emit(typeNames map[string]string, policyTypes map[string]*pol
 		fail(diagnostics.CodeInvalidColumnIdentifier, q.HeaderSpan,
 			"query %q would generate a method that collides with the generated %q method on *Queries; rename the query", q.Name, q.Name)
 	}
+
+	// The query's fragment (or shape) table is a package-level variable
+	// too. With an unexported query name a construct can produce the
+	// same identifier (query pick, @filter-tree(frags)).
+	claimType(g.tableVar())
 
 	// ---- choose / order-by / filter-tree / @in metadata ------------------
 	var chooses []chooseMeta
@@ -846,14 +880,38 @@ func argIdent(param, queryName string) string {
 		"execStart", "res", "n", "rerr", "tag", "cancel":
 		return name + "Arg"
 	}
-	if reservedLocal.MatchString(name) || importPkgIdents[name] {
-		return name + "Arg"
-	}
-	lc := lowerCamel(queryName)
-	if name == lc+"Frags" || name == lc+"Shapes" {
+	if reservedLocal.MatchString(name) || shadowsPackageScope(name, queryName) {
 		return name + "Arg"
 	}
 	return name
+}
+
+// shadowsPackageScope reports whether a function parameter spelled name
+// would hide something the generated function of queryName refers to:
+// a Go keyword or predeclared identifier (len, nil, int64, …), an
+// imported package, the query's composition table, or — when the query
+// name is unexported, so that its types and constructors are spelled
+// like parameters — any of the query's own package-level names, which
+// all start with the query name.
+func shadowsPackageScope(name, queryName string) bool {
+	if token.IsKeyword(name) || types.Universe.Lookup(name) != nil || importPkgIdents[name] {
+		return true
+	}
+	lc := lowerCamel(queryName)
+	if name == lc+"Frags" || name == lc+"Shapes" {
+		return true
+	}
+	return queryName != "" && lc == queryName && strings.HasPrefix(name, queryName)
+}
+
+// tableVar is the package-level variable holding the query's
+// composition table: <query>Shapes under strict static expansion,
+// <query>Frags otherwise. Exactly one of the two is emitted.
+func (g *queryGen) tableVar() string {
+	if g.in.ExpandedShapes != nil {
+		return lowerCamel(g.in.Q.Name) + "Shapes"
+	}
+	return lowerCamel(g.in.Q.Name) + "Frags"
 }
 
 // filterOnlyParam reports a parameter bound exclusively inside
@@ -898,9 +956,24 @@ func (g *queryGen) writeFilterConstructors(w *strings.Builder, filter *template.
 	fmt.Fprintf(w, "func (t %s) filterTree() runtime.Tree { return t.tree }\n\n", typ)
 	fmt.Fprintf(w, "func (%s) ofFilterTree(t runtime.Tree) %s { return %s{tree: t} }\n\n", typ, typ, typ)
 	for i, pr := range filter.Predicates {
-		var params []string
+		var params, args []string
 		ok := true
+		argOf := map[string]string{} // argument identifier -> parameter
 		for _, name := range pr.Params {
+			// The constructor's body names the tree type and the runtime
+			// package; an argument spelled like either (or like a Go
+			// keyword) is suffixed, as argIdent does for a method's.
+			arg := lowerCamel(GoName(name))
+			if shadowsPackageScope(arg, q.Name) {
+				arg += "Arg"
+			}
+			if prev, dup := argOf[arg]; dup {
+				*diags = append(*diags, diagnostics.Errorf(diagnostics.CodeNameCollision, pr.Span,
+					"predicate %q: parameters %q and %q both become the constructor argument %s; rename one", pr.Name, prev, name, arg))
+				ok = false
+				continue
+			}
+			argOf[arg] = name
 			tr, seen := g.in.ParamTypes[name]
 			if !seen {
 				*diags = append(*diags, diagnostics.Errorf(diagnostics.CodeUnsupportedType, pr.Span,
@@ -921,36 +994,23 @@ func (g *queryGen) writeFilterConstructors(w *strings.Builder, filter *template.
 				continue
 			}
 			g.addImport(goType.Import)
-			params = append(params, GoName(name)+" "+goType.Name)
+			params = append(params, arg+" "+goType.Name)
+			args = append(args, arg)
 		}
 		if !ok {
 			continue
 		}
-		var args []string
-		for _, name := range pr.Params {
-			args = append(args, GoName(name))
-		}
 		fmt.Fprintf(w, "// %s%s builds the %q predicate of @filter-tree(%s).\n",
 			q.Name, GoName(pr.Name), pr.Name, commentText(filter.Param))
 		fmt.Fprintf(w, "func %s%s(%s) %s {\n\treturn %s{tree: runtime.NewLeaf(%d",
-			q.Name, GoName(pr.Name), strings.Join(lowerFirst(params), ", "), typ, typ, i)
-		for _, a := range lowerFirst(args) {
+			q.Name, GoName(pr.Name), strings.Join(params, ", "), typ, typ, i)
+		for _, a := range args {
 			fmt.Fprintf(w, ", %s", a)
 		}
 		fmt.Fprint(w, ")}\n}\n\n")
 	}
 	fmt.Fprintf(w, "// %sUnscoped is the explicit, greppable opt-out: it renders TRUE.\n", q.Name)
 	fmt.Fprintf(w, "func %sUnscoped() %s { return %s{tree: runtime.Unscoped()} }\n\n", q.Name, typ, typ)
-}
-
-// lowerFirst lowercases the leading identifier of each "Name type" (or
-// bare name) so constructor arguments are unexported locals.
-func lowerFirst(items []string) []string {
-	out := make([]string, len(items))
-	for i, s := range items {
-		out[i] = lowerCamel(s)
-	}
-	return out
 }
 
 // writeShapesVar emits the precomposed shape table (sorted keys for
