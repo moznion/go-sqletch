@@ -462,6 +462,40 @@ func aliasSlice(m map[string]int, xs []string) {
 	}
 }
 
+func aliasAsserted(m map[string]int, v any) {
+	for k := range m { // want `appends to p.names, which this function does not sort afterwards`
+		p := v.(*holder)
+		p.names = append(p.names, k)
+	}
+}
+
+func aliasAssertedOK(m map[string]int, v any) {
+	for k := range m { // want `appends to p.names, which this function does not sort afterwards`
+		p, ok := v.(*holder)
+		if ok {
+			p.names = append(p.names, k)
+		}
+	}
+}
+
+func aliasLookedUp(m map[string]int, hs map[string]*holder) {
+	for k := range m { // want `appends to p.names, which this function does not sort afterwards`
+		p, ok := hs["x"]
+		if ok {
+			p.names = append(p.names, k)
+		}
+	}
+}
+
+func groupedParenthesized(m map[string]string) map[string][]string {
+	out := map[string][]string{}
+	for k, v := range m { // want `appends to the map element out\[v\], which several elements can share`
+		out[v] = (append(out[v], k))
+	}
+	sort.Strings(out["x"])
+	return out
+}
+
 func copyOfStruct(m map[string]int, h holder) {
 	for k := range m {
 		c := h

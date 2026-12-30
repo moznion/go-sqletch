@@ -315,7 +315,7 @@ func (l *loop) assign(lhs, rhs ast.Expr, tok token.Token) {
 		if l.isLoopKey(ix.Index) || plain && (rhs == nil || !mentions(rhs, lhs)) {
 			return
 		}
-		if call, ok := rhs.(*ast.CallExpr); ok && l.builtin(call) == "append" {
+		if call, ok := ast.Unparen(rhs).(*ast.CallExpr); ok && l.builtin(call) == "append" {
 			l.fail("appends to the map element %s, which several elements can share", types.ExprString(lhs))
 			return
 		}
@@ -518,10 +518,15 @@ func (l *loop) findAliases() {
 		ast.Inspect(l.rs.Body, func(n ast.Node) bool {
 			switch n := n.(type) {
 			case *ast.AssignStmt:
-				if len(n.Lhs) == len(n.Rhs) {
+				switch {
+				case len(n.Lhs) == len(n.Rhs):
 					for i := range n.Lhs {
 						changed = bind(n.Lhs[i], n.Rhs[i]) || changed
 					}
+				case len(n.Lhs) == 2 && len(n.Rhs) == 1:
+					// p, ok := x.(T) and p, ok := m[k]: a call's two
+					// results are no path and bind nothing.
+					changed = bind(n.Lhs[0], n.Rhs[0]) || changed
 				}
 			case *ast.ValueSpec:
 				if len(n.Names) == len(n.Values) {
@@ -564,6 +569,8 @@ func (l *loop) outside(x ast.Expr) bool {
 		case *ast.SliceExpr:
 			e = ast.Unparen(p.X)
 		case *ast.IndexExpr:
+			e = ast.Unparen(p.X)
+		case *ast.TypeAssertExpr:
 			e = ast.Unparen(p.X)
 		default:
 			return false

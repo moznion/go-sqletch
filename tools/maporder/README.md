@@ -88,8 +88,10 @@ are not seen:
   (`out[normalize(k)] = v`): the last one wins;
 - an effect inside a call that is not a statement and takes no writer
   (`x := record(k)`);
-- a reference to an outside value that a call returns (`p := find(k)`)
-  or that the map's own elements share (two keys with one pointer);
+- a reference to an outside value that a call or conversion returns
+  (`p := find(k)`), that a copied struct carries in a field
+  (`c := h; c.items[0] = k`), or that the map's own elements share (two
+  keys with one pointer);
 - a sort that leaves ties (by span only, by one field): equal elements
   keep the map's order, also under a stable sort;
 - a function that is named like a sort and does not sort, and a sort
