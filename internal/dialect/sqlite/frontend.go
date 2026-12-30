@@ -756,10 +756,12 @@ func (t *tree) HasGroupingSets() bool { return false }
 // every base-table name — subqueries and CTE bodies included, and
 // CTE-name references with them (conservative, design 14 §11.1).
 type tableWalker struct {
-	out []dialect.TableRef
+	out  []dialect.TableRef
+	ctes []string // names of the CTE definitions passed
 }
 
-func (t *tree) DeepTables() []dialect.TableRef {
+// deepWalk runs the one traversal DeepTables and DeepCTENames share.
+func (t *tree) deepWalk() *tableWalker {
 	w := &tableWalker{}
 	switch s := t.first().(type) {
 	case *rsql.SelectStatement:
@@ -798,11 +800,20 @@ func (t *tree) DeepTables() []dialect.TableRef {
 		}
 		w.walkReturning(s.ReturningClause)
 	}
+	return w
+}
+
+func (t *tree) DeepTables() []dialect.TableRef {
+	w := t.deepWalk()
 	for i := range w.out {
 		w.out[i].Loc = t.b(w.out[i].Loc)
 	}
 	return w.out
 }
+
+// DeepCTENames is the walk of DeepTables, keeping the names of the CTE
+// definitions it passes.
+func (t *tree) DeepCTENames() []string { return t.deepWalk().ctes }
 
 func (w *tableWalker) walkReturning(rc *rsql.ReturningClause) {
 	if rc == nil {
@@ -841,6 +852,9 @@ func (w *tableWalker) walkWith(wc *rsql.WithClause) {
 		return
 	}
 	for _, cte := range wc.CTEs {
+		if cte.TableName != nil {
+			w.ctes = append(w.ctes, cte.TableName.Name)
+		}
 		w.walkSelect(cte.Select)
 	}
 }

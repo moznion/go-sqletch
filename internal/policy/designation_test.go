@@ -104,6 +104,16 @@ func TestUnknownDesignations_CTENameIsNotAQueriedRelation(t *testing.T) {
 		{"sqlite CTE of a set-operation statement", sqlite.Profile{}, sqlite.Frontend{}, "WITH remote_orders AS (SELECT id FROM users) SELECT id FROM users UNION ALL SELECT id FROM remote_orders", false},
 		{"mysql CTE of a CTE body", mysql.Profile{}, mysql.Frontend{}, "WITH a AS (WITH remote_orders AS (SELECT id FROM users) SELECT id FROM remote_orders) SELECT a.id FROM a", false},
 		{"mysql CTE of a FROM subquery", mysql.Profile{}, mysql.Frontend{}, "SELECT d.id FROM (WITH remote_orders AS (SELECT id FROM users) SELECT id FROM remote_orders) AS d", false},
+		{"postgres CTE of a SELECT-list subquery", postgres.Profile{}, postgres.Frontend{}, "SELECT (WITH remote_orders AS (SELECT 1 AS id) SELECT id FROM remote_orders) AS id", false},
+		{"postgres CTE of an ORDER BY subquery", postgres.Profile{}, postgres.Frontend{}, "SELECT u.id FROM users AS u ORDER BY (WITH remote_orders AS (SELECT 1 AS id) SELECT id FROM remote_orders)", false},
+		{"postgres CTE of a join condition", postgres.Profile{}, postgres.Frontend{}, "SELECT u.id FROM users AS u JOIN users AS v ON v.id = (WITH remote_orders AS (SELECT 1 AS id) SELECT id FROM remote_orders)", false},
+		{"postgres CTE of an UPDATE's SET", postgres.Profile{}, postgres.Frontend{}, "UPDATE users SET id = (WITH remote_orders AS (SELECT 1 AS id) SELECT id FROM remote_orders)", false},
+		{"postgres CTE of a data-modifying CTE", postgres.Profile{}, postgres.Frontend{}, "WITH d AS (WITH remote_orders AS (SELECT 1 AS id) DELETE FROM users WHERE id IN (SELECT id FROM remote_orders) RETURNING id) SELECT id FROM d", false},
+		{"mysql CTE of a SELECT-list subquery", mysql.Profile{}, mysql.Frontend{}, "SELECT (WITH remote_orders AS (SELECT 1 AS id) SELECT id FROM remote_orders) AS id", false},
+		{"mysql CTE of a WHERE subquery", mysql.Profile{}, mysql.Frontend{}, "SELECT u.id FROM users AS u WHERE u.id IN (WITH remote_orders AS (SELECT 1 AS id) SELECT id FROM remote_orders)", false},
+		{"sqlite CTE of a CTE body", sqlite.Profile{}, sqlite.Frontend{}, "WITH a AS (WITH remote_orders AS (SELECT id FROM users) SELECT id FROM remote_orders) SELECT a.id FROM a", false},
+		{"sqlite CTE of an UPDATE", sqlite.Profile{}, sqlite.Frontend{}, "WITH remote_orders AS (SELECT id FROM users) UPDATE users SET id = 1 WHERE id IN (SELECT id FROM remote_orders)", false},
+		{"postgres qualified beside a SELECT-list CTE", postgres.Profile{}, postgres.Frontend{}, "SELECT (WITH remote_orders AS (SELECT 1 AS id) SELECT id FROM remote_orders) AS id FROM ext.remote_orders AS o", true},
 		// A qualified name is never a CTE.
 		{"postgres qualified beside a CTE", postgres.Profile{}, postgres.Frontend{}, "WITH remote_orders AS (SELECT id FROM users) SELECT o.id FROM ext.remote_orders AS o", true},
 		{"mysql qualified beside a CTE", mysql.Profile{}, mysql.Frontend{}, "WITH remote_orders AS (SELECT id FROM users) SELECT o.id FROM otherdb.remote_orders AS o", true},
@@ -124,6 +134,27 @@ func TestUnknownDesignations_CTENameIsNotAQueriedRelation(t *testing.T) {
 				t.Fatalf("known = %v, want %v: %+v", known, tc.known, diags)
 			}
 		})
+	}
+}
+
+// The CTE of a SELECT-list subquery is no core the weaver scopes, and
+// still a CTE: its name stays out of the queried keys, and a
+// schema-qualified reference beside it counts.
+func TestAddQueriedRelations_SelectListCTE(t *testing.T) {
+	const sub = "(WITH remote_orders AS (SELECT 1 AS id) SELECT id FROM remote_orders)"
+	for sql, want := range map[string]bool{
+		"SELECT " + sub + " AS id":                             false,
+		"SELECT " + sub + " AS id FROM ext.remote_orders AS o": true,
+	} {
+		tree, err := postgres.Frontend{}.Parse(sql)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys := map[string]bool{}
+		AddQueriedRelations(keys, postgres.Profile{}, tree)
+		if keys["remote_orders"] != want {
+			t.Errorf("%s\nkeys = %v, want remote_orders: %v", sql, keys, want)
+		}
 	}
 }
 

@@ -96,11 +96,15 @@ func UnknownDesignations(pols []Policy, rel *CatalogRelations, queried func() ma
 // out: it reads the CTE, which is no relation of the database, and the
 // CTE's body can read the very table a misspelled designation was meant
 // for. The CTE names are compared by "may" and taken from the whole
-// statement (cteKeys), not from the scope of the reference: a name is
-// rather reported once too often than a misspelling passed.
+// statement (Tree.DeepCTENames: every position DeepTables reads), not
+// from the scope of the reference: a name is rather reported once too
+// often than a misspelling passed.
 func AddQueriedRelations(keys map[string]bool, profile dialect.LexerProfile, tree dialect.Tree) {
 	may, _ := dialect.RelationFolds(profile)
-	ctes := cteKeys(may, tree)
+	ctes := map[string]bool{}
+	for _, name := range tree.DeepCTENames() {
+		ctes[may(name)] = true
+	}
 	for _, tr := range tree.DeepTables() {
 		if tr.Name == "" {
 			continue
@@ -111,50 +115,6 @@ func AddQueriedRelations(keys map[string]bool, profile dialect.LexerProfile, tre
 		}
 		keys[k] = true
 	}
-}
-
-// maxCTEKeyDepth bounds the walk of cteKeys; no statement that parses
-// nests this deep.
-const maxCTEKeyDepth = 256
-
-// cteKeys returns the "may" key of every CTE the statement defines
-// where the facade shows it: in the WITH list of the statement, of its
-// set-operation branches, of the bodies of those CTEs and of FROM
-// subqueries, at any depth, and in the WITH list of every nested core
-// the facade reports (on PostgreSQL also a subquery in WHERE or HAVING).
-//
-// Each tree is asked once. Tree.NestedCores already lists the cores of
-// every depth, so it is read at the root only and its cores are not
-// walked again: walking them would visit a core once per enclosing
-// level, which is exponential in the nesting depth.
-func cteKeys(may func(string) string, tree dialect.Tree) map[string]bool {
-	keys := map[string]bool{}
-	if tree == nil {
-		return keys
-	}
-	var walk func(t dialect.Tree, depth int)
-	walk = func(t dialect.Tree, depth int) {
-		if t == nil || depth > maxCTEKeyDepth {
-			return
-		}
-		for _, c := range t.CTEs() {
-			keys[may(c.Name)] = true
-			walk(c.Tree, depth+1)
-		}
-		for _, d := range t.DerivedRels() {
-			walk(d.Tree, depth+1)
-		}
-		for _, br := range t.SetOpBranches() {
-			walk(br, depth+1)
-		}
-	}
-	walk(tree, 0)
-	for _, core := range tree.NestedCores() {
-		for _, c := range core.CTEs() {
-			keys[may(c.Name)] = true
-		}
-	}
-	return keys
 }
 
 // nearNames lists up to maxNearMatches valid designations of relations

@@ -961,7 +961,7 @@ func (t *tree) CTEs() []dialect.CTEDef {
 			// poisons them (design 05 §2b) — granting nothing is not enough
 			// when a clean outer instance can vouch for the OID.
 			var refs []dialect.TableRef
-			collectRangeVars(cte.Ctequery.ProtoReflect(), &refs)
+			collectRangeVars(cte.Ctequery.ProtoReflect(), &refs, nil)
 			def.PoisonTables = refs
 		}
 		out = append(out, def)
@@ -991,26 +991,44 @@ func (t *tree) DeepTables() []dialect.TableRef {
 		return nil
 	}
 	var out []dialect.TableRef
-	collectRangeVars(n.ProtoReflect(), &out)
+	collectRangeVars(n.ProtoReflect(), &out, nil)
 	return out
 }
 
-func collectRangeVars(m protoreflect.Message, out *[]dialect.TableRef) {
+// DeepCTENames is the walk of DeepTables, keeping the names of the
+// CommonTableExpr nodes it passes.
+func (t *tree) DeepCTENames() []string {
+	n := t.stmt()
+	if n == nil {
+		return nil
+	}
+	var tables []dialect.TableRef
+	var ctes []string
+	collectRangeVars(n.ProtoReflect(), &tables, &ctes)
+	return ctes
+}
+
+// collectRangeVars walks every message below m. ctes, when not nil,
+// receives the name of every CTE definition on the way.
+func collectRangeVars(m protoreflect.Message, out *[]dialect.TableRef, ctes *[]string) {
 	if rv, ok := m.Interface().(*pgquery.RangeVar); ok {
 		*out = append(*out, dialect.TableRef{
 			Name: rv.Relname, Schema: rv.Schemaname, Loc: int(rv.Location),
 		})
 		return
 	}
+	if cte, ok := m.Interface().(*pgquery.CommonTableExpr); ok && ctes != nil {
+		*ctes = append(*ctes, cte.Ctename)
+	}
 	m.Range(func(fd protoreflect.FieldDescriptor, val protoreflect.Value) bool {
 		switch {
 		case fd.IsList() && fd.Kind() == protoreflect.MessageKind:
 			l := val.List()
 			for i := 0; i < l.Len(); i++ {
-				collectRangeVars(l.Get(i).Message(), out)
+				collectRangeVars(l.Get(i).Message(), out, ctes)
 			}
 		case fd.Kind() == protoreflect.MessageKind && !fd.IsMap():
-			collectRangeVars(val.Message(), out)
+			collectRangeVars(val.Message(), out, ctes)
 		}
 		return true
 	})

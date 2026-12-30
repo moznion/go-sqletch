@@ -392,6 +392,14 @@ type Tree interface {
 	// clauses. The policy weaver compares the two to reject designated
 	// tables in positions it cannot scope (design 14 §D6).
 	DeepTables() []TableRef
+	// DeepCTENames reports the name of every CTE the statement defines,
+	// in the WITH list of the statement and of every subquery, wherever
+	// it stands: the positions DeepTables reads, in the same traversal.
+	// An unqualified DeepTables name that is one of them can read that
+	// CTE and no relation of the database. Names are as the facade
+	// reports relation names; the caller compares them with the
+	// dialect's relation keys.
+	DeepCTENames() []string
 	ColumnRefs() []ColRef
 	TargetItems() []TargetItem
 	// TopConjunctLocs returns the byte locations of the statement's

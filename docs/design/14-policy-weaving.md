@@ -2252,9 +2252,11 @@ rendering of every query, whatever the schema qualifier. An
 unqualified name that the statement itself defines as a CTE is not
 counted: it reads the CTE, which is no relation of the database, and
 the CTE's body can read the table a misspelled designation was meant
-for. The CTE names are those of the whole statement (its WITH list,
-the bodies of its CTEs, its FROM subqueries and nested cores), compared
-by "may". A misspelled
+for. The CTE names are those of the whole statement
+(`Tree.DeepCTENames()`: every WITH list in the positions
+`DeepTables()` reads, a SELECT-list or ORDER BY subquery included),
+compared by "may", and not those of the reference's scope. The cores
+the weaver scopes (`NestedCores`) are a smaller set and play no part. A misspelled
 name stays refused, because no query names it. A designated relation
 of that kind that no query names yet is reported; the entry is added
 together with the first query that reads it.

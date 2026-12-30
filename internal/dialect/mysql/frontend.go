@@ -1326,13 +1326,29 @@ func (t *tree) DeepTables() []dialect.TableRef {
 	return v.out
 }
 
+// DeepCTENames is the walk of DeepTables, keeping the names of the CTE
+// definitions it passes.
+func (t *tree) DeepCTENames() []string {
+	n := t.first()
+	if n == nil {
+		return nil
+	}
+	v := &tableNameVisitor{}
+	n.Accept(v)
+	return v.ctes
+}
+
 type tableNameVisitor struct {
-	out []dialect.TableRef
+	out  []dialect.TableRef
+	ctes []string
 }
 
 func (v *tableNameVisitor) Enter(n ast.Node) (ast.Node, bool) {
 	if tn, ok := n.(*ast.TableName); ok {
 		v.out = append(v.out, dialect.TableRef{Name: tn.Name.O, Schema: tn.Schema.O, Loc: -1})
+	}
+	if cte, ok := n.(*ast.CommonTableExpression); ok {
+		v.ctes = append(v.ctes, cte.Name.O)
 	}
 	return n, false
 }
