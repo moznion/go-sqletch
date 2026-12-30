@@ -165,6 +165,11 @@ clause context against the parsed maximal tree:
   this, SQLite's whole-statement `Relations()`/WHERE (the first core's)
   accepted them in the first operand only, while PostgreSQL rejected
   them everywhere.
+  The membership test compares where a conjunct STARTS, which on the
+  TiDB and rqlite frontends cannot see text that extends the
+  fragment's last operand after its end marker. That side is closed
+  lexically by the scanner's tail check (01 §5, `SQLETCH008`), for
+  every guarded slot kind.
 - `@filter-tree`: membership runs on the **empty rendering**
   (`RenderTreeEmpty`), not the maximal — the maximal conjunction
   AND-flattens through its parentheses into several top-level

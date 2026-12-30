@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/moznion/go-sqletch/internal/diagnostics"
+	"github.com/moznion/go-sqletch/internal/template"
 )
 
 // D2a soundness: which ON a null-extended occurrence's conjunct goes
@@ -25,6 +26,7 @@ func TestWeaveON_PlacementRefused(t *testing.T) {
 		hand string
 		why  string
 		last bool // the diagnostic points at the last `orders`, not the first
+		tail bool // the scanner refuses the layout too (SQLETCH008)
 	}{
 		{
 			// Leak: ON belongs to the FULL JOIN, whose right operand is
@@ -130,22 +132,22 @@ func TestWeaveON_PlacementRefused(t *testing.T) {
 			// Leak: with the guard off, the OR is part of the same ON.
 			name: "ON that goes on after a guarded join", kit: pgKit,
 			from: "acc a LEFT JOIN orders o ON o.acc_id = a.acc_id<C>\n@if-present(f)\nLEFT JOIN plans p ON p.k = :f\n@endif\nOR o.free",
-			why:  "goes on after a conditional construct",
+			why:  "goes on after a conditional construct", tail: true,
 		},
 		{
 			name: "ON that goes on after a guarded join", kit: mysqlKit,
 			from: "acc a LEFT JOIN orders o ON o.acc_id = a.acc_id<C>\n@if-present(f)\nLEFT JOIN plans p ON p.k = :f\n@endif\nAND o.x = 1 OR 1 = 1",
-			why:  "goes on after a conditional construct",
+			why:  "goes on after a conditional construct", tail: true,
 		},
 		{
 			name: "ON that goes on after a guarded join", kit: sqliteKit,
 			from: "acc a LEFT JOIN orders o ON o.acc_id = a.acc_id<C>\n@if-present(f)\nLEFT JOIN plans p ON p.k = :f\n@endif\n+ 1",
-			why:  "goes on after a conditional construct",
+			why:  "goes on after a conditional construct", tail: true,
 		},
 		{
 			name: "ON that goes on after two guarded joins", kit: pgKit,
 			from: "acc a LEFT JOIN orders o ON o.acc_id = a.acc_id<C>\n@if-present(f)\nLEFT JOIN plans p ON p.k = :f\n@endif\n-- note\n@if-present(g)\nLEFT JOIN plans r ON r.k = :g\n@endif\nOR o.free",
-			why:  "goes on after a conditional construct",
+			why:  "goes on after a conditional construct", tail: true,
 		},
 		{
 			// Leak: TiDB swaps the operands of the parenthesized RIGHT
@@ -169,7 +171,13 @@ func TestWeaveON_PlacementRefused(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			q := tc.kit.scan(t, "SELECT 1 AS one FROM "+strings.ReplaceAll(tc.from, "<C>", ""))
+			body := "SELECT 1 AS one FROM " + strings.ReplaceAll(tc.from, "<C>", "")
+			var q *template.QueryTemplate
+			if tc.tail {
+				q = scanTailRefused(t, tc.kit.profile, "-- name: Q :many\n"+body+"\n")
+			} else {
+				q = tc.kit.scan(t, body)
+			}
 			res := Weave(tc.kit.profile, tc.kit.fe, []Policy{literalTenant()}, q)
 			if len(res.Diags) != 1 || res.Diags[0].Code != diagnostics.CodePolicyUnweavable {
 				got, _ := tc.kit.render(t, res.Query)
@@ -199,7 +207,12 @@ func TestWeaveON_PlacementRefused(t *testing.T) {
 			if handFrom == "" {
 				handFrom = strings.ReplaceAll(tc.from, "<C>", " AND (o.tenant_id = 1)")
 			}
-			hand := tc.kit.scan(t, "SELECT 1 AS one FROM "+handFrom)
+			var hand *template.QueryTemplate
+			if tc.tail {
+				hand = scanTailRefused(t, tc.kit.profile, "-- name: Q :many\nSELECT 1 AS one FROM "+handFrom+"\n")
+			} else {
+				hand = tc.kit.scan(t, "SELECT 1 AS one FROM "+handFrom)
+			}
 			diags := tc.kit.enforce(t, hand, literalTenant())
 			if len(diags) != 1 || diags[0].Code != diagnostics.CodePolicyUnscoped {
 				t.Fatalf("want exactly one SQLETCH124, got %+v", diags)

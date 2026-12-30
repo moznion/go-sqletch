@@ -318,6 +318,18 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   trees, at any depth (it matches nothing and no FALSE rendering
   exists; `checkCaps` refuses it on every entry point, after the caps).
   Only `Unscoped()` renders TRUE on purpose.
+- Guarded fragments are anchored at BOTH ends (design 01 §5): the lifted
+  `AND`/comma in front, and `checkGuardTail` behind — the skeleton token
+  after `@endif`/`@end` must be one that cannot extend the fragment's
+  last node (SQLETCH008; per-slot whitelists, a following `@in` refused).
+  R1's conjunct membership compares expression STARTS on TiDB/rqlite and
+  cannot see a tail (`@endif IS NOT TRUE`), so never drop the lexical
+  check in favor of it. A join item can end in a relation name: a
+  keyword the dialect does not reserve is an ALIAS there, so it passes
+  only via `dialect.ReservedClauseKeywords` or after a depth-0 ON/USING
+  (`TestGuardTail_Counterexample_*` pins the words on the engines). A
+  comma is accepted after every join item: it ends the FROM item on
+  all three engines (`checkJoinTailComma`).
 - @order-by: verification = maximal + @default renderings only (plus the
   interactions below); the full permutation space is enumerated for
   exhaustive/property checks.
