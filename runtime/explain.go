@@ -150,6 +150,49 @@ func ExplainDetachedRollback(c context.Context, rollback func() error) error {
 	}
 }
 
+// ExplainOwnTx begins the database/sql transaction of sqletch's own
+// that an Analyze runs in, and returns it with its rollback. Part of
+// the generated-code contract.
+//
+// database/sql rolls a transaction back on its own, and drops the
+// rollback's error, when the context it was begun under ends. begin
+// therefore gets a context that carries ctx's values and follows ctx
+// only until begin has returned: afterwards nothing but the returned
+// rollback ends the transaction, so its outcome always reaches
+// [ExplainRollback]. The statements sent in the transaction still take
+// ctx itself.
+//
+// When ctx ends before begin has returned, the call returns ctx's
+// error (begin's own error when it is not a cancellation) and no
+// transaction: one that was begun is left to database/sql, which rolls
+// it back because its context has ended. Nothing ran in it.
+//
+// The returned rollback is for [ExplainRollback]: it bounds
+// tx.Rollback with [ExplainDetachedRollback].
+func ExplainOwnTx[T interface{ Rollback() error }](ctx context.Context, begin func(context.Context) (T, error)) (T, func(context.Context) error, error) {
+	var none T
+	txCtx, release := context.WithCancel(context.WithoutCancel(ctx))
+	unlink := context.AfterFunc(ctx, release)
+	tx, err := begin(txCtx)
+	if !unlink() {
+		release()
+		if err == nil || errors.Is(err, context.Canceled) {
+			err = ctx.Err()
+		}
+		return none, nil, err
+	}
+	if err != nil {
+		release()
+		return none, nil, err
+	}
+	return tx, func(c context.Context) error {
+		return ExplainDetachedRollback(c, func() error {
+			defer release()
+			return tx.Rollback()
+		})
+	}, nil
+}
+
 // ExplainDialect identifies the EXPLAIN vocabulary generated code
 // speaks. The zero value is deliberately not a dialect.
 type ExplainDialect uint8

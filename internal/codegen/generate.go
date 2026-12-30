@@ -174,7 +174,7 @@ func Generate(opts Options, tm dialect.TypeMap, queries []QueryInput) (map[strin
 		space := shapeSpaceVar(shapeSpaces)
 		switch explainDialect {
 		case runtime.ExplainMySQL:
-			files["db.gen.go"] = []byte(dbFileQuestion(opts.Package, []string{"errors", "strings"}, treeHook+explainHelperMySQL, space))
+			files["db.gen.go"] = []byte(dbFileQuestion(opts.Package, []string{"strings"}, treeHook+explainHelperMySQL, space))
 		case runtime.ExplainSQLite:
 			files["db.gen.go"] = []byte(dbFileQuestion(opts.Package, nil, treeHook+explainHelperSQLite, space))
 		default:
@@ -1653,17 +1653,7 @@ func (q *Queries) explain(ctx context.Context, query, shapeKey string, opts runt
 			return runtime.Plan{}, fmt.Errorf("%s: %w", query, err)
 		}
 		defer func() {
-			err = runtime.ExplainRollback(ctx, err, func(c context.Context) error {
-				// ErrTxDone: the transaction has already ended, so no
-				// transaction is left that could keep the effects.
-				// sqletch never commits its own, which database/sql
-				// rolls back when the context ends.
-				if rerr := done(c); !errors.Is(rerr, sql.ErrTxDone) {
-					return rerr
-				}
-				return nil
-			})
-			if err != nil {
+			if err = runtime.ExplainRollback(ctx, err, done); err != nil {
 				plan = runtime.Plan{}
 			}
 		}()
@@ -1700,6 +1690,9 @@ func (q *Queries) explainTx(ctx context.Context) (DBTX, func(context.Context) er
 			return nil, nil, err
 		}
 		return db, func(c context.Context) error {
+			// sql.ErrTxDone is reported like any other error: it does
+			// not say whether the caller's transaction was rolled
+			// back or committed.
 			if _, err := db.ExecContext(c, sp.Rollback); err != nil {
 				return err
 			}
@@ -1709,14 +1702,17 @@ func (q *Queries) explainTx(ctx context.Context) (DBTX, func(context.Context) er
 	case interface {
 		BeginTx(context.Context, *sql.TxOptions) (*sql.Tx, error)
 	}:
-		tx, err := db.BeginTx(ctx, nil)
+		// runtime.ExplainOwnTx begins the transaction under a context
+		// that the call's cancellation does not end, so database/sql
+		// never rolls it back behind this code, and bounds
+		// Tx.Rollback, which takes no context. Only this transaction,
+		// which nothing else holds, is ever left to a rollback that
+		// is still running.
+		tx, done, err := runtime.ExplainOwnTx(ctx, func(c context.Context) (*sql.Tx, error) { return db.BeginTx(c, nil) })
 		if err != nil {
 			return nil, nil, err
 		}
-		// Tx.Rollback takes no context: the runtime bounds it. Only
-		// this transaction, which nothing else holds, is ever left
-		// to a rollback that is still running.
-		return tx, func(c context.Context) error { return runtime.ExplainDetachedRollback(c, tx.Rollback) }, nil
+		return tx, done, nil
 	}
 	return nil, nil, runtime.ErrExplainNoTx
 }

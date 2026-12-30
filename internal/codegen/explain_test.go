@@ -284,9 +284,8 @@ func TestGenerate_ExplainDialectFlavors(t *testing.T) {
 			"db.ExecContext(c, sp.Rollback)", "db.ExecContext(c, sp.Release)",
 			"BeginTx(context.Context, *sql.TxOptions) (*sql.Tx, error)",
 			"runtime.ErrExplainNoTx",
-			"runtime.ExplainRollback(ctx, err, func(c context.Context) error {",
-			"!errors.Is(rerr, sql.ErrTxDone)",
-			"func(c context.Context) error { return runtime.ExplainDetachedRollback(c, tx.Rollback) }",
+			"runtime.ExplainRollback(ctx, err, done)",
+			"runtime.ExplainOwnTx(ctx, func(c context.Context) (*sql.Tx, error) { return db.BeginTx(c, nil) })",
 		} {
 			if !strings.Contains(db, want) {
 				t.Errorf("mysql db.gen.go missing %q:\n%s", want, db)

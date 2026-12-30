@@ -953,8 +953,13 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   the EXPLAIN's error when there is one. Never go back to reporting it
   only when the EXPLAIN succeeded: inside a caller's transaction the
   caller would commit the explained statement. A successful rollback
-  leaves the driver's error unchanged. `sql.ErrTxDone` stays exempt (the
-  transaction has ended; nothing is left to commit). Both sentinels
+  leaves the driver's error unchanged. `sql.ErrTxDone` is NOT exempt:
+  it does not say whether a caller's `*sql.Tx` was committed or rolled
+  back. sqletch's own database/sql transaction is begun through
+  `runtime.ExplainOwnTx`, under a context the call's cancellation does
+  not end once `BeginTx` has returned: database/sql would otherwise
+  roll it back itself and drop the rollback's error. Never begin it
+  under the call's context. Both sentinels
   are no pre-SQL rejections: no observer event, no otel label.
 - `codegen.Options.Explain` must be set for StyleQuestion (MySQL and
   SQLite share it); zero is only inferred as PostgreSQL for

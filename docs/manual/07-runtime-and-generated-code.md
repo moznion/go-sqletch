@@ -151,19 +151,42 @@ plan, err = q.ExplainSearchUsers(ctx, arg, runtime.ExplainOptions{
 
   - **Your transaction (`WithTx`).** Never commit it. The rollback
     statements sqletch sent have returned before `Explain<Query>`
-    returned, also when the cleanup deadline expired, so nothing else
-    is using your transaction or its connection. Roll it back with
-    your usual call, on the goroutine that owns it:
+    returned, so nothing else is using your transaction or its
+    connection. Roll it back with your usual call, on the goroutine
+    that owns it:
 
     ```go
-    if _, err := q.WithTx(tx).ExplainUpdateUser(ctx, arg, runtime.ExplainOptions{Analyze: true}); errors.Is(err, runtime.ErrExplainRollback) {
-    	_ = tx.Rollback() // never commit: the explained UPDATE may still be in tx
+    _, err := q.WithTx(tx).ExplainUpdateUser(ctx, arg, runtime.ExplainOptions{Analyze: true})
+    if errors.Is(err, runtime.ErrExplainRollback) {
+    	// Never commit: the explained UPDATE may still be in tx.
+    	_ = tx.Rollback()    // database/sql (*sql.Tx)
+    	_ = tx.Rollback(ctx) // pgx (pgx.Tx); use a context that has not ended
     }
     ```
 
-    If that rollback fails as well, the connection is broken: close
-    it (or release it to the pool, which drops it) and let the server
-    discard the transaction with it.
+    The error tells two cases apart:
+
+    - The rollback statement returned an error (the error carries the
+      driver's or server's error). The transaction is usually still
+      open with the explained statement in it, and your rollback
+      removes it.
+    - The cleanup deadline expired (the error carries
+      `context.DeadlineExceeded` from the rollback, not only from the
+      EXPLAIN). The driver has given up the statement and returned,
+      but the server may still be working on it, and most drivers
+      close the connection at that point. Your rollback then fails
+      too, or is not sent.
+
+    If your rollback fails as well, do not send anything else on that
+    transaction: close its connection (or release it to the pool,
+    which drops a broken one) and let the server discard the
+    transaction with it.
+
+    On database/sql the error can carry `sql.ErrTxDone`: your
+    transaction ended while `Explain<Query>` ran. If the context you
+    began it under ended, database/sql rolled it back and dropped that
+    rollback's error. If your code committed it from another
+    goroutine, the explained statement is committed.
   - **sqletch's transaction (`Queries` on a pool, `*sql.DB`, a
     connection).** There is nothing for you to roll back. On
     database/sql the error can also satisfy
