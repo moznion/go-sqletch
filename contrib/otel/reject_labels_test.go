@@ -36,7 +36,7 @@ var rejectSentinels = map[string]error{
 
 // notRejections are returned by the Explain methods only, which report
 // nothing to the observer.
-var notRejections = []string{"ErrExplainNoTx", "ErrExplainRollback", "ErrExplainUnsupported"}
+var notRejections = []string{"ErrExplainNoTx", "ErrExplainRollback", "ErrExplainRollbackAbandoned", "ErrExplainUnsupported"}
 
 // runtimeDir is the runtime package this module builds against (the
 // replace directive in go.mod).

@@ -24,12 +24,13 @@
 //     is the EXPLAIN surface (design doc 22): [ExplainOptions],
 //     [ExplainFormat], [Plan], [SQLitePlanRow],
 //     [ErrExplainUnsupported], [ErrExplainNoTx], [ErrExplainRollback],
+//     [ErrExplainRollbackAbandoned],
 //     [ExplainRollbackTimeout].
 //
 //   - The GENERATED-CODE CONTRACT — [Frag], [ShapeKey], [Bind],
 //     [Compose] and friends, [ComposedCache], [Expanded],
 //     [ExplainDialect], [ExplainStatement], [ExplainSavepoint],
-//     [ExplainRollback], [SQLitePlan]. These are
+//     [ExplainRollback], [ExplainDetachedRollback], [SQLitePlan]. These are
 //     public only because generated code lives outside this module.
 //     They also follow Go API compatibility within v1, but their
 //     semantics are pinned to the sqletch compiler: after upgrading

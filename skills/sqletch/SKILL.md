@@ -343,7 +343,11 @@ filtered, err := q.FilterUsers(ctx,
   With `runtime.ExplainOptions{Analyze: true}` the statement really runs and
   is rolled back. If the error satisfies
   `errors.Is(err, runtime.ErrExplainRollback)`, that rollback failed or timed
-  out: inside `WithTx`, roll the transaction back and never commit it.
+  out: inside `WithTx`, never commit; roll the transaction back yourself (the
+  failed rollback has returned, so this is not a concurrent call). Without
+  `WithTx` on `database/sql`, `runtime.ErrExplainRollbackAbandoned` beside it
+  means sqletch's own rollback is still running on its connection; there is
+  nothing to roll back.
 
 ## Common diagnostics
 

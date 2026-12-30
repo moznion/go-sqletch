@@ -57,14 +57,28 @@ var (
 	// outside a rolled-back transaction.
 	ErrExplainNoTx = errors.New("sqletch: explain analyze needs a DBTX that can begin a transaction or savepoint")
 	// ErrExplainRollback reports that the rollback after an Analyze
-	// failed or did not finish within [ExplainRollbackTimeout]: the
-	// explained statement ran, and its effects may still be in the
-	// transaction. When the Queries value is bound to a transaction of
-	// yours, roll that transaction back or discard it; committing it
-	// can keep those effects. The error wraps the rollback's own error
-	// and, when the EXPLAIN failed too, is joined with that error:
-	// errors.Is and errors.As reach all of them.
+	// failed: it returned an error, or it did not finish within
+	// [ExplainRollbackTimeout]. The explained statement ran, and its
+	// effects may still be in the transaction. When the Queries value
+	// is bound to a transaction of yours, do not commit it: roll it
+	// back or discard it. The rollback call has returned, so nothing of
+	// sqletch is using that transaction any more, unless the error is
+	// [ErrExplainRollbackAbandoned] as well. The error wraps the
+	// rollback's own error and, when the EXPLAIN failed too, is joined
+	// with that error: errors.Is and errors.As reach all of them.
 	ErrExplainRollback = errors.New("sqletch: explain analyze: rollback failed, the statement's effects may still be in the transaction")
+	// ErrExplainRollbackAbandoned is carried, beside
+	// [ErrExplainRollback], when the call returned at the cleanup
+	// deadline while the rollback was still running. Only a rollback
+	// that takes no context can be abandoned: database/sql's
+	// Tx.Rollback on the transaction sqletch itself opened on a
+	// *sql.DB or *sql.Conn. It never happens inside a transaction of
+	// yours (WithTx), whose rollback statements take the context and
+	// are waited for. The abandoned rollback keeps the transaction's
+	// connection until the driver returns; a context.DeadlineExceeded
+	// in the same error may come from the EXPLAIN and does not say
+	// this.
+	ErrExplainRollbackAbandoned = errors.New("sqletch: explain analyze: rollback still running at the cleanup deadline")
 )
 
 // ExplainRollbackTimeout bounds the rollback after an Analyze. The
@@ -85,29 +99,21 @@ var explainRollbackTimeout = ExplainRollbackTimeout
 // far. Part of the generated-code contract.
 //
 // rollback gets a context that keeps the caller's values, ignores its
-// cancellation and ends after [ExplainRollbackTimeout]. It runs on a
-// goroutine of its own: a rollback that takes no context
-// (database/sql's Tx.Rollback) is abandoned at the deadline, not
-// waited for, and finishes or fails on its own.
+// cancellation and ends after [ExplainRollbackTimeout]. It is called
+// on the caller's goroutine and waited for: when ExplainRollback
+// returns, rollback has returned, so a caller's transaction is never
+// used by two goroutines. The deadline therefore holds for a rollback
+// that honors its context, as the statements pgx and database/sql send
+// do; a rollback that takes none goes through
+// [ExplainDetachedRollback].
 //
-// A rollback that succeeds leaves err as it is. One that fails or is
-// abandoned is always reported, as [ErrExplainRollback] wrapping its
-// error, joined with err when there is one.
+// A rollback that succeeds leaves err as it is. One that fails is
+// always reported, as [ErrExplainRollback] wrapping its error, joined
+// with err when there is one.
 func ExplainRollback(ctx context.Context, err error, rollback func(context.Context) error) error {
 	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), explainRollbackTimeout)
 	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- rollback(c) }()
-	var rerr error
-	select {
-	case rerr = <-done:
-	case <-c.Done():
-		select {
-		case rerr = <-done:
-		default:
-			rerr = c.Err()
-		}
-	}
+	rerr := rollback(c)
 	if rerr == nil {
 		return err
 	}
@@ -116,6 +122,32 @@ func ExplainRollback(ctx context.Context, err error, rollback func(context.Conte
 		return rerr
 	}
 	return errors.Join(err, rerr)
+}
+
+// ExplainDetachedRollback bounds a rollback that takes no context
+// (database/sql's Tx.Rollback) by c, the context [ExplainRollback]
+// hands out. Part of the generated-code contract, and only for a
+// transaction sqletch itself opened: nothing else holds it, so nothing
+// else can use it while the rollback runs.
+//
+// rollback runs on a goroutine of its own. When it returns before c
+// ends, its result is returned unchanged. Otherwise the call returns
+// [ErrExplainRollbackAbandoned] wrapping c's error, and rollback is
+// still running: it ends when the driver returns.
+func ExplainDetachedRollback(c context.Context, rollback func() error) error {
+	done := make(chan error, 1)
+	go func() { done <- rollback() }()
+	select {
+	case err := <-done:
+		return err
+	case <-c.Done():
+	}
+	select {
+	case err := <-done:
+		return err
+	default:
+		return fmt.Errorf("%w: %w", ErrExplainRollbackAbandoned, c.Err())
+	}
 }
 
 // ExplainDialect identifies the EXPLAIN vocabulary generated code

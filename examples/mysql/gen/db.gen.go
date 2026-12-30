@@ -204,7 +204,10 @@ func (q *Queries) explainTx(ctx context.Context) (DBTX, func(context.Context) er
 		if err != nil {
 			return nil, nil, err
 		}
-		return tx, func(context.Context) error { return tx.Rollback() }, nil
+		// Tx.Rollback takes no context: the runtime bounds it. Only
+		// this transaction, which nothing else holds, is ever left
+		// to a rollback that is still running.
+		return tx, func(c context.Context) error { return runtime.ExplainDetachedRollback(c, tx.Rollback) }, nil
 	}
 	return nil, nil, runtime.ErrExplainNoTx
 }
