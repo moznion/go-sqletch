@@ -386,7 +386,7 @@ func TestRun_SQLiteFileURIWithRelativeConfigPath(t *testing.T) {
 			if diagnostics.HasErrors(diags) {
 				t.Fatalf("config: %v", diags)
 			}
-			res, err := Run(context.Background(), cfg, ModeCheck, RunOptions{AllowDestructive: true})
+			res, err := Run(context.Background(), cfg, ModeGenerate, RunOptions{AllowDestructive: true})
 			if err != nil {
 				t.Fatalf("Run: %v", err)
 			}
@@ -423,7 +423,7 @@ func TestRun_SQLiteFileURILocalhostSegmentStaysInProject(t *testing.T) {
 			if diagnostics.HasErrors(diags) {
 				t.Fatalf("config: %v", diags)
 			}
-			res, err := Run(context.Background(), cfg, ModeCheck, RunOptions{AllowDestructive: true})
+			res, err := Run(context.Background(), cfg, ModeGenerate, RunOptions{AllowDestructive: true})
 			if _, statErr := os.Stat(filepath.Join(victim, "esc.db")); statErr == nil {
 				t.Fatalf("the engine created %s, outside the project", filepath.Join(victim, "esc.db"))
 			}
