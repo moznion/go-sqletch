@@ -277,8 +277,10 @@ name (design 14 §17). MySQL and SQLite catalogs carry neither field.
 The PostgreSQL catalog also lists the builtin function names of the
 nullability analyzer that a user-defined function carries
 (`Catalog.ShadowedBuiltins`, from `pg_proc`; design 05 §2b). The field
-exists only in the catalog of a schema that has such a function, and a
-catalog without it is read as having none.
+exists only in the catalog of a schema that has such a function. That
+the snapshot looked for them is stated by the version below (2 and
+later): a catalog of a lower version without the field says nothing
+about such functions.
 
 The PostgreSQL catalog states under which rules the snapshot read the
 facts the nullability analyzer narrows from (`Catalog.Nullability`, a
@@ -286,7 +288,8 @@ version; `cache.NullabilityVersion` is the current one). A change of
 such a rule changes what a correct snapshot of the same schema holds
 and leaves the schema fingerprint as it is, so the version is the only
 thing that tells a catalog taken under the older rule from a current
-one. Version 1 is the rule for `Column.NotNull` above. The version
+one. Version 1 is the rule for `Column.NotNull` above, version 2 adds
+`ShadowedBuiltins`. The version
 rises whenever the snapshot reads such a fact differently or records a
 new one. MySQL and SQLite catalogs do not carry the field
 (`dialect.NullabilityRecord`).

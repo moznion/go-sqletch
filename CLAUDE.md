@@ -1051,7 +1051,7 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   05 §2b): on PostgreSQL `count(bigint)` beats `count("any")` for an
   unqualified call. The snapshot records the collisions
   (`cache.Catalog.ShadowedBuiltins`, omitempty: catalogs without one
-  keep their bytes) for the names in `dialect.NullabilityBuiltins`; a
+  keep their bytes; `cache.NullabilityVersion` 2 says the snapshot looked) for the names in `dialect.NullabilityBuiltins`; a
   name added to `funcWhitelist`/`strictAggs` must be added there too
   (`TestNullabilityBuiltinsCoverEveryGrantingName`). MySQL needs no
   record (`TestMySQLStoredFunctionNeverShadowsBuiltin`).

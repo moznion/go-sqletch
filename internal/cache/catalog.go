@@ -52,7 +52,10 @@ type Catalog struct {
 	// unqualified call (count(bigint) beats count("any")) and return
 	// NULL, so the analyzer grants nothing under a listed name (design
 	// 05 §2b). omitempty, and set only when such a function exists,
-	// keeps every other catalog byte-identical.
+	// keeps every other catalog byte-identical; that the engine was
+	// asked is stated by Nullability (version 2 and later), so a
+	// PostgreSQL catalog without the field and below that version says
+	// nothing about such functions.
 	ShadowedBuiltins []string `json:"shadowed_builtins,omitempty"`
 	Tables           []Table  `json:"tables"`
 }
@@ -71,10 +74,12 @@ const InheritanceVersion = 1
 //
 //	1: Column.NotNull is false for a column whose not-null constraint is
 //	   not validated (PostgreSQL 18 NOT VALID).
+//	2: ShadowedBuiltins lists the user functions that carry a builtin
+//	   name the analyzer grants under; an empty list says there is none.
 //
 // Raise it whenever a snapshot starts to record a fact differently, or
 // a new fact, that the nullability analyzer narrows from.
-const NullabilityVersion = 1
+const NullabilityVersion = 2
 
 // RelName names a relation the way the engine's catalog reports it.
 type RelName struct {
