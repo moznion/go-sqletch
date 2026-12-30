@@ -180,6 +180,48 @@ type UnsettledQualifiers interface {
 	UnsettledQualifiers() []string
 }
 
+// OutputRef is one ORDER BY or GROUP BY item that reads a result column
+// which is a parameter without a cast (see UntypedOutputReader).
+type OutputRef struct {
+	Loc int // byte offset of the item in the parsed SQL
+	// End is the offset just past the item as it is written, by the
+	// engine's own token boundaries: one name, however it is spelled
+	// (`U&"\003Fcolumn\003F"` is one identifier, its UESCAPE clause
+	// included), or one integer with the signs and parentheses the engine
+	// folds into it (`-(-1)`). 0 when the facade cannot tell.
+	End int
+	// Param is the number of the placeholder that the result column is
+	// (1 for $1).
+	Param int
+	// ImplicitName is set when the item names the column by the name the
+	// engine gives a parameter without an alias: that name, spelled so
+	// that it can follow AS (PostgreSQL `"?column?"`). A cast changes the
+	// column's name, so the fix needs this alias as well. It is the
+	// facade's spelling, not the item's: an item can spell the name in a
+	// form that is several tokens (`U&"\003Fcolumn\003F"`).
+	ImplicitName string
+}
+
+// UntypedOutputReader is an optional Tree capability, for an engine that
+// infers parameter types and lets ORDER BY and GROUP BY read a result
+// column by its name or position. PostgreSQL gives a result column that
+// is nothing but a parameter (`SELECT $1 AS v`) the type text as soon as
+// such an item reads it, and otherwise leaves the type to the clauses
+// analyzed later (LIMIT, OFFSET). An item that is not in every shape
+// therefore makes the parameter's type depend on the shape. Only the
+// PostgreSQL facade has it: the other dialects take parameter types from
+// annotations.
+type UntypedOutputReader interface {
+	// UntypedOutputRefs returns the items of the statement's own ORDER BY
+	// and GROUP BY, grouping sets included, that are a bare name or an
+	// integer and may read such a result column. It over-reports where the
+	// tree does not settle the reading: a GROUP BY name that is also a
+	// column of the FROM clause, and a position behind a star. The query
+	// of an INSERT … SELECT counts as the statement's own. nil for a set
+	// operation, which types its columns before the ORDER BY.
+	UntypedOutputRefs() []OutputRef
+}
+
 // CTEDef is one WITH-list definition.
 type CTEDef struct {
 	Name      string

@@ -418,6 +418,24 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   parameter types per shape; this check is what upholds P1, and
   `FuzzShapesSound_Postgres` tests the whole claim in both directions
   (accepted ⇒ sound, rejected by an interaction ⇒ broken).
+- SQLETCH135 (owner decision 2026-12-28, design 04 §5): on PostgreSQL an
+  ORDER BY / GROUP BY item of an @order-by or @choose block may not
+  read, by name or position, a result column that is a bare parameter
+  (`SELECT :q AS v` + key `v`). It makes `:q` text without binding it,
+  so no interaction shape sees it (nightly finding: `LIMIT :q::bigint`
+  failed in every shape without the key). Refused whether or not the
+  parameter occurs again — do not narrow it to a list of later-analyzed
+  clauses. `dialect.UntypedOutputReader` (PostgreSQL facade only,
+  INSERT … SELECT included) over-reports on purpose; skeleton items stay
+  legal. The facade mirrors findTargetlistEntrySQL92 and
+  flatten_grouping_sets (implicit name `"?column?"`, which the hint
+  keeps as the alias: a name made from the parameter can be reserved,
+  `TestUntypedOutputRef_HintWorksForAReservedParameterName`; GROUP BY rows
+  without ROW and grouping sets at any depth, never ORDER BY rows or
+  explicit ROW). PostgreSQL judges that reading:
+  `TestUntypedOutputRefs_AgreeWithServer` (devdb) prepares every item
+  of a grammar and fails on a miss AND on a needless report. Add a new
+  form to that grammar first, never to the facade alone.
 - `EXPLAIN (GENERIC_PLAN)` output must go through pgconn's raw simple
   query (pgx's Query/Exec layers reject bare $n placeholders).
 

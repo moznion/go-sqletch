@@ -127,7 +127,10 @@ here because the implementation must uphold them:
     in Go). PostgreSQL infers the types again for every shape it
     prepares, so there the premise is established at compile time: a
     template in which a parameter's type depends on the shape is
-    rejected (SQLETCH211), and an explicit cast fixes it.
+    rejected (SQLETCH211), and an explicit cast fixes it. A sort or
+    grouping item of an `@order-by` or `@choose` block that reads a
+    result column which is a parameter without a cast is rejected too
+    (SQLETCH135): it changes the type of a parameter it does not bind.
 -   **P2 — Verbatim fragments, fixed connectives.** Fragments are
     emitted byte-for-byte; `@order-by` keys follow the caller's
     sequence, everything else follows source order. The composer
@@ -455,7 +458,10 @@ cost stays linear in the number of cases. Cases of distinct `@choose`
 parameters can depend on each other — a projection case may need a
 column that only one `GROUP BY` case groups by — so every pair of cases
 from two blocks is verified as well. Case bodies have an empty
-guard set: they may not reference optional-join relations (R3).
+guard set: they may not reference optional-join relations (R3). On
+PostgreSQL an item of an `ORDER BY` or `GROUP BY` case may not read, by
+name or position, a result column that is a parameter without a cast
+(SQLETCH135).
 
 ## Further Constructs
 
@@ -638,7 +644,10 @@ prefix-order-sensitive, which breaks the subset/permutation argument
 (`@choose` remains available there, since every case is verified
 whole); and in statements whose skeleton makes ORDER BY mandatory
 (PostgreSQL's `FETCH FIRST … WITH TIES`), a `@default` is required so
-the clause can never vanish.
+the clause can never vanish. On PostgreSQL a key or `@default` item may
+not read, by name or position, a result column that is a parameter
+without a cast (`SELECT :q AS v` with the key `v`, SQLETCH135): cast
+the parameter in the select list.
 
 ### `expr @in(:param)` — variable-arity membership
 
@@ -1784,8 +1793,14 @@ reachable shape parses, resolves, and type-checks.
     holds the first deciding occurrence: its own shape contains no
     occurrence that the taken shape lacks, so the same occurrence
     decides there. If all these shapes agree on the type, every shape
-    does. `@choose` cases are each checked explicitly, and in pairs
-    across blocks. Boolean combination of
+    does. One kind of item decides a parameter's type without binding
+    it: an `ORDER BY` or `GROUP BY` item that reads, by name or
+    position, a result column that is nothing but a parameter. The
+    server then types that parameter as text before it analyzes `LIMIT`
+    and `OFFSET`. Such an item in an `@order-by` or `@choose` block is
+    rejected (SQLETCH135), so every occurrence that can decide a type
+    belongs to a part that binds the parameter. `@choose` cases are
+    each checked explicitly, and in pairs across blocks. Boolean combination of
     verified, individually parenthesized boolean predicates
     (`@filter-tree`) preserves typing and grouping.
 -   *Result shape*: constant across shapes by R2. *Nullability*:

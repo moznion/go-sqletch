@@ -585,6 +585,49 @@ After all `Desc`s are in hand (from cache or live):
   (not bound, not annotated) is typed by its literal. A parameter bound
   only inside `@predicate` bodies has no params-struct field, so a guard
   on it is refused before this check (`SQLETCH112`, 03).
+- **Items that decide a type without binding the parameter**
+  (`SQLETCH135`, PostgreSQL). The shapes above follow the parts that
+  bind a parameter. An `ORDER BY` or `GROUP BY` item that reads a
+  result column which is nothing but a parameter (`SELECT $1 AS v …
+  ORDER BY v`, also by position) binds nothing and still makes the
+  server type the parameter as text, before it analyzes `LIMIT` and
+  `OFFSET`. In an `@order-by` or `@choose` block the item is not in
+  every shape, so it is rejected. The check needs no catalog and runs
+  with R1 over every rendering (`rules.checkUntypedOutputRefs`): the
+  facade reports the items (`dialect.UntypedOutputReader`, PostgreSQL
+  only, the query of an `INSERT … SELECT` included), and the rule keeps
+  those that lie in such a block's emission. Skeleton items are in
+  every shape and stay legal. The facade reports an item whenever the
+  tree does not settle what it reads: a `GROUP BY` name that is also a
+  column of the `FROM` clause, and a position behind a star. The rule
+  does not ask whether the parameter occurs again: the cast in the
+  select list is always a fix.
+
+  What counts as reading the column follows the server: an item that is
+  one unqualified name or an integer constant, parenthesized or not. A
+  parameter without an alias has the name `"?column?"`; a cast alone
+  gives the column another name, so for an item that reads this name
+  the hint shows the cast with that name as the alias
+  (`:q::text AS "?column?"`), never a name made from the parameter,
+  which can be a reserved word. The facade supplies the alias
+  (`OutputRef.ImplicitName`): an item can spell the name as a
+  Unicode-escaped identifier, which is more than one token. For the
+  same reason the facade also reports where the item ends
+  (`OutputRef.End`, from the server's scanner), so the diagnostic
+  covers the item as the template spells it. `GROUP BY`
+  also takes its items out of grouping sets and out of rows written
+  without `ROW`, at any depth (`GROUP BY (v, u.id)`); a row in
+  `ORDER BY` and an explicit `ROW(…)` are expressions over the `FROM`
+  clause. The server is the judge of this reading:
+  `TestUntypedOutputRefs_AgreeWithServer` (devdb) builds every item of
+  a small grammar up to two levels deep, in both clauses and under
+  several select lists, and prepares each with a `LIMIT $1::bigint`
+  behind it. The statement prepares only if the item typed the
+  parameter, so each one tells whether the facade must report it. An
+  unreported item that types the parameter fails the test, and so does
+  a reported one that does not, outside the two over-reports above. A
+  form the server accepts in these clauses is added to that grammar
+  before the facade handles it.
 
 ## 6. Property test (soundness harness)
 

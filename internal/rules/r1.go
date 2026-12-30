@@ -125,11 +125,13 @@ func CheckR1(profile dialect.LexerProfile, fe dialect.Frontend,
 			}
 		}
 	}
+	untypedSeen := map[int]bool{}
 	for i, r := range rs {
 		if trees[i] == nil {
 			continue
 		}
 		diags = append(diags, checkOrderByContainment(trees[i], r)...)
+		diags = append(diags, checkUntypedOutputRefs(profile, trees[i], r, untypedSeen)...)
 	}
 
 	// @filter-tree conjunct membership runs on the empty-tree rendering

@@ -24,7 +24,7 @@ func (Frontend) Parse(sql string) (dialect.Tree, error) {
 	if err != nil {
 		return nil, toParseError(err)
 	}
-	return &tree{res: res}, nil
+	return &tree{res: res, sql: sql}, nil
 }
 
 // subTree wraps a subquery node (a RangeSubselect body or a CTE body)
@@ -208,6 +208,7 @@ func singleSelect(res *pgquery.ParseResult) *pgquery.SelectStmt {
 
 type tree struct {
 	res  *pgquery.ParseResult // top-level parse; nil for subtrees
+	sql  string               // the parsed text of a top-level parse
 	node *pgquery.Node        // subtree root when res is nil
 }
 
