@@ -120,6 +120,18 @@ gofmt" failure, or — for hostile input — splice arbitrary text into the
 generated struct. The fix is an `AS` alias / `-- @column` name that is a
 valid identifier.
 
+Text that is written into generated code without becoming an identifier
+stays inside what it is written into. A string literal is emitted with
+`%q` (SQL fragments, query names, enum labels). A `//` comment takes
+database-, template- or config-derived text only through
+`codegen.commentText`: text made of printable characters is written as
+it is, and anything else (a line break, another control character,
+U+2028/U+2029, a byte order mark, invalid UTF-8) is written as a Go
+string literal, which is one line. An enum's schema and type name are
+the unconstrained case: a quoted PostgreSQL identifier may contain a
+line break, which would end the comment and turn the rest of the name
+into code of the generated package.
+
 Required arguments (policy parameters, `@filter-tree!`) share the query
 method's outermost scope with every local the body emits, so `argIdent`
 suffixes any name that would collide with one — the fixed locals

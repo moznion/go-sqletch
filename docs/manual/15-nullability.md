@@ -65,6 +65,16 @@ For each result column, in order:
      either side of `FULL JOIN`);
    - sqletch can trust where the database says the column came from
      (see [Provenance](#provenance-when-sqletch-stops-trusting-the-database)).
+   On PostgreSQL 18, `RETURNING old.col` of an `INSERT` (also an upsert)
+   and `RETURNING new.col` of a `DELETE` are always nullable: the row
+   before an insert and the row after a delete do not exist, and the
+   server returns NULL for each of their columns. `old.*` or `new.*`
+   there makes every column of the statement nullable. The same holds
+   for every expression that reads the row as a whole, such as
+   `(old).col`, `col(old)` or `row_to_json(old)`, and for a column that
+   is itself named `old` or `new` and is returned without a qualifier
+   (write `tbl.old` to keep its verdict). In an `UPDATE` both rows exist
+   and the columns keep their verdict.
 3. **An unconditional `col IS NOT NULL` conjunct** in the WHERE clause
    makes that column non-null even when it would otherwise be nullable,
    because WHERE runs after the joins. "Unconditional" means skeleton
@@ -93,8 +103,56 @@ For each result column, in order:
    - `coalesce(…)` with at least one total argument
      (`coalesce(nickname, '')` is non-null; `coalesce(a, b)` over two
      nullable columns is not);
-   - casts of total expressions (not on MySQL, where a failing `CAST`
-     yields NULL);
+   - casts: on SQLite a cast of a total expression. On MySQL none (a
+     failing `CAST` yields NULL). On PostgreSQL a cast function can
+     return NULL (`'null'::jsonb::int` on PostgreSQL 18,
+     `'infinity'::timestamp::time`, a user-defined cast), so a cast
+     is total only when its target is a built-in scalar type written
+     in a spelling that can name nothing else, and it is
+     - written directly on a string literal (`'5'::int`,
+       `interval '1 day'`, `'abc'::varchar(2)`), or
+     - a cast between two such types that PostgreSQL ships a cast for
+       (a user cannot define a cast for such a pair), of: a number,
+       boolean or bit-string literal (`0::bigint`);
+       `x IS [NOT] NULL`, a boolean test, `EXISTS (…)`, and
+       `AND`/`OR`/`NOT` over these (`(x IS NULL)::int`); or another
+       such cast (`'2026-01-01'::timestamp::pg_catalog.date`).
+
+     The types are the integer, floating-point and `numeric` types,
+     `boolean`, `text`, `varchar`, `char`, `bytea`, `uuid`, the bit
+     strings and the date/time types. The spellings that count:
+     - the SQL keywords: `smallint`, `int`/`integer`, `bigint`,
+       `real`, `double precision`/`float`, `numeric`/`decimal`,
+       `boolean`, `char`/`character`, `varchar`/`character varying`,
+       `bit`, `bit varying`, `timestamp`, `time` (each
+       `with`/`without time zone`) and `interval`;
+     - any of the types by its catalog name behind `pg_catalog.`:
+       `pg_catalog.text`, `pg_catalog.date`, `pg_catalog.bytea`,
+       `pg_catalog.uuid`, `pg_catalog.int8`.
+
+     A bare catalog name does not count — `text`, `date`, `int4`,
+     `int8`, `bool`, `float8`, `timestamptz`, `uuid`, `bytea`, and
+     `date '2026-01-01'` — because `search_path` or a temporary type
+     can make it another type: write `'x'::pg_catalog.text`,
+     `'2026-01-01'::pg_catalog.date`,
+     `timestamp with time zone '…'`. A quoted name that spells a SQL
+     type (`1::"bigint"`) names a user type, and a string literal cast
+     to a user type, a domain, an array, `json` or `jsonb` is not total
+     either.
+
+     A conversion PostgreSQL does without a shipped cast is not total,
+     because a user-defined cast can replace it: an integer or a date
+     to text (`1::pg_catalog.text`), text to anything but `varchar` and
+     `char` (`'5'::varchar::int`). Neither are the casts of a
+     `timestamp` (with or without time zone) to `time` (NULL for
+     `infinity`).
+
+     A cast of a column, of an operator expression (`(a = b)::int`),
+     of `coalesce(…)` or of any function call (`count(*)::int`
+     included) is nullable; write
+     `coalesce(<cast>, <literal>)` to get a non-null column, with the
+     literal bare or typed directly in a spelling that counts
+     (`coalesce(n::text, '')`, `coalesce(n::bigint, '0'::bigint)`);
    - `sum`/`min`/`max`/`avg` over a single `NOT NULL` column of a
      non-null-extended table, under a `GROUP BY` without grouping
      sets, `FILTER`, or `OVER` (every group is non-empty, so the
@@ -221,6 +279,31 @@ What this means in practice:
 - **PostgreSQL inheritance**: a child table can drop an inherited
   `NOT NULL`, so a parent with children narrows only under `FROM ONLY`.
   (Partitioned tables are unaffected; partitions cannot drop it.)
+- **PostgreSQL foreign-table partitions and children**: PostgreSQL does
+  not check a foreign table's `NOT NULL`, so a table with a foreign
+  table among its partitions or inheritance children, at any depth,
+  never narrows. A partition read by its own name still does. A name
+  that a foreign table carries, written without a schema, never narrows
+  either, also when another schema has an ordinary table of that name:
+  write the schema (`aux.ft`) to read that table.
+- **PostgreSQL calls with one argument of a user-defined type**:
+  PostgreSQL reads `max(b.p)` as the field `(b.p).max` when `p` is a
+  composite value with a field `max`, and `now(s)` as the column
+  `s.now`. So `sum`, `min`, `max` and `avg` are non-null only over a
+  column of a built-in type (a column of an enum, domain or composite
+  type is nullable under them), and `now` only without an argument.
+  `count` is unaffected.
+- **PostgreSQL functions named like a builtin**: when the schema defines
+  a function named `count`, `now`, `sum`, `min`, `max` or `avg` (in
+  any schema, `pg_catalog` included, with any arguments), PostgreSQL can resolve an unqualified
+  call to it (`count(bigint)` is a closer match than the builtin
+  `count("any")`). Every call under that name is then nullable, the
+  `pg_catalog.`-qualified one included. Give the function another name
+  to get the builtin's verdict back.
+- **PostgreSQL `NOT NULL … NOT VALID`** (PostgreSQL 18): a constraint
+  added with `NOT VALID` does not check the rows that were there, so the
+  column stays nullable until `ALTER TABLE … VALIDATE CONSTRAINT` is in
+  the schema too.
 - **Scalar subqueries in the select list** return NULL when they match
   no row, so they are nullable, whatever column they read.
 - **Views** on PostgreSQL and MySQL are fine: the view itself is

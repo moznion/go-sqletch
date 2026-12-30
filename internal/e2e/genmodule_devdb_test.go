@@ -58,7 +58,7 @@ func TestGeneratedModuleEndToEnd(t *testing.T) {
 	}
 	defer cleanup()
 
-	conn, connCleanup, err := devdb.Acquire(ctx, devdb.Config{DSN: dsn})
+	conn, connCleanup, err := devdb.Acquire(ctx, devdb.Config{DSN: dsn, AllowDestructive: true})
 	if err != nil {
 		t.Fatal(err)
 	}

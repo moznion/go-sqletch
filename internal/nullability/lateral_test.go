@@ -168,7 +168,7 @@ func TestAnalyze_LateralSchemaQualifiedName(t *testing.T) {
 		tbl.Schema = schema
 		return tbl
 	}
-	cat := &cache.Catalog{Tables: []cache.Table{inSchema("public", "ta", oidTA), inSchema("s2", "ta", oidOther)}}
+	cat := &cache.Catalog{Inheritance: cache.InheritanceVersion, Tables: []cache.Table{inSchema("public", "ta", oidTA), inSchema("s2", "ta", oidOther)}}
 	n, null := []dialect.ColumnDesc{col("v", oidTA, 2)}, []bool{true}
 	runLateralCases(t, []foldCase{
 		{name: "schema-qualified name beside a table of another schema", cat: cat, cols: n, want: null,
@@ -401,7 +401,7 @@ func TestAnalyze_MySQLLateralOuterColumn(t *testing.T) {
 func TestAnalyze_LateralCastCall(t *testing.T) {
 	typed := foldTable("ta", oidTA)
 	typed.Cols[0].TypeName, typed.Cols[1].TypeName, typed.Cols[2].TypeName = "int8", "int4", "Mood"
-	cat := &cache.Catalog{Tables: []cache.Table{typed, foldTable("tb", oidTB), foldTable("tc", oidTC)}}
+	cat := &cache.Catalog{Inheritance: cache.InheritanceVersion, Tables: []cache.Table{typed, foldTable("tb", oidTB), foldTable("tc", oidTC)}}
 	v, null := []dialect.ColumnDesc{col("v", oidTA, 2)}, []bool{true}
 	var cases []foldCase
 	for _, item := range []string{

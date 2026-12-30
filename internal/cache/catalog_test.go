@@ -85,3 +85,46 @@ func TestCatalogLookupQualified(t *testing.T) {
 		t.Fatalf("qualified lookup of absent schema = %+v, want nil", l)
 	}
 }
+
+// TestShadowedBuiltinsOmitEmpty pins the byte-identity guarantee: a
+// catalog of a schema without a user function named like a builtin
+// encodes exactly as before the field existed; one with such functions
+// lists the names sorted and without duplicates.
+func TestShadowedBuiltinsOmitEmpty(t *testing.T) {
+	c := &Catalog{SchemaFP: "fp", Tables: []Table{{Schema: "public", Name: "t", OID: 1}}}
+	before, err := EncodeCatalog(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetShadowedBuiltins(nil)
+	c.SetShadowedBuiltins([]string{})
+	after, err := EncodeCatalog(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) || strings.Contains(string(after), "shadowed_builtins") {
+		t.Errorf("no user function must leave the bytes unchanged:\n%s\n%s", before, after)
+	}
+	if c.ShadowsBuiltin("count") {
+		t.Error("ShadowsBuiltin(count) = true on a catalog without the record")
+	}
+
+	c.SetShadowedBuiltins([]string{"now", "count", "now"})
+	if got := strings.Join(c.ShadowedBuiltins, ","); got != "count,now" {
+		t.Errorf("ShadowedBuiltins = %q, want sorted and compacted", got)
+	}
+	b, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"shadowed_builtins":["count","now"]`) {
+		t.Errorf("record missing from %s", b)
+	}
+	if !c.ShadowsBuiltin("count") || c.ShadowsBuiltin("COUNT") || c.ShadowsBuiltin("sum") {
+		t.Error("ShadowsBuiltin must compare names exactly")
+	}
+	c.SetShadowedBuiltins(nil)
+	if cleared, _ := EncodeCatalog(c); string(cleared) != string(before) {
+		t.Errorf("clearing the record must restore the bytes:\n%s", cleared)
+	}
+}

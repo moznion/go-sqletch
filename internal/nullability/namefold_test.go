@@ -33,7 +33,7 @@ func foldTable(name string, oid uint32) cache.Table {
 }
 
 func foldCatalog(extra ...cache.Table) *cache.Catalog {
-	return &cache.Catalog{Tables: append([]cache.Table{foldTable("ta", oidTA), foldTable("tb", oidTB)}, extra...)}
+	return &cache.Catalog{Inheritance: cache.InheritanceVersion, Tables: append([]cache.Table{foldTable("ta", oidTA), foldTable("tb", oidTB)}, extra...)}
 }
 
 func analyzeFold(t *testing.T, p dialect.LexerProfile, fe dialect.Frontend, c *cache.Catalog, sql string, cols []dialect.ColumnDesc) []bool {
@@ -72,7 +72,7 @@ func runFoldCases(t *testing.T, p dialect.LexerProfile, fe dialect.Frontend, cas
 			assertNullable(t, analyzeFold(t, p, fe, c, tc.sql, tc.cols), tc.want)
 			// The verdict must not depend on catalog order: two tables
 			// sharing a "may" key are never collapsed into one.
-			rev := &cache.Catalog{Tables: slices.Clone(c.Tables)}
+			rev := &cache.Catalog{Inheritance: cache.InheritanceVersion, Tables: slices.Clone(c.Tables)}
 			slices.Reverse(rev.Tables)
 			assertNullable(t, analyzeFold(t, p, fe, rev, tc.sql, tc.cols), tc.want)
 		})
@@ -193,7 +193,7 @@ func TestAnalyze_SQLiteNameFold(t *testing.T) {
 			cols: []dialect.ColumnDesc{{Name: "s"}}, want: []bool{false}},
 		// The fold is ASCII-only: `É` is another table.
 		{name: "non-ASCII case variants are distinct",
-			cat:  &cache.Catalog{Tables: []cache.Table{foldTable("é", oidTA), foldTable("É", oidUpper)}},
+			cat:  &cache.Catalog{Inheritance: cache.InheritanceVersion, Tables: []cache.Table{foldTable("é", oidTA), foldTable("É", oidUpper)}},
 			sql:  "SELECT x.n, y.n AS m FROM é AS x LEFT JOIN É AS y ON y.id = x.r",
 			cols: []dialect.ColumnDesc{col("n", oidTA, 2), col("m", oidUpper, 2)}, want: []bool{false, true}},
 	}))
@@ -287,7 +287,7 @@ func TestAnalyze_MySQLNameFold(t *testing.T) {
 			sql:  "SELECT x.r FROM ta AS x WHERE X.r IS NOT NULL",
 			cols: []dialect.ColumnDesc{col("r", oidTA, 3)}, want: []bool{true}},
 		{name: "server fold, not ASCII",
-			cat:  &cache.Catalog{Tables: []cache.Table{foldTable("é", oidTA)}},
+			cat:  &cache.Catalog{Inheritance: cache.InheritanceVersion, Tables: []cache.Table{foldTable("é", oidTA)}},
 			sql:  "SELECT y.n FROM é AS x LEFT JOIN É AS y ON y.id = x.r",
 			cols: []dialect.ColumnDesc{col("n", oidTA, 2)}, want: []bool{true}},
 	}))
@@ -298,7 +298,7 @@ func TestAnalyze_MySQLNameFold(t *testing.T) {
 func TestNameKeys_QualifiedTable(t *testing.T) {
 	ta, other := foldTable("ta", oidTA), foldTable("ta", oidUpper)
 	ta.Schema, other.Schema = "db", "aux"
-	k := newNameKeys(mysql.Profile{}, &cache.Catalog{Tables: []cache.Table{other, ta}})
+	k := newNameKeys(mysql.Profile{}, &cache.Catalog{Inheritance: cache.InheritanceVersion, Tables: []cache.Table{other, ta}})
 	for _, tc := range []struct {
 		schema  string
 		certain bool
@@ -347,7 +347,7 @@ func TestAnalyze_PostgresNamesAreExact(t *testing.T) {
 			sql:  `SELECT x.r, y."R" FROM ta AS x JOIN tu AS y ON 1 = 1 WHERE r IS NOT NULL`,
 			cols: []dialect.ColumnDesc{col("r", oidTA, 3), col("R", oidUpper, 3)}, want: []bool{false, true}},
 		{name: "same table name in two schemas",
-			cat: &cache.Catalog{Tables: []cache.Table{
+			cat: &cache.Catalog{Inheritance: cache.InheritanceVersion, Tables: []cache.Table{
 				{Schema: "aux", Name: "ta", OID: oidUpper, Cols: foldTable("", 0).Cols},
 				{Schema: "public", Name: "ta", OID: oidTA, Cols: foldTable("", 0).Cols},
 			}},

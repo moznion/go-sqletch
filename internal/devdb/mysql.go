@@ -37,6 +37,10 @@ func AcquireMySQL(ctx context.Context, cfg Config) (*gomysqlclient.Conn, func(),
 }
 
 func acquireMySQL(ctx context.Context, cfg Config) (*gomysqlclient.Conn, string, func(), error) {
+	if cfg.guardReset() {
+		// Before the DSN is parsed or dialed: nothing of it is used.
+		return nil, "", func() {}, &DestructiveResetError{Server: "MySQL"}
+	}
 	stopContainer := func() {}
 	dsn := cfg.DSN
 	if dsn == "" {
@@ -44,19 +48,34 @@ func acquireMySQL(ctx context.Context, cfg Config) (*gomysqlclient.Conn, string,
 		if cfg.ServerVersion != "" {
 			image = "mysql:" + cfg.ServerVersion
 		}
-		ctr, err := tcmysql.Run(ctx, image,
-			tcmysql.WithDatabase("sqletch"),
-			tcmysql.WithUsername("sqletch"),
-			tcmysql.WithPassword("sqletch"),
-		)
+		// Loopback-only ports and a random password (container.go). The
+		// image gives root the same password; 33060 is the X protocol
+		// port the module exposes beside 3306.
+		password, err := containerPassword()
+		if err != nil {
+			return nil, "", func() {}, err
+		}
+		publish, err := LoopbackPublish(ctx, "3306/tcp", "33060/tcp")
 		if err != nil {
 			return nil, "", func() {}, fmt.Errorf("start MySQL dev database container: %w", err)
 		}
+		ctr, err := tcmysql.Run(ctx, image,
+			tcmysql.WithDatabase("sqletch"),
+			tcmysql.WithUsername("sqletch"),
+			tcmysql.WithPassword(password),
+			publish,
+		)
+		if err != nil {
+			// Run can fail after the container exists.
+			_ = testcontainers.TerminateContainer(ctr)
+			return nil, "", func() {}, fmt.Errorf("start MySQL dev database container: %w", err)
+		}
 		stopContainer = func() { _ = testcontainers.TerminateContainer(ctr) }
+		// The DSN holds the password: it is never put into an error.
 		dsn, err = ctr.ConnectionString(ctx)
 		if err != nil {
 			stopContainer()
-			return nil, "", func() {}, err
+			return nil, "", func() {}, fmt.Errorf("locate MySQL dev database container: %w", err)
 		}
 	}
 
@@ -91,10 +110,6 @@ func acquireMySQL(ctx context.Context, cfg Config) (*gomysqlclient.Conn, string,
 	}
 
 	if hasSchema(cfg.SchemaSQL) {
-		if cfg.guardReset() {
-			closeAll()
-			return nil, "", func() {}, &DestructiveResetError{Server: "MySQL"}
-		}
 		if err := resetMySQL(conn); err != nil {
 			closeAll()
 			return nil, "", func() {}, fmt.Errorf("reset dev database schema: %w", err)

@@ -1,0 +1,169 @@
+package codegen
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/moznion/go-sqletch/internal/diagnostics"
+	"github.com/moznion/go-sqletch/internal/dialect"
+)
+
+// A quoted PostgreSQL identifier may contain any character, and an enum's
+// type name, schema name and labels reach the generated file from the
+// database. None of them may leave the comment or string literal it is
+// written into: the generated package must declare exactly what it
+// declares for an ordinary name.
+
+// hostilePayloads are texts that would end a comment or a literal if
+// they were written into one unescaped. The tests append a function
+// declaration and a comment opener to each.
+var hostilePayloads = map[string]string{
+	"newline":       "\n",
+	"cr":            "\r",
+	"crlf":          "\r\n",
+	"u2028":         "\u2028\n",
+	"u2029":         "\u2029\n",
+	"block-comment": "*/\n",
+	"backquote":     "`\n",
+	"double-quote":  "\"\n",
+	"nul":           "\x00\n",
+	"invalid-utf8":  "\xff\n",
+	"bom":           "\ufeff\n",
+}
+
+const injectedDecl = "func init() { panic(\"INJECTED\") }\n//"
+
+// declNames lists a generated file's top-level declarations, parsed the
+// way the Go toolchain reads the file.
+func declNames(t *testing.T, name string, src []byte) []string {
+	t.Helper()
+	f, err := parser.ParseFile(token.NewFileSet(), name, src, parser.ParseComments|parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatalf("%s does not parse: %v\n----\n%s", name, err, src)
+	}
+	var out []string
+	for _, d := range f.Decls {
+		switch d := d.(type) {
+		case *ast.FuncDecl:
+			out = append(out, "func "+d.Name.Name)
+		case *ast.GenDecl:
+			for _, s := range d.Specs {
+				switch s := s.(type) {
+				case *ast.TypeSpec:
+					out = append(out, "type "+s.Name.Name)
+				case *ast.ValueSpec:
+					for _, n := range s.Names {
+						out = append(out, d.Tok.String()+" "+n.Name)
+					}
+				case *ast.ImportSpec:
+					out = append(out, "import "+s.Path.Value)
+				}
+			}
+		}
+	}
+	return out
+}
+
+func hostileEnumFiles(t *testing.T, schema, typname string, labels []string) map[string][]byte {
+	t.Helper()
+	sev := dialect.TypeRef{OID: 16400, Name: typname,
+		Ext: &dialect.TypeExt{Schema: schema, Kind: dialect.TypeKindEnum, Labels: labels}}
+	in := enumInput(t, "-- name: ListSev :many\nSELECT id, sev FROM ev LIMIT 10;\n", nil,
+		[]dialect.ColumnDesc{{Name: "id", Type: int8Type}, {Name: "sev", Type: sev}}, []bool{false, false}, nil)
+	files, diags := generateEnums(t, []QueryInput{in})
+	if slices.ContainsFunc(diags, func(d diagnostics.Diagnostic) bool { return d.Severity == diagnostics.Error }) {
+		t.Fatalf("diagnostics: %+v", diags)
+	}
+	return files
+}
+
+func TestGenerate_EnumNamesCannotLeaveTheirComment(t *testing.T) {
+	for _, name := range sortedKeys(hostilePayloads) {
+		payload := hostilePayloads[name] + injectedDecl
+		for _, tc := range []struct {
+			where, schema, typname string
+		}{
+			{"type name", "public", "sev" + payload},
+			{"schema name", "s" + payload, "sev"},
+		} {
+			t.Run(name+"/"+tc.where, func(t *testing.T) {
+				files := hostileEnumFiles(t, tc.schema, tc.typname, []string{"low", "high"})
+				src := files["enums.gen.go"]
+				got := declNames(t, "enums.gen.go", src)
+				if len(got) != 3 || !strings.HasPrefix(got[0], "type ") ||
+					!strings.HasPrefix(got[1], "const ") || !strings.HasPrefix(got[2], "const ") {
+					t.Errorf("enums.gen.go declares %q, want one type and its two constants\n----\n%s", got, src)
+				}
+				for _, fname := range sortedKeys(files) {
+					if slices.Contains(declNames(t, fname, files[fname]), "func init") {
+						t.Errorf("%s declares the payload's function\n----\n%s", fname, files[fname])
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestGenerate_EnumLabelsCannotLeaveTheirLiteral(t *testing.T) {
+	for _, name := range sortedKeys(hostilePayloads) {
+		t.Run(name, func(t *testing.T) {
+			label := "a" + hostilePayloads[name] + injectedDecl
+			src := hostileEnumFiles(t, "public", "sev", []string{label, "b"})["enums.gen.go"]
+			if got := declNames(t, "enums.gen.go", src); len(got) != 3 {
+				t.Errorf("enums.gen.go declares %q, want one type and its two constants\n----\n%s", got, src)
+			}
+			f, err := parser.ParseFile(token.NewFileSet(), "enums.gen.go", src, parser.SkipObjectResolution)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var lits []string
+			ast.Inspect(f, func(n ast.Node) bool {
+				if bl, ok := n.(*ast.BasicLit); ok && bl.Kind == token.STRING {
+					lits = append(lits, bl.Value)
+				}
+				return true
+			})
+			if len(lits) != 2 || lits[1] != `"b"` {
+				t.Fatalf("string literals = %q, want the two labels", lits)
+			}
+			// The constant's value is the label, whatever it contains.
+			if got, err := strconv.Unquote(lits[0]); err != nil || got != label {
+				t.Errorf("constant value = %q (%v), want the label %q", got, err, label)
+			}
+		})
+	}
+}
+
+// An ordinary name is written as it is: escaping must not change the
+// generated bytes of a project that has no such name.
+func TestCommentText(t *testing.T) {
+	for in, want := range map[string]string{
+		"public":            "public",
+		"event_kind":        "event_kind",
+		"Événement 済 🙂":     "Événement 済 🙂",
+		`we"ird`:            `we"ird`,
+		"a*/b":              "a*/b",
+		"a\nb":              `"a\nb"`,
+		"a\rb":              `"a\rb"`,
+		"a\u2028b":          `"a\u2028b"`,
+		"a\u2029b":          `"a\u2029b"`,
+		"a\x00b":            `"a\x00b"`,
+		"a\xffb":            `"a\xffb"`,
+		"a\ufeffb":          `"a\ufeffb"`,
+		"a\tb":              `"a\tb"`,
+		"q\"\nfunc x(){}//": `"q\"\nfunc x(){}//"`,
+	} {
+		got := commentText(in)
+		if got != want {
+			t.Errorf("commentText(%q) = %s, want %s", in, got, want)
+		}
+		if strings.ContainsAny(got, "\n\r\u2028\u2029\x00") {
+			t.Errorf("commentText(%q) = %q still carries a line break or NUL", in, got)
+		}
+	}
+}
