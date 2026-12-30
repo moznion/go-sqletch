@@ -128,6 +128,7 @@ You never declare this — it follows from where the parameter binds:
 | only inside fragments guarded by *other* parameters | required; the value is simply unused when those fragments are off |
 | only inside `@choose` cases / `@order-by` keys | required; unused when that case/key is not selected |
 | only in a `@when` condition (never in SQL) | required, typed by the literal |
+| in a `@when` condition and in SQL | required, typed by the SQL type; the literal must agree with it ([§5](#5-when--value-conditioned-fragments)) |
 
 Two consequences worth internalising:
 
@@ -549,6 +550,28 @@ against a compile-time literal, evaluated in Go before any SQL is sent.
 Literals are strings (`'…'`, with `''` escapes), integers, or booleans.
 The literal fixes the parameter's Go type; the parameter does not need
 to bind in SQL at all — this is the sanctioned *pure control parameter*.
+A parameter has one Go type, so every `@when` literal compared with it
+in a query must be of one kind: `@when(mode = 'a')` beside
+`@when(mode = 1)` is `SQLETCH025`. Use one kind, or a separate
+parameter.
+
+A `@when` parameter that also binds in SQL (`:param`) takes the Go type
+of its SQL type instead (inferred on PostgreSQL, from `-- @param` on
+MySQL and SQLite), and the generated code compares that value with the
+literal. The literal must agree with it, otherwise `sqletch check`
+reports SQLETCH211:
+
+| Go type of the parameter | Literal that agrees |
+|--------------------------|---------------------|
+| `string` (text types, PostgreSQL `uuid`) | string |
+| `bool` | boolean |
+| integer types | integer that fits the type (`smallint`: at most 32767) |
+| `float32`, `float64` (also PostgreSQL `numeric`, MySQL `decimal`) | integer |
+| anything else (`[]byte`, `time.Time`, enums, `@in` lists) | none |
+
+MySQL `BOOLEAN` is `TINYINT(1)`, an `int8`: compare it with `0` or `1`.
+When no literal agrees, compare a separate control parameter in `@when`
+and keep the bound parameter for the SQL.
 
 **Template**
 
@@ -907,33 +930,65 @@ o.created_at >= :from AND o.created_at < :to
 ORDER BY o.id DESC;
 ```
 
-**Go** — one constructor per predicate, plus `And` / `Or` / `Unscoped`
+**Go** — the query's tree type, one constructor per predicate, plus `And` / `Or` / `Unscoped`
 
 ```go
-func ListOrdersTenant(tenantID int64) runtime.Tree
-func ListOrdersStatusEq(status string) runtime.Tree
-func ListOrdersCreatedIn(from, to time.Time) runtime.Tree
-func ListOrdersUnscoped() runtime.Tree   // renders TRUE — the explicit opt-out
+type ListOrdersScope struct{ /* opaque */ }   // <Query><Param>
+
+func ListOrdersTenant(tenantID int64) ListOrdersScope
+func ListOrdersStatusEq(status string) ListOrdersScope
+func ListOrdersCreatedIn(from, to time.Time) ListOrdersScope
+func ListOrdersUnscoped() ListOrdersScope   // renders TRUE — the explicit opt-out
 
 // The tree is an argument of a value type, so both ways of forgetting
 // it are refused by the compiler: omitting it is "not enough arguments",
-// and `nil` is not a runtime.Tree.
+// and `nil` is not a ListOrdersScope.
 func (q *Queries) ListOrders(
     ctx context.Context,
-    scope runtime.Tree,           // @filter-tree!; ListOrdersUnscoped() opts out
+    scope ListOrdersScope,        // @filter-tree!; ListOrdersUnscoped() opts out
     arg ListOrdersParams,
 ) ([]ListOrdersRow, error)
 ```
 
-The one zero that still compiles is `runtime.Tree{}`, written out in
-full — not something a caller produces by accident. It is refused at
-runtime with `ErrFilterRequired`. `Unscoped()` remains how you say "no
-scope" deliberately, and the two are distinguishable: `Tree{}` means
-the caller did not decide.
+The one zero that still compiles is `gen.ListOrdersScope{}`, written
+out in full — not something a caller produces by accident. It is
+refused at runtime with `ErrFilterRequired`. `Unscoped()` remains how
+you say "no scope" deliberately, and the two are distinguishable
+(`IsZero()`): the zero value means the caller did not decide.
+
+Every query has its own tree type, and `gen.And` / `gen.Or` take and
+return one query's type. A predicate is identified inside the tree by
+its position in the query's `@predicate` list, so a tree of another
+query would select other predicates; the compiler refuses to pass one,
+to combine two, and to convert one into the other. `And` / `Or` need
+at least one operand to compile (a slice spread with `leaves...` is
+enough).
+
+`And` and `Or` without operands never remove the filter either:
+
+| Call | Result |
+|---|---|
+| `gen.And()` | the zero `Tree`: `ErrFilterRequired` on `@filter-tree!`, `TRUE` on `@filter-tree` |
+| `gen.Or()` | `ErrTreeEmptyOr` on both, at any depth of the tree, before any SQL is sent |
+
+An `Or` over nothing matches no row, and sqletch composes no SQL for
+that. When the operands come from a list (the tenants a user may read),
+check for the empty list first and skip the query:
+
+```go
+if len(tenantIDs) == 0 {
+    return nil, nil // nothing is visible
+}
+leaves := make([]runtime.Tree, len(tenantIDs))
+for i, id := range tenantIDs {
+    leaves[i] = gen.ListOrdersTenant(id)
+}
+rows, err := q.ListOrders(ctx, gen.Or(leaves...), gen.ListOrdersParams{})
+```
 
 ```go
 // A repository that does not hard-code its filtering:
-func (r *OrderRepo) List(ctx context.Context, scope *runtime.Tree) ([]gen.ListOrdersRow, error) {
+func (r *OrderRepo) List(ctx context.Context, scope gen.ListOrdersScope) ([]gen.ListOrdersRow, error) {
     return r.q.ListOrders(ctx, scope, gen.ListOrdersParams{})
 }
 

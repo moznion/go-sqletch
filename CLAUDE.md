@@ -282,7 +282,12 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
 
 - @when literals: string/integer/boolean; `=`/`!=` (`<>` alias);
   modeled as IfPresent items carrying value atoms so all downstream
-  machinery is shared.
+  machinery is shared. A @when parameter that also binds in SQL is
+  generated with the SQL type's Go type; `rules.CheckWhenLiterals`
+  (in `cli.resolvedChecks`, every dialect) requires the literal to
+  agree with it (SQLETCH211, design 04 §5). It decides from
+  `TypeMap.GoType` only — never add a per-dialect OID list; the Go
+  compiler is its oracle (`TestWhenLiteralAgreement_MatchesGoBuild`).
 - @filter-tree: one block per query (local restriction, documented in
   the spec); WHERE or HAVING conjunct slot, and the conjunct-anchor
   discipline is ENFORCED — directly after an unconditional `AND`,
@@ -295,6 +300,20 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   are constructor arguments, never struct fields; composition caches
   bind PLANS (positions), never values; generated code sets key.Trees
   before composing so OnQuery logs the `;t=` segment.
+  Owner decision 2026-12-29 (breaking, v0.x): generated code has ONE
+  TREE TYPE PER QUERY (`<Query><Param>`, a struct over `runtime.Tree`
+  whose first field `_ [0]*<itself>` makes the underlying types
+  distinct, so no conversion between two queries' types), and
+  `gen.And`/`gen.Or` are generic over one query's type. A leaf is a
+  predicate INDEX: never hand application code a bare `runtime.Tree`
+  again, and never give two queries' tree types one underlying type.
+  `TestGenerate_FilterTreeTypesArePerQuery` compiles the refusals.
+  Owner decision 2026-12-29: a combination without operands is never
+  the opt-out. `And()` = the zero Tree (ErrFilterRequired on
+  `@filter-tree!`); `Or()` = `ErrTreeEmptyOr` on required AND optional
+  trees, at any depth (it matches nothing and no FALSE rendering
+  exists; `checkCaps` refuses it on every entry point, after the caps).
+  Only `Unscoped()` renders TRUE on purpose.
 - @order-by: verification = maximal + @default renderings only (plus the
   interactions below); the full permutation space is enumerated for
   exhaustive/property checks.
@@ -928,9 +947,26 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
 - The EXPLAIN prefix is a constant from `runtime.ExplainStatement`'s
   closed table — never caller text. ANALYZE wraps EVERY statement (not
   just DML; a SELECT can call side-effecting functions) in a
-  rolled-back tx, a savepoint inside a caller's tx (pgx `Tx.Begin`;
-  database/sql `SAVEPOINT sqletch_explain`); no tx ⇒ `ErrExplainNoTx`.
+  rolled-back tx, a savepoint inside a caller's tx (`pgx.Tx` and
+  `*sql.Tx`: the statements of `runtime.ExplainSavepoint`, rollback
+  then release); no tx ⇒ `ErrExplainNoTx`. The savepoint name is new
+  per call (reserved prefix `sqletch_explain_` + 32 random hex digits):
+  MySQL REPLACES a savepoint whose name is set again and PostgreSQL
+  hides the older one, so never emit a fixed name, never build one
+  from caller text, and never use pgx `Tx.Begin` on a caller's
+  `pgx.Tx` (its `sp_<n>` savepoint stays set after the rollback).
   SQLite: ANALYZE ⇒ `ErrExplainUnsupported` before any DB work.
+- Every ANALYZE scope ends through `runtime.ExplainRollback` (design 22
+  §6.2): the rollback runs under `WithTimeout(WithoutCancel(ctx),
+  runtime.ExplainRollbackTimeout)` (30s, on its own goroutine because
+  `sql.Tx.Rollback` takes no context), and a rollback that fails or
+  times out is ALWAYS reported as `ErrExplainRollback`, joined with
+  the EXPLAIN's error when there is one. Never go back to reporting it
+  only when the EXPLAIN succeeded: inside a caller's transaction the
+  caller would commit the explained statement. A successful rollback
+  leaves the driver's error unchanged. `sql.ErrTxDone` stays exempt (the
+  transaction has ended; nothing is left to commit). The sentinel is
+  not a pre-SQL rejection: no observer event, no otel label.
 - `codegen.Options.Explain` must be set for StyleQuestion (MySQL and
   SQLite share it); zero is only inferred as PostgreSQL for
   StyleDollar. `opts` is reserved in `argIdent`; `explain`/`explainTx`

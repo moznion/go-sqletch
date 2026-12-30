@@ -39,7 +39,8 @@ type Observer interface {
 	// ObserveReject fires from generated code when a call is refused
 	// before any SQL is sent: [ErrChooseRequired], [ErrOrderKey],
 	// [ErrFilterRequired], [ErrTreeTooLarge], [ErrTreePredicate],
-	// [ErrShapeKeyLimit]. Classify with errors.Is, never by message.
+	// [ErrTreeArity], [ErrTreeEmptyOr], [ErrShapeKeyLimit],
+	// [ErrShapeNotExpanded]. Classify with errors.Is, never by message.
 	ObserveReject(ctx context.Context, query string, err error)
 }
 

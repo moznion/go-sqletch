@@ -1,10 +1,14 @@
 package runtime
 
 import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // ExplainFormat selects the plan representation an Explain<Query>
@@ -52,7 +56,67 @@ var (
 	// neither a transaction nor a savepoint: ANALYZE is never run
 	// outside a rolled-back transaction.
 	ErrExplainNoTx = errors.New("sqletch: explain analyze needs a DBTX that can begin a transaction or savepoint")
+	// ErrExplainRollback reports that the rollback after an Analyze
+	// failed or did not finish within [ExplainRollbackTimeout]: the
+	// explained statement ran, and its effects may still be in the
+	// transaction. When the Queries value is bound to a transaction of
+	// yours, roll that transaction back or discard it; committing it
+	// can keep those effects. The error wraps the rollback's own error
+	// and, when the EXPLAIN failed too, is joined with that error:
+	// errors.Is and errors.As reach all of them.
+	ErrExplainRollback = errors.New("sqletch: explain analyze: rollback failed, the statement's effects may still be in the transaction")
 )
+
+// ExplainRollbackTimeout bounds the rollback after an Analyze. The
+// rollback runs even when the call's context has ended, so it cannot
+// take its deadline from that context. Thirty seconds is far above what
+// a rollback of a diagnostic statement needs on a healthy connection
+// (InnoDB undoes row by row, so it is not instant) and still returns
+// the call when the connection hangs. Reaching it is reported as
+// [ErrExplainRollback].
+const ExplainRollbackTimeout = 30 * time.Second
+
+// explainRollbackTimeout is ExplainRollbackTimeout; only this package's
+// tests shorten it.
+var explainRollbackTimeout = ExplainRollbackTimeout
+
+// ExplainRollback runs the rollback that ends an Analyze and returns
+// the error of the whole Explain<Query> call, given err, the error so
+// far. Part of the generated-code contract.
+//
+// rollback gets a context that keeps the caller's values, ignores its
+// cancellation and ends after [ExplainRollbackTimeout]. It runs on a
+// goroutine of its own: a rollback that takes no context
+// (database/sql's Tx.Rollback) is abandoned at the deadline, not
+// waited for, and finishes or fails on its own.
+//
+// A rollback that succeeds leaves err as it is. One that fails or is
+// abandoned is always reported, as [ErrExplainRollback] wrapping its
+// error, joined with err when there is one.
+func ExplainRollback(ctx context.Context, err error, rollback func(context.Context) error) error {
+	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), explainRollbackTimeout)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- rollback(c) }()
+	var rerr error
+	select {
+	case rerr = <-done:
+	case <-c.Done():
+		select {
+		case rerr = <-done:
+		default:
+			rerr = c.Err()
+		}
+	}
+	if rerr == nil {
+		return err
+	}
+	rerr = fmt.Errorf("%w: %w", ErrExplainRollback, rerr)
+	if err == nil {
+		return rerr
+	}
+	return errors.Join(err, rerr)
+}
 
 // ExplainDialect identifies the EXPLAIN vocabulary generated code
 // speaks. The zero value is deliberately not a dialect.
@@ -109,6 +173,36 @@ func ExplainStatement(d ExplainDialect, opts ExplainOptions, sql string) (string
 		return "", fmt.Errorf("%w: %v has no EXPLAIN ANALYZE", ErrExplainUnsupported, d)
 	}
 	return prefix + sql, nil
+}
+
+// explainSavepointPrefix starts every savepoint name sqletch sets
+// inside a caller's transaction. Names with this prefix are reserved.
+const explainSavepointPrefix = "sqletch_explain_"
+
+// SavepointStatements are the three statements of one ANALYZE scope
+// inside a caller's transaction. All three carry the same name.
+type SavepointStatements struct {
+	Savepoint string // SAVEPOINT <name>
+	Rollback  string // ROLLBACK TO SAVEPOINT <name>
+	Release   string // RELEASE SAVEPOINT <name>
+}
+
+// ExplainSavepoint returns the savepoint statements for one
+// Explain<Query> call with Analyze inside a caller's transaction. The
+// name is new on every call — the reserved prefix followed by 32
+// random hexadecimal digits, never caller text — so it cannot equal a
+// savepoint the caller holds: MySQL replaces a savepoint whose name is
+// set again, PostgreSQL hides the older one. It is an unquoted
+// identifier of 48 bytes on both. Part of the generated-code contract.
+func ExplainSavepoint() SavepointStatements {
+	var b [16]byte
+	_, _ = rand.Read(b[:]) // never fails (crypto/rand aborts the program instead)
+	name := explainSavepointPrefix + hex.EncodeToString(b[:])
+	return SavepointStatements{
+		Savepoint: "SAVEPOINT " + name,
+		Rollback:  "ROLLBACK TO SAVEPOINT " + name,
+		Release:   "RELEASE SAVEPOINT " + name,
+	}
 }
 
 // SQLitePlanRow is one row of SQLite's EXPLAIN QUERY PLAN output (the

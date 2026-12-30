@@ -320,6 +320,7 @@ func (g *queryGen) emit(typeNames map[string]string, policyTypes map[string]*pol
 			inParams[c.Param] = true
 		case *template.FilterTree:
 			filter = c
+			claimType(filterTypeName(q.Name, c))
 			claimType(q.Name + "Unscoped")
 			for _, pr := range c.Predicates {
 				claimType(q.Name + GoName(pr.Name))
@@ -482,10 +483,9 @@ func (g *queryGen) emit(typeNames map[string]string, policyTypes map[string]*pol
 			// `!` says the caller must decide: a scope or an explicit
 			// Unscoped(). As an argument, "decide" is not something the
 			// compiler lets them skip.
-			g.sigImports[runtimeImport] = true
 			requiredArgs = append(requiredArgs, requiredArg{
 				name:  argIdent(filter.Param, q.Name),
-				typ:   "runtime.Tree",
+				typ:   filterTypeName(q.Name, filter),
 				expr:  argIdent(filter.Param, q.Name),
 				doc:   "@filter-tree!; " + q.Name + "Unscoped() opts out",
 				param: filter.Param,
@@ -493,7 +493,7 @@ func (g *queryGen) emit(typeNames map[string]string, policyTypes map[string]*pol
 		} else {
 			goName := GoName(filter.Param)
 			if claimField(goName, "@filter-tree("+filter.Param+")") {
-				paramFields = append(paramFields, field{name: goName, typ: "runtime.Tree", comment: " // zero Tree renders TRUE"})
+				paramFields = append(paramFields, field{name: goName, typ: filterTypeName(q.Name, filter), comment: " // zero value renders TRUE"})
 			}
 		}
 	}
@@ -775,7 +775,7 @@ var reservedLocal = regexp.MustCompile(`^(?:ord|oseq|nul)[0-9]+$`)
 // with SQLETCH307.
 var generatedPkgNames = map[string]bool{
 	"DBTX": true, "Queries": true, "Querier": true, "New": true,
-	"And": true, "Or": true, "ShapeSpace": true,
+	"And": true, "Or": true, "filterTreeOf": true, "filterTrees": true, "ShapeSpace": true,
 }
 
 // queriesMethodNames are the methods every generated *Queries carries
@@ -850,10 +850,33 @@ func filterOnlyParam(p *template.Param) bool {
 	return true
 }
 
-// writeFilterConstructors emits the typed predicate constructors and
-// the explicit Unscoped opt-out.
+// filterTypeName is the Go type of a query's @filter-tree value:
+// <Query><Param>, like the spec's gen.ListOrdersScope.
+func filterTypeName(queryName string, filter *template.FilterTree) string {
+	return queryName + GoName(filter.Param)
+}
+
+// writeFilterConstructors emits the query's own tree type, the typed
+// predicate constructors and the explicit Unscoped opt-out. The type is
+// what keeps one query's predicates out of another query's tree: a leaf
+// is a predicate INDEX, so a leaf built for another query would compose
+// as whatever predicate has that index here.
 func (g *queryGen) writeFilterConstructors(w *strings.Builder, filter *template.FilterTree, diags *[]diagnostics.Diagnostic) {
 	q := g.in.Q
+	typ := filterTypeName(q.Name, filter)
+	fmt.Fprintf(w, "// %s is a filter tree over the predicates of @filter-tree(%s) in %s.\n", typ, filter.Param, q.Name)
+	fmt.Fprintf(w, "// Build one with the %s… constructors and combine them with And / Or;\n", q.Name)
+	fmt.Fprint(w, "// a tree of another query is a different type, does not compile here,\n")
+	fmt.Fprint(w, "// and cannot be converted to this one.\n")
+	// The zero-length array of pointers to the type itself gives every
+	// query's type its own underlying type, so Go's struct conversion
+	// (identical underlying types) does not apply between two of them.
+	// It leads the struct: a trailing zero-size field would be padded.
+	fmt.Fprintf(w, "type %s struct {\n\t_    [0]*%s\n\ttree runtime.Tree\n}\n\n", typ, typ)
+	fmt.Fprint(w, "// IsZero reports whether t is the zero value: no tree was supplied.\n")
+	fmt.Fprintf(w, "func (t %s) IsZero() bool { return t.tree.IsZero() }\n\n", typ)
+	fmt.Fprintf(w, "func (t %s) filterTree() runtime.Tree { return t.tree }\n\n", typ)
+	fmt.Fprintf(w, "func (%s) ofFilterTree(t runtime.Tree) %s { return %s{tree: t} }\n\n", typ, typ, typ)
 	for i, pr := range filter.Predicates {
 		var params []string
 		ok := true
@@ -889,15 +912,15 @@ func (g *queryGen) writeFilterConstructors(w *strings.Builder, filter *template.
 		}
 		fmt.Fprintf(w, "// %s%s builds the %q predicate of @filter-tree(%s).\n",
 			q.Name, GoName(pr.Name), pr.Name, filter.Param)
-		fmt.Fprintf(w, "func %s%s(%s) runtime.Tree {\n\treturn runtime.NewLeaf(%d",
-			q.Name, GoName(pr.Name), strings.Join(lowerFirst(params), ", "), i)
+		fmt.Fprintf(w, "func %s%s(%s) %s {\n\treturn %s{tree: runtime.NewLeaf(%d",
+			q.Name, GoName(pr.Name), strings.Join(lowerFirst(params), ", "), typ, typ, i)
 		for _, a := range lowerFirst(args) {
 			fmt.Fprintf(w, ", %s", a)
 		}
-		fmt.Fprint(w, ")\n}\n\n")
+		fmt.Fprint(w, ")}\n}\n\n")
 	}
 	fmt.Fprintf(w, "// %sUnscoped is the explicit, greppable opt-out: it renders TRUE.\n", q.Name)
-	fmt.Fprintf(w, "func %sUnscoped() runtime.Tree { return runtime.Unscoped() }\n\n", q.Name)
+	fmt.Fprintf(w, "func %sUnscoped() %s { return %s{tree: runtime.Unscoped()} }\n\n", q.Name, typ, typ)
 }
 
 // lowerFirst lowercases the leading identifier of each "Name type" (or
@@ -1111,7 +1134,7 @@ func (g *queryGen) writeFunc(w *strings.Builder, paramsName, rowName string,
 		if e := argExpr[filter.Param]; e != "" {
 			filterField = e
 		}
-		fmt.Fprintf(w, "\tq.hookTree(key, %s, sqlText)\n", filterField)
+		fmt.Fprintf(w, "\tq.hookTree(key, %s.tree, sqlText)\n", filterField)
 	} else {
 		fmt.Fprint(w, "\tq.hook(key, sqlText)\n")
 	}
@@ -1172,7 +1195,7 @@ func (g *queryGen) writeFunc(w *strings.Builder, paramsName, rowName string,
 	// hookTree, and the test that pins it).
 	observe := func(indent, rows, errExpr string) string {
 		if filter != nil {
-			return fmt.Sprintf("%sq.observeExecTree(ctx, %q, key, %s, execStart, %s, %s)\n",
+			return fmt.Sprintf("%sq.observeExecTree(ctx, %q, key, %s.tree, execStart, %s, %s)\n",
 				indent, q.Name, filterField, rows, errExpr)
 		}
 		return fmt.Sprintf("%sq.observeExec(ctx, %q, key, execStart, %s, %s)\n", indent, q.Name, rows, errExpr)
@@ -1327,7 +1350,7 @@ func (g *queryGen) writeExplainFunc(w *strings.Builder, paramsName string, choos
 		if e := requiredArgExprs(requiredArgs)[filter.Param]; e != "" {
 			treeField = e
 		}
-		fmt.Fprintf(w, "\tkey.Trees = []string{%s.Encode()}\n", treeField)
+		fmt.Fprintf(w, "\tkey.Trees = []string{%s.tree.Encode()}\n", treeField)
 	}
 	// The query method's deadline (design 23) bounds its EXPLAIN too:
 	// with opts.Analyze the statement really runs, and even a plain
@@ -1433,7 +1456,7 @@ func (g *queryGen) writePreamble(w *strings.Builder, chooses []chooseMeta, order
 		}
 		if filter.Required {
 			// The argument's type keeps `nil` from compiling; this
-			// refuses the one zero that still can, `runtime.Tree{}`.
+			// refuses the one zero that still can, the type's zero value.
 			fmt.Fprintf(w, "\tif %s.IsZero() {\n%s\t}\n",
 				treeField, fail("runtime.ErrFilterRequired", "runtime.ErrFilterRequired"))
 		}
@@ -1445,10 +1468,10 @@ func (g *queryGen) writePreamble(w *strings.Builder, chooses []chooseMeta, order
 		if g.style == runtime.StyleQuestion {
 			method = "GetTreeStyle"
 		}
-		fmt.Fprintf(w, "\tsqlText, binds, err := q.cache.%s(%s%q, %s, key, %s, runtime.TreeCaps{MaxNodes: %d, MaxDepth: %d})\n",
+		fmt.Fprintf(w, "\tsqlText, binds, err := q.cache.%s(%s%q, %s, key, %s.tree, runtime.TreeCaps{MaxNodes: %d, MaxDepth: %d})\n",
 			method, styleArg, q.Name, fragsVar, treeField, g.caps.MaxNodes, g.caps.MaxDepth)
 		fmt.Fprintf(w, "\tif err != nil {\n%s\t}\n", fail("err", "err"))
-		fmt.Fprintf(w, "\targs := runtime.ResolveArgs(binds, []any{%s}, runtime.TreeArgs(%s))\n",
+		fmt.Fprintf(w, "\targs := runtime.ResolveArgs(binds, []any{%s}, runtime.TreeArgs(%s.tree))\n",
 			strings.Join(vals, ", "), treeField)
 	case g.in.ExpandedShapes != nil:
 		fmt.Fprintf(w, "\tsqlText, argIdx, err := runtime.Lookup(%sShapes, key)\n", lowerCamel(q.Name))
@@ -1504,12 +1527,17 @@ func (q *Queries) observeExecTree(ctx context.Context, query string, key runtime
 
 // explainHelperPostgres is db.gen.go's Explain<Query> back end for pgx
 // (design 22). The rollback defer is registered before rows.Close's, so
-// the rows are closed first (LIFO).
+// the rows are closed first (LIFO). runtime.ExplainRollback runs the
+// rollback under the cleanup deadline and reports its failure with
+// runtime.ErrExplainRollback, also when the EXPLAIN failed (§6.2). A caller's pgx.Tx gets the
+// statements of runtime.ExplainSavepoint instead of Tx.Begin: pgx names
+// its savepoint sp_<n> and leaves it set after the rollback, which
+// hides a savepoint of that name the caller holds.
 const explainHelperPostgres = `
 // explain sends the EXPLAIN form of a composed statement (design doc
-// 22). Analyze always runs inside a transaction — a savepoint when the
-// DBTX is itself a pgx.Tx — that is rolled back, whatever the
-// statement; a DBTX that cannot begin one is refused.
+// 22). Analyze always runs inside a transaction (a savepoint inside a
+// caller's pgx.Tx) that is rolled back, whatever the statement; a DBTX
+// that can open neither is refused.
 func (q *Queries) explain(ctx context.Context, query, shapeKey string, opts runtime.ExplainOptions, sqlText string, args []any) (plan runtime.Plan, err error) {
 	stmt, err := runtime.ExplainStatement(runtime.ExplainPostgres, opts, sqlText)
 	if err != nil {
@@ -1517,22 +1545,18 @@ func (q *Queries) explain(ctx context.Context, query, shapeKey string, opts runt
 	}
 	db := q.db
 	if opts.Analyze {
-		b, ok := q.db.(interface {
-			Begin(context.Context) (pgx.Tx, error)
-		})
-		if !ok {
-			return runtime.Plan{}, fmt.Errorf("%s: %w", query, runtime.ErrExplainNoTx)
-		}
-		var tx pgx.Tx
-		if tx, err = b.Begin(ctx); err != nil {
+		var done func(context.Context) error
+		if db, done, err = q.explainTx(ctx); err != nil {
 			return runtime.Plan{}, err
 		}
+		if done == nil {
+			return runtime.Plan{}, fmt.Errorf("%s: %w", query, runtime.ErrExplainNoTx)
+		}
 		defer func() {
-			if rerr := tx.Rollback(context.WithoutCancel(ctx)); rerr != nil && err == nil {
-				plan, err = runtime.Plan{}, rerr
+			if err = runtime.ExplainRollback(ctx, err, done); err != nil {
+				plan = runtime.Plan{}
 			}
 		}()
-		db = tx
 	}
 	rows, err := db.Query(ctx, stmt, args...)
 	if err != nil {
@@ -1553,11 +1577,45 @@ func (q *Queries) explain(ctx context.Context, query, shapeKey string, opts runt
 	return runtime.Plan{Query: query, ShapeKey: shapeKey, SQL: sqlText, Statement: stmt,
 		Format: opts.Format, Analyzed: opts.Analyze, Output: strings.Join(lines, "\n")}, nil
 }
+
+// explainTx opens the rolled-back scope an ANALYZE runs in: a
+// transaction on a connection or pool, a savepoint inside a caller's
+// pgx.Tx. done rolls it back; a nil done means the DBTX can open
+// neither. The savepoint's name is new on every call, so it never hides
+// a savepoint the caller holds, and it is released after the rollback.
+func (q *Queries) explainTx(ctx context.Context) (DBTX, func(context.Context) error, error) {
+	switch db := q.db.(type) {
+	case pgx.Tx:
+		sp := runtime.ExplainSavepoint()
+		if _, err := db.Exec(ctx, sp.Savepoint); err != nil {
+			return nil, nil, err
+		}
+		return db, func(c context.Context) error {
+			if _, err := db.Exec(c, sp.Rollback); err != nil {
+				return err
+			}
+			_, err := db.Exec(c, sp.Release)
+			return err
+		}, nil
+	case interface {
+		Begin(context.Context) (pgx.Tx, error)
+	}:
+		tx, err := db.Begin(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		return tx, tx.Rollback, nil
+	}
+	return nil, nil, nil
+}
 `
 
 // explainHelperMySQL is the database/sql back end for MySQL. A caller's
 // *sql.Tx gets a savepoint rather than a nested transaction (which
-// database/sql cannot open), so that transaction stays usable.
+// database/sql cannot open), so that transaction stays usable. The
+// savepoint's statements come from runtime.ExplainSavepoint, which
+// names it anew on every call: MySQL replaces a savepoint whose name is
+// set again, so a fixed name would take a caller's savepoint away.
 const explainHelperMySQL = `
 // explain sends the EXPLAIN form of a composed statement (design doc
 // 22). Analyze always runs inside a transaction (a savepoint inside a
@@ -1570,15 +1628,23 @@ func (q *Queries) explain(ctx context.Context, query, shapeKey string, opts runt
 	}
 	db := q.db
 	if opts.Analyze {
-		var done func() error
+		var done func(context.Context) error
 		if db, done, err = q.explainTx(ctx); err != nil {
 			return runtime.Plan{}, fmt.Errorf("%s: %w", query, err)
 		}
 		defer func() {
-			// ErrTxDone: database/sql already rolled back (ctx ended);
-			// sqletch never commits, so the effects are gone either way.
-			if rerr := done(); rerr != nil && !errors.Is(rerr, sql.ErrTxDone) && err == nil {
-				plan, err = runtime.Plan{}, rerr
+			err = runtime.ExplainRollback(ctx, err, func(c context.Context) error {
+				// ErrTxDone: the transaction has already ended, so no
+				// transaction is left that could keep the effects.
+				// sqletch never commits its own, which database/sql
+				// rolls back when the context ends.
+				if rerr := done(c); !errors.Is(rerr, sql.ErrTxDone) {
+					return rerr
+				}
+				return nil
+			})
+			if err != nil {
+				plan = runtime.Plan{}
 			}
 		}()
 	}
@@ -1604,19 +1670,20 @@ func (q *Queries) explain(ctx context.Context, query, shapeKey string, opts runt
 
 // explainTx opens the rolled-back scope an ANALYZE runs in: a
 // transaction on a *sql.DB or *sql.Conn, a savepoint inside a caller's
-// *sql.Tx. done rolls it back.
-func (q *Queries) explainTx(ctx context.Context) (DBTX, func() error, error) {
+// *sql.Tx. done rolls it back. The savepoint's name is new on every
+// call, so it never replaces a savepoint the caller holds.
+func (q *Queries) explainTx(ctx context.Context) (DBTX, func(context.Context) error, error) {
 	switch db := q.db.(type) {
 	case *sql.Tx:
-		if _, err := db.ExecContext(ctx, "SAVEPOINT sqletch_explain"); err != nil {
+		sp := runtime.ExplainSavepoint()
+		if _, err := db.ExecContext(ctx, sp.Savepoint); err != nil {
 			return nil, nil, err
 		}
-		return db, func() error {
-			c := context.WithoutCancel(ctx)
-			if _, err := db.ExecContext(c, "ROLLBACK TO SAVEPOINT sqletch_explain"); err != nil {
+		return db, func(c context.Context) error {
+			if _, err := db.ExecContext(c, sp.Rollback); err != nil {
 				return err
 			}
-			_, err := db.ExecContext(c, "RELEASE SAVEPOINT sqletch_explain")
+			_, err := db.ExecContext(c, sp.Release)
 			return err
 		}, nil
 	case interface {
@@ -1626,7 +1693,7 @@ func (q *Queries) explainTx(ctx context.Context) (DBTX, func() error, error) {
 		if err != nil {
 			return nil, nil, err
 		}
-		return tx, tx.Rollback, nil
+		return tx, func(context.Context) error { return tx.Rollback() }, nil
 	}
 	return nil, nil, runtime.ErrExplainNoTx
 }
@@ -1842,12 +1909,34 @@ func (q *Queries) observeReject(ctx context.Context, query string, err error) {
 }
 %s
 %s
+// filterTreeOf is a query's own @filter-tree type.
+type filterTreeOf[T any] interface {
+	filterTree() runtime.Tree
+	ofFilterTree(runtime.Tree) T
+}
+
 // And / Or combine @filter-tree predicates built with the generated
-// per-query constructors.
-var (
-	And = runtime.And
-	Or  = runtime.Or
-)
+// per-query constructors. Every operand is of one query's tree type,
+// which is also the result's type: predicates of two queries do not
+// combine, and a call without operands does not compile.
+func And[T filterTreeOf[T]](ts ...T) T {
+	var zero T
+	return zero.ofFilterTree(runtime.And(filterTrees(ts)...))
+}
+
+// Or is And's disjunctive counterpart.
+func Or[T filterTreeOf[T]](ts ...T) T {
+	var zero T
+	return zero.ofFilterTree(runtime.Or(filterTrees(ts)...))
+}
+
+func filterTrees[T filterTreeOf[T]](ts []T) []runtime.Tree {
+	out := make([]runtime.Tree, len(ts))
+	for i, t := range ts {
+		out[i] = t.filterTree()
+	}
+	return out
+}
 `, pkg, treeHook, shapeSpace)
 }
 
@@ -1962,12 +2051,34 @@ func (q *Queries) observeExecResult(ctx context.Context, query string, key runti
 }
 %s
 %s
+// filterTreeOf is a query's own @filter-tree type.
+type filterTreeOf[T any] interface {
+	filterTree() runtime.Tree
+	ofFilterTree(runtime.Tree) T
+}
+
 // And / Or combine @filter-tree predicates built with the generated
-// per-query constructors.
-var (
-	And = runtime.And
-	Or  = runtime.Or
-)
+// per-query constructors. Every operand is of one query's tree type,
+// which is also the result's type: predicates of two queries do not
+// combine, and a call without operands does not compile.
+func And[T filterTreeOf[T]](ts ...T) T {
+	var zero T
+	return zero.ofFilterTree(runtime.And(filterTrees(ts)...))
+}
+
+// Or is And's disjunctive counterpart.
+func Or[T filterTreeOf[T]](ts ...T) T {
+	var zero T
+	return zero.ofFilterTree(runtime.Or(filterTrees(ts)...))
+}
+
+func filterTrees[T filterTreeOf[T]](ts []T) []runtime.Tree {
+	out := make([]runtime.Tree, len(ts))
+	for i, t := range ts {
+		out[i] = t.filterTree()
+	}
+	return out
+}
 `, pkg, imp.String(), treeHook, shapeSpace)
 }
 

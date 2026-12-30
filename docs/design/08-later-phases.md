@@ -70,8 +70,9 @@ starts; this file records the deltas and the landmines.
   structural-conflict diagnostic when mutually exclusive joins share
   an alias (`SQLETCH121`, "use distinct aliases").
 - codegen: guard evaluation compiles to `arg.Mode == "a"` etc.; typed
-  from the literal; if the param also binds, 04's agreement check
-  covers literal-type vs SQL-type (`SQLETCH211` reused).
+  from the literal; if the param also binds, the field takes the SQL
+  type's Go type and 04 §5's `@when` literal check requires the literal
+  to agree with it on every dialect (`SQLETCH211` reused).
 
 ### `@filter-tree`
 
@@ -120,7 +121,16 @@ runtime's nil/`Unscoped` composition. One block per query remains.
 - rules: predicates have empty guard sets (03 §2 path); probe each
   predicate body as an expression (02 machinery).
 - oracle: maximal rendering conjoins all predicates (existing).
-- codegen: per-predicate typed constructors + `gen.And/Or`.
+- codegen: one tree type per query (`<Query><Param>`, a struct that
+  wraps `runtime.Tree`), per-predicate typed constructors that return
+  it, and generic `gen.And/Or` over one query's type. A leaf holds a
+  predicate INDEX, so the type is what keeps a leaf of another query
+  from composing as another predicate here. The struct's first field
+  is a zero-length array of pointers to the type itself: it gives each
+  query's type its own underlying type, so two of them do not convert
+  into each other. The name is claimed like every generated name
+  (`SQLETCH310` on a collision with the params struct, the row struct
+  or a predicate constructor).
 
 ### `@order-by`
 

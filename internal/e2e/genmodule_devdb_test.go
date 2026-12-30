@@ -438,7 +438,7 @@ func main() {
 	// only way left to arrive without a decision, and it errors before
 	// the DB. Unscoped is the explicit opt-out; And/Or compose the
 	// closed vocabulary.
-	_, err = q.FilterUsers(ctx, sqletchruntime.Tree{}, gen.FilterUsersParams{Limit: 100})
+	_, err = q.FilterUsers(ctx, gen.FilterUsersScope{}, gen.FilterUsersParams{Limit: 100})
 	expect(errors.Is(err, sqletchruntime.ErrFilterRequired), "zero tree rejected by @filter-tree!")
 
 	unscoped, err := q.FilterUsers(ctx, gen.FilterUsersUnscoped(), gen.FilterUsersParams{Limit: 100})
@@ -553,7 +553,7 @@ func main() {
 		gen.FilterUsersParams{Limit: 100}, sqletchruntime.ExplainOptions{})
 	die(err)
 	expect(strings.Contains(tplan.ShapeKey, ";t="), "tree shape key: "+tplan.ShapeKey)
-	_, err = q.ExplainFilterUsers(ctx, sqletchruntime.Tree{}, gen.FilterUsersParams{Limit: 1}, sqletchruntime.ExplainOptions{})
+	_, err = q.ExplainFilterUsers(ctx, gen.FilterUsersScope{}, gen.FilterUsersParams{Limit: 1}, sqletchruntime.ExplainOptions{})
 	expect(errors.Is(err, sqletchruntime.ErrFilterRequired), "explain keeps the zero-tree rejection")
 
 	// ANALYZE executes inside a rolled-back transaction: actual timings
@@ -595,6 +595,38 @@ func main() {
 	inTx, err := qtx.GetUserProfile(ctx, gen.GetUserProfileParams{ID: 2})
 	die(err)
 	expect(inTx.Nickname.TakeOr("") == "in-tx", "savepoint undid only the explained write")
+	die(tx.Rollback(ctx))
+
+	// A savepoint the caller holds survives the ANALYZE, whatever its
+	// name. sp_1 is the name pgx's Tx.Begin would set and leave behind,
+	// hiding the caller's savepoint of that name.
+	tx, err = conn.Begin(ctx)
+	die(err)
+	qtx = q.WithTx(tx)
+	nicknameIn := func() string {
+		p, err := qtx.GetUserProfile(ctx, gen.GetUserProfileParams{ID: 2})
+		die(err)
+		return p.Nickname.TakeOr("<null>")
+	}
+	_, err = qtx.UpdateUserProfile(ctx, gen.UpdateUserProfileParams{ID: 2, Nickname: sqletch.Present(optional.Some("kept"))})
+	die(err)
+	for _, name := range []string{"sp_1", "sqletch_explain"} {
+		_, err = tx.Exec(ctx, "SAVEPOINT "+name)
+		die(err)
+		_, err = qtx.UpdateUserProfile(ctx, gen.UpdateUserProfileParams{ID: 2, Nickname: sqletch.Present(optional.Some("after-savepoint"))})
+		die(err)
+		_, err = qtx.ExplainUpdateUserProfile(ctx,
+			gen.UpdateUserProfileParams{ID: 2, Nickname: sqletch.Present(optional.Some("explained"))},
+			sqletchruntime.ExplainOptions{Analyze: true})
+		die(err)
+		expect(nicknameIn() == "after-savepoint", name+": the explained write is gone, the caller's write stays")
+		_, err = tx.Exec(ctx, "ROLLBACK TO SAVEPOINT "+name)
+		expect(err == nil, fmt.Sprintf("%s: the caller's savepoint still exists after ANALYZE: %v", name, err))
+		expect(nicknameIn() == "kept", name+": rolling back to the caller's savepoint undoes exactly the caller's later write, got "+nicknameIn())
+	}
+	_, err = qtx.UpdateUserProfile(ctx, gen.UpdateUserProfileParams{ID: 2, Nickname: sqletch.Present(optional.Some("usable"))})
+	die(err)
+	expect(nicknameIn() == "usable", "the caller's transaction stays usable")
 	die(tx.Rollback(ctx))
 
 	// A DBTX that cannot begin a transaction never runs ANALYZE.

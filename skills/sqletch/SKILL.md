@@ -233,7 +233,11 @@ ORDER BY u.id ASC
 LIMIT :limit;
 ```
 
-`@when` accepts `=` and `!=` against a string, integer, or boolean literal. A
+`@when` accepts `=` and `!=` against a string, integer, or boolean literal.
+All literals compared with one parameter in a query must be of one kind
+(SQLETCH025): the parameter has one Go type. A
+parameter used only in `@when` is typed by the literal; one that also binds in
+SQL keeps its SQL type, and the literal must be of that type (SQLETCH211). A
 `@key` body has no `ORDER BY` and no `ASC`/`DESC`; the `@default` body has the
 whole clause.
 
@@ -255,6 +259,13 @@ LIMIT :limit;
 ```
 
 One per query, directly after an unconditional `AND`.
+
+Callers combine the generated predicate constructors with `And` / `Or`.
+Only the generated `<Query>Unscoped()` removes the filter. `And()`
+without operands is the zero `Tree` (`ErrFilterRequired` on
+`@filter-tree!`), and `Or()` without operands returns
+`ErrTreeEmptyOr`: when the operands come from a list, return early for
+the empty list instead of running the query.
 
 ### List membership
 
@@ -305,6 +316,10 @@ filtered, err := q.FilterUsers(ctx,
 )
 ```
 
+- A `@filter-tree` value has the query's own type, `gen.<Query><Param>`
+  (`gen.FilterUsersScope`). Build it with that query's predicate constructors,
+  `gen.And` / `gen.Or` and `gen.<Query>Unscoped()`. A tree of another query does
+  not compile, and neither does `gen.And()` without operands.
 - `sqletch.Omittable[T]` (`github.com/moznion/go-sqletch`) means "leave the
   fragment out". `optional.Option[T]` (`github.com/moznion/go-optional`) means
   SQL NULL. An omitted parameter never means `IS NULL`.
@@ -331,6 +346,11 @@ filtered, err := q.FilterUsers(ctx,
   scoped table, for its parent, and for a table that has a child in common
   with it: read the table the policy names.
 - `q.WithTx(tx)` runs queries in a transaction.
+- Every query method has an `Explain<Query>` sibling that returns the plan.
+  With `runtime.ExplainOptions{Analyze: true}` the statement really runs and
+  is rolled back. If the error satisfies
+  `errors.Is(err, runtime.ErrExplainRollback)`, that rollback failed or timed
+  out: inside `WithTx`, roll the transaction back and never commit it.
 
 ## Common diagnostics
 
@@ -340,6 +360,7 @@ filtered, err := q.FilterUsers(ctx,
 | SQLETCH008 | Start the optional conjunct with `AND`, or the optional list item with a comma. |
 | SQLETCH011 | Replace `$1` or `?` with `:name`. |
 | SQLETCH012 | Replace nested blocks with `@if-present(a, b)`. |
+| SQLETCH025 | Write every `@when` literal for the parameter in one kind (string, integer or boolean), or compare a separate parameter. |
 | SQLETCH102 | Split the block so that each holds one conjunct or item. |
 | SQLETCH110 | The guard parameter is also bound outside its block. Remove the guard, or use another parameter. |
 | SQLETCH111 | The guard parameter is not bound in its block. Bind it, or use `@when`. |
@@ -357,7 +378,7 @@ filtered, err := q.FilterUsers(ctx,
 | SQLETCH205 | `check --exhaustive` found a committed cache file that differs from the database. Delete the file the message names and run `sqletch generate`; never edit cache JSON by hand. |
 | SQLETCH206 | The MySQL server at `database.dsn` has a global `sql_mode` that changes how statements are parsed (the message names the modes). Ask the user to remove them on that server; an empty `dsn` uses a disposable database. |
 | SQLETCH210 | The result columns differ between shapes. Give every `@choose` projection case the same names and types, and cast a projected parameter (`:param::text`). |
-| SQLETCH211 | A parameter has different types in different shapes. Write the same cast at every occurrence. |
+| SQLETCH211 | A parameter has different types in different shapes: write the same cast at every occurrence. Or a `@when` literal does not agree with the type of a parameter that also binds in SQL: write a literal of that type (string for text, integer for numbers, `true`/`false` for booleans; MySQL `BOOLEAN` is an integer), or compare a separate control parameter. |
 | SQLETCH213, SQLETCH216 | The annotation contradicts the database. Correct or remove it. |
 | SQLETCH311 | Add the missing `-- @param` or `-- @column`, or cast to a supported type. |
 | SQLETCH323 | A generated file is out of date, missing or left over. Run `sqletch generate`, then `sqletch check` again. Never edit a `*.gen.go` file. |

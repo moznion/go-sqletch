@@ -116,9 +116,9 @@ func (q *Queries) observeExecTree(ctx context.Context, query string, key runtime
 }
 
 // explain sends the EXPLAIN form of a composed statement (design doc
-// 22). Analyze always runs inside a transaction — a savepoint when the
-// DBTX is itself a pgx.Tx — that is rolled back, whatever the
-// statement; a DBTX that cannot begin one is refused.
+// 22). Analyze always runs inside a transaction (a savepoint inside a
+// caller's pgx.Tx) that is rolled back, whatever the statement; a DBTX
+// that can open neither is refused.
 func (q *Queries) explain(ctx context.Context, query, shapeKey string, opts runtime.ExplainOptions, sqlText string, args []any) (plan runtime.Plan, err error) {
 	stmt, err := runtime.ExplainStatement(runtime.ExplainPostgres, opts, sqlText)
 	if err != nil {
@@ -126,22 +126,18 @@ func (q *Queries) explain(ctx context.Context, query, shapeKey string, opts runt
 	}
 	db := q.db
 	if opts.Analyze {
-		b, ok := q.db.(interface {
-			Begin(context.Context) (pgx.Tx, error)
-		})
-		if !ok {
-			return runtime.Plan{}, fmt.Errorf("%s: %w", query, runtime.ErrExplainNoTx)
-		}
-		var tx pgx.Tx
-		if tx, err = b.Begin(ctx); err != nil {
+		var done func(context.Context) error
+		if db, done, err = q.explainTx(ctx); err != nil {
 			return runtime.Plan{}, err
 		}
+		if done == nil {
+			return runtime.Plan{}, fmt.Errorf("%s: %w", query, runtime.ErrExplainNoTx)
+		}
 		defer func() {
-			if rerr := tx.Rollback(context.WithoutCancel(ctx)); rerr != nil && err == nil {
-				plan, err = runtime.Plan{}, rerr
+			if err = runtime.ExplainRollback(ctx, err, done); err != nil {
+				plan = runtime.Plan{}
 			}
 		}()
-		db = tx
 	}
 	rows, err := db.Query(ctx, stmt, args...)
 	if err != nil {
@@ -163,6 +159,37 @@ func (q *Queries) explain(ctx context.Context, query, shapeKey string, opts runt
 		Format: opts.Format, Analyzed: opts.Analyze, Output: strings.Join(lines, "\n")}, nil
 }
 
+// explainTx opens the rolled-back scope an ANALYZE runs in: a
+// transaction on a connection or pool, a savepoint inside a caller's
+// pgx.Tx. done rolls it back; a nil done means the DBTX can open
+// neither. The savepoint's name is new on every call, so it never hides
+// a savepoint the caller holds, and it is released after the rollback.
+func (q *Queries) explainTx(ctx context.Context) (DBTX, func(context.Context) error, error) {
+	switch db := q.db.(type) {
+	case pgx.Tx:
+		sp := runtime.ExplainSavepoint()
+		if _, err := db.Exec(ctx, sp.Savepoint); err != nil {
+			return nil, nil, err
+		}
+		return db, func(c context.Context) error {
+			if _, err := db.Exec(c, sp.Rollback); err != nil {
+				return err
+			}
+			_, err := db.Exec(c, sp.Release)
+			return err
+		}, nil
+	case interface {
+		Begin(context.Context) (pgx.Tx, error)
+	}:
+		tx, err := db.Begin(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		return tx, tx.Rollback, nil
+	}
+	return nil, nil, nil
+}
+
 // ShapeSpace describes each query's reachable shape space, computed
 // at generate time (design doc 18): the enumerable dimensions' shape
 // count, whether that count is exact (large @order-by permutation
@@ -182,9 +209,31 @@ var ShapeSpace = map[string]runtime.ShapeSpaceInfo{
 	"UserAuditActions":  {Enumerable: 1, Exact: true, Unbounded: false},
 }
 
+// filterTreeOf is a query's own @filter-tree type.
+type filterTreeOf[T any] interface {
+	filterTree() runtime.Tree
+	ofFilterTree(runtime.Tree) T
+}
+
 // And / Or combine @filter-tree predicates built with the generated
-// per-query constructors.
-var (
-	And = runtime.And
-	Or  = runtime.Or
-)
+// per-query constructors. Every operand is of one query's tree type,
+// which is also the result's type: predicates of two queries do not
+// combine, and a call without operands does not compile.
+func And[T filterTreeOf[T]](ts ...T) T {
+	var zero T
+	return zero.ofFilterTree(runtime.And(filterTrees(ts)...))
+}
+
+// Or is And's disjunctive counterpart.
+func Or[T filterTreeOf[T]](ts ...T) T {
+	var zero T
+	return zero.ofFilterTree(runtime.Or(filterTrees(ts)...))
+}
+
+func filterTrees[T filterTreeOf[T]](ts []T) []runtime.Tree {
+	out := make([]runtime.Tree, len(ts))
+	for i, t := range ts {
+		out[i] = t.filterTree()
+	}
+	return out
+}

@@ -3,6 +3,7 @@ package runtime
 import (
 	"encoding/json"
 	"errors"
+	"regexp"
 	"testing"
 )
 
@@ -118,5 +119,33 @@ func TestSQLitePlanJSON(t *testing.T) {
 	}
 	if _, err := SQLitePlan(rows, ExplainFormat(3)); !errors.Is(err, ErrExplainUnsupported) {
 		t.Errorf("unknown format: %v", err)
+	}
+}
+
+// A caller's transaction can hold savepoints of its own, and MySQL
+// replaces a savepoint whose name is set again: the ANALYZE savepoint
+// gets a fresh name on every call, built from the reserved prefix and
+// characters generated here.
+func TestExplainSavepoint(t *testing.T) {
+	name := regexp.MustCompile(`^sqletch_explain_[0-9a-f]{32}$`)
+	seen := map[string]bool{}
+	for range 1000 {
+		sp := ExplainSavepoint()
+		m := regexp.MustCompile(`^SAVEPOINT (\S+)$`).FindStringSubmatch(sp.Savepoint)
+		if m == nil || !name.MatchString(m[1]) {
+			t.Fatalf("savepoint statement %q", sp.Savepoint)
+		}
+		// MySQL allows 64 characters, PostgreSQL 63 bytes (a longer
+		// name is truncated there, and two names could then collide).
+		if len(m[1]) > 63 {
+			t.Fatalf("%q exceeds PostgreSQL's 63-byte identifier limit", m[1])
+		}
+		if sp.Rollback != "ROLLBACK TO SAVEPOINT "+m[1] || sp.Release != "RELEASE SAVEPOINT "+m[1] {
+			t.Fatalf("statements disagree on the name: %+v", sp)
+		}
+		if seen[m[1]] {
+			t.Fatalf("name %q handed out twice", m[1])
+		}
+		seen[m[1]] = true
 	}
 }

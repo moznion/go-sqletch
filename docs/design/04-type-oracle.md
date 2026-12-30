@@ -490,6 +490,29 @@ After all `Desc`s are in hand (from cache or live):
   there. The fix is an explicit cast at every occurrence. An interaction
   that the server rejects outright is `SQLETCH201`/`SQLETCH202`, and
   only the first one per query is reported.
+- **`@when` literals** (`rules.CheckWhenLiterals`, in
+  `cli.resolvedChecks`): a parameter that is compared in `@when` and
+  also has a resolved SQL type — the pinned type on Tier 1, the
+  `-- @param` annotation on Tier 2 — is generated with the Go type the
+  dialect's TypeMap gives that SQL type, and the guard compares that
+  field with the literal. The literal must therefore agree with the Go
+  type → `SQLETCH211` at the parameter's first occurrence:
+
+  | Literal | Go type of the parameter |
+  |---------|--------------------------|
+  | string  | `string` |
+  | boolean | `bool` |
+  | integer | an integer type that can hold the value, or a float type |
+
+  Every other Go type (`[]byte`, `time.Time`, a slice, a generated
+  enum type) and a SQL type without a TypeMap entry agree with no
+  literal. On the dialects that expand `@in` lists the list parameter
+  is a slice of its annotated element type. The rule reads the TypeMap
+  result and no per-dialect type list, so it cannot disagree with the
+  field type code generation emits; `TestWhenLiteralAgreement_MatchesGoBuild`
+  compares it with the Go compiler for every parameter type of the
+  three dialects. A parameter without a resolved SQL type is a pure
+  control parameter, typed by its literal.
 
 ## 6. Property test (soundness harness)
 

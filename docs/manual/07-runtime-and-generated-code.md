@@ -28,7 +28,7 @@ rows, err := q.SearchUsers(ctx, gen.SearchUsersParams{...})
   [go-optional](https://github.com/moznion/go-optional) `Option[T]`
   (`None` binds NULL; guarded ones nest as `Omittable[Option[T]]`);
   `@choose` is an enum; `@order-by` a key-constant slice; `@in` a
-  slice; `@filter-tree` a `*runtime.Tree`.
+  slice; `@filter-tree` the query's own tree type, `<Query><Param>`.
 - Row structs: one field per result column; nullable columns are
   `optional.Option[T]` fields (see nullability below). The scan path
   still hands the driver plain `*T` destinations and converts with
@@ -130,10 +130,35 @@ plan, err = q.ExplainSearchUsers(ctx, arg, runtime.ExplainOptions{
 - **`Analyze` never commits.** The statement runs inside a transaction
   that is rolled back — a savepoint when the `Queries` value is already
   bound to a transaction (`WithTx`), so your transaction stays usable.
+  That savepoint gets a new name on every call (`sqletch_explain_`
+  plus 32 random hexadecimal digits) and is released after the
+  rollback, so it never replaces or hides a savepoint of yours; do not
+  name your own savepoints with the `sqletch_explain_` prefix.
   A `DBTX` that can begin neither (a custom wrapper without
   `Begin`/`BeginTx`) gets `runtime.ErrExplainNoTx`. Rollback cannot
   undo non-transactional effects: sequence advances, MyISAM tables,
   side effects of functions the statement calls.
+- **A failed rollback is reported as `runtime.ErrExplainRollback`.**
+  The rollback runs even when the call's context is cancelled or
+  expired, under a deadline of its own
+  (`runtime.ExplainRollbackTimeout`, 30 seconds). When it fails or
+  does not finish in time, the error satisfies
+  `errors.Is(err, runtime.ErrExplainRollback)` and still carries the
+  rollback's error and, if the EXPLAIN failed too, that error. The
+  explained statement may then still be in the transaction: inside a
+  transaction of yours (`WithTx`), roll it back or discard it and do
+  not commit.
+
+  ```go
+  if _, err := q.WithTx(tx).ExplainUpdateUser(ctx, arg, runtime.ExplainOptions{Analyze: true}); errors.Is(err, runtime.ErrExplainRollback) {
+  	_ = tx.Rollback() // never commit: the explained UPDATE may still be in tx
+  }
+  ```
+
+  A deadline that expires during an ANALYZE produces this error too
+  when the driver closes the connection on expiry (pgx by default,
+  go-sql-driver/mysql): the rollback cannot be sent, and the server
+  discards the transaction with the connection.
 - The same pre-SQL errors as the query method apply (zero required
   `@choose`, zero required tree, …).
 - `Plan.ShapeKey` is the key `OnQuery` reports. `Explain<Query>` does
@@ -208,11 +233,10 @@ nullable, and the rewrites that avoid an override are in
 `github.com/moznion/go-sqletch/runtime` has two faces (see its package
 doc, "API contract (v1)"):
 
-- **For you**: `Tree`, `And`/`Or`, the generated predicate
-  constructors and `<Query>Unscoped()`, `TreeCaps`, the sentinel
+- **For you**: `TreeCaps`, the sentinel
   errors above, and the EXPLAIN types (`ExplainOptions`,
   `ExplainFormat`, `Plan`, `ErrExplainUnsupported`,
-  `ErrExplainNoTx`), and the MySQL sql_mode check
+  `ErrExplainNoTx`, `ErrExplainRollback`), and the MySQL sql_mode check
   (`ErrMySQLSQLMode`, `MySQLParseModes`). Filter trees are values — build them in HTTP
   handlers or use-case layers and pass them down; the repository stays
   the only place that knows SQL.

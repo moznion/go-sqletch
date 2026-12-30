@@ -409,7 +409,7 @@ func main() {
 	// @filter-tree!: required, unscoped, composed.
 	// Omitting the scope and passing nil are both compile errors now;
 	// the zero Tree is the only undecided value that reaches here.
-	_, err = q.FilterUsers(ctx, sqletchruntime.Tree{}, gen.FilterUsersParams{Limit: 100})
+	_, err = q.FilterUsers(ctx, gen.FilterUsersScope{}, gen.FilterUsersParams{Limit: 100})
 	expect(errors.Is(err, sqletchruntime.ErrFilterRequired), "zero tree rejected by @filter-tree!")
 	unscoped, err := q.FilterUsers(ctx, gen.FilterUsersUnscoped(), gen.FilterUsersParams{Limit: 100})
 	die(err)
@@ -504,6 +504,34 @@ func main() {
 	expect(nicknameOf(qtx) == "in-tx", "savepoint kept the caller's own write")
 	die(tx.Rollback())
 	expect(nicknameOf(q) == before, "caller's tx rolled back cleanly after the savepoint")
+
+	// A savepoint the caller holds survives the ANALYZE, whatever its
+	// name: MySQL replaces a savepoint when the name is set again, so
+	// the ANALYZE scope must never reuse a name the caller can hold.
+	tx, err = db.BeginTx(ctx, nil)
+	die(err)
+	qtx = q.WithTx(tx)
+	_, err = qtx.UpdateUserProfile(ctx, gen.UpdateUserProfileParams{ID: 2, Nickname: sqletch.Present(optional.Some("kept"))})
+	die(err)
+	for _, name := range []string{"sqletch_explain", "sqletch_explain_"} {
+		_, err = tx.ExecContext(ctx, "SAVEPOINT "+name)
+		die(err)
+		_, err = qtx.UpdateUserProfile(ctx, gen.UpdateUserProfileParams{ID: 2, Nickname: sqletch.Present(optional.Some("after-savepoint"))})
+		die(err)
+		_, err = qtx.ExplainUpdateUserProfile(ctx,
+			gen.UpdateUserProfileParams{ID: 2, Nickname: sqletch.Present(optional.Some("explained"))},
+			sqletchruntime.ExplainOptions{Analyze: true})
+		die(err)
+		expect(nicknameOf(qtx) == "after-savepoint", name+": the explained write is gone, the caller's write stays")
+		_, err = tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT "+name)
+		expect(err == nil, fmt.Sprintf("%s: the caller's savepoint still exists after ANALYZE: %v", name, err))
+		expect(nicknameOf(qtx) == "kept", name+": rolling back to the caller's savepoint undoes exactly the caller's later write")
+	}
+	_, err = qtx.UpdateUserProfile(ctx, gen.UpdateUserProfileParams{ID: 2, Nickname: sqletch.Present(optional.Some("usable"))})
+	die(err)
+	expect(nicknameOf(qtx) == "usable", "the caller's transaction stays usable")
+	die(tx.Rollback())
+	expect(nicknameOf(q) == before, "caller's tx with its own savepoint rolled back cleanly")
 
 	_, err = gen.New(noBegin{db}).ExplainUsersInStatuses(ctx, inArg, sqletchruntime.ExplainOptions{Analyze: true})
 	expect(errors.Is(err, sqletchruntime.ErrExplainNoTx), "ANALYZE without a transaction is refused")

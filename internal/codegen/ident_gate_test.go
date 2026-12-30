@@ -72,7 +72,7 @@ t.tenant_id = :scope_tenant_id
 		t.Fatalf("generate: %+v", diags)
 	}
 	src := string(files["pick.sql.gen.go"])
-	if !strings.Contains(src, "runtimeArg runtime.Tree") {
+	if !strings.Contains(src, "runtimeArg PickRuntime") {
 		t.Errorf("required tree arg not renamed away from the runtime import\n----\n%s", src)
 	}
 	if regexp.MustCompile(`\bruntime runtime\.Tree\b`).MatchString(src) {
@@ -283,6 +283,16 @@ t.tenant_id = :scope_tenant_id
 // a scratch module that requires this repository and runs `go build`.
 func buildGenerated(t *testing.T, pkgs map[string]map[string][]byte) {
 	t.Helper()
+	if out, err := goBuildGenerated(t, pkgs); err != nil {
+		t.Fatalf("generated module failed to build: %v\n%s", err, out)
+	}
+}
+
+// writeGeneratedModule writes pkgs (directory -> file -> content) into a
+// temporary module `sqletchgen` that resolves this repository through a
+// replace directive, and returns its directory.
+func writeGeneratedModule(t *testing.T, pkgs map[string]map[string][]byte) string {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("compile test skipped in -short")
 	}
@@ -331,13 +341,31 @@ func buildGenerated(t *testing.T, pkgs map[string]map[string][]byte) {
 	if err := os.WriteFile(filepath.Join(dir, "go.sum"), parentSum, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	return dir
+}
+
+// goBuildGenerated is buildGenerated returning the compiler's verdict
+// instead of failing, for tests that expect some files not to compile.
+// gcflags are passed to the compiler.
+func goBuildGenerated(t *testing.T, pkgs map[string]map[string][]byte, gcflags ...string) ([]byte, error) {
+	t.Helper()
+	dir := writeGeneratedModule(t, pkgs)
 
 	// Read-only build (the default): the require graph above is complete, so no
 	// module resolution is attempted and GOPROXY=off keeps it hermetic/offline.
-	cmd := exec.Command("go", "build", "./...")
+	args := []string{"build"}
+	if len(gcflags) > 0 {
+		args = append(args, "-gcflags="+strings.Join(gcflags, " "))
+	}
+	cmd := exec.Command("go", append(args, "./...")...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GOFLAGS=-mod=readonly", "GOPROXY=off")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("generated module failed to build: %v\n%s", err, out)
-	}
+	return cmd.CombinedOutput()
+}
+
+// buildGeneratedOutput is goBuildGenerated with the output as a string.
+func buildGeneratedOutput(t *testing.T, pkgs map[string]map[string][]byte) (string, error) {
+	t.Helper()
+	out, err := goBuildGenerated(t, pkgs)
+	return string(out), err
 }

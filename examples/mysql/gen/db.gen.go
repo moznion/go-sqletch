@@ -139,15 +139,23 @@ func (q *Queries) explain(ctx context.Context, query, shapeKey string, opts runt
 	}
 	db := q.db
 	if opts.Analyze {
-		var done func() error
+		var done func(context.Context) error
 		if db, done, err = q.explainTx(ctx); err != nil {
 			return runtime.Plan{}, fmt.Errorf("%s: %w", query, err)
 		}
 		defer func() {
-			// ErrTxDone: database/sql already rolled back (ctx ended);
-			// sqletch never commits, so the effects are gone either way.
-			if rerr := done(); rerr != nil && !errors.Is(rerr, sql.ErrTxDone) && err == nil {
-				plan, err = runtime.Plan{}, rerr
+			err = runtime.ExplainRollback(ctx, err, func(c context.Context) error {
+				// ErrTxDone: the transaction has already ended, so no
+				// transaction is left that could keep the effects.
+				// sqletch never commits its own, which database/sql
+				// rolls back when the context ends.
+				if rerr := done(c); !errors.Is(rerr, sql.ErrTxDone) {
+					return rerr
+				}
+				return nil
+			})
+			if err != nil {
+				plan = runtime.Plan{}
 			}
 		}()
 	}
@@ -173,19 +181,20 @@ func (q *Queries) explain(ctx context.Context, query, shapeKey string, opts runt
 
 // explainTx opens the rolled-back scope an ANALYZE runs in: a
 // transaction on a *sql.DB or *sql.Conn, a savepoint inside a caller's
-// *sql.Tx. done rolls it back.
-func (q *Queries) explainTx(ctx context.Context) (DBTX, func() error, error) {
+// *sql.Tx. done rolls it back. The savepoint's name is new on every
+// call, so it never replaces a savepoint the caller holds.
+func (q *Queries) explainTx(ctx context.Context) (DBTX, func(context.Context) error, error) {
 	switch db := q.db.(type) {
 	case *sql.Tx:
-		if _, err := db.ExecContext(ctx, "SAVEPOINT sqletch_explain"); err != nil {
+		sp := runtime.ExplainSavepoint()
+		if _, err := db.ExecContext(ctx, sp.Savepoint); err != nil {
 			return nil, nil, err
 		}
-		return db, func() error {
-			c := context.WithoutCancel(ctx)
-			if _, err := db.ExecContext(c, "ROLLBACK TO SAVEPOINT sqletch_explain"); err != nil {
+		return db, func(c context.Context) error {
+			if _, err := db.ExecContext(c, sp.Rollback); err != nil {
 				return err
 			}
-			_, err := db.ExecContext(c, "RELEASE SAVEPOINT sqletch_explain")
+			_, err := db.ExecContext(c, sp.Release)
 			return err
 		}, nil
 	case interface {
@@ -195,7 +204,7 @@ func (q *Queries) explainTx(ctx context.Context) (DBTX, func() error, error) {
 		if err != nil {
 			return nil, nil, err
 		}
-		return tx, tx.Rollback, nil
+		return tx, func(context.Context) error { return tx.Rollback() }, nil
 	}
 	return nil, nil, runtime.ErrExplainNoTx
 }
@@ -226,9 +235,31 @@ var ShapeSpace = map[string]runtime.ShapeSpaceInfo{
 	"UsersInStatuses":   {Enumerable: 1, Exact: true, Unbounded: true},
 }
 
+// filterTreeOf is a query's own @filter-tree type.
+type filterTreeOf[T any] interface {
+	filterTree() runtime.Tree
+	ofFilterTree(runtime.Tree) T
+}
+
 // And / Or combine @filter-tree predicates built with the generated
-// per-query constructors.
-var (
-	And = runtime.And
-	Or  = runtime.Or
-)
+// per-query constructors. Every operand is of one query's tree type,
+// which is also the result's type: predicates of two queries do not
+// combine, and a call without operands does not compile.
+func And[T filterTreeOf[T]](ts ...T) T {
+	var zero T
+	return zero.ofFilterTree(runtime.And(filterTrees(ts)...))
+}
+
+// Or is And's disjunctive counterpart.
+func Or[T filterTreeOf[T]](ts ...T) T {
+	var zero T
+	return zero.ofFilterTree(runtime.Or(filterTrees(ts)...))
+}
+
+func filterTrees[T filterTreeOf[T]](ts []T) []runtime.Tree {
+	out := make([]runtime.Tree, len(ts))
+	for i, t := range ts {
+		out[i] = t.filterTree()
+	}
+	return out
+}
