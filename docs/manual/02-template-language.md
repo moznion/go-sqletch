@@ -873,7 +873,9 @@ returns `runtime.ErrOrderKey` before any SQL is sent.
   column that is a parameter without a cast, by name or by position
   (`SQLETCH135`). With `SELECT :q AS v`, the key `v` makes the server
   type `:q` as text; without the key, a later `LIMIT :q` makes it
-  `bigint`, and that shape fails. Write `:q::text AS v`. The same holds
+  `bigint`, and that shape fails. Write `:q::text AS v`; the parameter
+  is then text in every shape, so the `LIMIT` takes a cast of its own,
+  `LIMIT :q::bigint`. The same holds
   for the `ORDER BY` and `GROUP BY` cases of a `@choose`, for a
   parameter without an alias that is sorted by as `"?column?"`, and for
   a `GROUP BY` item inside a row or a grouping set

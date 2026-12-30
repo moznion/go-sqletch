@@ -165,7 +165,8 @@ LIMIT :limit;
 - On PostgreSQL an `@order-by` key or an `ORDER BY`/`GROUP BY` case of a
   `@choose` must not sort or group by a result column that is a bare
   parameter (`SELECT :q AS v` with the key `v` or `1`, SQLETCH135). Cast the
-  parameter in the select list: `:q::text AS v`.
+  parameter in the select list: `:q::text AS v`. An occurrence that needs
+  another type then takes its own cast: `LIMIT :q::bigint`.
 
 ### Partial update
 
@@ -347,7 +348,7 @@ filtered, err := q.FilterUsers(ctx,
 | SQLETCH119 | Guard the `INSERT` column and value identically, in the same order, at the end. |
 | SQLETCH124, SQLETCH125 | A policy cannot scope this query. Usual causes: the scoped table is in a subquery or CTE, behind an optional join, on the nullable side of an outer join next to a `CROSS JOIN`, `NATURAL` or `USING` join (give every join its own `ON`), or has a column alias list (`orders AS o(x, y)`; rename in the select list). Restructure the query (`12-policies.md`); do not opt out without asking. |
 | SQLETCH134 | The query reads a view over a table that a policy scopes. Read the table directly. If the message says the snapshot does not know what the view reads, or does not record which tables inherit from which, run `sqletch generate` against the dev database. For a child table or partition (PostgreSQL), read the table the policy names. Do not add the view or table to the policy or opt out without asking. |
-| SQLETCH135 | A sort key or an `ORDER BY`/`GROUP BY` case reads a result column that is a bare parameter. Cast it in the select list: `:param::text AS name`. If the item is `"?column?"`, write `:param::text AS "?column?"`. |
+| SQLETCH135 | A sort key or an `ORDER BY`/`GROUP BY` case reads a result column that is a bare parameter. Cast it in the select list: `:param::text AS name`, and give an occurrence that needs another type its own cast (`LIMIT :param::bigint`). If the item is `"?column?"`, write `:param::text AS "?column?"`. |
 | SQLETCH201 | PostgreSQL cannot infer the type. Add a cast: `:param::text`. |
 | SQLETCH202 | The database rejected the SQL. Check names and types against the schema files. If the message names two cases, those cases of different `@choose`/`@order-by` blocks do not fit together. |
 | SQLETCH203 | The cache came from another server version. Ask whether to regenerate the whole cache or to match the version. |

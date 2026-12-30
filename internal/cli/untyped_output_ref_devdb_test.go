@@ -111,17 +111,22 @@ func TestUntypedOutputRefs_AgreeWithServer(t *testing.T) {
 		only(true, "GROUPING SETS (X)"), only(true, "GROUPING SETS ((X), (u.id))"), only(true, "GROUPING SETS ((), X)"),
 		only(false, "X DESC"), only(false, "X NULLS FIRST"), only(false, "X USING <"),
 	}
+	// The facade may report an item that does not type $1 in two cases
+	// only, each tied to the atom that is ambiguous. Every other item
+	// under the same select list is held to the server's reading: a
+	// qualified name behind a star, for one, is never a position.
+	positions := func(atom string) bool { return atom == "1" || atom == "2" }
 	lists := []struct {
 		sql       string
-		overOrder bool // the facade may report an item that does not type $1
-		overGroup bool
+		overOrder func(atom string) bool
+		overGroup func(atom string) bool
 	}{
 		{sql: "$1 AS v"},
 		{sql: "$1"},
 		{sql: "$1 AS v, u.name AS w"},
 		{sql: "u.id, $1 AS v"},
-		{sql: "$1 AS name", overGroup: true}, // GROUP BY name reads the FROM clause's column
-		{sql: "u.*, $1 AS v", overOrder: true, overGroup: true}, // positions behind a star
+		{sql: "$1 AS name", overGroup: func(atom string) bool { return atom == "name" }}, // GROUP BY name reads the FROM clause's column
+		{sql: "u.*, $1 AS v", overOrder: positions, overGroup: positions},                // positions behind a star
 	}
 
 	typed, untyped, reported := 0, 0, 0
@@ -157,9 +162,9 @@ func TestUntypedOutputRefs_AgreeWithServer(t *testing.T) {
 	}
 	for _, l := range lists {
 		for _, group := range []bool{false, true} {
-			clause, over := "ORDER BY", l.overOrder
+			clause, overAtom := "ORDER BY", l.overOrder
 			if group {
-				clause, over = "GROUP BY", l.overGroup
+				clause, overAtom = "GROUP BY", l.overGroup
 			}
 			var usable []wrap
 			for _, w := range wraps {
@@ -168,6 +173,7 @@ func TestUntypedOutputRefs_AgreeWithServer(t *testing.T) {
 				}
 			}
 			for _, a := range atoms {
+				over := overAtom != nil && overAtom(a)
 				check(l.sql, over, clause, a)
 				for _, w1 := range usable {
 					check(l.sql, over, clause, w1.of(a))
@@ -309,14 +315,14 @@ func TestUntypedOutputRef_HintWorksForAReservedParameterName(t *testing.T) {
 			if len(diags) != 1 || diags[0].Code != diagnostics.CodeUntypedOutputRef {
 				t.Fatalf("diagnostics = %+v, want one SQLETCH135", diags)
 			}
-			// The rewrite is the hint's text between backquotes.
-			hint := diags[0].Hint
-			open := strings.IndexByte(hint, '`')
-			end := strings.LastIndexByte(hint, '`')
-			if open < 0 || end <= open {
-				t.Fatalf("the hint shows no rewrite: %q", hint)
+			// The rewrite is the first text between backquotes in the
+			// hint; the second shows the cast another occurrence may
+			// need, which this template already has.
+			parts := strings.Split(diags[0].Hint, "`")
+			if len(parts) < 3 {
+				t.Fatalf("the hint shows no rewrite: %q", diags[0].Hint)
 			}
-			rewrite := hint[open+1 : end]
+			rewrite := parts[1]
 			fixed := strings.Replace(src, "SELECT :"+param+" FROM", "SELECT "+rewrite+" FROM", 1)
 			if fixed == src {
 				t.Fatalf("the rewrite %q was not applied", rewrite)

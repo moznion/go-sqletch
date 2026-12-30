@@ -16,8 +16,11 @@ import (
 // occurrences do not tell the two apart.
 //
 // Any such item is refused, whether or not the parameter occurs again:
-// the cast is always a fix, and a list of the clauses that are analyzed
-// after ORDER BY would have to be complete. seen holds the template
+// the cast always makes the type the same in every shape, and a list of
+// the clauses that are analyzed after ORDER BY would have to be
+// complete. The cast fixes the type for the whole statement, so an
+// occurrence that needs another one (LIMIT) takes its own cast; the hint
+// says so. seen holds the template
 // offsets already reported, so that an item is reported once for all
 // renderings.
 func checkUntypedOutputRefs(profile dialect.LexerProfile, tree dialect.Tree, r ast.Rendering,
@@ -68,9 +71,9 @@ func checkUntypedOutputRefs(profile dialect.LexerProfile, tree dialect.Tree, r a
 			// reserved word (`limit`), which no item reads unquoted. The
 			// facade spells it; the item's first token need not be a name
 			// (`U&"…"`).
-			d = d.WithHint("cast the parameter in the select list and keep the column's name, which a cast alone would change: `:%s::text AS %s`", name, ref.ImplicitName)
+			d = d.WithHint("cast the parameter in the select list and keep the column's name, which a cast alone would change: `:%s::text AS %s`; an occurrence that needs another type then takes a cast of its own (`LIMIT :%s::bigint`)", name, ref.ImplicitName, name)
 		} else {
-			d = d.WithHint("cast the parameter in the select list: `:%s::text`", name)
+			d = d.WithHint("cast the parameter in the select list: `:%s::text`; an occurrence that needs another type then takes a cast of its own (`LIMIT :%s::bigint`)", name, name)
 		}
 		diags = append(diags, d)
 	}

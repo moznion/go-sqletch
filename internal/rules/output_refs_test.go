@@ -143,12 +143,21 @@ func TestUntypedOutputRef_SpanIsTheItemInTheTemplate(t *testing.T) {
 	if !strings.Contains(diags[0].Hint, ":q::text") {
 		t.Errorf("the hint must show the cast of :q: %q", diags[0].Hint)
 	}
+	// The cast makes :q text everywhere, which a bare `LIMIT :q` does
+	// not accept: the hint must not read as the whole fix.
+	if !strings.Contains(diags[0].Hint, "LIMIT :q::bigint") {
+		t.Errorf("the hint must say that other occurrences may need their own cast: %q", diags[0].Hint)
+	}
 
 	// The span is the whole item as the template spells it, in an
 	// @order-by key and in a @choose case. A Unicode-escaped identifier
 	// is one item; the escaped spelling is longer than the name it
 	// stands for, so its width can only come from the template.
-	for _, item := range []string{`"?column?"`, `U&"?column?"`, `U&"\003Fcolumn\003F"`, `u&"?column\003F"`, "1"} {
+	// So is an escape character of the item's own (UESCAPE) and a
+	// position the parser folds out of negations: the item ends where
+	// its last token ends, before a direction or a comma.
+	for _, item := range []string{`"?column?"`, `U&"?column?"`, `U&"\003Fcolumn\003F"`, `u&"?column\003F"`, "1",
+		`U&"!003Fcolumn!003F" UESCAPE '!'`, "-(-1)", "- ( - ( 1 ) )", "- -1"} {
 		for _, src := range []string{
 			"-- name: Q :many\nSELECT :q FROM users AS u\n@order-by(sort)\n@key(a)\nu.name\n@key(b)\n" + item + "\n@end\nLIMIT :q::bigint;\n",
 			"-- name: Q :many\nSELECT :q FROM users AS u\n@choose(sort)\n@case(a)\nORDER BY u.name\n@case(b)\nORDER BY u.id, " + item + " DESC\n@end\nLIMIT :q::bigint;\n",

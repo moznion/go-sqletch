@@ -141,9 +141,14 @@ func (t *tree) UntypedOutputRefs() []dialect.OutputRef {
 	return out
 }
 
-// outputRefEnds sets each item's End from the server's scanner: the item
-// is one token there, a Unicode-escaped identifier included, which the
-// lexer profile reads as three.
+// outputRefEnds sets each item's End from the server's scanner. A name
+// is one token there, a Unicode-escaped identifier included (the lexer
+// profile reads it as three), and so is a position. Two items are more:
+// an escaped identifier with an escape character of its own
+// (`U&"…" UESCAPE '!'`), and a position the grammar folded out of
+// negations (`-(-1)` is the constant 1, located at its first sign).
+// The item ends at its last token, never at a direction or comma behind
+// it.
 func (t *tree) outputRefEnds(refs []dialect.OutputRef) {
 	if len(refs) == 0 || t.sql == "" {
 		return
@@ -152,13 +157,55 @@ func (t *tree) outputRefEnds(refs []dialect.OutputRef) {
 	if err != nil {
 		return
 	}
-	ends := map[int]int{}
-	for _, tk := range scan.GetTokens() {
-		ends[int(tk.GetStart())] = int(tk.GetEnd())
+	toks := scan.GetTokens()
+	at := map[int]int{}
+	for i, tk := range toks {
+		at[int(tk.GetStart())] = i
 	}
 	for i := range refs {
-		if end := ends[refs[i].Loc]; end > refs[i].Loc && end <= len(t.sql) {
+		first, ok := at[refs[i].Loc]
+		if !ok {
+			continue
+		}
+		last := first
+		switch toks[first].GetToken() {
+		case pgquery.Token_UIDENT:
+			if first+2 < len(toks) && toks[first+1].GetToken() == pgquery.Token_UESCAPE &&
+				toks[first+2].GetToken() == pgquery.Token_SCONST {
+				last = first + 2
+			}
+		case pgquery.Token_ASCII_45:
+			last = foldedConstEnd(toks, first)
+		}
+		if end := int(toks[last].GetEnd()); end > refs[i].Loc && end <= len(t.sql) {
 			refs[i].End = end
 		}
 	}
+}
+
+// foldedConstEnd returns the index of the last token of a negated
+// integer constant that starts at toks[first]: signs and opening
+// parentheses, the integer, and the parentheses that close the opened
+// ones. Any other sequence is not such a constant and ends at its first
+// token.
+func foldedConstEnd(toks []*pgquery.ScanToken, first int) int {
+	depth := 0
+	for i := first; i < len(toks); i++ {
+		switch toks[i].GetToken() {
+		case pgquery.Token_ASCII_45:
+		case pgquery.Token_ASCII_40:
+			depth++
+		case pgquery.Token_ICONST:
+			for ; depth > 0; depth-- {
+				if i+1 >= len(toks) || toks[i+1].GetToken() != pgquery.Token_ASCII_41 {
+					return first
+				}
+				i++
+			}
+			return i
+		default:
+			return first
+		}
+	}
+	return first
 }
