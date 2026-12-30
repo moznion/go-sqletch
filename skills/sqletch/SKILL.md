@@ -1,6 +1,6 @@
 ---
 name: sqletch
-description: Write, change, and debug sqletch templates - conditional SQL compiled to typed Go by github.com/moznion/go-sqletch. Use when a project has a sqletch.yaml or .sqletch/ directory, when a .sql file or a //sqletch:query const contains @if-present, @when, @choose, @order-by, @filter-tree or @in, when a SQLETCHnnn or SQLETCHLnnn diagnostic appears, when calling code that sqletch generated (sqletch.Present, Omittable, runtime.Tree), or when adding sqletch to a Go project.
+description: Write, change, and debug sqletch templates - conditional SQL compiled to typed Go by github.com/moznion/go-sqletch. Use when a project has a sqletch.yaml or .sqletch/ directory, when a .sql file or a //sqletch:query const contains @if-present, @when, @choose, @order-by, @filter-tree or @in, when a SQLETCHnnn or SQLETCHLnnn diagnostic appears, when calling code that sqletch generated (sqletch.Present, Omittable, gen.And / gen.Or filter trees), or when adding sqletch to a Go project.
 ---
 
 # sqletch
@@ -357,7 +357,9 @@ filtered, err := q.FilterUsers(ctx,
   is rolled back. If the error satisfies
   `errors.Is(err, runtime.ErrExplainRollback)`, that rollback failed or timed
   out: inside `WithTx`, never commit; roll the transaction back yourself (the
-  failed rollback has returned, so this is not a concurrent call). Without
+  failed rollback has returned, so this is not a concurrent call). On
+  `database/sql` the error carries `sql.ErrTxDone` when the transaction ended
+  during the call (its context ended, or other code committed it). Without
   `WithTx` on `database/sql`, `runtime.ErrExplainRollbackAbandoned` beside it
   means sqletch's own rollback is still running on its connection; there is
   nothing to roll back.

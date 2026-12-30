@@ -56,7 +56,9 @@ func (q *Queries) CountByStatus(ctx context.Context, arg CountByStatusParams) ([
 
 // ExplainCountByStatus EXPLAINs the statement CountByStatus would send for these
 // arguments instead of executing it (design doc 22); with
-// opts.Analyze it runs inside a transaction that is rolled back.
+// opts.Analyze it runs inside a transaction that is rolled back. On a
+// Queries bound by WithTx that is a savepoint of your transaction: use
+// the transaction for nothing else until the call returns.
 func (q *Queries) ExplainCountByStatus(ctx context.Context, arg CountByStatusParams, opts runtime.ExplainOptions) (runtime.Plan, error) {
 	var key runtime.ShapeKey
 	sqlText, binds, err := q.cache.GetBindsStyle(runtime.StyleQuestion, "CountByStatus", countByStatusFrags, key)

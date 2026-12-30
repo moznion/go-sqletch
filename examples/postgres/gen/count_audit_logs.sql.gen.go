@@ -45,7 +45,9 @@ func (q *Queries) CountAuditLogs(ctx context.Context, tenantID TenantID, arg Cou
 
 // ExplainCountAuditLogs EXPLAINs the statement CountAuditLogs would send for these
 // arguments instead of executing it (design doc 22); with
-// opts.Analyze it runs inside a transaction that is rolled back.
+// opts.Analyze it runs inside a transaction that is rolled back. On a
+// Queries bound by WithTx that is a savepoint of your transaction: use
+// the transaction for nothing else until the call returns.
 func (q *Queries) ExplainCountAuditLogs(ctx context.Context, tenantID TenantID, arg CountAuditLogsParams, opts runtime.ExplainOptions) (runtime.Plan, error) {
 	var key runtime.ShapeKey
 	sqlText, argIdx := q.cache.Get("CountAuditLogs", countAuditLogsFrags, key)

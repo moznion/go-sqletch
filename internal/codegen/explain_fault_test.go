@@ -20,7 +20,8 @@ import (
 // EXPLAIN, the rollback, both. All four scopes are covered: a pgx
 // transaction of sqletch's own, a savepoint in a caller's pgx.Tx, a
 // database/sql transaction of sqletch's own, a savepoint in a caller's
-// *sql.Tx.
+// *sql.Tx. A fifth scope is a caller's *sql.Tx begun under the call's
+// own context, which database/sql ends when that context does.
 func TestGenerate_ExplainRollbackFaults(t *testing.T) {
 	const tmpl = "-- name: Ids :many\nSELECT t.id FROM t;\n"
 	one := func(opts Options, tm dialect.TypeMap, profile dialect.LexerProfile, ref dialect.TypeRef) map[string][]byte {
@@ -104,6 +105,13 @@ type fault struct {
 	// cancel, when set, is called by the EXPLAIN, which then fails with
 	// the context's error: the call's context ends mid-statement.
 	cancel context.CancelFunc
+	// wait is how long the EXPLAIN stays in the driver after cancel:
+	// time for database/sql to mark a transaction begun under the
+	// cancelled context as done before the rollback is asked for.
+	wait time.Duration
+	// during, when set, is called by the EXPLAIN, which then stays in
+	// the driver for wait and succeeds.
+	during func()
 	// cleanup is the context the rollback ran under (nil when the
 	// driver interface carries none).
 	cleanup context.Context
@@ -113,7 +121,12 @@ type fault struct {
 func (f *fault) query(ctx context.Context) error {
 	if f.cancel != nil {
 		f.cancel()
+		time.Sleep(f.wait)
 		return ctx.Err()
+	}
+	if f.during != nil {
+		f.during()
+		time.Sleep(f.wait)
 	}
 	return f.explain
 }
@@ -184,6 +197,12 @@ func (stubDriver) Open(string) (driver.Conn, error) { return stubConn{}, nil }
 
 type stubConn struct{}
 
+// IsValid and ResetSession make database/sql keep the connection when
+// it rolls a transaction back because its context ended, as it does for
+// go-sql-driver/mysql.
+func (stubConn) IsValid() bool                      { return true }
+func (stubConn) ResetSession(context.Context) error { return nil }
+
 func (stubConn) Prepare(string) (driver.Stmt, error) { return nil, errors.New("no prepare") }
 func (stubConn) Close() error                        { return nil }
 func (stubConn) Begin() (driver.Tx, error)           { return stubTx{}, nil }
@@ -209,7 +228,11 @@ func (stubConn) QueryContext(ctx context.Context, _ string, _ []driver.NamedValu
 
 type stubTx struct{}
 
-func (stubTx) Commit() error { return errors.New("sqletch must never commit") }
+// Commit is only ever the caller's: every scope checks what was sent.
+func (stubTx) Commit() error {
+	current.sent = append(current.sent, "COMMIT")
+	return nil
+}
 func (stubTx) Rollback() error {
 	current.sent = append(current.sent, "ROLLBACK")
 	return current.rollback
@@ -238,6 +261,19 @@ type scope struct {
 	own bool
 	// hasCleanupCtx: the driver interface hands the rollback a context.
 	hasCleanupCtx bool
+	// txEndsWithCall: the caller's transaction was begun under the
+	// call's context, so database/sql ends it when that context does.
+	txEndsWithCall bool
+}
+
+// idle waits until database/sql holds no connection: a rollback it
+// runs on its own after a context ended has returned by then.
+func idle(db *sql.DB) {
+	for end := time.Now().Add(5 * time.Second); db.Stats().InUse != 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			panic("a connection stayed in use")
+		}
+	}
 }
 
 func main() {
@@ -256,6 +292,7 @@ func main() {
 		}},
 		{name: "database/sql own transaction", own: true, call: func(ctx context.Context, f *fault) (sqletchruntime.Plan, error) {
 			current = f
+			defer idle(db)
 			return mygen.New(db).ExplainIds(ctx, mygen.IdsParams{}, analyze)
 		}},
 		{name: "*sql.Tx savepoint", hasCleanupCtx: true, call: func(ctx context.Context, f *fault) (sqletchruntime.Plan, error) {
@@ -267,6 +304,20 @@ func main() {
 			defer func() {
 				current = &fault{}
 				_ = tx.Rollback()
+				idle(db)
+			}()
+			return mygen.New(tx).ExplainIds(ctx, mygen.IdsParams{}, analyze)
+		}},
+		{name: "*sql.Tx savepoint, transaction under the call's context", txEndsWithCall: true, call: func(ctx context.Context, f *fault) (sqletchruntime.Plan, error) {
+			current = f
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				panic(err)
+			}
+			defer func() {
+				current = &fault{}
+				_ = tx.Rollback()
+				idle(db)
 			}()
 			return mygen.New(tx).ExplainIds(ctx, mygen.IdsParams{}, analyze)
 		}},
@@ -310,6 +361,32 @@ func main() {
 			}
 		}
 
+		// (e) the call's context ends mid-statement, the statement
+		// returns only after database/sql had time to act on that, and
+		// the rollback fails. sqletch's own transaction is not ended
+		// behind the generated code: its one rollback is sqletch's, and
+		// its failure is reported.
+		ctx, cancel = context.WithCancel(context.Background())
+		if s.txEndsWithCall {
+			// The caller's context ended the caller's transaction, and
+			// database/sql drops the error of the rollback it then
+			// runs: the savepoint statements get sql.ErrTxDone, which
+			// is reported.
+			f = &fault{cancel: cancel, wait: 200 * time.Millisecond}
+			plan, err = s.call(ctx, f)
+			expect(errors.Is(err, context.Canceled) && errors.Is(err, sql.ErrTxDone) && errors.Is(err, sqletchruntime.ErrExplainRollback),
+				"%s (e): err = %v, want the cancellation, sql.ErrTxDone and ErrExplainRollback", s.name, err)
+		} else {
+			f = &fault{cancel: cancel, wait: 200 * time.Millisecond, rollback: errRollback}
+			plan, err = s.call(ctx, f)
+			expect(errors.Is(err, context.Canceled) && errors.Is(err, errRollback) && errors.Is(err, sqletchruntime.ErrExplainRollback),
+				"%s (e): err = %v, want the cancellation, the rollback error and ErrExplainRollback", s.name, err)
+			if s.own {
+				expect(strings.Join(f.sent, " ") == "ROLLBACK", "%s (e): sent %v, want one ROLLBACK", s.name, f.sent)
+			}
+		}
+		expect(plan == zero, "%s (e): plan = %+v, want none", s.name, plan)
+
 		// (d) the rollback succeeds: errors are what they were.
 		f = &fault{explain: errExplain}
 		_, err = s.call(context.Background(), f)
@@ -323,6 +400,26 @@ func main() {
 		}
 		expect(strings.Join(f.sent, " ") == want, "%s (d): sent %v, want %s", s.name, f.sent, want)
 	}
+
+	// (f) another goroutine commits the caller's *sql.Tx while the
+	// EXPLAIN runs. The savepoint statements then get sql.ErrTxDone,
+	// which does not say that anything was rolled back: the call
+	// reports it through ErrExplainRollback and returns no plan.
+	f := &fault{wait: 200 * time.Millisecond}
+	current = f
+	tx, err := db.BeginTx(context.Background(), nil)
+	if err != nil {
+		panic(err)
+	}
+	committed := make(chan error, 1)
+	f.during = func() { go func() { committed <- tx.Commit() }() }
+	plan, err := mygen.New(tx).ExplainIds(context.Background(), mygen.IdsParams{}, analyze)
+	expect(errors.Is(err, sql.ErrTxDone) && errors.Is(err, sqletchruntime.ErrExplainRollback),
+		"caller's *sql.Tx committed meanwhile: err = %v, want sql.ErrTxDone and ErrExplainRollback", err)
+	expect(plan == zero, "caller's *sql.Tx committed meanwhile: plan = %+v, want none", plan)
+	expect(<-committed == nil && strings.Join(f.sent, " ") == "SAVEPOINT COMMIT",
+		"caller's *sql.Tx committed meanwhile: sent %v, want SAVEPOINT COMMIT", f.sent)
+	idle(db)
 	if failed {
 		os.Exit(1)
 	}

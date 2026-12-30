@@ -185,3 +185,92 @@ func TestExplainRollbackTimeout_Value(t *testing.T) {
 		t.Errorf("ExplainRollbackTimeout = %v (effective %v), want 30s: design 22 §6.2 states the value", ExplainRollbackTimeout, explainRollbackTimeout)
 	}
 }
+
+// ownTx is a transaction for ExplainOwnTx: it records the context it
+// was begun under and what its rollback returns.
+type ownTx struct {
+	ctx      context.Context
+	rollback error
+	calls    int
+}
+
+func (t *ownTx) Rollback() error { t.calls++; return t.rollback }
+
+// Design 22 §6.2: the transaction's context keeps the call's values and
+// does not end with the call's context once begin has returned, so
+// database/sql never rolls the transaction back on its own; the
+// rollback's result reaches ExplainRollback, and the context is
+// released after it.
+func TestExplainOwnTx_TheCallsContextDoesNotEndTheTransaction(t *testing.T) {
+	type key struct{}
+	ctx, cancel := context.WithCancel(context.WithValue(context.Background(), key{}, "v"))
+	rollbackErr := errors.New("rollback failed")
+	tx, done, err := ExplainOwnTx(ctx, func(c context.Context) (*ownTx, error) {
+		return &ownTx{ctx: c, rollback: rollbackErr}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tx.ctx.Value(key{}) != "v" {
+		t.Error("the transaction's context lost the caller's values")
+	}
+	cancel()
+	// A context.AfterFunc of the cancelled context runs on a goroutine
+	// of its own: give a wrongly linked one the time to act.
+	time.Sleep(50 * time.Millisecond)
+	if tx.ctx.Err() != nil {
+		t.Fatalf("the transaction's context ended with the call's: %v", tx.ctx.Err())
+	}
+	err = ExplainRollback(ctx, ctx.Err(), done)
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, ErrExplainRollback) || !errors.Is(err, rollbackErr) {
+		t.Errorf("err = %v, want the cancellation, ErrExplainRollback and the rollback error", err)
+	}
+	if tx.calls != 1 {
+		t.Errorf("Rollback was called %d times, want 1", tx.calls)
+	}
+	if tx.ctx.Err() == nil {
+		t.Error("the transaction's context was not released after the rollback")
+	}
+}
+
+// The begin itself still follows the call's context, and its expiry is
+// reported as the call's context reports it.
+func TestExplainOwnTx_BeginFollowsTheCallsContext(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	var begun *ownTx
+	tx, done, err := ExplainOwnTx(ctx, func(c context.Context) (*ownTx, error) {
+		<-c.Done()
+		return nil, c.Err()
+	})
+	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || tx != nil || done != nil {
+		t.Errorf("begin cancelled: tx = %v, done set = %v, err = %v, want only context.DeadlineExceeded", tx, done != nil, err)
+	}
+
+	// A transaction begun as the context ends is not handed out: its
+	// context has ended, which is what makes database/sql roll it back.
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	tx, done, err = ExplainOwnTx(ctx2, func(c context.Context) (*ownTx, error) {
+		cancel2()
+		begun = &ownTx{ctx: c}
+		return begun, nil
+	})
+	if !errors.Is(err, context.Canceled) || tx != nil || done != nil {
+		t.Errorf("context ended during begin: tx = %v, done set = %v, err = %v, want context.Canceled and no transaction", tx, done != nil, err)
+	}
+	if begun.ctx.Err() == nil {
+		t.Error("the context of a transaction that is not handed out must have ended")
+	}
+
+	// A begin error that is no cancellation is returned unchanged.
+	beginErr := errors.New("begin failed")
+	_, _, err = ExplainOwnTx(context.Background(), func(context.Context) (*ownTx, error) { return nil, beginErr })
+	if err != beginErr {
+		t.Errorf("err = %#v, want the begin error unchanged", err)
+	}
+	ctx3, cancel3 := context.WithCancel(context.Background())
+	_, _, err = ExplainOwnTx(ctx3, func(context.Context) (*ownTx, error) { cancel3(); return nil, beginErr })
+	if err != beginErr {
+		t.Errorf("context ended during a failing begin: err = %#v, want the begin error unchanged", err)
+	}
+}
