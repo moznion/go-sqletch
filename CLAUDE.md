@@ -491,6 +491,18 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   need a database) treat a catalog without a record the declared
   policies read (view reads, inheritance) as missing, so it connects.
   Extend it with every new catalog record a policy check reads.
+- **A PostgreSQL snapshot rule that feeds nullability is versioned**
+  (design 04 §3): `cache.Catalog.Nullability` = `cache.NullabilityVersion`
+  (profile `dialect.NullabilityRecord`; MySQL/SQLite catalogs keep their
+  bytes). The fingerprint does not move when such a rule changes, so
+  `cli.catalogPredatesNullabilityRecord` makes `generate` (only generate,
+  with or without policies) treat a catalog of a lower version as missing:
+  it connects once and rewrites catalog, entries and code. Raise the
+  version with every change of what the snapshot reads for the analyzer
+  (a column's NOT NULL, a new record), regenerate
+  examples/postgres, and add an old-warm-cache case with
+  `runStaleNullabilityRecord` (internal/e2e). Never bump
+  `cache.FormatVersion` for this.
 - `FuzzPolicyRelationCoverage` (testing.md §7.5) judges these rules
   against a model that hands rows to direct parents. Never compute its
   expectation with `SetInherits`/`InheritedFrom`/`SetViewReads` or a
@@ -1046,7 +1058,7 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   05 §2b): on PostgreSQL `count(bigint)` beats `count("any")` for an
   unqualified call. The snapshot records the collisions
   (`cache.Catalog.ShadowedBuiltins`, omitempty: catalogs without one
-  keep their bytes) for the names in `dialect.NullabilityBuiltins`; a
+  keep their bytes; `cache.NullabilityVersion` 2 says the snapshot looked) for the names in `dialect.NullabilityBuiltins`; a
   name added to `funcWhitelist`/`strictAggs` must be added there too
   (`TestNullabilityBuiltinsCoverEveryGrantingName`). MySQL needs no
   record (`TestMySQLStoredFunctionNeverShadowsBuiltin`).
