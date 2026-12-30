@@ -941,6 +941,28 @@ to combine two, and to convert one into the other. `And` / `Or` need
 at least one operand to compile (a slice spread with `leaves...` is
 enough).
 
+`And` and `Or` without operands never remove the filter either:
+
+| Call | Result |
+|---|---|
+| `gen.And()` | the zero `Tree`: `ErrFilterRequired` on `@filter-tree!`, `TRUE` on `@filter-tree` |
+| `gen.Or()` | `ErrTreeEmptyOr` on both, at any depth of the tree, before any SQL is sent |
+
+An `Or` over nothing matches no row, and sqletch composes no SQL for
+that. When the operands come from a list (the tenants a user may read),
+check for the empty list first and skip the query:
+
+```go
+if len(tenantIDs) == 0 {
+    return nil, nil // nothing is visible
+}
+leaves := make([]runtime.Tree, len(tenantIDs))
+for i, id := range tenantIDs {
+    leaves[i] = gen.ListOrdersTenant(id)
+}
+rows, err := q.ListOrders(ctx, gen.Or(leaves...), gen.ListOrdersParams{})
+```
+
 ```go
 // A repository that does not hard-code its filtering:
 func (r *OrderRepo) List(ctx context.Context, scope gen.ListOrdersScope) ([]gen.ListOrdersRow, error) {

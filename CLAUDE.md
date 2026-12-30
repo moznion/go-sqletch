@@ -303,6 +303,12 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   predicate INDEX: never hand application code a bare `runtime.Tree`
   again, and never give two queries' tree types one underlying type.
   `TestGenerate_FilterTreeTypesArePerQuery` compiles the refusals.
+  Owner decision 2026-12-29: a combination without operands is never
+  the opt-out. `And()` = the zero Tree (ErrFilterRequired on
+  `@filter-tree!`); `Or()` = `ErrTreeEmptyOr` on required AND optional
+  trees, at any depth (it matches nothing and no FALSE rendering
+  exists; `checkCaps` refuses it on every entry point, after the caps).
+  Only `Unscoped()` renders TRUE on purpose.
 - @order-by: verification = maximal + @default renderings only (plus the
   interactions below); the full permutation space is enumerated for
   exhaustive/property checks.
