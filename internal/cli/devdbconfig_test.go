@@ -121,7 +121,7 @@ func TestRun_SQLiteRelativeDSNIsConfigRelative(t *testing.T) {
 		t.Fatalf("config: %v", diags)
 	}
 	// A user-supplied dsn resets the schema, so the run must opt in.
-	res, err := Run(context.Background(), cfg, ModeCheck, RunOptions{AllowDestructive: true})
+	res, err := Run(context.Background(), cfg, ModeGenerate, RunOptions{AllowDestructive: true})
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -206,7 +206,8 @@ func TestRun_UserDSNPragmaRefusedWithoutAllowDestructive(t *testing.T) {
 	}
 }
 
-// The same run with AllowDestructive proceeds: no SQLETCH204.
+// The same run with AllowDestructive proceeds: no SQLETCH204. (generate,
+// because a check of a project without generated files is SQLETCH323.)
 func TestRun_UserDSNAllowedWithAllowDestructive(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := writeSQLiteProject(t, dir, "3", "dev.sqlite3")
@@ -215,7 +216,7 @@ func TestRun_UserDSNAllowedWithAllowDestructive(t *testing.T) {
 	if diagnostics.HasErrors(diags) {
 		t.Fatalf("config: %v", diags)
 	}
-	res, err := Run(context.Background(), cfg, ModeCheck, RunOptions{AllowDestructive: true})
+	res, err := Run(context.Background(), cfg, ModeGenerate, RunOptions{AllowDestructive: true})
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}

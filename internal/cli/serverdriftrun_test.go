@@ -69,7 +69,7 @@ func TestRun_RecordsGenerationEnvironment(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := writeSQLiteProject(t, dir, "3", "dev.sqlite3")
 
-	res, err := Run(context.Background(), loadDriftConfig(t, cfgPath), ModeCheck, RunOptions{AllowDestructive: true})
+	res, err := Run(context.Background(), loadDriftConfig(t, cfgPath), ModeGenerate, RunOptions{AllowDestructive: true})
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -94,7 +94,7 @@ func TestRun_RecordsGenerationEnvironment(t *testing.T) {
 func TestRun_WarmRunDoesNotTouchTheRecord(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := writeSQLiteProject(t, dir, "3", "dev.sqlite3")
-	if _, err := Run(context.Background(), loadDriftConfig(t, cfgPath), ModeCheck, RunOptions{AllowDestructive: true}); err != nil {
+	if _, err := Run(context.Background(), loadDriftConfig(t, cfgPath), ModeGenerate, RunOptions{AllowDestructive: true}); err != nil {
 		t.Fatal(err)
 	}
 	sidecar := envSidecarPath(t, dir)
@@ -121,7 +121,7 @@ func TestRun_WarmRunDoesNotTouchTheRecord(t *testing.T) {
 func TestRun_ServerDriftFailsAndLeavesTheCacheAlone(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := writeSQLiteProject(t, dir, "3", "dev.sqlite3")
-	if _, err := Run(context.Background(), loadDriftConfig(t, cfgPath), ModeCheck, RunOptions{AllowDestructive: true}); err != nil {
+	if _, err := Run(context.Background(), loadDriftConfig(t, cfgPath), ModeGenerate, RunOptions{AllowDestructive: true}); err != nil {
 		t.Fatal(err)
 	}
 	sidecar := envSidecarPath(t, dir)
@@ -155,7 +155,7 @@ func TestRun_ServerDriftFailsAndLeavesTheCacheAlone(t *testing.T) {
 func TestRun_ServerDriftAcceptedByFlag(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := writeSQLiteProject(t, dir, "3", "dev.sqlite3")
-	if _, err := Run(context.Background(), loadDriftConfig(t, cfgPath), ModeCheck, RunOptions{AllowDestructive: true}); err != nil {
+	if _, err := Run(context.Background(), loadDriftConfig(t, cfgPath), ModeGenerate, RunOptions{AllowDestructive: true}); err != nil {
 		t.Fatal(err)
 	}
 	sidecar := envSidecarPath(t, dir)
@@ -184,7 +184,7 @@ func TestRun_ServerDriftAcceptedByFlag(t *testing.T) {
 func TestRun_MissingRecordIsAdoptedSilently(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := writeSQLiteProject(t, dir, "3", "dev.sqlite3")
-	if _, err := Run(context.Background(), loadDriftConfig(t, cfgPath), ModeCheck, RunOptions{AllowDestructive: true}); err != nil {
+	if _, err := Run(context.Background(), loadDriftConfig(t, cfgPath), ModeGenerate, RunOptions{AllowDestructive: true}); err != nil {
 		t.Fatal(err)
 	}
 	sidecar := envSidecarPath(t, dir)

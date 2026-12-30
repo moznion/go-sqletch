@@ -954,6 +954,23 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   TREE prints `<not executable by iterator executor>` for single-table
   UPDATE/DELETE; `EXPLAIN ANALYZE FORMAT=JSON` is ERROR 1235 by default.
 
+## Known decisions: generated-code currency (design 07 §2.1)
+
+- Owner decision 2026-12-29: `check` (and `--exhaustive`) compares the
+  files `generate` would write with the files on disk: SQLETCH323, an
+  ERROR, once per out-of-date, missing or leftover `*.gen.go` file, at
+  that file. A policy added to sqletch.yaml without a re-run of
+  `generate` used to leave unscoped code under a green check. A project
+  that never generated fails; tests that only want "the pipeline, no
+  writes" generate first.
+- `cli.staleGenerated` reads the SAME `codegen.Generate` result the
+  write loop in `pipeline.Run` uses: never produce the compared bytes
+  another way, and keep it in step with `removeStaleGenerated`
+  (leftovers are reported exactly where generate sweeps). Byte equality
+  of whole files, no normalization.
+- Read-only, no database: a warm check stays offline. Reported only
+  when no target has an error. The LSP does not run it.
+
 ## Known decisions: server_version_file (design 07 §1.1)
 
 - Owner decision 2026-12-11: `server_version_file` reads the version
