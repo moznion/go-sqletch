@@ -45,6 +45,15 @@ func AcquireSQLite(ctx context.Context, cfg Config) (*sqlite3.Conn, func(), erro
 	if err := ctx.Err(); err != nil {
 		return nil, func() {}, err
 	}
+	// The user-supplied-DSN guard reads the configuration only, so it
+	// refuses before the engine opens the path: opening a path that
+	// does not exist creates the file. `:memory:` holds no persistent
+	// data — there is nothing to destroy and nothing of the developer's
+	// to describe — and an empty DSN is the self-provisioned temp file;
+	// both are exempt.
+	if cfg.DSN != ":memory:" && cfg.guardReset() {
+		return nil, func() {}, &DestructiveResetError{Server: "SQLite"}
+	}
 	removeDir := func() {}
 	path := cfg.DSN
 	if path == "" {
@@ -57,7 +66,7 @@ func AcquireSQLite(ctx context.Context, cfg Config) (*sqlite3.Conn, func(), erro
 	}
 
 	// The driver runs a DSN's `_pragma` parameters inside Open: before
-	// the restriction below and before the reset guard. They are taken
+	// the restriction below. They are taken
 	// out of the URI here and run further down, once both are in place.
 	path, pragmas, err := splitDSNPragmas(path)
 	if err != nil {
@@ -97,15 +106,8 @@ func AcquireSQLite(ctx context.Context, cfg Config) (*sqlite3.Conn, func(), erro
 		}
 	}
 
-	// `:memory:` holds no persistent data — there is nothing to destroy
-	// and nothing of the developer's to describe, so it is exempt from
-	// the user-supplied-DSN guard.
-	if cfg.DSN != ":memory:" && cfg.guardReset() {
-		closeAll()
-		return nil, func() {}, &DestructiveResetError{Server: "SQLite"}
-	}
 	// A DSN pragma can write to the database (user_version,
-	// journal_mode, …), so it runs only past the guard.
+	// journal_mode, …), so it runs only past the guard above.
 	for _, p := range pragmas {
 		if err := execDSNPragma(conn, guard, p); err != nil {
 			closeAll()
