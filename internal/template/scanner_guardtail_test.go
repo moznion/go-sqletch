@@ -45,6 +45,13 @@ func TestScan_GuardTail_Rejected(t *testing.T) {
 		{"conjunct: tail after a comment", tailAll, where + "-- note\n/* note */ IS NULL;"},
 		{"conjunct: @when block", tailAll, "-- name: Q :many\nSELECT id FROM t WHERE a = 1\n@when(m = 'a')\n  AND b = 2\n@end\nIS NOT TRUE;"},
 		{"conjunct: inline @in", tailAll, where + "@in(:ids);"},
+		// A construct that can emit nothing does not end the fragment:
+		// in the shapes where it is empty the text behind it follows
+		// the fragment directly.
+		{"conjunct: IS NOT TRUE behind a @choose with an empty @default", tailAll, where + "@choose(c)\n@case(byid)\nORDER BY id\n@default\n@end\nIS NOT TRUE\nLIMIT 10;"},
+		{"conjunct: IS NOT TRUE behind an @order-by without @default", tailAll, where + "@order-by(sort)\n@key(a)\nid\n@end\nIS NOT TRUE\nLIMIT 10;"},
+		{"conjunct: IS NOT TRUE behind an @order-by with an empty @default", tailAll, where + "@order-by(sort)\n@key(a)\nid\n@default\n@end\nIS NOT TRUE\nLIMIT 10;"},
+		{"conjunct: IS NOT TRUE behind two empty constructs", tailAll, where + "@choose(c)\n@case(byid)\nORDER BY id\n@default\n@end\n@choose(d)\n@case(one)\nLIMIT 1\n@default\n@end\nIS NOT TRUE;"},
 		{"conjunct: inline @in after a second fragment", tailAll, where + "@if-present(y)\n  AND c = :y\n@endif\n@in(:ids);"},
 		{"conjunct: quoted identifier spelled AND", tailPG, where + "\"AND\" c = 1;"},
 		{"conjunct: quoted identifier spelled AND", tailMySQL, where + "`AND` c = 1;"},
@@ -107,6 +114,11 @@ func TestScan_GuardTail_Accepted(t *testing.T) {
 		{"conjunct: ORDER BY", tailAll, where + "ORDER BY id\nLIMIT 10;"},
 		{"conjunct: GROUP BY, HAVING", tailAll, where + "GROUP BY id HAVING count(*) > 1;"},
 		{"conjunct: LIMIT", tailAll, where + "LIMIT 10;"},
+		{"conjunct: clause behind a @choose with an empty @default", tailAll, where + "@choose(c)\n@case(byid)\nORDER BY id\n@default\n@end\nLIMIT 10;"},
+		{"conjunct: clause behind an @order-by without @default", tailAll, where + "@order-by(sort)\n@key(a)\nid\n@end\nLIMIT 10;"},
+		// A @choose that emits a clause in every shape ends the fragment;
+		// what follows it belongs to that clause.
+		{"conjunct: @choose that always emits", tailAll, where + "@choose(c)\n@case(byid)\nORDER BY id\n@default\nORDER BY a\n@end\nLIMIT 10;"},
 		{"conjunct: comments first", tailAll, where + "-- note\n/* note */\nORDER BY id;"},
 		{"conjunct: on the marker's line", tailAll, "-- name: Q :many\nSELECT id FROM t WHERE a = 1 @if-present(x) AND b = :x @endif ORDER BY id;"},
 		{"conjunct: another fragment", tailAll, where + "@if-present(y)\n  AND c = :y\n@endif\nORDER BY id;"},

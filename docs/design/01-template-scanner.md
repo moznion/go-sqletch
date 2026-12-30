@@ -312,7 +312,10 @@ and both shapes can be valid SQL (`AND b = :x @endif IS NOT TRUE`).
 
 The end of the statement and a following guarded fragment,
 `@choose` or `@order-by` are accepted in every slot: each emits a
-complete clause item of its own. A following inline `@in` is refused,
+complete clause item of its own. A `@choose` with an empty `@default`
+and an `@order-by` without a non-empty `@default` can emit nothing, so
+the token behind them is judged as well, as if the construct were not
+there. A following inline `@in` is refused,
 because it renders an operator applied to the fragment's last operand.
 
 None of the conjunct and SET tokens is an operator in any dialect, so

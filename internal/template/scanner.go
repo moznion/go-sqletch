@@ -2124,6 +2124,12 @@ var insertTailTokens = map[string]bool{")": true, ",": true}
 // end of the statement and before a construct that emits a complete
 // clause item of its own (a guarded fragment starts with its separator
 // or join keyword, @choose/@order-by with a clause keyword).
+//
+// A @choose or @order-by that can emit nothing (an empty @default, an
+// @order-by without one) is looked past: in the shapes where it is
+// empty, the text behind it follows q.Items[i] directly. Guarded
+// fragments and @filter-tree are not, as each has a tail check of its
+// own that refuses the same text.
 func (fs *fileScan) tailAfter(q *QueryTemplate, i int) string {
 	for j := i + 1; j < len(q.Items); j++ {
 		switch v := q.Items[j].(type) {
@@ -2133,6 +2139,14 @@ func (fs *fileScan) tailAfter(q *QueryTemplate, i int) string {
 			}
 		case *InExpr:
 			return "@in"
+		case *Choose:
+			if v.Default == nil || v.Default.Body != "" {
+				return ""
+			}
+		case *OrderBy:
+			if v.Default != nil && v.Default.Body != "" {
+				return ""
+			}
 		default:
 			return ""
 		}
