@@ -937,16 +937,31 @@ Every query has its own tree type, and `gen.And` / `gen.Or` take and
 return one query's type. A predicate is identified inside the tree by
 its position in the query's `@predicate` list, so a tree of another
 query would select other predicates; the compiler refuses to pass one,
-to combine two, and to convert one into the other. `And` / `Or` need
-at least one operand to compile (a slice spread with `leaves...` is
-enough).
+to combine two, and to convert one into the other.
 
-`And` and `Or` without operands never remove the filter either:
+`And` / `Or` take the query's type from their operands. A call written
+without operands, `gen.And()` or `gen.Or()`, does not compile: nothing
+says which query's tree it builds. A combination can still have no
+operands in two ways:
 
-| Call | Result |
-|---|---|
-| `gen.And()` | the zero `Tree`: `ErrFilterRequired` on `@filter-tree!`, `TRUE` on `@filter-tree` |
-| `gen.Or()` | `ErrTreeEmptyOr` on both, at any depth of the tree, before any SQL is sent |
+```go
+var leaves []gen.ListOrdersScope        // empty at run time
+gen.Or(leaves...)                       // a slice of the tree type, spread
+gen.Or[gen.ListOrdersScope]()           // an explicit type argument
+```
+
+Neither removes the filter:
+
+| Combination without operands | On `@filter-tree!` | On `@filter-tree` |
+|---|---|---|
+| `And` | the zero value: `runtime.ErrFilterRequired` | the zero value: renders `TRUE` |
+| `Or` | `runtime.ErrTreeEmptyOr` | `runtime.ErrTreeEmptyOr` |
+
+An `Or` without operands is refused at any depth of the tree
+(`gen.And(gen.ListOrdersTenant(id), gen.Or(leaves...))` included), and
+every error in the table is returned before any SQL is sent. Zero
+values among the operands drop out, so `gen.Or(gen.ListOrdersScope{})`
+is an `Or` without operands too.
 
 An `Or` over nothing matches no row, and sqletch composes no SQL for
 that. When the operands come from a list (the tenants a user may read),
@@ -956,7 +971,7 @@ check for the empty list first and skip the query:
 if len(tenantIDs) == 0 {
     return nil, nil // nothing is visible
 }
-leaves := make([]runtime.Tree, len(tenantIDs))
+leaves := make([]gen.ListOrdersScope, len(tenantIDs))
 for i, id := range tenantIDs {
     leaves[i] = gen.ListOrdersTenant(id)
 }
@@ -1011,12 +1026,17 @@ bind *plans*.
 
 ### Required mode: `@filter-tree!`
 
-With the `!`, a `nil` tree returns `runtime.ErrFilterRequired` before
-any SQL is sent, and deliberately unfiltered access must be spelled
-with the generated `…Unscoped()` constructor. This exists for
+With the `!`, the tree is an argument of the query method. `nil` does
+not compile; the zero value (`gen.ListOrdersScope{}`) returns
+`runtime.ErrFilterRequired` before any SQL is sent, and deliberately
+unfiltered access must be spelled with the generated `…Unscoped()`
+constructor. This exists for
 multi-tenant robustness: *forgetting* the filter is an error, and
 *opting out* is one greppable, reviewable line at the call site.
-Without the `!`, an empty or nil tree simply renders `TRUE`.
+Without the `!`, the tree is a field of the params struct. Leaving the
+field unset (its zero value) renders `TRUE`; assigning `nil` does not
+compile, and an `Or` without operands is `runtime.ErrTreeEmptyOr` here
+too.
 
 Every example project carries a runnable `FilterUsers` query in this
 mode — see [`examples/sqlite/`](../../examples/sqlite/) for the
