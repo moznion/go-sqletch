@@ -88,4 +88,5 @@ a column the old snapshot calls `NOT NULL` may be nullable under the
 current rules, so the run takes the snapshot again and rewrites the
 cache and the generated code. Commit the result; the next run is
 offline. `check` keeps running offline on such a cache and does not
-report it, so run `generate` after upgrading sqletch.
+report it; `check --exhaustive` does, as SQLETCH205 on `catalog.json`.
+Run `generate` after upgrading sqletch.
