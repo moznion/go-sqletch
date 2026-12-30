@@ -177,7 +177,10 @@ or at end of input; the server's test is `my_isspace || my_iscntrl`
 `\n` `\v` `\f` `\r` space, 0x85, 0xA0). The profile opens a comment on
 the bytes both agree on (`\t`–`\r`, space, EOF) and **refuses** the
 disputed ones (other control bytes, 0x7F, 0x85, 0xA0) with a lex error
-(SQLETCH001): no reading can match both, so it fails closed.
+(SQLETCH001): no reading can match both, so it fails closed. The same
+test applies inside a run of operator characters, because the server
+lexes each `-` on its own: `1+--<VT>:x` is `1+` followed by a comment,
+and `:x` is no parameter.
 
 **A lone `\r` (CR not followed by LF) outside a string literal or
 quoted identifier is SQLETCH024, on every dialect.** The engines
