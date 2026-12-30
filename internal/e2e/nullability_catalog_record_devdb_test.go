@@ -48,8 +48,9 @@ func runStaleNullabilityRecord(t *testing.T, rec staleNullabilityRecord) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	dsn, cleanup, err := devdb.AcquireDSN(ctx, devdb.Config{
-		DSN:           os.Getenv(rec.dsnEnv),
-		ServerVersion: rec.serverVersion,
+		DSN:              os.Getenv(rec.dsnEnv),
+		AllowDestructive: true,
+		ServerVersion:    rec.serverVersion,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -131,6 +132,17 @@ cache:
 	saveCatalog(old)
 	if got := loadCatalog(); got.SchemaFP != fp {
 		t.Fatalf("schema fingerprint moved: %s != %s", got.SchemaFP, fp)
+	}
+	// check does not connect and does not pass: the generated code on
+	// disk is the older release's, and one error at the catalog says so.
+	{
+		var out, errW bytes.Buffer
+		code := cli.Check(ctx, configPath, false, false, cli.RunOptions{}, &out, &errW)
+		text := out.String() + errW.String()
+		if code != cli.ExitDiagnostics || strings.Count(text, "SQLETCH207") != 1 ||
+			!strings.Contains(text, "sqletch generate") || strings.Contains(text, "SQLETCH323") {
+			t.Fatalf("check on an old catalog: exit %d, want one SQLETCH207:\n%s", code, text)
+		}
 	}
 	if out := generate(); !strings.Contains(out, "offline: no") {
 		t.Fatalf("generate must take the snapshot again on an old catalog: %s", out)
