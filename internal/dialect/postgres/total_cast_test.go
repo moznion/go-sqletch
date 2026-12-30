@@ -9,7 +9,9 @@ import "testing"
 // FUNCTION, between built-in types too wherever pg_cast has no row).
 // Such a cast is total only from a total argument whose type the syntax
 // fixes to a scalar type of castScalarTypes, toward the same type or one
-// pg_cast holds a built-in row for (builtinCasts). The engine side is
+// pg_cast holds a built-in row for (builtinCasts). A type counts only as
+// pg_catalog.<name>, which is what the parser writes for the SQL
+// spellings; a string literal is trusted for such a target only. The engine side is
 // TestCastTotality_Postgres18, TestCastTotality_UserCasts and
 // TestBuiltinCastTableMatchesServer in internal/e2e.
 func TestTargetItems_TotalCasts(t *testing.T) {
@@ -21,28 +23,73 @@ func TestTargetItems_TotalCasts(t *testing.T) {
 		{"1", true},
 		{"NULL", false},
 
-		// the typing of a string literal, whatever the type
+		// the typing of a string literal: a pg_catalog scalar type only
 		{"'5'::int", true},
 		{"CAST('5' AS int)", true},
 		{"('5')::int", true},
-		{"'x'::text", true},
-		{"'a'::mood", true},
-		{"'a'::s.mood", true},
-		{"'{1}'::int[]", true},
+		{"'x'::pg_catalog.text", true},
+		{"E'x'::pg_catalog.text", true},
 		{"'abc'::varchar(2)", true},
+		{"'abc'::char(2)", true},
+		{"'abc'::character varying", true},
 		{"interval '1 day'", true},
-		{"date '2026-01-01'", true},
-		{"E'x'::text", true},
+		{"interval '1 day' day to hour", true},
+		{"timestamp '2026-01-01 00:00:00'", true},
+		{"timestamp with time zone '2026-01-01 00:00:00+00'", true},
+		{"'2026-01-01'::pg_catalog.date", true},
+		{"'true'::boolean", true},
+		{"'1.5'::numeric(5, 2)", true},
+		{"'a'::pg_catalog.bytea", true},
 		{"NULL::int", false},
+		// a user type: its length coercion is a user-defined cast, and a
+		// domain applies the one of its base type
+		{"'a'::mood", false},
+		{"'a'::s.mood", false},
+		{"'abc'::myvc(2)", false},
+		{"'abc'::mydom", false},
+		{"'a'::public.text", false},
+		// not one of the scalar types
+		{"'{1}'::int[]", false},
+		{"'{1}'::pg_catalog.int4[]", false},
+		{"'{}'::pg_catalog.jsonb", false},
+		{"'1'::pg_catalog.oid", false},
+		{"'x'::pg_catalog.name", false},
+
+		// a one-part name is the session's to resolve (search_path,
+		// pg_temp): unknown as a target and as a source
+		{"'x'::text", false},
+		{"E'x'::text", false},
+		{"date '2026-01-01'", false},
+		{"'2026-01-01'::date", false},
+		{"'1'::int4", false},
+		{"'1'::bool", false},
+		{"'a'::uuid", false},
+		{"'2026-01-01 00:00:00+00'::timestamptz", false},
+		{"1::int8", false},
+		{"1::int4", false},
+		{"1::float8", false},
+		{"TRUE::int4", false},
+		{"1::\"int8\"", false},
+		{"'2026-01-01'::date::timestamp", false},
+		{"'2026-01-01'::timestamp::date", false},
+		{"'x'::text::varchar(3)", false},
+		{"'x'::varchar(3)::text", false},
+		{"'x'::text::text", false},
+		{"(t.c IS NOT TRUE)::text", false},
+		{"coalesce(t.c, 0::int8)", false},
+		{"coalesce(t.c, '0'::int8)", false},
 
 		// a typed constant: built-in targets only
 		{"1::bigint", true},
-		{"1::int8", true},
 		{"1::pg_catalog.int8", true},
+		{"1::pg_catalog.int4", true}, // the same type: the engine applies nothing
+		{"1::int", true},
+		{"1::boolean", true},
+		{"3000000000::boolean", false}, // int8 has no cast to bool
+		{"1::pg_catalog.\"int8\"", true},
 		{"1.5::numeric(5, 2)", true},
 		{"TRUE::int", true},
 		{"B'1'::int", true},
-		{"1::int4", true}, // the same type: the engine applies nothing
 		{"1::numeric", true},
 		{"3000000000::int", true}, // int8 to int4
 		{"3000000000::bigint", true},
@@ -60,13 +107,13 @@ func TestTargetItems_TotalCasts(t *testing.T) {
 		{"1::bigint::int", true},
 		{"CAST(CAST(1 AS bigint) AS int)", true},
 		{"1::bigint::int::numeric(5, 2)", true},
-		{"'x'::text::varchar(3)", true},
-		{"'x'::varchar(3)::text::bpchar", true},
-		{"'2026-01-01'::date::timestamp", true},
-		{"'2026-01-01'::date::timestamp::date::timestamptz", true},
-		{"'1'::bool::int::bool", true},
-		{"'x'::text::text", true},
-		{"'a'::bytea::bytea", true},
+		{"'x'::pg_catalog.text::varchar(3)", true},
+		{"'x'::varchar(3)::pg_catalog.text::char", true},
+		{"'2026-01-01'::pg_catalog.date::timestamp", true},
+		{"'2026-01-01'::timestamp::pg_catalog.date::timestamp with time zone", true},
+		{"'1'::boolean::int::boolean", true},
+		{"'x'::pg_catalog.text::pg_catalog.text", true},
+		{"'a'::pg_catalog.bytea::pg_catalog.bytea", true},
 		{"'5'::text::int[]", false},
 		{"1::int[]", false},
 
@@ -95,26 +142,28 @@ func TestTargetItems_TotalCasts(t *testing.T) {
 		{"'infinity'::timestamptz::time", false},
 		{"'infinity'::timestamptz::timetz", false},
 		{"'infinity'::date::timestamp::time(0)", false},
-		{"'infinity'::timestamp::date", true},
-		{"'12:00'::timetz::time", true},
+		{"'infinity'::timestamp with time zone::time", false},
+		{"'infinity'::timestamp with time zone::time with time zone", false},
+		{"'infinity'::timestamp::pg_catalog.date", true},
+		{"'12:00'::time with time zone::time", true},
 
-		// a quoted identifier that spells a SQL type name is a user type;
-		// a catalog name is the type, quoted or not
+		// a quoted identifier that spells a SQL type name is a user type
 		{"1::\"bigint\"", false},
 		{"1::\"integer\"", false},
 		{"TRUE::\"int\"", false},
 		{"1::\"decimal\"", false},
 		{"1::\"double precision\"", false},
 		{"1::\"boolean\"", false},
-		{"'a'::\"bigint\"", true}, // the typing of a string literal
+		{"'a'::\"bigint\"", false},
 		{"'a'::\"bigint\"::text", false},
 		{"'1'::\"integer\"::bigint", false},
 		{"'1'::\"int\"::\"bigint\"", false},
 		{"'x'::\"character varying\"::text", false},
 		{"'x'::\"char\"::text", false}, // pg_catalog."char", not one of the scalar types
 		{"1::pg_catalog.\"bigint\"", false},
-		{"1::\"int8\"", true},
 		{"1::\"INT8\"", false},
+		{"1::pg_catalog.\"INT8\"", false},
+		{"1::\"pg_catalog.int8\"", false},
 		{"1::public.int8", false},
 		{"1::pg_catalog.public.int8", false},
 		{"1::oid", false},
@@ -134,13 +183,13 @@ func TestTargetItems_TotalCasts(t *testing.T) {
 
 		// booleans that no user operator can define
 		{"(t.c IS NULL)::int", true},
-		{"(t.c IS NOT TRUE)::text", true},
+		{"(t.c IS NOT TRUE)::pg_catalog.text", true},
 		{"EXISTS (SELECT 1)::int", true},
 		{"(NOT (t.c IS NULL))::int", true},
 		{"(t.c IS NULL AND EXISTS (SELECT 1))::int", true},
 		{"(t.c IS NULL OR TRUE)::int", true},
 		{"(t.c IS NULL)::int::text", false},
-		{"(t.c IS NULL)::text::varchar(5)", true},
+		{"(t.c IS NULL)::pg_catalog.text::varchar(5)", true},
 		{"(t.c IS NULL)::int::bigint", true},
 		{"(t.c IS NULL)::bigint", false}, // bool has a cast to int4 only
 		{"(t.c IS NULL)::mood", false},

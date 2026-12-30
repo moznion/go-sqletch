@@ -191,22 +191,48 @@ WHERE typnamespace = 'pg_catalog'::regnamespace AND typname = $1`, typ).Scan(&ex
 	}
 	lit := castLiteral
 
+	// A string literal typed as one of the types: the input function,
+	// and with a modifier the type's own length coercion, return a value
+	// or refuse the string.
+	modified := func(typ string) []string {
+		targets := []string{qual(typ)}
+		if takesModifier[typ] {
+			switch typ {
+			case "numeric":
+				targets = append(targets, qual(typ)+"(5, 2)")
+			case "interval":
+				targets = append(targets, qual(typ)+"(1)", "interval day")
+			default:
+				targets = append(targets, qual(typ)+"(1)")
+			}
+		}
+		return targets
+	}
+	for _, typ := range types {
+		answered := 0
+		for _, v := range slices.Concat(castSamples[typ], []string{"", " ", "null", "NULL", "x"}) {
+			for _, target := range modified(typ) {
+				sql := fmt.Sprintf("SELECT %s::%s IS NULL", lit(v), target)
+				null, failed := isNull(sql)
+				if null {
+					t.Errorf("%s returned NULL", sql)
+				}
+				if !failed {
+					answered++
+				}
+			}
+		}
+		if answered == 0 {
+			t.Errorf("%s refused every sample string; the case proves nothing", typ)
+		}
+	}
+
 	// A built-in cast function can return NULL too (an infinite timestamp
 	// has no time of day): a pair is listed only when its cast returns a
 	// value for every sample; an error is the cast refusing the value.
 	var total, partial [][2]string
 	for _, p := range server {
-		targets := []string{qual(p[1])}
-		if takesModifier[p[1]] {
-			switch p[1] {
-			case "numeric":
-				targets = append(targets, qual(p[1])+"(5, 2)")
-			case "interval":
-				targets = append(targets, qual(p[1])+"(1)", "interval day")
-			default:
-				targets = append(targets, qual(p[1])+"(1)")
-			}
-		}
+		targets := modified(p[1])
 		answered, returnsNull := 0, false
 		for _, v := range castSamples[p[0]] {
 			for _, target := range targets {

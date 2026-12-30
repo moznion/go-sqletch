@@ -1294,25 +1294,30 @@ func totalNode(node *pgquery.Node) bool {
 	return false
 }
 
-// totalCast reports a cast that cannot return NULL. A string literal is
-// read by the type's input function, which returns a value for every
-// string it accepts, whatever the type. Every other cast runs what
-// pg_cast holds for the pair of types, and a cast function may return
-// NULL for a non-null argument (PostgreSQL 18: 'null'::jsonb::int; a
-// CREATE CAST ... WITH FUNCTION on every version, between two built-in
-// types included wherever pg_cast has no row for the pair, which is also
-// where the engine converts through the types' I/O functions:
-// 1::text). Such a cast is total only when the argument is total with a
-// statically known type (knownType), the target is one of
-// castScalarTypes, and the two are the same type or a pair of
-// builtinCasts.
+// totalCast reports a cast that cannot return NULL. The target must be
+// one of castScalarTypes, named so that no session setting can make the
+// name another type (castScalarType). Then:
+//   - a string literal is read by the type's input function, which
+//     returns a value for every string it accepts; a type modifier adds
+//     the type's own length coercion, a pair of builtinCasts. For a user
+//     type neither holds: its length coercion is a user-defined cast, and
+//     a domain applies the one of its base type;
+//   - every other cast runs what pg_cast holds for the pair of types, and
+//     a cast function may return NULL for a non-null argument (PostgreSQL
+//     18: 'null'::jsonb::int; a CREATE CAST ... WITH FUNCTION on every
+//     version, between two built-in types included wherever pg_cast has
+//     no row for the pair, which is also where the engine converts
+//     through the types' I/O functions: 1::pg_catalog.text). It is total
+//     only when the argument is total with a statically known type
+//     (knownType) and the two types are the same or a pair of
+//     builtinCasts.
 func totalCast(tc *pgquery.TypeCast) bool {
-	if c := tc.Arg.GetAConst(); c != nil && !c.Isnull && c.GetSval() != nil {
-		return true
-	}
 	dst, ok := castScalarType(tc.TypeName)
 	if !ok {
 		return false
+	}
+	if c := tc.Arg.GetAConst(); c != nil && !c.Isnull && c.GetSval() != nil {
+		return true
 	}
 	src, ok := knownType(tc.Arg)
 	return ok && builtinCast(src, dst)
@@ -1433,32 +1438,22 @@ func knownType(node *pgquery.Node) (string, bool) {
 }
 
 // castScalarType returns the catalog name of a type name that denotes
-// one of castScalarTypes: a pg_catalog type by its catalog name, either
-// qualified (the parser writes bigint as pg_catalog.int8) or bare. A
-// bare SQL spelling (bigint, integer, boolean) reaches the tree only
-// from a quoted identifier, and "bigint" is a user type.
+// one of castScalarTypes: the two-part form pg_catalog.<name> only. The
+// parser writes it for the SQL spellings (bigint is pg_catalog.int8,
+// varchar(3) is pg_catalog.varchar), and an author can
+// (x::pg_catalog.text). A one-part name (text, date, int8, and a quoted
+// "bigint") is resolved by the session: a type of pg_temp, or of a
+// schema that search_path puts before pg_catalog, takes the name, and no
+// catalog record here says there is none.
 func castScalarType(tn *pgquery.TypeName) (string, bool) {
-	if tn == nil || tn.Setof || tn.PctType || len(tn.ArrayBounds) > 0 {
+	if tn == nil || tn.Setof || tn.PctType || len(tn.ArrayBounds) > 0 || len(tn.Names) != 2 {
 		return "", false
 	}
-	names := make([]string, 0, len(tn.Names))
-	for _, n := range tn.Names {
-		s := n.GetString_()
-		if s == nil {
-			return "", false
-		}
-		names = append(names, s.Sval)
-	}
-	var name string
-	switch {
-	case len(names) == 1:
-		name = names[0]
-	case len(names) == 2 && names[0] == "pg_catalog":
-		name = names[1]
-	default:
+	schema, name := tn.Names[0].GetString_(), tn.Names[1].GetString_()
+	if schema == nil || name == nil || schema.Sval != "pg_catalog" {
 		return "", false
 	}
-	return name, castScalarTypeSet[name]
+	return name.Sval, castScalarTypeSet[name.Sval]
 }
 
 func (t *tree) HasGroupBy() bool {

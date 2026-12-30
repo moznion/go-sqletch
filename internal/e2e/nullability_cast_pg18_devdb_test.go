@@ -41,7 +41,8 @@ func acquireCastTotalityPG18(t *testing.T, schema string) (*pgx.Conn, context.Co
 // A cast function can return NULL for a non-null argument. PostgreSQL 18
 // casts a JSON null to SQL NULL (earlier versions raise an error), and a
 // user-defined cast may do so on every version. The typing of a string
-// literal runs no cast function, and the casts pg_cast holds built-in
+// literal as a pg_catalog scalar type runs no cast function but the
+// type's own length coercion, and the casts pg_cast holds built-in
 // rows for, between scalar types other than json and jsonb, return a
 // value (design 05 §3a).
 const castTotalitySchemaSQL = `
@@ -106,8 +107,8 @@ func TestCastTotality_Postgres18(t *testing.T) {
 		{name: "count_through_user_cast", sql: "SELECT count(*)::int::ct_mood AS x FROM ct AS t", null: true},
 
 		{name: "string_literal_to_int", sql: "SELECT '5'::int AS x", null: false},
-		{name: "string_literal_to_jsonb", sql: "SELECT 'null'::jsonb AS x", null: false},
-		{name: "string_literal_to_enum", sql: "SELECT 'a'::ct_mood AS x", null: false},
+		{name: "string_literal_to_qualified_text", sql: "SELECT 'x'::pg_catalog.text AS x", null: false},
+		{name: "string_literal_with_length", sql: "SELECT 'abc'::varchar(2) AS x", null: false},
 		{name: "typed_literal", sql: "SELECT interval '1 day' AS x", null: false},
 		{name: "integer_to_bigint", sql: "SELECT 0::bigint AS x", null: false},
 		{name: "boolean_to_int", sql: "SELECT TRUE::int AS x", null: false},
@@ -116,13 +117,13 @@ func TestCastTotality_Postgres18(t *testing.T) {
 		// Casts between built-in scalar types, from an argument that is
 		// never NULL: the row of ct holds NULL in v and m.
 		{name: "null_test_to_int", sql: "SELECT (t.v IS NULL)::int AS x FROM ct AS t", null: false},
-		{name: "not_null_test_to_text", sql: "SELECT (NOT (t.v IS NOT NULL))::text AS x FROM ct AS t", null: false},
+		{name: "not_null_test_to_text", sql: "SELECT (NOT (t.v IS NOT NULL))::pg_catalog.text AS x FROM ct AS t", null: false},
 		{name: "boolean_test_to_int", sql: "SELECT ((t.v = 1) IS NOT TRUE)::int AS x FROM ct AS t", null: false},
 		{name: "and_of_tests_to_int", sql: "SELECT (t.v IS NOT NULL AND EXISTS (SELECT 1 FROM ct AS u WHERE u.v = 1))::int AS x FROM ct AS t", null: false},
 		{name: "exists_to_int", sql: "SELECT EXISTS (SELECT 1 FROM ct AS u WHERE u.v = 1)::int AS x", null: false},
-		{name: "string_literal_chain", sql: "SELECT '5'::text::varchar(3)::bpchar AS x", null: false},
+		{name: "string_literal_chain", sql: "SELECT '5'::pg_catalog.text::varchar(3)::char AS x", null: false},
 		{name: "integer_chain", sql: "SELECT 1::bigint::int::numeric(5, 2) AS x", null: false},
-		{name: "date_chain", sql: "SELECT '2026-01-01'::date::timestamp::date AS x", null: false},
+		{name: "date_chain", sql: "SELECT '2026-01-01'::pg_catalog.date::timestamp::pg_catalog.date AS x", null: false},
 		{name: "large_integer", sql: "SELECT 3000000000::bit(8) AS x", null: false},
 		{name: "coalesce_null_test", sql: "SELECT coalesce(t.v, (t.v IS NULL)::int) AS x FROM ct AS t", null: false},
 		// A function call under a cast: count and now are never NULL only
@@ -137,6 +138,14 @@ func TestCastTotality_Postgres18(t *testing.T) {
 		{name: "integer_to_text", sql: "SELECT 1::text AS x", refused: true},
 		{name: "text_to_integer", sql: "SELECT '5'::text::int AS x", refused: true},
 		{name: "timestamp_to_text", sql: "SELECT '2026-01-01'::date::timestamp::text AS x", refused: true},
+		// A string literal typed as something other than a pg_catalog
+		// scalar type, or by a name the session resolves
+		// (TestCastTotality_ShadowedTypeNames).
+		{name: "string_literal_to_jsonb", sql: "SELECT 'null'::jsonb AS x", refused: true},
+		{name: "string_literal_to_enum", sql: "SELECT 'a'::ct_mood AS x", refused: true},
+		{name: "string_literal_to_bare_text", sql: "SELECT 'x'::text AS x", refused: true},
+		{name: "bare_date_chain", sql: "SELECT '2026-01-01'::date::timestamp AS x", refused: true},
+		{name: "integer_to_bare_int8", sql: "SELECT 1::int8 AS x", refused: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			judgeCast(ctx, t, conn, oracle, cat, tc.sql, tc.null, tc.refused)
