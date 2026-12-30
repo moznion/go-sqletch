@@ -91,12 +91,48 @@ func UnknownDesignations(pols []Policy, rel *CatalogRelations, queried func() ma
 // AddQueriedRelations adds to keys the "may" key of every relation the
 // tree names anywhere, read or written (Tree.DeepTables), whatever its
 // schema qualifier: the names Policy.designates is asked about.
+//
+// An unqualified name that the statement also defines as a CTE is left
+// out: it reads the CTE, which is no relation of the database, and the
+// CTE's body can read the very table a misspelled designation was meant
+// for. The CTE names are compared by "may" and taken from the whole
+// statement, not from the scope of the reference: a name is rather
+// reported once too often than a misspelling passed.
 func AddQueriedRelations(keys map[string]bool, profile dialect.LexerProfile, tree dialect.Tree) {
 	may, _ := dialect.RelationFolds(profile)
+	ctes := map[string]bool{}
+	addCTEKeys(ctes, may, tree, 0)
 	for _, tr := range tree.DeepTables() {
-		if tr.Name != "" {
-			keys[may(tr.Name)] = true
+		if tr.Name == "" {
+			continue
 		}
+		k := may(tr.Name)
+		if tr.Schema == "" && ctes[k] {
+			continue
+		}
+		keys[k] = true
+	}
+}
+
+// maxCTEKeyDepth bounds addCTEKeys; a facade nests far less.
+const maxCTEKeyDepth = 64
+
+// addCTEKeys adds the "may" key of every CTE the tree defines: in its
+// own WITH list, in the bodies of those CTEs, in its FROM subqueries
+// and in the nested cores the facade reports.
+func addCTEKeys(keys map[string]bool, may func(string) string, tree dialect.Tree, depth int) {
+	if tree == nil || depth > maxCTEKeyDepth {
+		return
+	}
+	for _, c := range tree.CTEs() {
+		keys[may(c.Name)] = true
+		addCTEKeys(keys, may, c.Tree, depth+1)
+	}
+	for _, d := range tree.DerivedRels() {
+		addCTEKeys(keys, may, d.Tree, depth+1)
+	}
+	for _, n := range tree.NestedCores() {
+		addCTEKeys(keys, may, n, depth+1)
 	}
 }
 

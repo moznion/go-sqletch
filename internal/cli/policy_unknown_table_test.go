@@ -52,6 +52,29 @@ func TestRun_PolicyDesignatingUnknownTableIsRefused(t *testing.T) {
 	}
 }
 
+// A query that defines a CTE under the misspelled name reads the CTE,
+// not a table: the designation stays unknown, in generate and check.
+func TestRun_PolicyDesignatingACTENameIsRefused(t *testing.T) {
+	for _, mode := range []Mode{ModeGenerate, ModeCheck} {
+		p := unknownTableProject(t, "ordrs")
+		p["queries/q.sql"] = "-- name: ListOrders :many\nWITH ordrs AS (SELECT id, tenant_id FROM orders)\nSELECT o.id FROM ordrs AS o ORDER BY o.id LIMIT 10;\n"
+		cfg := writeOfflineProject(t, p)
+		res, err := Run(context.Background(), cfg, mode, RunOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, d := range res.Diags {
+			if d.Code == diagnostics.CodePolicyUnknownTable {
+				n++
+			}
+		}
+		if n != 1 {
+			t.Fatalf("mode %v: want exactly one SQLETCH136, got %+v", mode, res.Diags)
+		}
+	}
+}
+
 // A designated table and a designated view are both relations of the
 // schema.
 func TestRun_PolicyDesignatingTableAndViewIsAccepted(t *testing.T) {

@@ -79,6 +79,48 @@ func TestUnknownDesignations_NameAQueryNamesIsKnown(t *testing.T) {
 	}
 }
 
+// A name that a query reads only as a CTE of its own is no relation of
+// the database: it does not make a designated name known. The body of
+// such a CTE can read the table the name was meant for.
+func TestUnknownDesignations_CTENameIsNotAQueriedRelation(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		profile dialect.LexerProfile
+		fe      dialect.Frontend
+		sql     string
+		known   bool
+	}{
+		{"postgres CTE", postgres.Profile{}, postgres.Frontend{}, "WITH remote_orders AS (SELECT id FROM users) SELECT o.id FROM remote_orders AS o", false},
+		{"postgres CTE read in a subquery", postgres.Profile{}, postgres.Frontend{}, "WITH remote_orders AS (SELECT id FROM users) SELECT u.id FROM users AS u WHERE u.id IN (SELECT o.id FROM remote_orders AS o)", false},
+		{"postgres CTE of a CTE body", postgres.Profile{}, postgres.Frontend{}, "WITH a AS (WITH remote_orders AS (SELECT id FROM users) SELECT id FROM remote_orders) SELECT a.id FROM a", false},
+		{"postgres CTE of a FROM subquery", postgres.Profile{}, postgres.Frontend{}, "SELECT d.id FROM (WITH remote_orders AS (SELECT id FROM users) SELECT id FROM remote_orders) AS d", false},
+		{"postgres data-modifying statement", postgres.Profile{}, postgres.Frontend{}, "WITH remote_orders AS (SELECT id FROM users) DELETE FROM users WHERE id IN (SELECT id FROM remote_orders)", false},
+		{"mysql CTE", mysql.Profile{}, mysql.Frontend{}, "WITH remote_orders AS (SELECT id FROM users) SELECT o.id FROM remote_orders AS o", false},
+		{"mysql CTE, case variant", mysql.Profile{}, mysql.Frontend{}, "WITH Remote_Orders AS (SELECT id FROM users) SELECT o.id FROM Remote_Orders AS o", false},
+		{"sqlite CTE", sqlite.Profile{}, sqlite.Frontend{}, "WITH remote_orders AS (SELECT id FROM users) SELECT o.id FROM remote_orders AS o", false},
+		// A qualified name is never a CTE.
+		{"postgres qualified beside a CTE", postgres.Profile{}, postgres.Frontend{}, "WITH remote_orders AS (SELECT id FROM users) SELECT o.id FROM ext.remote_orders AS o", true},
+		{"mysql qualified beside a CTE", mysql.Profile{}, mysql.Frontend{}, "WITH remote_orders AS (SELECT id FROM users) SELECT o.id FROM otherdb.remote_orders AS o", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tree, err := tc.fe.Parse(tc.sql)
+			if err != nil {
+				t.Fatal(err)
+			}
+			queried := func() map[string]bool {
+				keys := map[string]bool{}
+				AddQueriedRelations(keys, tc.profile, tree)
+				return keys
+			}
+			diags := UnknownDesignations([]Policy{designating("tenant_scope", "remote_orders")},
+				NewCatalogRelations(tc.profile, designationCatalog("users")), queried, "sqletch.yaml")
+			if known := len(diags) == 0; known != tc.known {
+				t.Fatalf("known = %v, want %v: %+v", known, tc.known, diags)
+			}
+		})
+	}
+}
+
 // PostgreSQL compares a quoted name exactly: a query naming "Orders"
 // does not make the designated name orders known.
 func TestUnknownDesignations_QueriedNamesUseTheDialectsComparison(t *testing.T) {

@@ -2248,7 +2248,13 @@ PostgreSQL foreign table that is no inheritance child, a MySQL table of
 another database. A name the snapshot lacks is therefore still known
 when a query of the run reads or writes it, anywhere in the statement:
 the "may" keys of `Tree.DeepTables()` over every verification
-rendering of every query, whatever the schema qualifier. A misspelled
+rendering of every query, whatever the schema qualifier. An
+unqualified name that the statement itself defines as a CTE is not
+counted: it reads the CTE, which is no relation of the database, and
+the CTE's body can read the table a misspelled designation was meant
+for. The CTE names are those of the whole statement (its WITH list,
+the bodies of its CTEs, its FROM subqueries and nested cores), compared
+by "may". A misspelled
 name stays refused, because no query names it. A designated relation
 of that kind that no query names yet is reported; the entry is added
 together with the first query that reads it.
