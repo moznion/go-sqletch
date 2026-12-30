@@ -40,8 +40,10 @@ jobs:
         with:
           go-version: stable
           check-latest: true
-      # devdb covers the files only the real-database suites build.
+      # The devdb files are all test files, which govulncheck leaves out
+      # unless -test is given: -test with the tag covers the
+      # real-database suites and the dependencies only tests use.
       - name: Root module
-        run: go run "$GOVULNCHECK" -tags devdb ./...
+        run: go run "$GOVULNCHECK" -test -tags devdb ./...
       - name: contrib/otel (separate module)
-        run: go run "$GOVULNCHECK" -C contrib/otel ./...
+        run: go run "$GOVULNCHECK" -C contrib/otel -test ./...
