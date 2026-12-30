@@ -177,18 +177,20 @@ func (Profile) NextToken(src []byte, pos int) (dialect.Token, error) {
 		}
 		return mk(dialect.KindPositionalParam, i)
 
-	// The engine's other bind variables (tokenize.c CC_DOLLAR and
-	// CC_VARALPHA: `$`, `@` or `:` and at least one identifier
-	// character). sqletch binds only its own `:name`, and SQLite binds
-	// NULL to a variable nobody bound, so they share the token kind of
-	// `?`, which the scanner refuses.
-	case (c == '$' || c == '@' || c == ':') && pos+1 < len(src) && isIdentCont(src[pos+1]) &&
-		(c != ':' || !isIdentStart(src[pos+1])):
-		i := pos + 1
-		for i < len(src) && isIdentCont(src[i]) {
-			i++
+	// The engine's other bind variables (variableEnd). sqletch binds
+	// only its own `:name`, and SQLite binds NULL to a variable nobody
+	// bound, so they share the token kind of `?`, which the scanner
+	// refuses. A `:` before an identifier start is a sqletch parameter,
+	// which never reaches the engine in that spelling.
+	case (c == '$' || c == '@' || c == '#' || c == ':') &&
+		(c != ':' || pos+1 >= len(src) || !isIdentStart(src[pos+1])):
+		if end, ok := variableEnd(src, pos); ok {
+			return mk(dialect.KindPositionalParam, end)
 		}
-		return mk(dialect.KindPositionalParam, i)
+		if c == '@' {
+			return mk(dialect.KindOperator, opEnd(src, pos))
+		}
+		return mk(dialect.KindOther, pos+1)
 
 	case c == ':':
 		if pos+1 < len(src) && isIdentStart(src[pos+1]) {
@@ -222,22 +224,69 @@ func (Profile) NextToken(src []byte, pos int) (dialect.Token, error) {
 		return mk(dialect.KindIdent, i)
 
 	case isOpChar(c):
-		i := pos
-		for i < len(src) && isOpChar(src[i]) {
-			// operators never absorb a comment start
-			if i+1 < len(src) && ((src[i] == '-' && src[i+1] == '-') || (src[i] == '/' && src[i+1] == '*')) {
-				break
-			}
-			i++
-		}
-		if i == pos {
-			i = pos + 1
-		}
-		return mk(dialect.KindOperator, i)
+		return mk(dialect.KindOperator, opEnd(src, pos))
 
 	default:
 		return mk(dialect.KindOther, pos+1)
 	}
+}
+
+// opEnd returns the end of the operator run starting at pos.
+func opEnd(src []byte, pos int) int {
+	i := pos
+	for i < len(src) && isOpChar(src[i]) {
+		// operators never absorb a comment start
+		if i+1 < len(src) && ((src[i] == '-' && src[i+1] == '-') || (src[i] == '/' && src[i+1] == '*')) {
+			break
+		}
+		i++
+	}
+	if i == pos {
+		i = pos + 1
+	}
+	return i
+}
+
+// variableEnd follows the engine's tokenizer for a variable that opens
+// with `$`, `@`, `:` or `#` at pos (tokenize.c CC_DOLLAR and
+// CC_VARALPHA, TK_VARIABLE): identifier characters, with `::` allowed
+// anywhere among them, then an optional parenthesized suffix that runs
+// to the first `)` and holds no whitespace. It is a variable when it
+// has at least one identifier character; ok is false otherwise (`$`,
+// `@::`), which the engine refuses as an illegal token. A suffix that
+// never closes is illegal to the engine too: the name before it is
+// still returned as a variable, so the scanner refuses it.
+// TestLexer_EngineVariablesMatchSQLite holds this to the bundled engine.
+func variableEnd(src []byte, pos int) (end int, ok bool) {
+	n := 0
+	i := pos + 1
+	for i < len(src) {
+		c := src[i]
+		switch {
+		case isIdentCont(c):
+			n++
+			i++
+			continue
+		case c == ':' && i+1 < len(src) && src[i+1] == ':':
+			i += 2
+			continue
+		case c == '(' && n > 0:
+			j := i + 1
+			for j < len(src) && src[j] != ')' && src[j] != 0 && !isEngineSpace(src[j]) {
+				j++
+			}
+			if j < len(src) && src[j] == ')' {
+				return j + 1, true
+			}
+		}
+		break
+	}
+	return i, n > 0
+}
+
+// isEngineSpace is sqlite3Isspace.
+func isEngineSpace(c byte) bool {
+	return c == ' ' || (c >= '\t' && c <= '\r')
 }
 
 // lexNumber returns the end of the numeric literal starting at pos,

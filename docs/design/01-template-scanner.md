@@ -326,9 +326,14 @@ This is raw data for R9 (P3); the scanner itself only rejects
 malformed names (`SQLETCH002`) and positional refs (`$1`, `?` —
 `SQLETCH011`, "named parameters only"). The token kind is the lexer
 profile's to assign, and a profile gives it to every spelling its
-engine reads as a bind variable: SQLite also to `?1`, `$name`, `@name`
-and `:1`, because SQLite binds NULL to a variable that sqletch did not
-bind instead of failing.
+engine reads as a bind variable. For SQLite that is `?` with digits,
+and `$`, `@`, `#` or `:` followed by identifier characters, with `::`
+allowed among them and an optional parenthesized suffix (`$name`,
+`@name`, `#name`, `:1`, `$::name`, `$name(x)`); a `:` directly before
+an identifier start is a sqletch parameter. SQLite binds NULL to a
+variable that sqletch did not bind instead of failing, so the profile
+follows the engine's tokenizer and a test prepares every spelling
+class on the bundled engine to compare the two.
 
 ## 8. Guard-bit assignment and encoding limits
 

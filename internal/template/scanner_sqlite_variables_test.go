@@ -7,12 +7,14 @@ import (
 	"github.com/moznion/go-sqletch/internal/dialect/sqlite"
 )
 
-// SQLite reads `$x`, `@x`, `:1` and `?1` as bind variables. sqletch
+// SQLite reads `$x`, `@x`, `#x`, `:1` and `?1` as bind variables, also
+// with `::` in the name or a parenthesized suffix. sqletch
 // binds only its own `:name` parameters, so any other variable would
 // reach the engine unbound, and SQLite binds NULL to it without an
 // error. Each spelling is refused, in the skeleton and in a body.
 func TestScan_SQLiteEngineVariablesAreRefused(t *testing.T) {
-	for _, v := range []string{"$1", "$tid", "@tid", "@1", ":1", ":1a", "?", "?3"} {
+	for _, v := range []string{"$1", "$tid", "@tid", "@1", ":1", ":1a", "?", "?3",
+		"#tid", "$::x", "@::x", ":::x", "$x(a)", "$a::b", "#a::b(c)"} {
 		for name, src := range map[string]string{
 			"skeleton": "-- name: Q :many\nSELECT t.id FROM t WHERE t.tenant_id = " + v + ";\n",
 			"guarded body": "-- name: Q :many\nSELECT t.id FROM t WHERE TRUE\n@if-present(a)\n  AND t.a = :a AND t.tenant_id = " + v +
