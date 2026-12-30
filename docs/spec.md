@@ -145,8 +145,10 @@ here because the implementation must uphold them:
     readability); the remaining fragment body is the complete AST node
     R1 demands, and verification renderings and runtime composition
     wrap it in the same parentheses — **what is verified is byte-wise
-    what is composed**. Fragments are joined with single newlines, so
-    a trailing line comment can never swallow a neighboring fragment.
+    what is composed**. Fragments are joined with single newlines, and
+    a fragment body that ends in a line comment keeps the newline that
+    ends the comment, so a trailing line comment can never swallow a
+    neighboring fragment or synthesized text.
 
 ------------------------------------------------------------------------
 
@@ -786,7 +788,8 @@ name is a compile diagnostic.
 -   SQL comments are legal anywhere the dialect allows them; `-- @param`
     comments are compiler directives. Fragment bytes, including
     comments, are preserved verbatim in composed SQL (P2's newline
-    joining keeps trailing line comments safe).
+    joining, and the newline kept after a body's trailing line comment,
+    keep such comments from reaching the text that follows).
 -   Whitespace is preserved inside fragments and normalized to single
     newlines between them — this is what makes "byte-identical composed
     SQL per shape key" well-defined.
