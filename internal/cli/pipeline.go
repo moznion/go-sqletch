@@ -516,6 +516,17 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 
 	// ---- catalog-dependent checks, types, nullability -------------------
 	rel := policy.NewCatalogRelations(drv.profile, cat) // cat is settled for the run
+	// The policy set against the snapshot and every query of the run,
+	// once per run (SQLETCH136).
+	res.Diags = append(res.Diags, policy.UnknownDesignations(pols, rel, func() map[string]bool {
+		keys := map[string]bool{}
+		for _, cq := range queries {
+			if !queriedRelations(drv, cq.rs, keys) {
+				return nil
+			}
+		}
+		return keys
+	}, cfg.Path)...)
 	for _, cq := range queries {
 		types, d, err := resolvedChecks(drv, cfg.Dialect, pols, cq.q, cq.rs, cq.descs, rel, lintOn)
 		if err != nil {
