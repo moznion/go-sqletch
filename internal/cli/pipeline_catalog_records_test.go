@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -126,13 +127,88 @@ func TestRun_CatalogWithoutNullabilityRecord(t *testing.T) {
 	if err := os.WriteFile(catPath, stripped, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	offline("check on a catalog without the record", ModeCheck)
+	// check reports the catalog once, at the catalog file, without a
+	// connection (the unreachable database would be an error) and
+	// without judging the generated files.
+	res, err := run(ModeCheck)
+	if err != nil {
+		t.Fatalf("check connected on a catalog without the record: %v", err)
+	}
+	staleCatalogOnly(t, "check", res.Diags, catPath, 0)
 
-	res, err := run(ModeGenerate)
+	// So does the language server's checker.
+	ws, err := NewOfflineChecker(cfg).Check(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var all []diagnostics.Diagnostic
+	for _, ds := range ws.Diags {
+		for _, d := range ds {
+			if d.Severity == diagnostics.Error {
+				all = append(all, d)
+			}
+		}
+	}
+	staleCatalogOnly(t, "offline checker", all, catPath, 0)
+
+	// A catalog of record version 1 (before the shadowed-builtins
+	// lookup) is as old as one without a record.
+	v1 := regexp.MustCompile(`"nullability": ?\d+,`).ReplaceAll(cat, []byte(`"nullability": 1,`))
+	if err := os.WriteFile(catPath, v1, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err = run(ModeCheck)
+	if err != nil {
+		t.Fatalf("check connected on a catalog of record version 1: %v", err)
+	}
+	staleCatalogOnly(t, "check, version 1", res.Diags, catPath, 1)
+	if err := os.WriteFile(catPath, stripped, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err = run(ModeGenerate)
 	if err == nil && res.Offline {
 		t.Fatal("generate stayed offline on a catalog without the nullability record")
 	}
 	if err == nil && !diagnostics.HasErrors(res.Diags) {
 		t.Fatalf("generate reached a database that does not exist: %+v", res)
+	}
+}
+
+// staleCatalogOnly requires diags to be exactly one SQLETCH207 at the
+// catalog file whose hint names generate.
+func staleCatalogOnly(t *testing.T, what string, diags []diagnostics.Diagnostic, catPath string, version int) {
+	t.Helper()
+	if len(diags) != 1 || diags[0].Code != diagnostics.CodeCatalogStale || diags[0].Severity != diagnostics.Error {
+		t.Fatalf("%s: want exactly one SQLETCH207 error, got %+v", what, diags)
+	}
+	d := diags[0]
+	if d.Span.File != catPath || !strings.Contains(d.Hint, "sqletch generate") ||
+		!strings.Contains(d.Message, fmt.Sprintf("nullability record version %d,", version)) {
+		t.Fatalf("%s: SQLETCH207 at %q, message %q, hint %q", what, d.Span.File, d.Message, d.Hint)
+	}
+}
+
+// SQLETCH205 for a catalog that differs only in the version of its
+// nullability record names both versions (manual 06).
+func TestCatalogDifference_NullabilityRecordVersion(t *testing.T) {
+	tables := []cache.Table{{Schema: "public", Name: "t", OID: 1, Cols: []cache.Column{{Name: "c", Att: 1, NotNull: true}}}}
+	committed := &cache.Catalog{SchemaFP: "fp", Tables: tables}
+	live := &cache.Catalog{SchemaFP: "fp", Nullability: cache.NullabilityVersion, Tables: tables}
+	got := catalogDifference(committed, live)
+	for _, want := range []string{"nullability record version 0", fmt.Sprintf("version %d", cache.NullabilityVersion)} {
+		if !strings.Contains(got, want) {
+			t.Errorf("difference %q does not name %q", got, want)
+		}
+	}
+	// The version comes first: a column that also differs is a symptom.
+	nullable := []cache.Table{{Schema: "public", Name: "t", OID: 1, Cols: []cache.Column{{Name: "c", Att: 1}}}}
+	live.Tables = nullable
+	if got := catalogDifference(committed, live); !strings.Contains(got, "nullability record version 0") {
+		t.Errorf("difference %q names the column before the record version", got)
+	}
+	live.Nullability = 0
+	if got := catalogDifference(committed, live); !strings.Contains(got, "column t.c differs") {
+		t.Errorf("with equal versions the column is the difference: %q", got)
 	}
 }

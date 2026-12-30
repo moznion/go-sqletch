@@ -260,6 +260,14 @@ type TargetItem struct {
 	Star      bool   // item is * or qualifier.*
 	Qualifier string // "u" for u.*; "" for bare *
 	FuncName  string // builtin-lookup key when the item is a bare call: the name as the engine matches builtins (PG exact post-parse, MySQL/SQLite ASCII-lowered) — never a Go Unicode fold
+	// FieldCall marks a call the engine reads as a field selection when no
+	// function of that name takes the argument: PostgreSQL resolves f(x)
+	// to x.f for a row-valued x with a field f. Set for an unqualified
+	// call with exactly one argument and nothing else (no DISTINCT, ORDER
+	// BY, FILTER, OVER, VARIADIC, argument name or star). A builtin's
+	// guarantee then holds only when the builtin takes the argument
+	// (design 05 §2b). MySQL and SQLite have no such reading.
+	FieldCall bool
 	// Total marks an expression that can never evaluate to NULL
 	// regardless of data: a non-NULL literal, EXISTS, an IS [NOT]
 	// NULL / boolean test, a non-null value function, a cast of a

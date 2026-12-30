@@ -398,14 +398,30 @@ search path to the best argument match, so a user function
 beats `max(text)`; both can return NULL. The PostgreSQL snapshot
 therefore records which of the names the analyzer grants under
 (`dialect.NullabilityBuiltins`: the total functions and the strict
-aggregates) a function outside `pg_catalog` and `information_schema`
-carries, whatever its schema, kind or arguments
+aggregates) a function that initdb did not create (`pg_proc.oid` from
+16384 on) carries, whatever its schema (`pg_catalog` included: a
+superuser can create one there), kind or arguments
 (`Catalog.ShadowedBuiltins`, design 04 §3). A target item whose
 `FuncName` is recorded is nullable under every rule that keys on the
 name, the `pg_catalog`-qualified call included. The snapshot cannot
 know the session's search path, so the schema of the user function is
 not considered. `TestNullabilityBuiltinOverload` executes both
 overloads on PostgreSQL.
+
+A call with one argument can also be no call at all: PostgreSQL reads
+`f(x)` as the field `x.f` when no function `f` takes `x` and `x` is
+a row with a field `f`. `now(s)` over `(SELECT NULL::timestamptz AS
+now) AS s` returns the column, and `max(b.p)` over a column of a
+composite type with a field `max` returns that field (no builtin
+`max`, `min`, `sum` or `avg` takes a row on PostgreSQL 16). The
+facade marks the form (`TargetItem.FieldCall`: an unqualified name, one
+argument, nothing else), and for such an item a name grants only when
+the argument is a catalog column of a built-in type
+(`instanceResolver.scalarColumn`; the catalog does not say whether a
+user-defined type is a row, so an enum or domain column loses the
+strict-aggregate verdict too). `count` is exempt: `count("any")` takes
+every argument, so the function is found before the field is tried.
+`TestNullabilityFieldCall` executes these on PostgreSQL.
 
 MySQL and SQLite record nothing. MySQL resolves an unqualified call to
 the builtin even when the default database holds a stored function of

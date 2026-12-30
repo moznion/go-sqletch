@@ -322,10 +322,16 @@ flow below, so that the run connects and takes the snapshot again:
   the new snapshot. The next run finds the current version and stays
   offline.
 
-`check` and the language server keep running on the committed catalog
-in both cases and never connect because of it. Neither writes generated
-code nor reports a nullability verdict; a field narrowed under the older
-rule stays in the committed code until `generate` runs.
+`check` and the language server never connect because of such a
+catalog. For a missing policy record they keep running on the committed
+catalog and report the refusal it causes. For a catalog of a lower
+`Nullability` version they report `SQLETCH207`, one error at
+`catalog.json` with the hint to run `generate`
+(`cli.staleCatalogDiag`), and plain `check` stops there: the generated
+files on disk were written from that catalog, so the comparison of
+design 07 §2.1 would find them current although a field can be narrowed
+under the older rule. `check --exhaustive` connects and reports the
+version difference as `SQLETCH205` (§4.1).
 
 ## 4. Pipeline flow (cache-aware)
 

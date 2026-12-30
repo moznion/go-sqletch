@@ -1187,6 +1187,7 @@ func (t *tree) TargetItems() []dialect.TargetItem {
 				item.FuncName = name
 			}
 			item.AggArg = aggArg(fc)
+			item.FieldCall = fieldCall(fc)
 		}
 		item.Total = totalNode(rt.Val)
 		out = append(out, item)
@@ -1337,6 +1338,15 @@ func builtinFuncName(funcname []*pgquery.Node) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// fieldCall reports the call form that PostgreSQL's ParseFuncOrColumn
+// reads as the field selection arg.name when no function name takes arg
+// and arg is a row (dialect.TargetItem.FieldCall).
+func fieldCall(fc *pgquery.FuncCall) bool {
+	return len(fc.Funcname) == 1 && len(fc.Args) == 1 && fc.Args[0].GetNamedArgExpr() == nil &&
+		!fc.AggStar && !fc.AggDistinct && !fc.FuncVariadic && !fc.AggWithinGroup &&
+		len(fc.AggOrder) == 0 && fc.AggFilter == nil && fc.Over == nil
 }
 
 // aggArg extracts the single bare-column argument of a plain call —

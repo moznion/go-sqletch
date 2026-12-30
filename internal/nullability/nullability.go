@@ -307,6 +307,14 @@ func analyzeShape(profile dialect.LexerProfile, maxTree dialect.Tree, maxR ast.R
 			case setOp, shapes.sets && ti.FuncName != "count":
 				out[i] = Verdict{Nullable: true, Reason: untrusted}
 				continue
+			case ti.FieldCall && ti.FuncName != "count" && !res.scalarColumn(ti.AggArg):
+				// name(arg) with an argument that may be a row is the
+				// field arg.name when no builtin of that name takes a row:
+				// now takes nothing, the strict aggregates take no row.
+				// count takes "any" and stays the aggregate.
+				out[i] = Verdict{Nullable: true,
+					Reason: ti.FuncName + "(…) with one argument can be a field of that argument, not the builtin"}
+				continue
 			case funcWhitelist[ti.FuncName]:
 				out[i] = Verdict{Nullable: false,
 					Reason: "total function " + ti.FuncName + "()"}
@@ -548,6 +556,21 @@ func (r *instanceResolver) renamed(inst instance, c *cache.Column) bool {
 // add records the relation whose name was appended to items last.
 func (r *instanceResolver) add(rel dialect.RelRef, certain *cache.Table, may []*cache.Table) {
 	r.rels = append(r.rels, instance{RelRef: rel, table: certain, may: may, item: len(r.items) - 1})
+}
+
+// firstUserTypeOID is PostgreSQL's FirstNormalObjectId: a type from there
+// on is user-defined, and the catalog does not say whether it is a row.
+const firstUserTypeOID = 16384
+
+// scalarColumn reports whether fields name a catalog column whose type
+// is a built-in one, which is no row. Only asked for a FieldCall, which
+// only PostgreSQL's facade sets.
+func (r *instanceResolver) scalarColumn(fields []string) bool {
+	if fields == nil {
+		return false
+	}
+	_, c, ok := r.resolve(fields)
+	return ok && c.TypeOID < firstUserTypeOID
 }
 
 func (r *instanceResolver) resolve(fields []string) (instance, *cache.Column, bool) {

@@ -170,15 +170,17 @@ func (o *Oracle) Snapshot(ctx context.Context) (*cache.Catalog, error) {
 	return cat, nil
 }
 
-// shadowedBuiltinsQuery lists the names in $1 that a function outside
-// the system schemas carries, whatever its kind, arguments or schema: an
-// unqualified call resolves through the session's search_path, which the
-// snapshot cannot know, to the best argument match.
+// shadowedBuiltinsQuery lists the names in $1 that a function not
+// created by initdb carries, whatever its kind (function, aggregate,
+// window function, procedure), arguments or schema: an unqualified call
+// resolves through the session's search_path, which the snapshot cannot
+// know, to the best argument match. The function's own oid decides
+// (FirstNormalObjectId, 16384), never its schema: a superuser can create
+// a function in pg_catalog.
 const shadowedBuiltinsQuery = `
 SELECT DISTINCT p.proname::text
 FROM pg_proc p
-JOIN pg_namespace n ON n.oid = p.pronamespace
-WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+WHERE p.oid >= 16384
   AND p.proname::text = ANY($1::text[])
 ORDER BY 1`
 
