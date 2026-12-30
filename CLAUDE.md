@@ -318,7 +318,9 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   check in favor of it. A join item can end in a relation name: a
   keyword the dialect does not reserve is an ALIAS there, so it passes
   only via `dialect.ReservedClauseKeywords` or after a depth-0 ON/USING
-  (`TestGuardTail_Counterexample_*` pins the words on the engines).
+  (`TestGuardTail_Counterexample_*` pins the words on the engines). A
+  comma is accepted after every join item: it ends the FROM item on
+  all three engines (`checkJoinTailComma`).
 - @order-by: verification = maximal + @default renderings only (plus the
   interactions below); the full permutation space is enumerated for
   exhaustive/property checks.

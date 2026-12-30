@@ -59,7 +59,6 @@ func TestScan_GuardTail_Rejected(t *testing.T) {
 		{"join: a second ON", tailAll, join + "ON u.flag = 1;"},
 		{"join: alias", tailAll, bare + "w WHERE t.id = 1;"},
 		{"join: AS alias", tailAll, bare + "AS w;"},
-		{"join: comma", tailAll, join + ", w;"},
 		// A word the dialect does not reserve is a table alias after a
 		// relation name.
 		{"join: unreserved OFFSET after a relation name", tailMySQL, bare + "offset;"},
@@ -127,6 +126,14 @@ func TestScan_GuardTail_Accepted(t *testing.T) {
 		{"join: another fragment", tailAll, join + "@if-present(y)\nJOIN w ON w.id = :y\n@endif\nWHERE t.id = 1;"},
 		{"join: ORDER BY", tailAll, join + "ORDER BY t.id;"},
 		{"join: end of statement", tailAll, join + ";"},
+		// A comma ends a FROM item in every dialect: it binds looser
+		// than any join, so it extends neither a join qualification nor
+		// a relation name.
+		{"join: comma", tailAll, join + ", w;"},
+		{"join: comma, then a join", tailAll, join + ", w JOIN z ON z.id = w.id\nWHERE t.id = 1;"},
+		{"join: comma after USING", tailAll, "-- name: Q :many\nSELECT t.id FROM t\n@if-present(x)\nJOIN v USING (id)\n@endif\n, w;"},
+		{"join: comma after a relation name", tailAll, bare + ", w WHERE t.id = 1;"},
+		{"join: comma on the marker's line", tailMySQL, "-- name: Q :many\nSELECT t.id FROM t @if-present(x) JOIN w ON w.z = :x @endif , u LIMIT 3;"},
 		{"join: relation name, then WHERE", tailAll, bare + "WHERE t.id = 1;"},
 		{"join: relation name, then a reserved clause keyword", tailAll, bare + "ORDER BY t.id\nLIMIT 1;"},
 		{"join: relation name, then OFFSET where it is reserved", tailPG, bare + "OFFSET 1;"},

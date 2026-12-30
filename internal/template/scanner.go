@@ -2190,7 +2190,7 @@ func (fs *fileScan) checkGuardTail(q *QueryTemplate) {
 				continue
 			}
 			what = "an optional join must end its join item"
-			hint = "continue with the next join, a clause keyword, or `;` after the end marker; an `ON` condition belongs inside the block, a filter on other relations in WHERE"
+			hint = "continue with the next join, `,`, a clause keyword, or `;` after the end marker; an `ON` condition belongs inside the block, a filter on other relations in WHERE"
 		case SlotSetItem:
 			if setTailTokens[first] {
 				continue
@@ -2217,9 +2217,12 @@ func (fs *fileScan) checkGuardTail(q *QueryTemplate) {
 // the dialect does not reserve would then be read as that relation's
 // alias — and as the previous relation's when the guard is off. Such a
 // word is accepted only after a join qualification, which no
-// identifier can follow.
+// identifier can follow. A comma ends the FROM item in every dialect
+// (it binds looser than a join, or as a join of its own on SQLite), so
+// it extends neither a qualification nor a relation name
+// (checkJoinTailComma pins that on the engines).
 func (fs *fileScan) joinTailOK(g *IfPresent, first string) bool {
-	if first == ";" {
+	if first == ";" || first == "," {
 		return true
 	}
 	neverAlias, isJoin := joinTailJoinKeywords[first]

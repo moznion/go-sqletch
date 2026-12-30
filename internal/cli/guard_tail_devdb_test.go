@@ -40,6 +40,7 @@ func TestGuardTail_Counterexample_Postgres(t *testing.T) {
 	same := func(s string) string { return s }
 	checkGuardTailCases(t, "postgres", eng, same)
 	checkJoinTailWords(t, "postgres", eng, same)
+	checkJoinTailComma(t, "postgres", eng, same)
 }
 
 func TestGuardTail_Counterexample_MySQL(t *testing.T) {
@@ -55,8 +56,8 @@ func TestGuardTail_Counterexample_MySQL(t *testing.T) {
 	t.Cleanup(cleanup)
 	eng := mysqlLeakEngine{conn: conn}
 	sfx := fmt.Sprintf("_p%d", os.Getpid())
-	rename := strings.NewReplacer("gt_t", "gt_t"+sfx, "gt_u", "gt_u"+sfx, "gt_v", "gt_v"+sfx).Replace
-	drop := rename("DROP TABLE IF EXISTS gt_t, gt_u, gt_v")
+	rename := strings.NewReplacer("gt_t", "gt_t"+sfx, "gt_u", "gt_u"+sfx, "gt_v", "gt_v"+sfx, "gt_e", "gt_e"+sfx).Replace
+	drop := rename("DROP TABLE IF EXISTS gt_t, gt_u, gt_v, gt_e")
 	t.Cleanup(func() { _ = eng.exec(drop, nil) })
 	for _, s := range append([]string{drop}, guardTailSchema()...) {
 		if err := eng.exec(rename(s), nil); err != nil {
@@ -65,4 +66,5 @@ func TestGuardTail_Counterexample_MySQL(t *testing.T) {
 	}
 	checkGuardTailCases(t, "mysql", eng, rename)
 	checkJoinTailWords(t, "mysql", eng, rename)
+	checkJoinTailComma(t, "mysql", eng, rename)
 }

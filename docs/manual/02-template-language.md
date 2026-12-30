@@ -268,7 +268,7 @@ and to the conjunct before it when it is absent.
 | Fragment | What may follow `@endif` |
 |---|---|
 | `WHERE`/`HAVING` conjunct | `AND`, the next clause (`GROUP BY`, `ORDER BY`, `LIMIT`, `UNION`, `RETURNING`, …), `;` |
-| Join | the next join, `WHERE` or a later clause, `;` |
+| Join | the next join, `,` and the next table, `WHERE` or a later clause, `;` |
 | `SET` item | `,`, `WHERE`, `FROM`, `RETURNING`, `ORDER BY`, `LIMIT`, `;` |
 | `INSERT` column or value | `)` |
 

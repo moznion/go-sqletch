@@ -59,6 +59,7 @@ func guardTailSchema() []string {
 		"CREATE TABLE gt_t (id INTEGER PRIMARY KEY, a INTEGER NOT NULL, b INTEGER NOT NULL)",
 		"CREATE TABLE gt_u (id INTEGER PRIMARY KEY, flag INTEGER NOT NULL)",
 		"CREATE TABLE gt_v (id INTEGER PRIMARY KEY, x INTEGER NOT NULL)",
+		"CREATE TABLE gt_e (id INTEGER PRIMARY KEY)", // stays empty
 		"INSERT INTO gt_t (id, a, b) VALUES (1, 1, 1), (2, 1, 2), (3, 2, 1), (4, 2, 2)",
 		"INSERT INTO gt_u (id, flag) VALUES (1, 1), (2, 0), (3, 1), (4, 0)",
 		"INSERT INTO gt_v (id, x) VALUES (1, 1), (2, 1)",
@@ -147,6 +148,65 @@ func checkJoinTailWords(t *testing.T, name string, eng leakEngine, rename func(s
 	}
 }
 
+// checkJoinTailComma pins the one non-keyword the scanner accepts after
+// a guarded join: a comma. It ends the FROM item in both shapes,
+// whether the fragment ends in a join qualification or in a relation
+// name, so each shape returns the rows of the statement that spells
+// that grouping with parentheses. The table after the comma is empty
+// in half of the cases: if the comma joined it to the fragment's
+// relation instead (the LEFT JOIN's right side), rows would survive.
+func checkJoinTailComma(t *testing.T, name string, eng leakEngine, rename func(string) string) {
+	t.Helper()
+	drv := driverFor(config.Config{Dialect: name})
+	rows := func(sql string) [][]string {
+		t.Helper()
+		_, rows, err := eng.query(rename(sql), nil)
+		if err != nil {
+			t.Fatalf("%v\n%s", err, sql)
+		}
+		return rows
+	}
+	const sel = "SELECT gt_t.id AS id FROM "
+	for _, tc := range []struct{ from, body string }{
+		{"gt_t JOIN gt_u ON gt_u.id = gt_t.id", "LEFT JOIN gt_v ON gt_v.id = gt_u.id"},
+		{"gt_t", "JOIN gt_v USING (id)"},
+		{"gt_t", "CROSS JOIN gt_v"},
+	} {
+		for _, next := range []string{"gt_e", "gt_u AS w"} {
+			src := "-- name: Q :many\n" + sel + tc.from + "\n@if-present(x)\n" + tc.body + "\n@endif\n, " + next + " ORDER BY 1\n"
+			f, diags := template.NewScanner(drv.profile).ScanFile("q.sql", []byte(rename(src)))
+			if len(diags) != 0 {
+				t.Errorf("%s: the scanner refuses a comma after %q: %+v", name, tc.body, diags)
+				continue
+			}
+			for guards, grouped := range []string{tc.from, tc.from + " " + tc.body} {
+				r, err := ast.RenderShape(drv.profile, f.Queries[0], uint64(guards), nil, nil, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, got, err := eng.query(r.SQL, leakArgs(r.ParamsSeq))
+				if err != nil {
+					t.Fatalf("%s: %v\n%s", name, err, r.SQL)
+				}
+				if strings.Contains(grouped, " JOIN ") {
+					grouped = "(" + grouped + ")" // PostgreSQL refuses parentheses around one table
+				}
+				want := rows(sel + grouped + " CROSS JOIN " + next + " ORDER BY 1")
+				if !slices.EqualFunc(got, want, slices.Equal[[]string]) {
+					t.Errorf("%s: the comma does not end the FROM item: got %v, want %v\n%s", name, got, want, r.SQL)
+				}
+				if (len(got) == 0) != (next == "gt_e") {
+					t.Errorf("%s: the case is dead: %d rows\n%s", name, len(got), r.SQL)
+				}
+			}
+		}
+	}
+	// The other reading keeps rows, so the cases above tell them apart.
+	if got := rows(sel + "gt_t JOIN gt_u ON gt_u.id = gt_t.id LEFT JOIN (gt_v CROSS JOIN gt_e) ON gt_v.id = gt_u.id ORDER BY 1"); len(got) == 0 {
+		t.Errorf("%s: the regrouped statement returns no rows either: the comma cases prove nothing", name)
+	}
+}
+
 func TestGuardTail_Counterexample_SQLite(t *testing.T) {
 	conn, cleanup, err := devdb.AcquireSQLite(context.Background(), devdb.Config{
 		SchemaSQL: []string{strings.Join(guardTailSchema(), ";\n") + ";"},
@@ -159,4 +219,5 @@ func TestGuardTail_Counterexample_SQLite(t *testing.T) {
 	same := func(s string) string { return s }
 	checkGuardTailCases(t, "sqlite", eng, same)
 	checkJoinTailWords(t, "sqlite", eng, same)
+	checkJoinTailComma(t, "sqlite", eng, same)
 }

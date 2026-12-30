@@ -306,7 +306,7 @@ and both shapes can be valid SQL (`AND b = :x @endif IS NOT TRUE`).
 | Slot | Tokens accepted after the end marker |
 |---|---|
 | WHERE/HAVING conjunct | `AND`, `GROUP`, `HAVING`, `WINDOW`, `ORDER`, `LIMIT`, `OFFSET`, `FETCH`, `FOR`, `UNION`, `INTERSECT`, `EXCEPT`, `RETURNING`, `ON`, `LOCK`, `;` |
-| Join item | `JOIN`, `INNER`, `LEFT`, `RIGHT`, `CROSS`, `NATURAL`, `FULL`, `STRAIGHT_JOIN`, `WHERE`, the clause keywords of the conjunct row except `ON` and `LOCK`, `;` |
+| Join item | `JOIN`, `INNER`, `LEFT`, `RIGHT`, `CROSS`, `NATURAL`, `FULL`, `STRAIGHT_JOIN`, `,`, `WHERE`, the clause keywords of the conjunct row except `ON` and `LOCK`, `;` |
 | SET item | `,`, `WHERE`, `FROM`, `RETURNING`, `ORDER`, `LIMIT`, `;` |
 | INSERT column / VALUES item | `)` (a comma is left to R7, `SQLETCH119`) |
 
@@ -325,7 +325,11 @@ can never be an alias: `JOIN`, `INNER`, `LEFT`, `RIGHT`, `CROSS`,
 through `dialect.ReservedClauseKeywords`. Any other listed keyword
 (`FULL` on MySQL, `OFFSET` on MySQL and SQLite, …) is accepted only
 when the fragment holds an `ON` or `USING` at paren depth 0, after
-which no identifier can follow. `@filter-tree` shares the conjunct
+which no identifier can follow. A comma is accepted after every join
+item: it ends the FROM item in every dialect (it binds looser than a
+join on PostgreSQL and MySQL and is a join operator of its own on
+SQLite), so it extends neither a join qualification nor a relation
+name. `@filter-tree` shares the conjunct
 row and the `@in` refusal (`checkFilterTreeTail`).
 
 The tail check judges only the token after the fragment. That the
