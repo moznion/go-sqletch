@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	pgquery "github.com/pganalyze/pg_query_go/v6"
@@ -1446,7 +1447,7 @@ func totalNode(node *pgquery.Node) bool {
 		// other value function is total.
 		return node.GetSqlvalueFunction().Op != pgquery.SQLValueFunctionOp_SVFOP_CURRENT_SCHEMA
 	case node.GetTypeCast() != nil:
-		return totalNode(node.GetTypeCast().Arg)
+		return totalCast(node.GetTypeCast())
 	case node.GetCoalesceExpr() != nil:
 		for _, arg := range node.GetCoalesceExpr().Args {
 			if totalNode(arg) {
@@ -1456,6 +1457,168 @@ func totalNode(node *pgquery.Node) bool {
 		return false
 	}
 	return false
+}
+
+// totalCast reports a cast that cannot return NULL. The target must be
+// one of castScalarTypes, named so that no session setting can make the
+// name another type (castScalarType). Then:
+//   - a string literal is read by the type's input function, which
+//     returns a value for every string it accepts; a type modifier adds
+//     the type's own length coercion, a pair of builtinCasts. For a user
+//     type neither holds: its length coercion is a user-defined cast, and
+//     a domain applies the one of its base type;
+//   - every other cast runs what pg_cast holds for the pair of types, and
+//     a cast function may return NULL for a non-null argument (PostgreSQL
+//     18: 'null'::jsonb::int; a CREATE CAST ... WITH FUNCTION on every
+//     version, between two built-in types included wherever pg_cast has
+//     no row for the pair, which is also where the engine converts
+//     through the types' I/O functions: 1::pg_catalog.text). It is total
+//     only when the argument is total with a statically known type
+//     (knownType) and the two types are the same or a pair of
+//     builtinCasts.
+func totalCast(tc *pgquery.TypeCast) bool {
+	dst, ok := castScalarType(tc.TypeName)
+	if !ok {
+		return false
+	}
+	if c := tc.Arg.GetAConst(); c != nil && !c.Isnull && c.GetSval() != nil {
+		return true
+	}
+	src, ok := knownType(tc.Arg)
+	return ok && builtinCast(src, dst)
+}
+
+// castScalarTypes are the pg_catalog types a cast may start from and end
+// at, by their catalog names. json and jsonb are absent (a JSON null
+// casts to SQL NULL), and so is every array, pseudo and user type.
+// builtinCasts is derived for exactly this list: regenerate it after a
+// change here.
+var castScalarTypes = []string{
+	"bit", "bool", "bpchar", "bytea", "date", "float4", "float8",
+	"int2", "int4", "int8", "interval", "numeric", "text", "time",
+	"timestamp", "timestamptz", "timetz", "uuid", "varbit", "varchar",
+}
+
+var castScalarTypeSet = func() map[string]bool {
+	set := make(map[string]bool, len(castScalarTypes))
+	for _, name := range castScalarTypes {
+		set[name] = true
+	}
+	return set
+}()
+
+var builtinCastSet = func() map[[2]string]bool {
+	set := make(map[[2]string]bool, len(builtinCasts))
+	for _, pair := range builtinCasts {
+		set[pair] = true
+	}
+	return set
+}()
+
+// builtinCast reports a cast between two of castScalarTypes that no
+// user-defined cast can take over and that returns a value for every
+// non-null argument it accepts:
+//   - a pair of builtinCasts: pg_cast holds a built-in row for it, and
+//     CREATE CAST refuses a pair that has a row, as DROP CAST refuses a
+//     built-in one. A built-in row is not enough: timestamp to time
+//     returns NULL for infinity, so the table leaves out the pairs whose
+//     cast returned NULL for a sample value;
+//   - a type and itself. A type that takes a modifier (numeric(5, 2))
+//     has its length coercion in builtinCasts; for any other type the
+//     engine applies nothing, a user-defined cast of the type to itself
+//     included.
+//
+// TestBuiltinCastTableMatchesServer derives the table and pins these
+// engine facts. Add a type to castScalarTypes only together with sample
+// values that reach every NULL its built-in casts can return.
+func builtinCast(src, dst string) bool {
+	return src == dst || builtinCastSet[[2]string{src, dst}]
+}
+
+// CastScalarTypes returns the types the cast rule knows, sorted: what
+// the devdb suite reads a server's pg_cast for.
+func CastScalarTypes() []string { return slices.Clone(castScalarTypes) }
+
+// BuiltinCasts returns the pairs (source, target) of CastScalarTypes the
+// cast rule trusts, sorted: what the devdb suite compares with the pairs
+// it derives from a server.
+func BuiltinCasts() [][2]string { return slices.Clone(builtinCasts[:]) }
+
+// knownType returns the type of a never-NULL expression when the syntax
+// alone fixes it to one of castScalarTypes:
+//   - a typed constant (1, 1.5, TRUE, B'1'); a string literal has no type
+//     before it is cast;
+//   - a boolean no user operator can define: IS [NOT] NULL, a boolean
+//     test, EXISTS, and AND/OR/NOT over such booleans (an A_Expr is not
+//     one: operators can be user-defined and can return NULL);
+//   - a total cast to such a type, so a chain is judged link by link.
+//
+// Columns, COALESCE, value functions and every function call stay
+// unknown: count and now are never NULL only while no user function
+// takes the name, which the catalog decides and the syntax cannot show.
+func knownType(node *pgquery.Node) (string, bool) {
+	switch {
+	case node == nil:
+		return "", false
+	case node.GetAConst() != nil:
+		c := node.GetAConst()
+		switch {
+		case c.Isnull:
+			return "", false
+		case c.GetBoolval() != nil:
+			return "bool", true
+		case c.GetIval() != nil:
+			return "int4", true
+		case c.GetFval() != nil:
+			// An integer too large for int4 is an int8 when it fits
+			// one; everything else the lexer hands over is numeric.
+			if _, err := strconv.ParseInt(c.GetFval().Fval, 10, 64); err == nil {
+				return "int8", true
+			}
+			return "numeric", true
+		case c.GetBsval() != nil:
+			return "bit", true
+		}
+		return "", false
+	case node.GetNullTest() != nil, node.GetBooleanTest() != nil:
+		return "bool", true
+	case node.GetSubLink() != nil:
+		return "bool", node.GetSubLink().SubLinkType == pgquery.SubLinkType_EXISTS_SUBLINK
+	case node.GetBoolExpr() != nil:
+		args := node.GetBoolExpr().Args
+		for _, arg := range args {
+			if typ, ok := knownType(arg); !ok || typ != "bool" {
+				return "", false
+			}
+		}
+		return "bool", len(args) > 0
+	case node.GetTypeCast() != nil:
+		tc := node.GetTypeCast()
+		if !totalCast(tc) {
+			return "", false
+		}
+		return castScalarType(tc.TypeName)
+	}
+	return "", false
+}
+
+// castScalarType returns the catalog name of a type name that denotes
+// one of castScalarTypes: the two-part form pg_catalog.<name> only. The
+// parser writes it for the SQL spellings (bigint is pg_catalog.int8,
+// varchar(3) is pg_catalog.varchar), and an author can
+// (x::pg_catalog.text). A one-part name (text, date, int8, and a quoted
+// "bigint") is resolved by the session: a type of pg_temp, or of a
+// schema that search_path puts before pg_catalog, takes the name, and no
+// catalog record here says there is none.
+func castScalarType(tn *pgquery.TypeName) (string, bool) {
+	if tn == nil || tn.Setof || tn.PctType || len(tn.ArrayBounds) > 0 || len(tn.Names) != 2 {
+		return "", false
+	}
+	schema, name := tn.Names[0].GetString_(), tn.Names[1].GetString_()
+	if schema == nil || name == nil || schema.Sval != "pg_catalog" {
+		return "", false
+	}
+	return name.Sval, castScalarTypeSet[name.Sval]
 }
 
 func (t *tree) HasGroupBy() bool {
