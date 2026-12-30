@@ -162,9 +162,49 @@ func (o *Oracle) Snapshot(ctx context.Context) (*cache.Catalog, error) {
 	if err := o.inherits(ctx, cat); err != nil {
 		return nil, err
 	}
+	if err := o.shadowedBuiltins(ctx, cat); err != nil {
+		return nil, err
+	}
 	// Everything above read the facts of the current nullability record.
 	cat.Nullability = cache.NullabilityVersion
 	return cat, nil
+}
+
+// shadowedBuiltinsQuery lists the names in $1 that a function not
+// created by initdb carries, whatever its kind (function, aggregate,
+// window function, procedure), arguments or schema: an unqualified call
+// resolves through the session's search_path, which the snapshot cannot
+// know, to the best argument match. The function's own oid decides
+// (FirstNormalObjectId, 16384), never its schema: a superuser can create
+// a function in pg_catalog.
+const shadowedBuiltinsQuery = `
+SELECT DISTINCT p.proname::text
+FROM pg_proc p
+WHERE p.oid >= 16384
+  AND p.proname::text = ANY($1::text[])
+ORDER BY 1`
+
+// shadowedBuiltins records which builtin names of the nullability
+// analyzer a user-defined function carries (cache.Catalog.ShadowedBuiltins).
+func (o *Oracle) shadowedBuiltins(ctx context.Context, cat *cache.Catalog) error {
+	rows, err := o.conn.Query(ctx, shadowedBuiltinsQuery, dialect.NullabilityBuiltins())
+	if err != nil {
+		return mapOracleErr(err)
+	}
+	defer rows.Close()
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return err
+		}
+		names = append(names, name)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	cat.SetShadowedBuiltins(names)
+	return nil
 }
 
 // inheritsQuery lists every inheritance child and every partition with

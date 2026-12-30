@@ -63,6 +63,7 @@ func TestCatalogPredatesNullabilityRecord(t *testing.T) {
 	}{
 		{"postgres without the record", postgres.Profile{}, cache.Catalog{Inheritance: cache.InheritanceVersion, Tables: plain}, true},
 		{"postgres with an older record", postgres.Profile{}, cache.Catalog{Nullability: cache.NullabilityVersion - 1, Tables: plain}, true},
+		{"postgres with the record from before shadowed builtins", postgres.Profile{}, cache.Catalog{Nullability: 1, Tables: plain}, true},
 		{"postgres with the current record", postgres.Profile{}, cache.Catalog{Nullability: cache.NullabilityVersion, Tables: plain}, false},
 		{"mysql has no record", mysql.Profile{}, cache.Catalog{Tables: plain}, false},
 		{"sqlite has no record", sqlite.Profile{}, cache.Catalog{Tables: plain}, false},
@@ -132,7 +133,7 @@ func TestRun_CatalogWithoutNullabilityRecord(t *testing.T) {
 	if err != nil {
 		t.Fatalf("check connected on a catalog without the record: %v", err)
 	}
-	staleCatalogOnly(t, "check", res.Diags, catPath)
+	staleCatalogOnly(t, "check", res.Diags, catPath, 0)
 
 	// So does the language server's checker.
 	ws, err := NewOfflineChecker(cfg).Check(nil)
@@ -147,7 +148,22 @@ func TestRun_CatalogWithoutNullabilityRecord(t *testing.T) {
 			}
 		}
 	}
-	staleCatalogOnly(t, "offline checker", all, catPath)
+	staleCatalogOnly(t, "offline checker", all, catPath, 0)
+
+	// A catalog of record version 1 (before the shadowed-builtins
+	// lookup) is as old as one without a record.
+	v1 := regexp.MustCompile(`"nullability": ?\d+,`).ReplaceAll(cat, []byte(`"nullability": 1,`))
+	if err := os.WriteFile(catPath, v1, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err = run(ModeCheck)
+	if err != nil {
+		t.Fatalf("check connected on a catalog of record version 1: %v", err)
+	}
+	staleCatalogOnly(t, "check, version 1", res.Diags, catPath, 1)
+	if err := os.WriteFile(catPath, stripped, 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	res, err = run(ModeGenerate)
 	if err == nil && res.Offline {
@@ -160,14 +176,14 @@ func TestRun_CatalogWithoutNullabilityRecord(t *testing.T) {
 
 // staleCatalogOnly requires diags to be exactly one SQLETCH207 at the
 // catalog file whose hint names generate.
-func staleCatalogOnly(t *testing.T, what string, diags []diagnostics.Diagnostic, catPath string) {
+func staleCatalogOnly(t *testing.T, what string, diags []diagnostics.Diagnostic, catPath string, version int) {
 	t.Helper()
 	if len(diags) != 1 || diags[0].Code != diagnostics.CodeCatalogStale || diags[0].Severity != diagnostics.Error {
 		t.Fatalf("%s: want exactly one SQLETCH207 error, got %+v", what, diags)
 	}
 	d := diags[0]
 	if d.Span.File != catPath || !strings.Contains(d.Hint, "sqletch generate") ||
-		!strings.Contains(d.Message, "nullability record version 0") {
+		!strings.Contains(d.Message, fmt.Sprintf("nullability record version %d,", version)) {
 		t.Fatalf("%s: SQLETCH207 at %q, message %q, hint %q", what, d.Span.File, d.Message, d.Hint)
 	}
 }

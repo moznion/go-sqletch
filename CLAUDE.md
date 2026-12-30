@@ -1163,6 +1163,22 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   `"COUNT"` / unquoted `mİn` are user functions — lowering them narrowed
   NULL results on a real server), MySQL/SQLite `dialect.ASCIILower`
   (MySQL 8.4 matches builtins ASCII-only). Never TiDB's `FnName.L`.
+- A builtin name grants only while no user function carries it (design
+  05 §2b): on PostgreSQL `count(bigint)` beats `count("any")` for an
+  unqualified call. The snapshot records the collisions
+  (`cache.Catalog.ShadowedBuiltins`, omitempty: catalogs without one
+  keep their bytes; `cache.NullabilityVersion` 2 says the snapshot looked) for the names in `dialect.NullabilityBuiltins`; a
+  name added to `funcWhitelist`/`strictAggs` must be added there too
+  (`TestNullabilityBuiltinsCoverEveryGrantingName`). MySQL needs no
+  record (`TestMySQLStoredFunctionNeverShadowsBuiltin`). The snapshot
+  finds user functions by `pg_proc.oid >= 16384`, never by schema (a
+  superuser can create one in `pg_catalog`) and never by `prokind`.
+- PostgreSQL reads `f(x)` as the field `x.f` when no function `f` takes
+  a row `x` (`now(s)`, `max(b.p)` over a composite column): a
+  `TargetItem.FieldCall` grants under a builtin name only over a catalog
+  column of a built-in type (`instanceResolver.scalarColumn`); `count`
+  takes "any" and is exempt. A name added to the whitelists needs the
+  same question: which argument types does the builtin take?
 - Type names (2026-11-21): `TypeByName` on all three dialects and SQLite
   `AffinityRef` (engine decltypes) fold with `dialect.ASCIILower` /
   `ASCIIUpper` — `İnt4`/`bİgint` are unknown types (SQLETCH311), and

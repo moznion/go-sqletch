@@ -190,3 +190,23 @@ func TestPostgres18NotValidNotNull_OldCatalogIsRefreshed(t *testing.T) {
 		widened:  regexp.MustCompile(`ID\s+int64\n\s+C\s+optional\.Option\[string\]\n\s+D\s+string`),
 	})
 }
+
+// A committed catalog written before the snapshot recorded the user
+// functions that carry a trusted builtin's name (version 1 of the
+// record) has no shadowed_builtins for a schema that defines one, under
+// the same schema fingerprint.
+func TestNullabilityBuiltinOverload_OldCatalogIsRefreshed(t *testing.T) {
+	runStaleNullabilityRecord(t, staleNullabilityRecord{
+		serverVersion: "16",
+		dsnEnv:        "SQLETCH_TEST_DSN",
+		schema: "CREATE TABLE orgs (id bigint PRIMARY KEY);\n" +
+			"CREATE FUNCTION count(bigint) RETURNS bigint LANGUAGE sql AS 'SELECT NULL::bigint';\n",
+		query:    "-- name: UserCount :many\nSELECT count(o.id) AS n FROM orgs AS o GROUP BY o.id;\n",
+		genFile:  "gen/user_count.sql.gen.go",
+		age:      func(cat *cache.Catalog) { cat.ShadowedBuiltins = nil },
+		version:  1,
+		current:  func(cat *cache.Catalog) bool { return cat.ShadowsBuiltin("count") },
+		narrowed: regexp.MustCompile(`\bN\s+int64\n`),
+		widened:  regexp.MustCompile(`\bN\s+optional\.Option\[int64\]\n`),
+	})
+}
