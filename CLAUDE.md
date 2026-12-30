@@ -1095,6 +1095,23 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   `[A-Za-z0-9._-]`, alphanumeric first, SQLETCH301): the value is
   spliced into the container image reference.
 
+## Known decisions: dev-database container exposure (design 04 §2.2)
+
+- Containers sqletch starts publish their ports on 127.0.0.1 and get a
+  random password per container (128 bits, hex); `devdb/container.go`
+  is the one place for both. Never bring back a fixed password in
+  production code; a test helper may keep one only with the
+  `devdb.LoopbackPublish` customizer.
+- The loopback binding applies only when testcontainers' own
+  `DaemonHost` is `localhost` or a loopback address. Any other host
+  (remote daemon, docker-in-docker) keeps all interfaces: a loopback
+  port there is unreachable from the sqletch process. Do not bind
+  unconditionally.
+- The password must not reach an error, a diagnostic, the cache or
+  generated code (`TestDevContainer_PasswordNeverPrinted`); never wrap
+  a container DSN into an error text. Ryuk's port is testcontainers'
+  and stays as it is (documented limit).
+
 ## Known decisions: PostgreSQL dev-database DSN policy (design 07, audit F4)
 
 - Owner decision 2026-10-21 ("loopback only"): a user-supplied PG
