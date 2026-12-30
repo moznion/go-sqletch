@@ -38,8 +38,9 @@ rows, err := q.SearchUsers(ctx, gen.SearchUsersParams{...})
   error.
 - Errors before any SQL is sent: zero value of a required `@choose`
   (`runtime.ErrChooseRequired`), invalid `@order-by` selection
-  (`runtime.ErrOrderKey`), `nil` required tree
-  (`runtime.ErrFilterRequired`), oversized tree or one past
+  (`runtime.ErrOrderKey`), zero-value required tree
+  (`runtime.ErrFilterRequired`), a tree holding an `Or` without
+  operands (`runtime.ErrTreeEmptyOr`), oversized tree or one past
   `runtime.MaxTreeArgs` predicate arguments (`runtime.ErrTreeTooLarge`),
   and an `@in` list longer than `runtime.MaxInArity` on the expanding
   dialects (`runtime.ErrShapeKeyLimit`). The last two bound values the
@@ -145,15 +146,40 @@ plan, err = q.ExplainSearchUsers(ctx, arg, runtime.ExplainOptions{
   does not finish in time, the error satisfies
   `errors.Is(err, runtime.ErrExplainRollback)` and still carries the
   rollback's error and, if the EXPLAIN failed too, that error. The
-  explained statement may then still be in the transaction: inside a
-  transaction of yours (`WithTx`), roll it back or discard it and do
-  not commit.
+  explained statement may then still be in the transaction. What to
+  do depends on whose transaction it is:
 
-  ```go
-  if _, err := q.WithTx(tx).ExplainUpdateUser(ctx, arg, runtime.ExplainOptions{Analyze: true}); errors.Is(err, runtime.ErrExplainRollback) {
-  	_ = tx.Rollback() // never commit: the explained UPDATE may still be in tx
-  }
-  ```
+  - **Your transaction (`WithTx`).** Never commit it. The rollback
+    statements sqletch sent have returned before `Explain<Query>`
+    returned, also when the cleanup deadline expired, so nothing else
+    is using your transaction or its connection. Roll it back with
+    your usual call, on the goroutine that owns it:
+
+    ```go
+    if _, err := q.WithTx(tx).ExplainUpdateUser(ctx, arg, runtime.ExplainOptions{Analyze: true}); errors.Is(err, runtime.ErrExplainRollback) {
+    	_ = tx.Rollback() // never commit: the explained UPDATE may still be in tx
+    }
+    ```
+
+    If that rollback fails as well, the connection is broken: close
+    it (or release it to the pool, which drops it) and let the server
+    discard the transaction with it.
+  - **sqletch's transaction (`Queries` on a pool, `*sql.DB`, a
+    connection).** There is nothing for you to roll back. On
+    database/sql the error can also satisfy
+    `errors.Is(err, runtime.ErrExplainRollbackAbandoned)`: the
+    cleanup deadline expired while `sql.Tx.Rollback`, which takes no
+    context, was still running, and it keeps running after the call
+    returned. It uses a transaction only sqletch holds, so no call of
+    yours can collide with it. Its connection stays in use until the
+    driver returns: with a `*sql.Conn`, your next call on that
+    connection waits for it, so do not start one that must not block,
+    and prefer closing the connection once it is free. With a
+    `*sql.DB` the pool hands out other connections meanwhile.
+
+  `ErrExplainRollbackAbandoned` is the only sign that the rollback is
+  still running. A `context.DeadlineExceeded` in the same error does
+  not say so: it can come from the EXPLAIN itself.
 
   A deadline that expires during an ANALYZE produces this error too
   when the driver closes the connection on expiry (pgx by default,
@@ -237,7 +263,8 @@ doc, "API contract (v1)"):
 - **For you**: `TreeCaps`, the sentinel
   errors above, and the EXPLAIN types (`ExplainOptions`,
   `ExplainFormat`, `Plan`, `ErrExplainUnsupported`,
-  `ErrExplainNoTx`, `ErrExplainRollback`), and the MySQL sql_mode check
+  `ErrExplainNoTx`, `ErrExplainRollback`,
+  `ErrExplainRollbackAbandoned`), and the MySQL sql_mode check
   (`ErrMySQLSQLMode`, `MySQLParseModes`). Filter trees are values — build them in HTTP
   handlers or use-case layers and pass them down; the repository stays
   the only place that knows SQL.

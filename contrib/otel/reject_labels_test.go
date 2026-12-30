@@ -36,7 +36,7 @@ var rejectSentinels = map[string]error{
 
 // notRejections are returned by the Explain methods and CheckSQLMode
 // only, which report nothing to the observer.
-var notRejections = []string{"ErrExplainNoTx", "ErrExplainRollback", "ErrExplainUnsupported", "ErrMySQLSQLMode"}
+var notRejections = []string{"ErrExplainNoTx", "ErrExplainRollback", "ErrExplainRollbackAbandoned", "ErrExplainUnsupported", "ErrMySQLSQLMode"}
 
 // runtimeDir is the runtime package this module builds against (the
 // replace directive in go.mod).
@@ -159,7 +159,9 @@ func TestRejectTreeArity_MetricAndSpanEvent(t *testing.T) {
 
 	reader, b, _ := setup(t)
 	rec := tracetest.NewSpanRecorder()
-	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec))
+	// The sampler is set here: the SDK otherwise takes it from
+	// OTEL_TRACES_SAMPLER, and always_off records no span.
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.AlwaysSample()), sdktrace.WithSpanProcessor(rec))
 	t.Cleanup(func() { _ = tp.Shutdown(context.Background()) })
 	ctx, span := tp.Tracer("test").Start(context.Background(), "handler")
 	TraceObserver{Next: b}.ObserveReject(ctx, "Q", err)
@@ -173,7 +175,11 @@ func TestRejectTreeArity_MetricAndSpanEvent(t *testing.T) {
 		t.Errorf("reject.count error label: %q, want tree_arity", e)
 	}
 
-	events := rec.Ended()[0].Events()
+	spans := rec.Ended()
+	if len(spans) != 1 {
+		t.Fatalf("recorded spans: %d, want 1", len(spans))
+	}
+	events := spans[0].Events()
 	if len(events) != 1 || events[0].Name != "sqletch.reject" {
 		t.Fatalf("span events: %+v", events)
 	}

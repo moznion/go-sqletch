@@ -525,8 +525,12 @@ After all `Desc`s are in hand (from cache or live):
   result and no per-dialect type list, so it cannot disagree with the
   field type code generation emits; `TestWhenLiteralAgreement_MatchesGoBuild`
   compares it with the Go compiler for every parameter type of the
-  three dialects. A parameter without a resolved SQL type is a pure
-  control parameter, typed by its literal.
+  three dialects. A `-- @param` annotation types a parameter that
+  never binds in SQL too; the diagnostic is then at the annotation, and
+  removing it is the other fix. A parameter without a resolved SQL type
+  (not bound, not annotated) is typed by its literal. A parameter bound
+  only inside `@predicate` bodies has no params-struct field, so a guard
+  on it is refused before this check (`SQLETCH112`, 03).
 
 ## 6. Property test (soundness harness)
 

@@ -240,3 +240,84 @@ HAVING TRUE
 		}
 	}
 }
+
+// A parameter that binds only inside @predicate bodies is a predicate
+// constructor argument: the params struct has no field for it, so no
+// guard can read it (SQLETCH112), whether @when or @if-present.
+func TestWhen_PredicateParamCannotGuard(t *testing.T) {
+	for name, guard := range map[string]string{
+		"when":       "@when(s = 'a')\n  AND u.id > 0\n@end\n",
+		"if-present": "@if-present(s)\n  AND u.id > 0\n@endif\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			src := "-- name: Pick :many\nSELECT u.id FROM users AS u\nWHERE TRUE\n  AND @filter-tree!(scope)\n" +
+				"@predicate(nm)\nu.email = :s\n@end\n" + guard + ";\n"
+			q := scanOne(t, src)
+			var found *diagnostics.Diagnostic
+			diags := CheckLexical(postgres.Profile{}, q)
+			for i, d := range diags {
+				if d.Code == diagnostics.CodeChooseParamBinds {
+					found = &diags[i]
+				}
+			}
+			if found == nil {
+				t.Fatalf("want SQLETCH112, got %+v", diags)
+			}
+			if got := src[found.Span.Start:found.Span.End]; !strings.HasPrefix(got, "@when(s") && !strings.HasPrefix(got, "@if-present(s") {
+				t.Errorf("span covers %q, want the guard", got)
+			}
+			if !strings.Contains(found.Message, "@predicate") || !strings.Contains(found.Hint, "separate") {
+				t.Errorf("message must state the rule and the hint the rewrite: %+v", found)
+			}
+		})
+	}
+	// The predicate parameter alone stays legal.
+	q := scanOne(t, "-- name: Pick :many\nSELECT u.id FROM users AS u\nWHERE TRUE\n  AND @filter-tree!(scope)\n"+
+		"@predicate(nm)\nu.email = :s\n@end\n@when(mode = 'a')\n  AND u.id > 0\n@end\n;\n")
+	if diags := CheckLexical(postgres.Profile{}, q); len(diags) != 0 {
+		t.Fatalf("unrelated guard flagged: %+v", diags)
+	}
+}
+
+// A parameter that never binds in SQL but carries a `-- @param`
+// annotation is typed by the annotation, and the literal must agree
+// with it. The diagnostic points at the annotation, and the rewrite is
+// a literal of that type or no annotation: there is no bind to keep.
+func TestWhen_AnnotatedControlParameter(t *testing.T) {
+	src := "-- name: List :many\n-- @param mode: text\nSELECT u.id FROM users AS u\nWHERE TRUE\n" +
+		"@when(mode = 1)\n  AND u.id > 0\n@end\n;\n"
+	q := scanOne(t, src)
+	textT := dialect.TypeRef{OID: 25, Name: "text"}
+	diags := CheckWhenLiterals(q, postgres.TypeMap{}, map[string]dialect.TypeRef{"mode": textT}, false)
+	if len(diags) != 1 || diags[0].Code != diagnostics.CodeParamAgreement {
+		t.Fatalf("want one SQLETCH211, got %+v", diags)
+	}
+	d := diags[0]
+	if got := src[d.Span.Start:d.Span.End]; !strings.Contains(got, "@param mode: text") {
+		t.Errorf("span covers %q, want the annotation", got)
+	}
+	if !strings.Contains(d.Message, "an integer literal") {
+		t.Errorf("message: %s", d.Message)
+	}
+	if strings.Contains(d.Hint, ":mode") || !strings.Contains(d.Hint, "remove the `-- @param mode` annotation") ||
+		!strings.Contains(d.Hint, "@when(mode = '…')") {
+		t.Errorf("hint must offer a literal of the annotated type or removing the annotation: %s", d.Hint)
+	}
+	// An agreeing annotation is accepted: the field is the annotated type.
+	float8 := dialect.TypeRef{OID: 701, Name: "float8"}
+	if diags := CheckWhenLiterals(q, postgres.TypeMap{}, map[string]dialect.TypeRef{"mode": float8}, false); len(diags) != 0 {
+		t.Fatalf("agreeing annotation flagged: %+v", diags)
+	}
+}
+
+// PostgreSQL binds an @in list as one array parameter: its Go type is
+// a slice, which agrees with no literal.
+func TestWhen_InListParameterPostgres(t *testing.T) {
+	q := scanOne(t, "-- name: Pick :many\nSELECT u.id FROM users AS u\nWHERE u.id @in(:ids)\n"+
+		"@when(ids = 1)\n  AND u.id > 0\n@end\n;\n")
+	int8arr := dialect.TypeRef{OID: 1016, Name: "_int8"}
+	diags := CheckWhenLiterals(q, postgres.TypeMap{}, map[string]dialect.TypeRef{"ids": int8arr}, false)
+	if len(diags) != 1 || diags[0].Code != diagnostics.CodeParamAgreement || !strings.Contains(diags[0].Hint, "separate control parameter") {
+		t.Fatalf("want one SQLETCH211 with the separate-parameter hint, got %+v", diags)
+	}
+}

@@ -165,6 +165,81 @@ func TestRun_WhenPureControlParamUnaffected(t *testing.T) {
 	buildGeneratedDir(t, filepath.Join(cfg.Dir, "gen"))
 }
 
+// A parameter bound only inside @predicate bodies is a constructor
+// argument, not a params-struct field: a guard on it is SQLETCH112 on
+// every dialect, before any code is generated.
+func TestRun_WhenOnPredicateParam(t *testing.T) {
+	for dialectName, typ := range map[string]string{"sqlite": "text", "mysql": "varchar(64)"} {
+		for guardName, guard := range map[string]string{
+			"when":       "@when(s = 'a')\n  AND i.id > 0\n@end\n",
+			"if-present": "@if-present(s)\n  AND i.id > 0\n@endif\n",
+		} {
+			t.Run(dialectName+"/"+guardName, func(t *testing.T) {
+				cfg := whenProject(t, dialectName, "-- name: Pick :many\n-- @param s: "+typ+"\nSELECT i.id FROM items AS i\n"+
+					"WHERE TRUE\n  AND @filter-tree!(scope)\n@predicate(nm)\ni.name = :s\n@end\n"+guard+"ORDER BY i.id\nLIMIT 10;\n")
+				res, err := Run(context.Background(), cfg, ModeGenerate, RunOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !hasCode(res.Diags, diagnostics.CodeChooseParamBinds) {
+					t.Fatalf("want SQLETCH112, got %+v", res.Diags)
+				}
+			})
+		}
+	}
+}
+
+// A parameter compared in @when that never binds in SQL is typed by its
+// `-- @param` annotation when it has one: an agreeing literal generates
+// a field of the annotated type, a disagreeing one is SQLETCH211 at the
+// annotation. A parameter bound only inside a @choose case is an
+// ordinary field and may be compared.
+func TestRun_WhenAnnotatedOrCaseBoundParam(t *testing.T) {
+	const tail = "@when(mode = 1)\n  AND i.id > 0\n@end\n"
+	ok := "-- name: Annotated :many\n-- @param mode: real\nSELECT i.id FROM items AS i\nWHERE TRUE\n" + tail +
+		"ORDER BY i.id\nLIMIT 10;\n\n" +
+		"-- name: CaseBound :many\n-- @param mode: integer\nSELECT i.id FROM items AS i\nWHERE TRUE\n" + tail +
+		"@choose(sort)\n@case(shifted)\nORDER BY i.id + :mode\n@default\nORDER BY i.id\n@end\nLIMIT 10;\n"
+	cfg := whenProject(t, "sqlite", ok)
+	res, err := Run(context.Background(), cfg, ModeGenerate, RunOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diagnostics.HasErrors(res.Diags) {
+		t.Fatalf("diagnostics: %+v", res.Diags)
+	}
+	b, err := os.ReadFile(filepath.Join(cfg.Dir, "gen", "annotated.sql.gen.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`(?m)^\tMode\s+float64\b`).Match(b) {
+		t.Errorf("an annotated control parameter must take the annotated type:\n%s", b)
+	}
+	buildGeneratedDir(t, filepath.Join(cfg.Dir, "gen"))
+
+	src := "-- name: Bad :many\n-- @param mode: text\nSELECT i.id FROM items AS i\nWHERE TRUE\n" + tail + "ORDER BY i.id\nLIMIT 10;\n"
+	cfg = whenProject(t, "sqlite", src)
+	res, err = Run(context.Background(), cfg, ModeGenerate, RunOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found *diagnostics.Diagnostic
+	for i, d := range res.Diags {
+		if d.Code == diagnostics.CodeParamAgreement {
+			found = &res.Diags[i]
+		}
+	}
+	if found == nil {
+		t.Fatalf("want SQLETCH211, got %+v", res.Diags)
+	}
+	if got := src[found.Span.Start:found.Span.End]; !strings.Contains(got, "@param mode: text") {
+		t.Errorf("span covers %q, want the annotation", got)
+	}
+	if strings.Contains(found.Hint, ":mode") || !strings.Contains(found.Hint, "remove") {
+		t.Errorf("hint must not name a bind that does not exist: %s", found.Hint)
+	}
+}
+
 // On the dialects that expand @in lists the annotation names the
 // ELEMENT type and the field is a slice of it, which no literal can be
 // compared with.
