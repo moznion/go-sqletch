@@ -202,6 +202,13 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   intentionally ignores guarded joins/predicates (review
   counterexamples F1a/F1b are permanent must-stay-nullable tests).
   "Guarded INNER join implies non-null FK" is per-shape UNSOUND.
+- **A foreign table's NOT NULL is never trusted** (design 05 §2a):
+  PostgreSQL does not check it, so a relation with a foreign table among
+  its inheritance descendants or partitions never narrows (FROM ONLY and
+  a skeleton IS NOT NULL excepted). `Catalog.ForeignDescendants` reads
+  it from `Catalog.Inherits` (a child that `Catalog.Tables` does not
+  hold); `nameKeys.unenforced` is the one place the analyzer asks, for
+  this and for `HasChildren`. No catalog field: the bytes stay as they are.
 - **An aggregate without GROUP BY nulls every bare column** (design 05
   §2c): on SQLite and MySQL it returns a row even for no input, so it
   switches narrowing off (statement) or poisons (body exposing a column).

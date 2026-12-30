@@ -295,7 +295,7 @@ func analyzeShape(profile dialect.LexerProfile, maxTree dialect.Tree, maxR ast.R
 			case groupedAggs && strictAggs[ti.FuncName] && ti.AggArg != nil:
 				if inst, c, ok := res.resolve(ti.AggArg); ok &&
 					!inst.NullableSide && c.NotNull &&
-					(!inst.table.HasChildren || inst.Only) {
+					(!res.names.unenforced(inst.table) || inst.Only) {
 					out[i] = Verdict{Nullable: false,
 						Reason: ti.FuncName + "(" + inst.table.Name + "." + c.Name +
 							") over a non-null column with GROUP BY"}
@@ -328,12 +328,28 @@ type nameKeys struct {
 	col, relMay, relMust func(string) string
 	// refScope: a CTE's body is resolved in the scope of each reference.
 	refScope bool
+	// foreign: the relations a foreign table inherits from, at any depth
+	// (cache.Catalog.ForeignDescendants).
+	foreign map[cache.RelName]bool
 }
 
 func newNameKeys(profile dialect.LexerProfile, cat *cache.Catalog) nameKeys {
 	may, must := dialect.RelationFolds(profile)
-	return nameKeys{cat: cat, col: dialect.ColumnFold(profile), relMay: may, relMust: must,
+	k := nameKeys{cat: cat, col: dialect.ColumnFold(profile), relMay: may, relMust: must,
 		refScope: dialect.CTEBodiesUseReferenceScope(profile)}
+	if cat != nil {
+		k.foreign = cat.ForeignDescendants()
+	}
+	return k
+}
+
+// unenforced reports a table whose scan can return NULL in a NOT NULL
+// column: a plain-inheritance parent (a child may drop the constraint),
+// or a table with a foreign table among its inheritance descendants or
+// partitions (the engine never checks a foreign table's constraints).
+// FROM ONLY reads neither kind of descendant.
+func (k nameKeys) unenforced(t *cache.Table) bool {
+	return t.HasChildren || k.foreign[cache.RelName{Schema: t.Schema, Name: t.Name}]
 }
 
 // tables resolves a written relation name: every catalog table it may
@@ -536,7 +552,7 @@ func srcVerdict(col dialect.ColumnDesc, cat *cache.Catalog,
 	}
 	if p.inherited {
 		return Verdict{Nullable: true,
-			Reason: qual + "'s table has inheritance children, which may drop NOT NULL"}
+			Reason: qual + "'s table has inheritance children, which may drop NOT NULL, or a foreign-table partition, which does not enforce it"}
 	}
 	if p.nullExtended {
 		return Verdict{Nullable: true,
@@ -879,10 +895,11 @@ func collectPresence(t dialect.Tree, env cteEnv,
 				p.nullExtended = true
 			}
 			// A plain-inheritance parent's NOT NULL is not enforced on
-			// its children (PG 16, proven by the adversarial suite) —
-			// unless the reference is FROM ONLY, its scan can return NULL
-			// where the catalog says otherwise.
-			if tbl.HasChildren && !rel.Only {
+			// its children (PG 16, proven by the adversarial suite), and
+			// nothing enforces a foreign partition's — unless the
+			// reference is FROM ONLY, its scan can return NULL where the
+			// catalog says otherwise.
+			if names.unenforced(tbl) && !rel.Only {
 				p.inherited = true
 			}
 		}

@@ -105,6 +105,46 @@ func TestSetInherits_SortedEdgesAndClosure(t *testing.T) {
 // is what tells such a catalog from one written before the record, and
 // it is the only byte an inheritance-free catalog gains. A catalog that
 // was never asked (MySQL, SQLite) carries nothing.
+// A child the catalog holds no table for is a foreign table: every
+// relation it inherits from, at any depth and through every parent, has a
+// foreign descendant. Children the catalog knows give nothing.
+func TestForeignDescendants(t *testing.T) {
+	pub := func(n string) RelName { return RelName{Schema: "public", Name: n} }
+	tables := func(names ...string) []Table {
+		var out []Table
+		for i, n := range names {
+			out = append(out, Table{Schema: "public", Name: n, OID: uint32(i + 1)})
+		}
+		return out
+	}
+	c := &Catalog{Tables: tables("root", "mid", "side", "leaf", "clean", "clean_1")}
+	if got := c.ForeignDescendants(); got != nil {
+		t.Errorf("without a record: %v, want nil", got)
+	}
+	c.SetInherits(map[RelName][]RelName{
+		pub("mid"):     {pub("root")},
+		pub("leaf"):    {pub("mid")},
+		pub("remote"):  {pub("mid"), pub("side")}, // not in Tables
+		pub("clean_1"): {pub("clean")},
+	})
+	want := map[RelName]bool{pub("root"): true, pub("mid"): true, pub("side"): true}
+	if got := c.ForeignDescendants(); !reflect.DeepEqual(got, want) {
+		t.Errorf("ForeignDescendants = %v, want %v", got, want)
+	}
+	// The same name in another schema is another relation.
+	other := &Catalog{Tables: append(tables("p"), Table{Schema: "aux", Name: "c", OID: 9})}
+	other.SetInherits(map[RelName][]RelName{pub("c"): {pub("p")}})
+	if got := other.ForeignDescendants(); !reflect.DeepEqual(got, map[RelName]bool{pub("p"): true}) {
+		t.Errorf("a child of another schema's name counted as known: %v", got)
+	}
+	// Only known children: nothing.
+	clean := &Catalog{Tables: tables("clean", "clean_1")}
+	clean.SetInherits(map[RelName][]RelName{pub("clean_1"): {pub("clean")}})
+	if got := clean.ForeignDescendants(); len(got) != 0 {
+		t.Errorf("a catalog without a foreign table: %v", got)
+	}
+}
+
 func TestSetInherits_MarksTheRecordAlsoWithoutInheritance(t *testing.T) {
 	c := &Catalog{Tables: []Table{{Schema: "public", Name: "a", OID: 1, Cols: []Column{}}}}
 	before, _ := json.Marshal(c)

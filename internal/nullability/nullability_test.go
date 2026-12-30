@@ -794,6 +794,64 @@ func TestAnalyze_InheritanceParentNeverNarrows(t *testing.T) {
 		[]bool{false})
 }
 
+// A foreign table's NOT NULL is the author's assertion, never enforced by
+// PostgreSQL, and a read of a partitioned table returns the rows of its
+// foreign partitions. The catalog holds no table for a foreign table, so
+// a descendant the catalog does not know switches narrowing off, at any
+// depth; FROM ONLY excludes the descendants.
+func TestAnalyze_ForeignPartitionNeverNarrows(t *testing.T) {
+	pub := func(name string) cache.RelName { return cache.RelName{Schema: "public", Name: name} }
+	tbl := func(name string, oid uint32) cache.Table {
+		return cache.Table{Schema: "public", Name: name, OID: oid,
+			Cols: []cache.Column{{Name: "x", Att: 1, NotNull: true}}}
+	}
+	fpCat := cat()
+	fpCat.Tables = append(fpCat.Tables,
+		tbl("pp", 300), tbl("pp_sub", 301), tbl("pp_local", 302), // pp_sub_remote is foreign
+		tbl("clean", 310), tbl("clean_1", 311))
+	fpCat.SetInherits(map[cache.RelName][]cache.RelName{
+		pub("pp_sub"):        {pub("pp")},
+		pub("pp_local"):      {pub("pp")},
+		pub("pp_sub_remote"): {pub("pp_sub")},
+		pub("clean_1"):       {pub("clean")},
+	})
+	run := func(src string, oid uint32) []bool {
+		t.Helper()
+		f, diags := template.NewScanner(postgres.Profile{}).ScanFile("t.sql", []byte(src))
+		if len(diags) != 0 {
+			t.Fatalf("scan: %+v", diags)
+		}
+		rs, err := ast.Renderings(postgres.Profile{}, f.Queries[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		tree, err := postgres.Frontend{}.Parse(rs[0].SQL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return Analyze(postgres.Profile{}, tree, rs[0], dialect.Desc{Columns: []dialect.ColumnDesc{
+			col("x", oid, 1),
+		}}, fpCat, nil)
+	}
+	for _, tc := range []struct {
+		src  string
+		oid  uint32
+		want bool
+	}{
+		{"SELECT p.x FROM pp AS p;", 300, true},
+		{"SELECT p.x FROM pp_sub AS p;", 301, true},
+		{"SELECT max(p.x) AS x FROM pp AS p GROUP BY p.x;", 0, true},
+		{"SELECT p.x FROM pp AS p WHERE p.x IS NOT NULL;", 300, false},
+		{"SELECT p.x FROM ONLY pp AS p;", 300, false},
+		// Partitions the catalog knows enforce the constraint.
+		{"SELECT p.x FROM pp_local AS p;", 302, false},
+		{"SELECT p.x FROM clean AS p;", 310, false},
+		{"SELECT max(p.x) AS x FROM clean AS p GROUP BY p.x;", 0, false},
+	} {
+		assertNullable(t, run("-- name: Q :many\n"+tc.src+"\n", tc.oid), []bool{tc.want})
+	}
+}
+
 // Reasons are part of the explain contract: each verdict names the
 // gate that produced it, so a conservative verdict is auditable.
 func TestAnalyzeVerdicts_Reasons(t *testing.T) {

@@ -221,6 +221,10 @@ What this means in practice:
 - **PostgreSQL inheritance**: a child table can drop an inherited
   `NOT NULL`, so a parent with children narrows only under `FROM ONLY`.
   (Partitioned tables are unaffected; partitions cannot drop it.)
+- **PostgreSQL foreign-table partitions and children**: PostgreSQL does
+  not check a foreign table's `NOT NULL`, so a table with a foreign
+  table among its partitions or inheritance children, at any depth,
+  never narrows. A partition read by its own name still does.
 - **Scalar subqueries in the select list** return NULL when they match
   no row, so they are nullable, whatever column they read.
 - **Views** on PostgreSQL and MySQL are fine: the view itself is

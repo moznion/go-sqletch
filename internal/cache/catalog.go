@@ -65,8 +65,9 @@ type Table struct {
 	// where attnotnull says otherwise — the analyzer must not narrow
 	// such tables unless the reference is `FROM ONLY`. Partitioned
 	// parents ('p') are exempt: partitions cannot drop inherited NOT
-	// NULL (42P16). omitempty keeps every inheritance-free catalog
-	// byte-identical.
+	// NULL (42P16); one with a foreign partition is found through
+	// Catalog.ForeignDescendants instead. omitempty keeps every
+	// inheritance-free catalog byte-identical.
 	HasChildren bool `json:"has_children,omitempty"`
 	// IsView marks a relation that is a VIEW rather than a base table.
 	// SQLite's column-origin attribution (sqlite3_column_origin_name)
@@ -214,6 +215,47 @@ func (c *Catalog) InheritedFrom() map[RelName][]RelName {
 		}
 		slices.SortFunc(all, relNameCmp)
 		out[child] = all
+	}
+	return out
+}
+
+// ForeignDescendants returns the relations that have, among the
+// relations inheriting from them directly or through other children, one
+// the catalog holds no table for. Tables keeps every ordinary and
+// partitioned table, so such a descendant is a foreign table (or a
+// relation the snapshot could not read): the engine does not enforce its
+// constraints, and a read of each relation returned here includes its
+// rows. Nil when there is none.
+func (c *Catalog) ForeignDescendants() map[RelName]bool {
+	if len(c.Inherits) == 0 {
+		return nil
+	}
+	known := make(map[RelName]bool, len(c.Tables))
+	for i := range c.Tables {
+		known[RelName{c.Tables[i].Schema, c.Tables[i].Name}] = true
+	}
+	var out map[RelName]bool
+	var direct map[RelName][]RelName
+	for _, in := range c.Inherits {
+		if known[in.Child] {
+			continue
+		}
+		if direct == nil {
+			out, direct = map[RelName]bool{}, make(map[RelName][]RelName, len(c.Inherits))
+			for _, e := range c.Inherits {
+				direct[e.Child] = e.Parents
+			}
+		}
+		stack := slices.Clone(in.Parents)
+		for len(stack) > 0 {
+			n := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if out[n] {
+				continue
+			}
+			out[n] = true
+			stack = append(stack, direct[n]...)
+		}
 	}
 	return out
 }

@@ -263,7 +263,9 @@ with its direct parents (`Catalog.Inherits`, from `pg_inherits`:
 ordinary, partitioned and foreign tables, not indexes), and `Catalog.Inheritance` states the version
 of that record, also when no table inherits. The policy pass uses both
 to refuse a read of a designated table's rows under another relation's
-name (design 14 §17). MySQL and SQLite catalogs carry neither field.
+name (design 14 §17), and the nullability analysis reads the edges to
+find the tables with a foreign descendant (design 05 §2a). MySQL and
+SQLite catalogs carry neither field.
 
 For `generate`, a committed catalog that lacks a record the declared
 policies read (`ViewReads` with views present, `Inheritance` on

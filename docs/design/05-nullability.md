@@ -141,6 +141,18 @@ narrow such a table's columns unless the reference is `FROM ONLY`
 parents are exempt: partitions cannot drop an inherited NOT NULL
 (42P16, pinned by the probe).
 
+**Foreign descendants**: PostgreSQL never checks a foreign table's
+NOT NULL, and a read of a partitioned table or an inheritance parent
+returns the rows of its foreign partitions and children. The snapshot
+keeps no table for a foreign table, but `Catalog.Inherits` lists its
+inheritance edge, so a descendant that `Catalog.Tables` does not hold
+is one (`Catalog.ForeignDescendants`; no catalog field of its own).
+The analyzer treats every relation above such a descendant, at any
+depth, like a table with `has_children`: no narrowing unless the
+reference is `FROM ONLY` or a skeleton IS NOT NULL filter applies
+(`nameKeys.unenforced` is the one place both hazards are read). A
+catalog without the inheritance record gives no such hazard.
+
 ## 2b. Recursive provenance (2026-08)
 
 Derived tables and CTEs originally triggered a wholesale kill-switch.
