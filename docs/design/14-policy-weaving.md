@@ -749,7 +749,7 @@ otherwise.
 | Code | Meaning |
 | --- | --- |
 | `SQLETCH124` | A query touches a policy-designated table without the scoping conjunct in every shape, and has no opt-out. |
-| `SQLETCH125` | A policy applies to this query but cannot be woven: the designated table is in a position sqletch cannot scope (subquery/CTE per D6, nullable outer-join side whose own `ON` is missing or not certain per D2, guarded-join relation per D5, a set-operation operand with no WHERE slot or a branch split the parser and the weaver do not agree on per §13), its bound name is not a bare identifier (§11.3), its columns are renamed by a column alias list (§11.12), or the query already declares the policy's parameter name with a conflicting *type* (§11.4) or a conflicting *kind* — an optional `@if-present`/`@when` control parameter or a `@filter-tree` `@predicate` argument (§11.4). Opt out explicitly or restructure. |
+| `SQLETCH125` | A policy applies to this query but cannot be woven: the designated table is in a position sqletch cannot scope (subquery/CTE per D6, nullable outer-join side whose own `ON` is missing or not certain per D2, guarded-join relation per D5, a set-operation operand with no WHERE slot or a branch split the parser and the weaver do not agree on per §13), its bound name is not a bare identifier (§11.3), its columns are renamed by a column alias list (§11.12), or the query already declares the policy's parameter name with a conflicting *type* (§11.4) or uses that name in a conflicting *role* — an `@in` list, an `@if-present` guard, a `@when` value, the control parameter of a `@choose`/`@order-by`/`@filter-tree`, or a `@filter-tree` `@predicate` argument (§11.4). Opt out explicitly or restructure. |
 | `SQLETCH126` | `-- @policy-optout` names an unknown policy, or one that does not apply to this query. |
 | `SQLETCH303` | A policy declaration in `sqletch.yaml` is malformed, or its predicate does not parse as one complete boolean node. |
 
@@ -955,29 +955,46 @@ about one parameter — loud, per-query, opt-out-able). Tier 2 dialects
 get their mandatory annotation this way; Tier 1 gets the normal
 assert-against-oracle behavior (`SQLETCH213`).
 
-The parameter's *kind* must agree too. D3(a) makes the woven parameter
-a **required** argument precisely so a caller cannot omit it and
-silently send the zero value; that guarantee is lost if the query
-already declares the same name as a parameter of an incompatible kind,
-because the weaver reuses the author's declaration rather than
-overwriting it. So the weaver rejects (`SQLETCH125`) when the name is
-already:
+The parameter's *role* must agree too. A policy binds one plain scalar
+value, unconditionally, and D3(a) makes it a **required** argument
+precisely so a caller cannot omit it and silently send the zero value.
+When the query already uses the name, the weaver reuses the author's
+declaration rather than overwriting it, and R9 is checked on the
+unwoven template (§4.2), so nothing after weaving sees the added bind.
+The weaver therefore rejects (`SQLETCH125`) a query in which the name
+is already:
 
-- an **optional** `@if-present` parameter — the woven conjunct is
-  unconditional, so a `None` caller would bind `NULL` in every shape
-  (`tenant_id = NULL`) and silently empty the result set: the exact
-  "401 that reads like a wrong password" failure D3 exists to prevent;
-- a **control** parameter (`@when` value, presence guard, or a
-  `@filter-tree` `@predicate` argument) — binding it as an
-  unconditional SQL value is what R9 forbids, and the enforcement pass
-  (`SQLETCH124`) would wrongly accept the woven unconditional copy.
+- an **optional** `@if-present` parameter or a presence guard — the
+  woven conjunct is unconditional, so a `None` caller would bind `NULL`
+  in every shape (`tenant_id = NULL`) and silently empty the result
+  set: the exact "401 that reads like a wrong password" failure D3
+  exists to prevent;
+- a `@when` value — a control parameter typed by its literal;
+- the **control** parameter of a `@choose`, `@order-by` or
+  `@filter-tree` — an enum or a tree, never a SQL value;
+- a `@filter-tree` `@predicate` argument — a constructor argument, not
+  a value of the call;
+- an `@in` list — a slice; the woven scalar placeholder would receive
+  the whole list (the mix R9 rejects with `SQLETCH120` when the author
+  writes it).
 
-Only a plain, always-**required** value parameter of the same name is
-sound to share (the D3(a) case): the policy binds the same required
-value the caller already had to supply. The check keys on
-scanner-populated fields (`Param.GuardBit`, per-occurrence
-`InFilterTree`), so it does not depend on the R9 `Optional`
-classification having run.
+Only a plain value parameter of the same name is sound to share (the
+D3(a) case): the policy binds the value the caller already had to
+supply. The woven template marks such a parameter (`Param.PolicyBound`)
+because the woven conjunct adds no occurrence to it: the nullable
+derivation of design 20 judges a parameter by its occurrences, and a
+policy-bound parameter stays `T` even when every author-written
+occurrence writes a nullable column (`None` would compare the scoping
+column to `NULL`).
+
+One helper, `policy.policyParamRoleConflict`, serves both passes: the
+weaver refuses on it, and enforcement never credits the conjuncts of
+such a query (`SQLETCH124`), hand-written ones included. It keys on
+scanner-populated fields (the construct items, `Param.GuardBit`,
+`GuardAtoms`, per-occurrence `InFilterTree`/`InIn`), which weaving
+does not change, so it does not depend on the R9 `Optional`
+classification having run and answers the same for the unwoven and the
+woven template.
 
 ### 11.5 Wiring: one shared weave point, not two
 

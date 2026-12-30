@@ -108,7 +108,12 @@ func DeriveNullableParams(profile dialect.LexerProfile, q *template.QueryTemplat
 
 // nullableEligible filters design 20 §3.2's excluded parameter kinds.
 func nullableEligible(q *template.QueryTemplate, p *template.Param) bool {
-	if p == nil || p.Policy != "" || len(p.Occurrences) == 0 {
+	// A parameter a policy's woven conjunct binds (injected, or shared
+	// with the author's same-named value parameter) is the policy's
+	// required scalar: the woven bind is no value position and no
+	// Occurrence, and None there would compare the scoping column to
+	// NULL.
+	if p == nil || p.Policy != "" || p.PolicyBound != "" || len(p.Occurrences) == 0 {
 		return false
 	}
 	for _, occ := range p.Occurrences {

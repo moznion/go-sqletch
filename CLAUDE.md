@@ -428,6 +428,15 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   (`dialect.ASCIILower` — PG downcases ASCII only, so `"É"` does not
   fold); Enforce also refuses a non-bare bound name (SQLETCH124),
   mirroring the weaver's SQLETCH125 (doc 14 §11.10).
+- Policy parameter roles (doc 14 §11.4): a query may share the policy
+  parameter's name only as a plain value parameter. Every other role
+  (@in list, guard, @when value, @choose/@order-by/@filter-tree control,
+  @predicate argument) is SQLETCH125, and Enforce never credits such a
+  query (SQLETCH124); `policy.policyParamRoleConflict` is the one
+  check both share. R9 runs on the UNWOVEN template and a woven bind
+  adds no `Occurrence`: a shared parameter is marked
+  `Param.PolicyBound` on the woven copy, and anything that judges a
+  parameter by its occurrences (doc-20 nullability) must read it.
 - Enforcement (SQLETCH124) re-derives conjunct presence from the woven
   template inside cli.resolvedChecks — do not "optimize" it into
   trusting the weaver's own record; catching weaver regressions is its
