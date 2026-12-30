@@ -628,7 +628,9 @@ func collectFromItem(node *pgquery.Node, join dialect.JoinType, nullable bool, o
 		if rf.Alias != nil {
 			alias = rf.Alias.Aliasname
 		}
-		*out = append(*out, dialect.RelRef{Alias: alias, Loc: -1, Join: join, NullableSide: nullable})
+		rel := dialect.RelRef{Alias: alias, Loc: -1, Join: join, NullableSide: nullable}
+		collectColumnRefLocs(rf.ProtoReflect(), &rel.ArgRefs)
+		*out = append(*out, rel)
 	case node.GetRangeTableSample() != nil:
 		// TABLESAMPLE wraps a plain relation; its rows are genuine
 		// table rows, so the relation participates normally.
@@ -636,6 +638,30 @@ func collectFromItem(node *pgquery.Node, join dialect.JoinType, nullable bool, o
 			collectFromItem(r, join, nullable, out)
 		}
 	}
+}
+
+// collectColumnRefLocs appends the location of every column reference
+// under m, at any depth.
+func collectColumnRefLocs(m protoreflect.Message, out *[]int) {
+	if cr, ok := m.Interface().(*pgquery.ColumnRef); ok {
+		if cr.Location >= 0 {
+			*out = append(*out, int(cr.Location))
+		}
+		return
+	}
+	m.Range(func(fd protoreflect.FieldDescriptor, val protoreflect.Value) bool {
+		switch {
+		case fd.Kind() != protoreflect.MessageKind || fd.IsMap():
+		case fd.IsList():
+			l := val.List()
+			for i := 0; i < l.Len(); i++ {
+				collectColumnRefLocs(l.Get(i).Message(), out)
+			}
+		default:
+			collectColumnRefLocs(val.Message(), out)
+		}
+		return true
+	})
 }
 
 // HasSetOperation reports a statement-level UNION/INTERSECT/EXCEPT.
@@ -999,6 +1025,38 @@ func (t *tree) ColumnRefs() []dialect.ColRef {
 	}
 	var out []dialect.ColRef
 	collectColRefs(n.ProtoReflect(), nil, nil, false, &out)
+	return append(out, t.lockedRelations()...)
+}
+
+// lockedRelations reports the table list of the statement's own locking
+// clauses (`FOR UPDATE OF o, u`) as relation references. PostgreSQL
+// matches each name against the FROM items of that query level only —
+// the alias when there is one — so a locking clause in a subquery never
+// names a relation of this statement and is not reported.
+func (t *tree) lockedRelations() []dialect.ColRef {
+	sel := t.sel()
+	if sel == nil {
+		return nil
+	}
+	var out []dialect.ColRef
+	for _, n := range sel.LockingClause {
+		lc := n.GetLockingClause()
+		if lc == nil {
+			continue
+		}
+		for _, r := range lc.LockedRels {
+			rv := r.GetRangeVar()
+			if rv == nil {
+				continue
+			}
+			cr := dialect.ColRef{Relation: true, Loc: int(rv.Location)}
+			if rv.Schemaname != "" {
+				cr.Fields = append(cr.Fields, rv.Schemaname)
+			}
+			cr.Fields = append(cr.Fields, rv.Relname)
+			out = append(out, cr)
+		}
+	}
 	return out
 }
 
@@ -1555,6 +1613,43 @@ func (t *tree) OrderByLocs() []int {
 		}
 	}
 	return locs
+}
+
+func (t *tree) OrderByNameLocs() []int {
+	sel := t.sel()
+	if sel == nil {
+		return nil
+	}
+	var locs []int
+	for _, sb := range sel.SortClause {
+		if s := sb.GetSortBy(); s != nil {
+			locs = appendBareNameLoc(locs, s.Node)
+		}
+	}
+	return locs
+}
+
+func (t *tree) GroupByNameLocs() []int {
+	sel := t.sel()
+	if sel == nil {
+		return nil
+	}
+	var locs []int
+	for _, g := range sel.GroupClause {
+		locs = appendBareNameLoc(locs, g)
+	}
+	return locs
+}
+
+// appendBareNameLoc appends n's location when n is one unqualified
+// column name. The parser keeps no node for parentheses, so `(o)` is
+// the same node as `o`, as it is to the engine.
+func appendBareNameLoc(locs []int, n *pgquery.Node) []int {
+	cr := n.GetColumnRef()
+	if cr == nil || len(cr.Fields) != 1 || cr.Fields[0].GetString_() == nil || cr.Location < 0 {
+		return locs
+	}
+	return append(locs, int(cr.Location))
 }
 
 func (t *tree) HasDistinctOn() bool {

@@ -14,6 +14,7 @@ var (
 	_ dialect.LexerProfile           = Profile{}
 	_ dialect.Placeholders           = Profile{}
 	_ dialect.ReservedClauseKeywords = Profile{}
+	_ dialect.RowReferences          = Profile{}
 )
 
 // ReservedClauseKeyword leaves out only SET, which PostgreSQL does not
@@ -37,6 +38,17 @@ func (Profile) TableInheritance() bool { return true }
 // NullabilityRecord reports that a PostgreSQL snapshot states the version
 // of its nullability record (dialect.NullabilityRecord).
 func (Profile) NullabilityRecord() bool { return true }
+
+// RowReference reports that PostgreSQL reads a bare name that is no
+// column as the row of the FROM item of that name (dialect.RowReferences).
+// The system column names are columns of every table.
+func (Profile) RowReference(name string) bool {
+	switch name {
+	case "tableoid", "xmin", "cmin", "xmax", "cmax", "ctid":
+		return false
+	}
+	return true
+}
 
 // isSpace is scan.l's {space} class, [ \t\n\r\f\v] (scansup.c's
 // scanner_isspace must match it): form feed and vertical tab separate

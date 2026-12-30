@@ -87,6 +87,12 @@ type RelRef struct {
 	// relation is; 0 for any other relation. An alias cannot identify it: two
 	// items can have the same one, or none. Only the PostgreSQL facade sets it.
 	Derived int
+	// ArgRefs holds the byte locations of the column references inside the
+	// arguments of this table function (`jsonb_each(to_jsonb(o)) AS e`).
+	// The function's own output columns are not visible there, so it
+	// cannot be what such a reference reads. Only the PostgreSQL facade
+	// sets it.
+	ArgRefs []int
 }
 
 // TableRef is one base-table name referenced anywhere in the
@@ -209,12 +215,20 @@ const (
 	StmtDelete
 )
 
-// ColRef is one column reference anywhere in the statement.
+// ColRef is one reference to a column or to a relation anywhere in the
+// statement: a column reference, `alias.*`, or an entry of the
+// statement's own locking clause (Relation).
 type ColRef struct {
 	Fields     []string // qualified parts, e.g. ["u", "id"] or ["id"]
-	Star       bool     // reference ends in * (e.g. u.*)
-	Loc        int      // byte offset in the parsed SQL
+	Star       bool     // reference ends in * (e.g. u.*); Fields is the part before it
+	Loc        int      // byte offset in the parsed SQL (-1 when the facade cannot tell)
 	InSubquery bool     // inside a sublink/derived table/CTE scope
+	// Relation marks an entry of the table list of the statement's own
+	// locking clause (`FOR UPDATE OF o`): Fields names a relation of the
+	// statement's FROM clause (the alias when it has one), never a
+	// column. A locking clause inside a subquery names only that
+	// subquery's relations and is not reported.
+	Relation bool
 	// ScopeAliases is the set of effective relation names (alias if
 	// present, else table name) introduced by the subquery scope(s)
 	// ENCLOSING this reference — the union across every enclosing
@@ -347,6 +361,14 @@ type Tree interface {
 	// OrderByLocs returns byte locations of statement-level ORDER BY
 	// item expressions.
 	OrderByLocs() []int
+	// OrderByNameLocs and GroupByNameLocs return the byte locations of
+	// the statement-level ORDER BY / GROUP BY items that are one
+	// unqualified name and nothing else (parentheses around it apart):
+	// the positions where an engine can read a bare name as an output
+	// column. An item inside an expression, a grouping set or a window
+	// definition is not reported.
+	OrderByNameLocs() []int
+	GroupByNameLocs() []int
 	HasDistinctOn() bool
 	HasLockingClause() bool
 	// HasFetchWithTies reports FETCH FIRST … WITH TIES, which makes

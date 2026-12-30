@@ -421,6 +421,19 @@ WHERE TRUE
   AND organization_id = :organization_id   -- SQLETCH115: resolves to ou.organization_id
 ```
 
+A reference to the relation itself counts as well: its row on
+PostgreSQL (`ou IS NOT NULL`, `count(ou)`, `to_jsonb(ou)`,
+`(ou).user_id`, `row_to_json(ou.*)`) and its name in a locking clause
+(`FOR UPDATE OF ou`).
+
+Two forms of the row reference are not detected: a bare `ou` inside a
+subquery (`EXISTS (SELECT 1 FROM t WHERE t.id = (ou).user_id)`), and a
+bare `ou` in a query that also joins, unconditionally, a relation whose
+column names sqletch does not know (a CTE, a table function, a derived
+table with `*` or an unnamed expression, a relation with a column alias
+list). The shape without the join then fails to prepare at run time;
+`sqletch check --exhaustive` prepares every shape and reports it.
+
 ### 4c. Optional `SET` item (PATCH semantics)
 
 **Template**

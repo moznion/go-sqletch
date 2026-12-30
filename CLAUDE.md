@@ -1225,6 +1225,27 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   checked. UNqualified refs inside subquery scopes are still skipped
   (bare-column innermost resolution unmodeled). The exhaustive/property
   tests are the backstop.
+- R3 also judges references to a relation that name no column (design 03
+  §6): the facades report `alias.*` (`ColRef.Star`) and the statement's
+  own locking list (`ColRef.Relation`, PG and MySQL), and a bare name
+  that is no catalog column is the relation's row where
+  `dialect.RowReferences` says so (PostgreSQL only: SQLite reads `"o"`
+  as a string). The engine reads a column first: a relation whose columns
+  the catalog does not give (derived table, CTE, column alias list) and
+  that is in every shape keeps the name unreported. An output alias takes
+  a bare name from R3 ONLY at a position a facade reports
+  (`Tree.OrderByNameLocs` / `GroupByNameLocs`: a statement-level item
+  that is the name and nothing else): WHERE, HAVING, the select list and
+  ORDER BY/GROUP BY expressions read the FROM clause on every engine.
+  Never exempt by alias name alone, or by a clause-wide location. A
+  relation of unknown columns suppresses the row reading only when it can
+  define the name (`resolver.mayDefine`: not a derived table whose select
+  list states other names, not the table function holding the reference)
+  and is in every shape; a schema-qualified star in a subquery is the
+  scope's only when `DeepTables` shows a further table of that name
+  (`resolver.starInScope`: it passes by an alias of that spelling). Never report the row reading without that
+  check (false SQLETCH115), and never drop the top-level `alias.*` skip
+  (R2 owns it).
 - Indeterminate-parameter detection covers SQLSTATE 42P18 and 42725;
   bare `SELECT $1` is NOT an error on modern PostgreSQL.
 - The numeric OID maps to float64 (lossy, documented in typemap.go).
