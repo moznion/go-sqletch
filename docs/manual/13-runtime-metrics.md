@@ -113,6 +113,7 @@ takes one value per runtime sentinel, matched with `errors.Is`:
 | `tree_too_large` | `runtime.ErrTreeTooLarge` | a filter tree exceeds the configured caps |
 | `tree_predicate` | `runtime.ErrTreePredicate` | a filter-tree leaf names a predicate the query does not have |
 | `tree_arity` | `runtime.ErrTreeArity` | a filter-tree leaf carries a different number of arguments than its predicate takes |
+| `tree_empty_or` | `runtime.ErrTreeEmptyOr` | a filter tree holds an `Or` without operands |
 | `shape_key_limit` | `runtime.ErrShapeKeyLimit` | a construct exceeds the shape-key encoding limit (for example an `@in` list past 32767 elements) |
 | `shape_not_expanded` | `runtime.ErrShapeNotExpanded` | the shape is missing from the static expansion table (stale generated code) |
 | `other` | none of the above | the error matches no sentinel |

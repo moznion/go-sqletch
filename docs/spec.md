@@ -555,6 +555,13 @@ Specification details:
     `TRUE`), so the fallback is parsed, described, and planned like
     any other rendering, and the runtime's nil/`Unscoped` composition
     is conformance-pinned to it byte-for-byte.
+-   A combination without operands is never the opt-out. `And()` with
+    no operand is the zero value (an error on a required tree, `TRUE`
+    on an optional one). `Or()` with no operand matches nothing, and no
+    rendering exists for that: on required and optional trees alike the
+    generated function returns an error before touching the database.
+    A caller that builds `Or(…)` from a list handles the empty list
+    itself; only `<Query>Unscoped()` removes the filter.
 -   The runtime enforces configurable tree caps (default: 32 nodes,
     depth 8; `filter_tree_caps` in sqletch.yaml, baked into generated
     code) to bound adversarially large inputs.

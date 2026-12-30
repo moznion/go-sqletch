@@ -29,6 +29,7 @@ var rejectSentinels = map[string]error{
 	"ErrTreeTooLarge":     runtime.ErrTreeTooLarge,
 	"ErrTreePredicate":    runtime.ErrTreePredicate,
 	"ErrTreeArity":        runtime.ErrTreeArity,
+	"ErrTreeEmptyOr":      runtime.ErrTreeEmptyOr,
 	"ErrShapeKeyLimit":    runtime.ErrShapeKeyLimit,
 	"ErrShapeNotExpanded": runtime.ErrShapeNotExpanded,
 }

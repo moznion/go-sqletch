@@ -23,6 +23,7 @@ var rejectSentinels = map[string]error{
 	"ErrTreeTooLarge":     ErrTreeTooLarge,
 	"ErrTreePredicate":    ErrTreePredicate,
 	"ErrTreeArity":        ErrTreeArity,
+	"ErrTreeEmptyOr":      ErrTreeEmptyOr,
 	"ErrShapeKeyLimit":    ErrShapeKeyLimit,
 	"ErrShapeNotExpanded": ErrShapeNotExpanded,
 }
