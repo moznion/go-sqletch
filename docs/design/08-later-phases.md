@@ -131,7 +131,12 @@ runtime's nil/`Unscoped` composition. One block per query remains.
   into each other. Every package-level name a query generates
   goes through one registry: the tree type, the predicate
   constructors, `<Query>Unscoped`, the params and row structs, the
-  `@choose` / `@order-by` types and their constants. A name claimed
+  `@choose` / `@order-by` types and their constants, and the query's
+  fragment or shape table (`<query>Frags` / `<query>Shapes`). A
+  constructor argument that would hide a name its body uses (the tree
+  type of an unexported query, an imported package, a Go keyword or
+  predeclared identifier) gets the suffix `Arg`, like a required
+  argument of the query method. A name claimed
   twice is `SQLETCH310`, within one query or across two, whichever
   is declared first.
 
