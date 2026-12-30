@@ -165,9 +165,46 @@ func (o *Oracle) Snapshot(ctx context.Context) (*cache.Catalog, error) {
 	if err := o.shadowedBuiltins(ctx, cat); err != nil {
 		return nil, err
 	}
+	if err := o.foreignTables(ctx, cat); err != nil {
+		return nil, err
+	}
 	// Everything above read the facts of the current nullability record.
 	cat.Nullability = cache.NullabilityVersion
 	return cat, nil
+}
+
+// foreignTablesQuery lists the foreign tables of the schemas the
+// snapshot reads. The snapshot keeps no table for them (snapshotQuery):
+// PostgreSQL checks none of their constraints.
+const foreignTablesQuery = `
+SELECT n.nspname, c.relname
+FROM pg_class c
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE c.relkind = 'f'
+  AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+ORDER BY 1, 2`
+
+// foreignTables records the foreign tables' names
+// (cache.Catalog.ForeignTables).
+func (o *Oracle) foreignTables(ctx context.Context, cat *cache.Catalog) error {
+	rows, err := o.conn.Query(ctx, foreignTablesQuery)
+	if err != nil {
+		return mapOracleErr(err)
+	}
+	defer rows.Close()
+	var names []cache.RelName
+	for rows.Next() {
+		var n cache.RelName
+		if err := rows.Scan(&n.Schema, &n.Name); err != nil {
+			return err
+		}
+		names = append(names, n)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	cat.SetForeignTables(names)
+	return nil
 }
 
 // shadowedBuiltinsQuery lists the names in $1 that a function not

@@ -306,7 +306,10 @@ such a rule changes what a correct snapshot of the same schema holds
 and leaves the schema fingerprint as it is, so the version is the only
 thing that tells a catalog taken under the older rule from a current
 one. Version 1 is the rule for `Column.NotNull` above, version 2 adds
-`ShadowedBuiltins`. The version
+`ShadowedBuiltins`, version 3 adds `ForeignTables`: the names of the
+foreign tables (`pg_class.relkind = 'f'`), for which the catalog holds
+no table (design 05 §2a). The field exists only in the catalog of a
+schema that has one. The version
 rises whenever the snapshot reads such a fact differently or records a
 new one. MySQL and SQLite catalogs do not carry the field
 (`dialect.NullabilityRecord`).
@@ -316,7 +319,9 @@ flow below, so that the run connects and takes the snapshot again:
 
 - one that lacks a record the declared policies read (`ViewReads` with
   views present, `Inheritance` on PostgreSQL; design 14 §17.3);
-- a PostgreSQL catalog whose `Nullability` is below the current version.
+- a PostgreSQL catalog whose `Nullability` is below the current version,
+  or that has no inheritance record, which the nullability analysis
+  reads too (`cli.catalogPredatesNullabilityRecord`).
   The byte comparison of the flow then finds another catalog, every
   rendering is described again, and the generated code is written from
   the new snapshot. The next run finds the current version and stays
@@ -325,7 +330,8 @@ flow below, so that the run connects and takes the snapshot again:
 `check` and the language server never connect because of such a
 catalog. For a missing policy record they keep running on the committed
 catalog and report the refusal it causes. For a catalog of a lower
-`Nullability` version they report `SQLETCH207`, one error at
+`Nullability` version, or one without the inheritance record on
+PostgreSQL, they report `SQLETCH207`, one error at
 `catalog.json` with the hint to run `generate`
 (`cli.staleCatalogDiag`), and plain `check` stops there: the generated
 files on disk were written from that catalog, so the comparison of

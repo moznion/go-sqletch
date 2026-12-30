@@ -1141,9 +1141,19 @@ func sameCatalog(a, b *cache.Catalog) bool {
 // was taken under an older nullability record than the current one
 // (cache.NullabilityVersion), on a dialect whose snapshot states it
 // (design 04 §3). The schema fingerprint is the same under both, so
-// nothing else tells such a catalog from a current one.
+// nothing else tells such a catalog from a current one. A catalog
+// without the inheritance record of its dialect counts too, whatever
+// version it states: the analyzer reads that record (foreign
+// descendants, design 05 §2a) and narrows nothing without it.
 func catalogPredatesNullabilityRecord(profile dialect.LexerProfile, cat *cache.Catalog) bool {
-	return dialect.RecordsNullability(profile) && cat.Nullability < cache.NullabilityVersion
+	return dialect.RecordsNullability(profile) && cat.Nullability < cache.NullabilityVersion ||
+		catalogLacksInheritance(profile, cat)
+}
+
+// catalogLacksInheritance reports a catalog of a dialect whose tables
+// inherit that does not say which do (cache.Catalog.Inheritance).
+func catalogLacksInheritance(profile dialect.LexerProfile, cat *cache.Catalog) bool {
+	return dialect.TablesInherit(profile) && cat.Inheritance < cache.InheritanceVersion
 }
 
 // staleCatalogDiag is SQLETCH207: the committed catalog was written
@@ -1158,9 +1168,13 @@ func staleCatalogDiag(cfg config.Config, profile dialect.LexerProfile, cat *cach
 		return diagnostics.Diagnostic{}, false
 	}
 	file := filepath.Join(cfg.Abs(cfg.Cache.Path), cache.CatalogFile)
+	why := fmt.Sprintf("nullability record version %d, this sqletch reads the schema under version %d", cat.Nullability, cache.NullabilityVersion)
+	if cat.Nullability >= cache.NullabilityVersion {
+		why = "it has no inheritance record, which says which tables return the rows of other tables"
+	}
 	d := diagnostics.Errorf(diagnostics.CodeCatalogStale, diagnostics.Span{File: file},
-		"the committed catalog %s was written under older nullability rules (nullability record version %d, this sqletch reads the schema under version %d): a column it calls NOT NULL can be nullable under the current rules, and the generated code written from it can hold a non-nullable field for such a column",
-		cacheFilePath(cfg, cache.CatalogFile), cat.Nullability, cache.NullabilityVersion)
+		"the committed catalog %s was written under older nullability rules (%s): a column it calls NOT NULL can be nullable under the current rules, and the generated code written from it can hold a non-nullable field for such a column",
+		cacheFilePath(cfg, cache.CatalogFile), why)
 	d.Hint = "run `sqletch generate`: it connects to the dev database once, takes the schema snapshot again and rewrites the cache and the generated code; commit the result"
 	return d, true
 }
@@ -1172,9 +1186,7 @@ func staleCatalogDiag(cfg config.Config, profile dialect.LexerProfile, cat *cach
 // the record. This function speaks for the policy checks alone: the
 // nullability analyzer reads the inheritance record too (foreign
 // descendants, design 05 §2a), with or without policies, and
-// catalogPredatesNullabilityRecord covers it, since every catalog
-// written without the inheritance record was also written without the
-// nullability record.
+// catalogPredatesNullabilityRecord covers that.
 func catalogPredatesPolicyRecords(profile dialect.LexerProfile, pols []policy.Policy, cat *cache.Catalog) bool {
 	if len(pols) == 0 {
 		return false

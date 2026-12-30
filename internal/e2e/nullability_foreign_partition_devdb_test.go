@@ -26,6 +26,13 @@ CREATE TABLE fp_sub PARTITION OF fp FOR VALUES IN (2, 3) PARTITION BY LIST (k);
 CREATE TABLE fp_sub_local PARTITION OF fp_sub FOR VALUES IN (3);
 CREATE FOREIGN TABLE fp_sub_remote PARTITION OF fp_sub FOR VALUES IN (2)
   SERVER fp_files OPTIONS (program 'echo ,2', format 'csv');
+-- A foreign table the search path finds before a table of the same name
+-- in another schema: the catalog holds a table only for aux.ft.
+DROP SCHEMA IF EXISTS aux CASCADE;
+CREATE SCHEMA aux;
+CREATE TABLE aux.ft (id bigint NOT NULL, k int NOT NULL);
+CREATE FOREIGN TABLE ft (id bigint NOT NULL, k int NOT NULL)
+  SERVER fp_files OPTIONS (program 'echo ,2', format 'csv');
 -- A partitioned table without a foreign partition keeps its NOT NULL.
 CREATE TABLE lp (id bigint NOT NULL, k int NOT NULL) PARTITION BY LIST (k);
 CREATE TABLE lp_1 PARTITION OF lp FOR VALUES IN (1);
@@ -34,6 +41,7 @@ CREATE TABLE lp_1 PARTITION OF lp FOR VALUES IN (1);
 const foreignPartSeedSQL = `
 INSERT INTO fp VALUES (10, 1), (30, 3);
 INSERT INTO lp VALUES (10, 1);
+INSERT INTO aux.ft VALUES (10, 1);
 `
 
 func TestNullabilitySoundness_ForeignPartition(t *testing.T) {
@@ -72,6 +80,15 @@ func TestNullabilitySoundness_ForeignPartition(t *testing.T) {
 		{name: "strict_aggregate",
 			src:  "-- name: Q :many\nSELECT max(p.id) AS m, p.k FROM fp AS p GROUP BY p.k ORDER BY p.k;\n",
 			null: "m"},
+		{name: "foreign_table_before_a_schema_table",
+			src:  "-- name: Q :many\nSELECT max(f.id) AS m, f.k FROM ft AS f GROUP BY f.k;\n",
+			null: "m"},
+		{name: "foreign_table_bare_column_aggregate",
+			src:  "-- name: Q :many\nSELECT max(id) AS m, k FROM ft GROUP BY k;\n",
+			null: "m"},
+		{name: "schema_table_named_like_a_foreign_table",
+			src:     "-- name: Q :many\nSELECT max(f.id) AS m, f.k FROM aux.ft AS f GROUP BY f.k;\n",
+			notNull: "m"},
 		{name: "local_partition",
 			src:     "-- name: Q :many\nSELECT p.id FROM fp_local AS p;\n",
 			notNull: "id"},

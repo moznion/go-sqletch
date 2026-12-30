@@ -234,7 +234,10 @@ What this means in practice:
 - **PostgreSQL foreign-table partitions and children**: PostgreSQL does
   not check a foreign table's `NOT NULL`, so a table with a foreign
   table among its partitions or inheritance children, at any depth,
-  never narrows. A partition read by its own name still does.
+  never narrows. A partition read by its own name still does. A name
+  that a foreign table carries, written without a schema, never narrows
+  either, also when another schema has an ordinary table of that name:
+  write the schema (`aux.ft`) to read that table.
 - **PostgreSQL calls with one argument of a user-defined type**:
   PostgreSQL reads `max(b.p)` as the field `(b.p).max` when `p` is a
   composite value with a field `max`, and `now(s)` as the column

@@ -1,6 +1,7 @@
 package nullability
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/moznion/go-sqletch/internal/ast"
@@ -815,7 +816,7 @@ func TestAnalyze_ForeignPartitionNeverNarrows(t *testing.T) {
 		pub("pp_sub_remote"): {pub("pp_sub")},
 		pub("clean_1"):       {pub("clean")},
 	})
-	run := func(src string, oid uint32) []bool {
+	verdicts := func(src string, oid uint32) []Verdict {
 		t.Helper()
 		f, diags := template.NewScanner(postgres.Profile{}).ScanFile("t.sql", []byte(src))
 		if len(diags) != 0 {
@@ -829,10 +830,28 @@ func TestAnalyze_ForeignPartitionNeverNarrows(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return Analyze(postgres.Profile{}, tree, rs[0], dialect.Desc{Columns: []dialect.ColumnDesc{
+		return AnalyzeVerdicts(postgres.Profile{}, tree, rs[0], dialect.Desc{Columns: []dialect.ColumnDesc{
 			col("x", oid, 1),
 		}}, fpCat, nil)
 	}
+	run := func(src string, oid uint32) []bool {
+		t.Helper()
+		var out []bool
+		for _, v := range verdicts(src, oid) {
+			out = append(out, v.Nullable)
+		}
+		return out
+	}
+	// The reason names the missing record only when it is missing.
+	const parent = "-- name: Q :many\nSELECT p.x FROM pp AS p;\n"
+	if r := verdicts(parent, 300)[0].Reason; !strings.Contains(r, "foreign-table partition") || strings.Contains(r, "sqletch generate") {
+		t.Errorf("reason with the record present: %q", r)
+	}
+	defer func() {
+		if r := verdicts(parent, 300)[0].Reason; !strings.Contains(r, "no inheritance record") || !strings.Contains(r, "sqletch generate") {
+			t.Errorf("reason without the record: %q", r)
+		}
+	}()
 	for _, tc := range []struct {
 		src  string
 		oid  uint32
@@ -976,5 +995,49 @@ func assertNullable(t *testing.T, got, want []bool) {
 		if got[i] != want[i] {
 			t.Errorf("column %d nullable = %v, want %v", i, got[i], want[i])
 		}
+	}
+}
+
+// A foreign table is not in Catalog.Tables. An unqualified name that a
+// foreign table carries in any schema may be that table (the search path
+// decides), so the catalog table of the same name grants nothing; the
+// schema-qualified name of the catalog table is that table.
+func TestAnalyze_ForeignTableNameGrantsNothing(t *testing.T) {
+	c := &cache.Catalog{Inheritance: cache.InheritanceVersion, Tables: []cache.Table{
+		{Schema: "aux", Name: "ft", OID: 500, Cols: []cache.Column{{Name: "id", Att: 1, NotNull: true}, {Name: "k", Att: 2, NotNull: true}}},
+		{Schema: "public", Name: "plain", OID: 501, Cols: []cache.Column{{Name: "id", Att: 1, NotNull: true}}},
+	}}
+	run := func(src string, oid uint32) []bool {
+		t.Helper()
+		f, diags := template.NewScanner(postgres.Profile{}).ScanFile("t.sql", []byte("-- name: Q :many\n"+src+"\n"))
+		if len(diags) != 0 {
+			t.Fatalf("scan: %+v", diags)
+		}
+		rs, err := ast.Renderings(postgres.Profile{}, f.Queries[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		tree, err := postgres.Frontend{}.Parse(rs[0].SQL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return Analyze(postgres.Profile{}, tree, rs[0], dialect.Desc{Columns: []dialect.ColumnDesc{col("m", oid, 1)}}, c, nil)
+	}
+	const agg = "SELECT max(f.id) AS m FROM ft AS f GROUP BY f.k;"
+	assertNullable(t, run(agg, 0), []bool{false}) // no foreign table recorded
+	c.SetForeignTables([]cache.RelName{{Schema: "public", Name: "ft"}})
+	for _, tc := range []struct {
+		src  string
+		oid  uint32
+		want bool
+	}{
+		{agg, 0, true},
+		{"SELECT max(id) AS m FROM ft GROUP BY k;", 0, true},
+		{"SELECT f.id AS m FROM ft AS f;", 500, true}, // a source the name does not certainly denote
+		{"SELECT max(f.id) AS m FROM aux.ft AS f GROUP BY f.k;", 0, false},
+		{"SELECT f.id AS m FROM aux.ft AS f;", 500, false},
+		{"SELECT max(p.id) AS m FROM plain AS p GROUP BY p.id;", 0, false},
+	} {
+		assertNullable(t, run(tc.src, tc.oid), []bool{tc.want})
 	}
 }

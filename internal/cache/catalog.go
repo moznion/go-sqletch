@@ -57,7 +57,15 @@ type Catalog struct {
 	// PostgreSQL catalog without the field and below that version says
 	// nothing about such functions.
 	ShadowedBuiltins []string `json:"shadowed_builtins,omitempty"`
-	Tables           []Table  `json:"tables"`
+	// ForeignTables names, sorted by (schema, name), the foreign tables
+	// of the schema. Tables holds none of them, and the engine checks
+	// none of their constraints: a name written in a query that may
+	// denote one must not be taken for the table of that name in
+	// another schema (design 05 §2a). omitempty, and set only when one
+	// exists, keeps every other catalog byte-identical; that the engine
+	// was asked is stated by Nullability (version 3 and later).
+	ForeignTables []RelName `json:"foreign_tables,omitempty"`
+	Tables        []Table   `json:"tables"`
 }
 
 // Inherit is one relation and the relations it inherits from directly,
@@ -77,9 +85,12 @@ const InheritanceVersion = 1
 //	2: ShadowedBuiltins lists the user functions that carry a builtin
 //	   name the analyzer grants under; an empty list says there is none.
 //
+//	3: ForeignTables names the foreign tables; an empty list says there
+//	   is none.
+//
 // Raise it whenever a snapshot starts to record a fact differently, or
 // a new fact, that the nullability analyzer narrows from.
-const NullabilityVersion = 2
+const NullabilityVersion = 3
 
 // RelName names a relation the way the engine's catalog reports it.
 type RelName struct {
@@ -218,6 +229,17 @@ func (c *Catalog) SetInherits(direct map[RelName][]RelName) {
 		}
 	}
 	slices.SortFunc(c.Inherits, func(a, b Inherit) int { return relNameCmp(a.Child, b.Child) })
+}
+
+// SetForeignTables records the foreign tables' names (ForeignTables).
+func (c *Catalog) SetForeignTables(names []RelName) {
+	c.ForeignTables = nil
+	if len(names) == 0 {
+		return
+	}
+	ns := slices.Clone(names)
+	slices.SortFunc(ns, relNameCmp)
+	c.ForeignTables = slices.Compact(ns)
 }
 
 // SetShadowedBuiltins records the builtin function names that a

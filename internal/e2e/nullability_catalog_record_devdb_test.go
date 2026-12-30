@@ -36,9 +36,10 @@ type staleNullabilityRecord struct {
 	// narrowed matches the generated row of the older release, widened
 	// the one of this release.
 	narrowed, widened *regexp.Regexp
-	// analyzerRefuses: the analyzer itself does not narrow from the old
-	// fact, also in a catalog that claims the current record version.
-	analyzerRefuses bool
+	// missingRecord: the old fact is itself a record the catalog lacks,
+	// so generate replaces the catalog also when it claims the current
+	// record version.
+	missingRecord bool
 }
 
 // runStaleNullabilityRecord starts from a warm committed cache whose
@@ -121,16 +122,19 @@ cache:
 
 	// The old fact is what makes the field non-nullable: a catalog that
 	// holds it and claims the current record is trusted offline (unless
-	// the analyzer refuses the old fact by itself).
+	// the old fact is a missing record).
 	old := loadCatalog()
 	rec.age(old)
 	saveCatalog(old)
-	if out := generate(); !strings.Contains(out, "offline: yes") {
-		t.Fatalf("a catalog claiming the current record must be used offline: %s", out)
-	}
-	if rec.analyzerRefuses {
-		row("old fact under the current record", rec.widened)
+	if rec.missingRecord {
+		if out := generate(); !strings.Contains(out, "offline: no") {
+			t.Fatalf("a catalog that lacks the record must be replaced whatever version it claims: %s", out)
+		}
+		row("missing record under the current version", rec.widened)
 	} else {
+		if out := generate(); !strings.Contains(out, "offline: yes") {
+			t.Fatalf("a catalog claiming the current record must be used offline: %s", out)
+		}
 		row("old fact under the current record", rec.narrowed)
 	}
 
@@ -245,8 +249,36 @@ CREATE FOREIGN TABLE fp_remote PARTITION OF fp FOR VALUES IN (2)
 		current: func(cat *cache.Catalog) bool {
 			return cat.Inheritance == cache.InheritanceVersion && cat.ForeignDescendants()[fp]
 		},
-		narrowed:        regexp.MustCompile(`\bID\s+int64\n`),
-		widened:         regexp.MustCompile(`\bID\s+optional\.Option\[int64\]\n`),
-		analyzerRefuses: true,
+		narrowed:      regexp.MustCompile(`\bID\s+int64\n`),
+		widened:       regexp.MustCompile(`\bID\s+optional\.Option\[int64\]\n`),
+		missingRecord: true,
+	})
+}
+
+// A committed catalog of record version 2 does not name the foreign
+// tables: an unqualified name that is a foreign table on the search path
+// was taken for the table of that name in another schema.
+func TestNullabilityForeignTableName_OldCatalogIsRefreshed(t *testing.T) {
+	runStaleNullabilityRecord(t, staleNullabilityRecord{
+		serverVersion: "16",
+		dsnEnv:        "SQLETCH_TEST_DSN",
+		schema: `CREATE EXTENSION IF NOT EXISTS file_fdw;
+DROP SERVER IF EXISTS fp_files CASCADE;
+CREATE SERVER fp_files FOREIGN DATA WRAPPER file_fdw;
+DROP SCHEMA IF EXISTS aux CASCADE;
+CREATE SCHEMA aux;
+CREATE TABLE aux.ft (id bigint NOT NULL, k int NOT NULL);
+CREATE FOREIGN TABLE ft (id bigint NOT NULL, k int NOT NULL)
+  SERVER fp_files OPTIONS (program 'echo ,2', format 'csv');
+`,
+		query:   "-- name: ForeignName :many\nSELECT max(f.id) AS m, f.k FROM ft AS f GROUP BY f.k;\n",
+		genFile: "gen/foreign_name.sql.gen.go",
+		age:     func(cat *cache.Catalog) { cat.ForeignTables = nil },
+		version: 2,
+		current: func(cat *cache.Catalog) bool {
+			return len(cat.ForeignTables) == 1 && cat.ForeignTables[0] == cache.RelName{Schema: "public", Name: "ft"}
+		},
+		narrowed: regexp.MustCompile(`\bM\s+int64\n`),
+		widened:  regexp.MustCompile(`\bM\s+optional\.Option\[int64\]\n`),
 	})
 }

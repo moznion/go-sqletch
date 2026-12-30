@@ -158,3 +158,26 @@ func TestSetInherits_MarksTheRecordAlsoWithoutInheritance(t *testing.T) {
 		t.Errorf("catalog after SetInherits(nil):\n%s\nwant\n%s", after, want)
 	}
 }
+
+// SetForeignTables sorts and compacts, and a schema without a foreign
+// table leaves the bytes as they are.
+func TestSetForeignTables(t *testing.T) {
+	c := &Catalog{SchemaFP: "fp", Tables: []Table{{Schema: "public", Name: "t", OID: 1}}}
+	before, err := EncodeCatalog(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetForeignTables(nil)
+	after, err := EncodeCatalog(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) {
+		t.Errorf("no foreign table must leave the bytes unchanged:\n%s\n%s", before, after)
+	}
+	c.SetForeignTables([]RelName{{"public", "ft"}, {"aux", "z"}, {"public", "ft"}})
+	want := []RelName{{"aux", "z"}, {"public", "ft"}}
+	if !reflect.DeepEqual(c.ForeignTables, want) {
+		t.Errorf("ForeignTables = %v, want %v", c.ForeignTables, want)
+	}
+}
