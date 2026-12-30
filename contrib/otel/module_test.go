@@ -12,6 +12,10 @@ import (
 // require line names is the one a consumer's build resolves: it must be
 // a released version of the root module. With the placeholder v0.0.0
 // `go get` of this module fails ("unknown revision v0.0.0").
+//
+// The test checks the form of the version only. Whether that version
+// has every runtime symbol the adapter uses shows only in a build
+// without the replace directive.
 func TestModuleRequiresReleasedRoot(t *testing.T) {
 	src, err := os.ReadFile("go.mod")
 	if err != nil {
