@@ -150,8 +150,18 @@ is one (`Catalog.ForeignDescendants`; no catalog field of its own).
 The analyzer treats every relation above such a descendant, at any
 depth, like a table with `has_children`: no narrowing unless the
 reference is `FROM ONLY` or a skeleton IS NOT NULL filter applies
-(`nameKeys.unenforced` is the one place both hazards are read). A
-catalog without the inheritance record gives no such hazard.
+(`nameKeys.unenforced` is the one place both hazards are read).
+
+A PostgreSQL catalog without the inheritance record
+(`Catalog.Inheritance` below `cache.InheritanceVersion`) does not say
+which tables have descendants, so `nameKeys.unenforced` holds for every
+table of it: nothing narrows except under `FROM ONLY` or a skeleton
+IS NOT NULL filter, whichever caller hands the analyzer the catalog.
+`generate` does not keep such a catalog: it was written without the
+nullability record as well, so the run takes the snapshot again, with or
+without policies (design 04 §3). The foreign-descendant rule reads
+`Catalog.Inherits` as every snapshot with a nullability record already
+wrote it, so it needs no new version of that record.
 
 ## 2b. Recursive provenance (2026-08)
 

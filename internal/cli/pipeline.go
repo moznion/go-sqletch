@@ -1009,8 +1009,12 @@ func catalogPredatesNullabilityRecord(profile dialect.LexerProfile, cat *cache.C
 // a record the policy checks read (design 14 §16, §17): what its views
 // read, or, on a dialect whose tables can inherit, which tables inherit
 // from which. Such a catalog was written by a release that did not take
-// the record. Without policies nothing reads these records, and the
-// catalog stays as good as it was.
+// the record. This function speaks for the policy checks alone: the
+// nullability analyzer reads the inheritance record too (foreign
+// descendants, design 05 §2a), with or without policies, and
+// catalogPredatesNullabilityRecord covers it, since every catalog
+// written without the inheritance record was also written without the
+// nullability record.
 func catalogPredatesPolicyRecords(profile dialect.LexerProfile, pols []policy.Policy, cat *cache.Catalog) bool {
 	if len(pols) == 0 {
 		return false

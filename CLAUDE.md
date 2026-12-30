@@ -208,7 +208,13 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   a skeleton IS NOT NULL excepted). `Catalog.ForeignDescendants` reads
   it from `Catalog.Inherits` (a child that `Catalog.Tables` does not
   hold); `nameKeys.unenforced` is the one place the analyzer asks, for
-  this and for `HasChildren`. No catalog field: the bytes stay as they are.
+  this and for `HasChildren`. No catalog field: the bytes stay as they are,
+  and `cache.NullabilityVersion` does not rise for it. A PostgreSQL catalog
+  without the inheritance record (`Catalog.Inheritance` 0) is unenforced
+  for EVERY table: never read an absent `Inherits` as "no descendants".
+  Hand-built PostgreSQL test catalogs set `Inheritance`. `generate`
+  replaces such a catalog through the nullability record, policies or not
+  (`TestNullabilityForeignPartition_OldCatalogIsRefreshed`).
 - **An aggregate without GROUP BY nulls every bare column** (design 05
   §2c): on SQLite and MySQL it returns a row even for no input, so it
   switches narrowing off (statement) or poisons (body exposing a column).

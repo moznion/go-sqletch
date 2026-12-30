@@ -36,6 +36,9 @@ type staleNullabilityRecord struct {
 	// narrowed matches the generated row of the older release, widened
 	// the one of this release.
 	narrowed, widened *regexp.Regexp
+	// analyzerRefuses: the analyzer itself does not narrow from the old
+	// fact, also in a catalog that claims the current record version.
+	analyzerRefuses bool
 }
 
 // runStaleNullabilityRecord starts from a warm committed cache whose
@@ -116,14 +119,19 @@ cache:
 	}
 
 	// The old fact is what makes the field non-nullable: a catalog that
-	// holds it and claims the current record is trusted offline.
+	// holds it and claims the current record is trusted offline (unless
+	// the analyzer refuses the old fact by itself).
 	old := loadCatalog()
 	rec.age(old)
 	saveCatalog(old)
 	if out := generate(); !strings.Contains(out, "offline: yes") {
 		t.Fatalf("a catalog claiming the current record must be used offline: %s", out)
 	}
-	row("old fact under the current record", rec.narrowed)
+	if rec.analyzerRefuses {
+		row("old fact under the current record", rec.widened)
+	} else {
+		row("old fact under the current record", rec.narrowed)
+	}
 
 	// The cache of the older release: the same fingerprint, the old
 	// fact, its record version, its generated code.
@@ -196,5 +204,37 @@ func TestNullabilityBuiltinOverload_OldCatalogIsRefreshed(t *testing.T) {
 		current:  func(cat *cache.Catalog) bool { return cat.ShadowsBuiltin("count") },
 		narrowed: regexp.MustCompile(`\bN\s+int64\n`),
 		widened:  regexp.MustCompile(`\bN\s+optional\.Option\[int64\]\n`),
+	})
+}
+
+// A committed catalog written before the snapshot recorded inheritance
+// (no inherits, no inheritance version) says nothing of a foreign
+// partition, under the same schema fingerprint. Such a catalog also
+// predates the nullability record, so generate takes the snapshot again
+// without any policy declared; and the analyzer does not narrow from a
+// catalog without the inheritance record whatever version it claims.
+func TestNullabilityForeignPartition_OldCatalogIsRefreshed(t *testing.T) {
+	fp := cache.RelName{Schema: "public", Name: "fp"}
+	runStaleNullabilityRecord(t, staleNullabilityRecord{
+		serverVersion: "16",
+		dsnEnv:        "SQLETCH_TEST_DSN",
+		schema: `CREATE EXTENSION IF NOT EXISTS file_fdw;
+DROP SERVER IF EXISTS fp_files CASCADE;
+CREATE SERVER fp_files FOREIGN DATA WRAPPER file_fdw;
+CREATE TABLE fp (id bigint NOT NULL, k int NOT NULL) PARTITION BY LIST (k);
+CREATE TABLE fp_local PARTITION OF fp FOR VALUES IN (1);
+CREATE FOREIGN TABLE fp_remote PARTITION OF fp FOR VALUES IN (2)
+  SERVER fp_files OPTIONS (program 'echo ,2', format 'csv');
+`,
+		query:   "-- name: ForeignPart :many\nSELECT p.id FROM fp AS p;\n",
+		genFile: "gen/foreign_part.sql.gen.go",
+		age:     func(cat *cache.Catalog) { cat.Inherits, cat.Inheritance = nil, 0 },
+		version: 0,
+		current: func(cat *cache.Catalog) bool {
+			return cat.Inheritance == cache.InheritanceVersion && cat.ForeignDescendants()[fp]
+		},
+		narrowed:        regexp.MustCompile(`\bID\s+int64\n`),
+		widened:         regexp.MustCompile(`\bID\s+optional\.Option\[int64\]\n`),
+		analyzerRefuses: true,
 	})
 }

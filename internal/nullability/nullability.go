@@ -399,6 +399,10 @@ type nameKeys struct {
 	// foreign: the relations a foreign table inherits from, at any depth
 	// (cache.Catalog.ForeignDescendants).
 	foreign map[cache.RelName]bool
+	// unrecorded: the dialect's tables inherit and the catalog does not
+	// say which do (cache.Catalog.Inheritance): any of its tables may
+	// have a foreign descendant.
+	unrecorded bool
 }
 
 func newNameKeys(profile dialect.LexerProfile, cat *cache.Catalog) nameKeys {
@@ -407,6 +411,7 @@ func newNameKeys(profile dialect.LexerProfile, cat *cache.Catalog) nameKeys {
 		refScope: dialect.CTEBodiesUseReferenceScope(profile)}
 	if cat != nil {
 		k.foreign = cat.ForeignDescendants()
+		k.unrecorded = dialect.TablesInherit(profile) && cat.Inheritance < cache.InheritanceVersion
 	}
 	return k
 }
@@ -415,9 +420,12 @@ func newNameKeys(profile dialect.LexerProfile, cat *cache.Catalog) nameKeys {
 // column: a plain-inheritance parent (a child may drop the constraint),
 // or a table with a foreign table among its inheritance descendants or
 // partitions (the engine never checks a foreign table's constraints).
-// FROM ONLY reads neither kind of descendant.
+// FROM ONLY reads neither kind of descendant. A catalog that lacks the
+// inheritance record of its dialect cannot rule a foreign descendant
+// out for any table, so every table is one: the analyzer never narrows
+// from the absence of a record, whatever handed it the catalog.
 func (k nameKeys) unenforced(t *cache.Table) bool {
-	return t.HasChildren || k.foreign[cache.RelName{Schema: t.Schema, Name: t.Name}]
+	return k.unrecorded || t.HasChildren || k.foreign[cache.RelName{Schema: t.Schema, Name: t.Name}]
 }
 
 // tables resolves a written relation name: every catalog table it may
@@ -620,7 +628,7 @@ func srcVerdict(col dialect.ColumnDesc, cat *cache.Catalog,
 	}
 	if p.inherited {
 		return Verdict{Nullable: true,
-			Reason: qual + "'s table has inheritance children, which may drop NOT NULL, or a foreign-table partition, which does not enforce it"}
+			Reason: qual + "'s table has inheritance children, which may drop NOT NULL, or a foreign-table partition, which does not enforce it (or the committed catalog predates the inheritance record: run sqletch generate)"}
 	}
 	if p.nullExtended {
 		return Verdict{Nullable: true,

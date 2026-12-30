@@ -61,6 +61,7 @@ func TestCatalogPredatesNullabilityRecord(t *testing.T) {
 		want bool
 	}{
 		{"postgres without the record", postgres.Profile{}, cache.Catalog{Inheritance: cache.InheritanceVersion, Tables: plain}, true},
+		{"postgres from before the inheritance record", postgres.Profile{}, cache.Catalog{Tables: plain}, true},
 		{"postgres with an older record", postgres.Profile{}, cache.Catalog{Nullability: cache.NullabilityVersion - 1, Tables: plain}, true},
 		{"postgres with the record from before shadowed builtins", postgres.Profile{}, cache.Catalog{Nullability: 1, Tables: plain}, true},
 		{"postgres with the current record", postgres.Profile{}, cache.Catalog{Nullability: cache.NullabilityVersion, Tables: plain}, false},

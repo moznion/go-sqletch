@@ -14,7 +14,7 @@ import (
 // Catalog fixture: users (id/email NOT NULL, org_id nullable),
 // orgs (id/name NOT NULL).
 func cat() *cache.Catalog {
-	return &cache.Catalog{Tables: []cache.Table{
+	return &cache.Catalog{Inheritance: cache.InheritanceVersion, Tables: []cache.Table{
 		{Schema: "public", Name: "users", OID: 100, Cols: []cache.Column{
 			{Name: "id", Att: 1, NotNull: true},
 			{Name: "email", Att: 2, NotNull: true},
@@ -438,7 +438,7 @@ SELECT o.name, m.oname FROM orgs AS o, m;
 // even though the view's invisible body may null-extend it. The
 // kill-switch must fire regardless of dialect, keying only on IsView.
 func TestAnalyze_ViewInCatalogNeverNarrows(t *testing.T) {
-	viewCat := &cache.Catalog{Tables: []cache.Table{
+	viewCat := &cache.Catalog{Inheritance: cache.InheritanceVersion, Tables: []cache.Table{
 		{Schema: "public", Name: "orgs", OID: 200, Cols: []cache.Column{
 			{Name: "id", Att: 1, NotNull: true},
 			{Name: "name", Att: 2, NotNull: true},
@@ -847,6 +847,25 @@ func TestAnalyze_ForeignPartitionNeverNarrows(t *testing.T) {
 		{"SELECT p.x FROM pp_local AS p;", 302, false},
 		{"SELECT p.x FROM clean AS p;", 310, false},
 		{"SELECT max(p.x) AS x FROM clean AS p GROUP BY p.x;", 0, false},
+	} {
+		assertNullable(t, run("-- name: Q :many\n"+tc.src+"\n", tc.oid), []bool{tc.want})
+	}
+
+	// A catalog without the inheritance record says nothing about
+	// descendants: on a dialect whose tables inherit, none of its tables
+	// narrows, whichever entry point is asked (FROM ONLY and a skeleton
+	// IS NOT NULL read no unknown descendant's NULL).
+	fpCat.Inherits, fpCat.Inheritance = nil, 0
+	for _, tc := range []struct {
+		src  string
+		oid  uint32
+		want bool
+	}{
+		{"SELECT p.x FROM pp AS p;", 300, true},
+		{"SELECT p.x FROM clean AS p;", 310, true},
+		{"SELECT max(p.x) AS x FROM clean AS p GROUP BY p.x;", 0, true},
+		{"SELECT p.x FROM pp AS p WHERE p.x IS NOT NULL;", 300, false},
+		{"SELECT p.x FROM ONLY pp AS p;", 300, false},
 	} {
 		assertNullable(t, run("-- name: Q :many\n"+tc.src+"\n", tc.oid), []bool{tc.want})
 	}
