@@ -497,7 +497,12 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   (a column's NOT NULL, a new record), regenerate
   examples/postgres, and add an old-warm-cache case with
   `runStaleNullabilityRecord` (internal/e2e). Never bump
-  `cache.FormatVersion` for this.
+  `cache.FormatVersion` for this. Plain `check` and the LSP never
+  connect for it: `cli.staleCatalogDiag` reports SQLETCH207 once at
+  `catalog.json`, and `check` stops there (the SQLETCH323 comparison is
+  computed from the same old catalog and would pass or mislead).
+  `check --exhaustive` names both versions in SQLETCH205
+  (`nullabilityRecordDifference`, compared first).
 - `FuzzPolicyRelationCoverage` (testing.md §7.5) judges these rules
   against a model that hands rows to direct parents. Never compute its
   expectation with `SetInherits`/`InheritedFrom`/`SetViewReads` or a
