@@ -225,7 +225,11 @@ func TestCheck_VersionPinMismatchExitCodeAndJSON(t *testing.T) {
 	cfgPath := writeSQLiteProject(t, dir, "1.0", "dev.sqlite3")
 
 	var out, errW bytes.Buffer
-	code := Check(context.Background(), cfgPath, false, false, RunOptions{}, &out, &errW)
+	// The project names a database file, so the run states that it is
+	// disposable: the reset guard refuses before the engine is opened,
+	// and with it before the version is read.
+	opts := RunOptions{AllowDestructive: true}
+	code := Check(context.Background(), cfgPath, false, false, opts, &out, &errW)
 	if code != ExitDiagnostics {
 		t.Fatalf("exit %d, want %d (a bad pin is a user mistake, not an environment failure)\n%s",
 			code, ExitDiagnostics, errW.String())
@@ -235,7 +239,7 @@ func TestCheck_VersionPinMismatchExitCodeAndJSON(t *testing.T) {
 	}
 
 	errW.Reset()
-	if code := Check(context.Background(), cfgPath, false, true, RunOptions{}, &out, &errW); code != ExitDiagnostics {
+	if code := Check(context.Background(), cfgPath, false, true, opts, &out, &errW); code != ExitDiagnostics {
 		t.Fatalf("json mode exit %d", code)
 	}
 	got := decodeJSONLines(t, errW.String())
