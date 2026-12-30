@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
+	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -264,5 +266,25 @@ func TestAcquire_UserDSNRefusedBeforeDial(t *testing.T) {
 				t.Errorf("the refused DSN was dialed %d time(s)", n)
 			}
 		})
+	}
+}
+
+// The guard decides from the configuration alone, so it must refuse
+// before the engine opens the path: opening creates the file.
+func TestAcquireSQLite_RefusalCreatesNoFile(t *testing.T) {
+	for _, schema := range [][]string{{"CREATE TABLE users (id INTEGER PRIMARY KEY)"}, nil} {
+		path := filepath.Join(t.TempDir(), "absent.sqlite")
+		conn, cleanup, err := AcquireSQLite(context.Background(), Config{DSN: path, SchemaSQL: schema})
+		cleanup()
+		if conn != nil {
+			t.Fatalf("schema %v: got a connection despite the refusal", schema)
+		}
+		var dre *DestructiveResetError
+		if !errors.As(err, &dre) {
+			t.Fatalf("schema %v: want *DestructiveResetError, got %v", schema, err)
+		}
+		if _, statErr := os.Stat(path); !errors.Is(statErr, fs.ErrNotExist) {
+			t.Errorf("schema %v: the refused acquisition left a file behind (stat: %v)", schema, statErr)
+		}
 	}
 }
