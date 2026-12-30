@@ -165,7 +165,7 @@ CREATE INDEX p_f ON p (f);
 	}
 	flagged := perfCheckFlagged(t, ctx, "postgres", "16", dsn, schema, cases, "p")
 
-	conn, closeConn, err := devdb.Acquire(ctx, devdb.Config{DSN: dsn})
+	conn, closeConn, err := devdb.Acquire(ctx, devdb.Config{DSN: dsn, AllowDestructive: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +224,7 @@ func TestPerfTypeMismatchMySQL(t *testing.T) {
 	}
 	flagged := perfCheckFlagged(t, ctx, "mysql", "8.4", dsn, schema, cases, "m")
 
-	conn, closeConn, err := devdb.AcquireMySQL(ctx, devdb.Config{DSN: dsn})
+	conn, closeConn, err := devdb.AcquireMySQL(ctx, devdb.Config{DSN: dsn, AllowDestructive: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,7 +274,7 @@ func TestPerfTypeMismatchSQLite(t *testing.T) {
 	}
 	flagged := perfCheckFlagged(t, ctx, "sqlite", "3", dbPath, schema, cases, "m")
 
-	conn, closeConn, err := devdb.AcquireSQLite(ctx, devdb.Config{DSN: dbPath})
+	conn, closeConn, err := devdb.AcquireSQLite(ctx, devdb.Config{DSN: dbPath, AllowDestructive: true})
 	if err != nil {
 		t.Fatal(err)
 	}

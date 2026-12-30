@@ -23,8 +23,9 @@ func TestASTRegistry_ServerRefusesNativeGaps(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	conn, cleanup, err := devdb.AcquireMySQL(ctx, devdb.Config{
-		DSN:       os.Getenv("SQLETCH_TEST_MYSQL_DSN"),
-		SchemaSQL: []string{mysql.NativeTestDDL},
+		DSN:              os.Getenv("SQLETCH_TEST_MYSQL_DSN"),
+		AllowDestructive: true,
+		SchemaSQL:        []string{mysql.NativeTestDDL},
 	})
 	if err != nil {
 		t.Fatalf("acquire MySQL: %v", err)

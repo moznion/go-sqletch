@@ -142,6 +142,11 @@ func (g *Guard) Exec(script string) error {
 	}
 }
 
+// Refusal turns the error of a statement that the caller ran on the
+// restricted connection itself into the *FileAccessError the authorizer
+// recorded for it, when there is one; otherwise it returns err.
+func (g *Guard) Refusal(err error) error { return g.refusalOr(err, -1) }
+
 func (g *Guard) refusalOr(err error, pos int) error {
 	if r := g.take(); r != nil {
 		r.Pos = pos

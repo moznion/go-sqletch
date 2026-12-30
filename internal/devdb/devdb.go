@@ -22,23 +22,26 @@ type Config struct {
 	// PostgreSQL it first passes the dev-database DSN policy
 	// (postgres.DevConnConfig: allow-listed keys, one host, ambient
 	// passwords only for loopback, SCRAM-only elsewhere).
-	// The referenced database MUST be disposable: whenever SchemaSQL
-	// is non-empty, sqletch resets the public schema (DROP SCHEMA
-	// public CASCADE) before applying it, so repeated runs are
-	// idempotent. Never point this at a database you care about.
+	// The referenced database MUST be a disposable dev database:
+	// whenever SchemaSQL holds a statement, sqletch resets the public
+	// schema (DROP SCHEMA public CASCADE) before applying it, so
+	// repeated runs are idempotent; and whatever the database contains
+	// is described and recorded in the committed cache. Never point
+	// this at a database you care about.
 	//
 	// Because the DSN comes from sqletch.yaml — repo-controlled, so a
 	// cloned project could aim it at a database the developer cares
-	// about — a user-supplied DSN does NOT reset by default: Acquire
-	// returns *DestructiveResetError unless AllowDestructive is set. A
-	// database sqletch provisioned itself (empty DSN → a fresh
-	// container or temp file) is disposable by construction and always
-	// resets.
+	// about — a user-supplied DSN is NOT used by default: Acquire
+	// returns *DestructiveResetError unless AllowDestructive is set,
+	// whether or not SchemaSQL holds a statement. A database sqletch
+	// provisioned itself (empty DSN → a fresh container or temp file)
+	// is disposable by construction and is never gated.
 	DSN string
-	// AllowDestructive clears the user-supplied-DSN reset guard above:
-	// the caller (a person passing --allow-destructive on the command
-	// line) has confirmed the database at DSN is disposable, so sqletch
-	// may drop and recreate its schema. It is ignored when DSN is empty.
+	// AllowDestructive clears the user-supplied-DSN guard above: the
+	// caller (a person passing --allow-destructive on the command
+	// line) states that the database at DSN is a disposable dev
+	// database, so sqletch may connect to it, drop and recreate its
+	// schema, and record what it holds. It is ignored when DSN is empty.
 	AllowDestructive bool
 	// ServerVersion is the pinned version prefix (e.g. "16" or
 	// "16.4"); it selects the container image and is validated as a
@@ -99,10 +102,12 @@ func (e *VersionMismatchError) Error() string {
 	return fmt.Sprintf("connected server is %s%s but sqletch.yaml pins server_version %s", server, e.Actual, e.Pinned)
 }
 
-// DestructiveResetError signals that Acquire declined to reset a
-// user-supplied database's schema because AllowDestructive
+// DestructiveResetError signals that Acquire declined to use a
+// user-supplied database because AllowDestructive
 // (--allow-destructive) was not set — the clone-and-run guard
-// (SQLETCH204 at the CLI layer). Like VersionMismatchError it is shared
+// (SQLETCH204 at the CLI layer). It is returned whether or not there is
+// a schema to apply: with one the database would be reset, without one
+// its own tables would be described and recorded. Like VersionMismatchError it is shared
 // by all three dialects, so Server names the engine actually targeted;
 // the disposable-reset contract is not PostgreSQL-specific. The DSN is
 // deliberately NOT carried here: it may embed credentials, and the
@@ -117,13 +122,14 @@ func (e *DestructiveResetError) Error() string {
 	if server != "" {
 		server += " "
 	}
-	return fmt.Sprintf("refusing to reset the %sdatabase at the configured dsn: sqletch drops the schema before applying it, which is safe only for a disposable database", server)
+	return fmt.Sprintf("refusing to use the %sdatabase at the configured dsn: sqletch drops its schema before applying the schema files and records what it holds in the cache, which is safe only for a disposable dev database", server)
 }
 
-// guardReset reports whether Acquire must refuse the disposable schema
-// reset for this config: the DSN is user-supplied (sqletch did not
-// provision the database) and AllowDestructive was not passed. An empty
-// DSN — a container or temp file sqletch created itself — always resets.
+// guardReset reports whether Acquire must refuse this config's
+// database: the DSN is user-supplied (sqletch did not provision the
+// database) and AllowDestructive was not passed. It is judged on every
+// acquisition, independent of SchemaSQL. An empty DSN — a container or
+// temp file sqletch created itself — is never refused.
 func (c Config) guardReset() bool {
 	return c.DSN != "" && !c.AllowDestructive
 }
@@ -147,6 +153,10 @@ func AcquireDSN(ctx context.Context, cfg Config) (string, func(), error) {
 // closing the connection.
 func Acquire(ctx context.Context, cfg Config) (*pgx.Conn, func(), error) {
 	stopContainer := func() {}
+	if cfg.guardReset() {
+		// Before the DSN is parsed or dialed: nothing of it is used.
+		return nil, func() {}, &DestructiveResetError{Server: "PostgreSQL"}
+	}
 	var connCfg *pgx.ConnConfig
 	ambientDropped := false
 	if cfg.DSN != "" {
@@ -220,10 +230,6 @@ func Acquire(ctx context.Context, cfg Config) (*pgx.Conn, func(), error) {
 	}
 
 	if hasSchema(cfg.SchemaSQL) {
-		if cfg.guardReset() {
-			closeAll()
-			return nil, func() {}, &DestructiveResetError{Server: "PostgreSQL"}
-		}
 		// Dev databases are disposable by contract (see Config.DSN):
 		// reset so schema application is idempotent across runs.
 		if _, err := conn.Exec(ctx,
