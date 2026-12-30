@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	sqlite3 "github.com/ncruces/go-sqlite3"
+
+	"github.com/moznion/go-sqletch/internal/dialect"
 )
 
 // The engine readings TestLexer_NumericLiteralsMatchSQLite encodes, so
@@ -86,5 +88,88 @@ func TestLexer_DollarInIdentifierReadings(t *testing.T) {
 		if _, err := (Frontend{}).Parse(sql); err != nil {
 			t.Errorf("frontend refuses %q: %v", sql, err)
 		}
+	}
+}
+
+// The bundled engine decides what a bind variable is: every short
+// string over the characters its tokenizer gives a meaning to in a
+// variable (tokenize.c CC_VARNUM, CC_DOLLAR, CC_VARALPHA: `?NNN`, and
+// `$`, `@`, `:` or `#` with identifier characters, `::` inside and a
+// parenthesized suffix) is prepared, and wherever the engine counts a
+// bind variable the profile must have produced a token the scanner
+// refuses (KindPositionalParam) or replaces (a sqletch `:name`). Without
+// a sqletch parameter in the text the two must agree exactly.
+func TestLexer_EngineVariablesMatchSQLite(t *testing.T) {
+	conn, err := sqlite3.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if err := conn.Exec("CREATE TABLE t (a INTEGER)"); err != nil {
+		t.Fatal(err)
+	}
+	const alphabet = "?$@:#a1() "
+	var gen func(prefix string, left int)
+	prepared, bound, tried := 0, 0, 0
+	check := func(v string) {
+		tried++
+		sql := "SELECT " + v + " FROM t"
+		stmt, _, err := conn.Prepare(sql)
+		if err != nil {
+			return
+		}
+		binds := stmt.BindCount()
+		_ = stmt.Close()
+		prepared++
+		refused, params := 0, 0
+		src := []byte(sql)
+		for pos := 0; ; {
+			tok, err := (Profile{}).NextToken(src, pos)
+			if err != nil {
+				t.Fatalf("%q: %v", sql, err)
+			}
+			if tok.Kind == dialect.KindEOF {
+				break
+			}
+			switch tok.Kind {
+			case dialect.KindPositionalParam:
+				refused++
+			case dialect.KindParamRef:
+				params++
+			}
+			pos = tok.End
+		}
+		if binds > 0 {
+			bound++
+			if refused+params == 0 {
+				t.Errorf("%q: the engine binds %d variable(s), the profile sees none", sql, binds)
+			}
+		}
+		if params == 0 && (binds > 0) != (refused > 0) {
+			t.Errorf("%q: the engine binds %d variable(s), the profile refuses %d token(s)", sql, binds, refused)
+		}
+	}
+	gen = func(prefix string, left int) {
+		if prefix != "" {
+			check(prefix)
+		}
+		if left == 0 {
+			return
+		}
+		for i := range len(alphabet) {
+			gen(prefix+alphabet[i:i+1], left-1)
+		}
+	}
+	gen("", 5)
+	// Spellings longer than the enumeration, one per class.
+	for _, v := range []string{
+		"#tid", "$::x", "@::x", ":::x", "$a::b::c", "$x(a::b)", "@x(1,2)", ":1(a)", "#a(b)",
+		"$é", "@_", "#_1", "?123", "$a$b", "$1::2", "$a::(b)",
+	} {
+		check(v)
+	}
+	t.Logf("tried %d, prepared %d statements, %d with a bind variable", tried, prepared, bound)
+	if prepared == 0 || bound == 0 {
+		t.Fatalf("the engine prepared %d statements, %d with a bind variable: the test checks nothing", prepared, bound)
 	}
 }

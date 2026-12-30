@@ -81,7 +81,8 @@ statement and the executed statement differ.
   - joined with an `ON` whose end is not certain: its last column is
     unqualified and spelled like an operator before another join
     (`ON o.x = match JOIN b ON …`), or the expression goes on after an
-    `@if-present` join (`ON p @if-present(f) JOIN … @endif OR q`).
+    `@if-present` join (`ON p @if-present(f) JOIN … @endif OR q`; the
+    scanner refuses that layout in every query, `SQLETCH008`).
 
   Qualify such a column (`a.match`), and write the whole `ON` before the
   conditional join. For the first three, give every join its own `ON`: write `JOIN b ON

@@ -3,6 +3,8 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/moznion/go-sqletch/internal/cache"
@@ -83,22 +85,42 @@ func schemaSQLOf(schema []cache.SchemaFile) []string {
 // OPEN_URI|OPEN_CREATE): a RELATIVE path component is re-rooted against the
 // config dir the same way and the URI rebuilt (query params preserved),
 // while an absolute component, an in-memory database, and `:memory:` pass
-// through untouched. An unsafe `file:` URI is already refused at config
-// load (SQLETCH306); this keeps its classification in sync with
-// config.Load via config.ParseSQLiteFileURI.
-func sqliteDSNPath(cfg config.Config) string {
+// through untouched. The rebuilt URI always carries an ABSOLUTE path:
+// cfg.Dir is relative when the config was loaded by a relative path (the
+// default `--config sqletch.yaml` gives "."), and a `file:` URI built from
+// a relative path reads as an authority (`file://dev.db`,
+// `file://localhost/abs/x.db`), which SQLite opens at the filesystem
+// root — not the path config.Load checked. An unsafe `file:` URI is
+// refused at config load (SQLETCH306) and never opened here; the
+// classification is config.ParseSQLiteFileURI on both sides.
+func sqliteDSNPath(cfg config.Config) (string, error) {
 	dsn := cfg.Database.DSN
 	if dsn == "" || dsn == ":memory:" {
-		return dsn
+		return dsn, nil
 	}
 	if strings.HasPrefix(dsn, "file:") {
 		u := config.ParseSQLiteFileURI(dsn)
-		if u.InMemory || u.Abs || !u.Safe {
-			return dsn
+		switch {
+		case !u.Safe:
+			return "", fmt.Errorf("database.dsn %q cannot be proven to stay inside the project directory", dsn)
+		case u.InMemory || u.Abs:
+			return dsn, nil
 		}
-		return config.SQLiteFileURIString(cfg.Abs(u.Path), u.Query)
+		abs, err := filepath.Abs(cfg.Abs(u.Path))
+		if err != nil {
+			return "", fmt.Errorf("resolve database.dsn against the config directory: %w", err)
+		}
+		return config.SQLiteFileURIString(abs, u.Query), nil
 	}
-	return cfg.Abs(dsn)
+	// A plain path is handed over absolute for the same reason: joined to a
+	// relative cfg.Dir, `./file:..%2Fx.db` loses its "./" and starts with
+	// `file:`, which the engine reads as a URI (and `./:memory:` becomes
+	// the in-memory database). An absolute path starts with neither.
+	abs, err := filepath.Abs(cfg.Abs(dsn))
+	if err != nil {
+		return "", fmt.Errorf("resolve database.dsn against the config directory: %w", err)
+	}
+	return abs, nil
 }
 
 // planTexter is the optional oracle capability behind explain
@@ -120,8 +142,12 @@ func driverFor(cfg config.Config) driver {
 			annotationsRequired: true,
 			columnHintsRequired: true,
 			acquire: func(ctx context.Context, cfg config.Config, schema []cache.SchemaFile, allowDestructive bool, det *devdb.Detected) (dialect.Oracle, func(), error) {
+				dsn, err := sqliteDSNPath(cfg)
+				if err != nil {
+					return nil, func() {}, err
+				}
 				conn, cleanup, err := devdb.AcquireSQLite(ctx, devdb.Config{
-					DSN:              sqliteDSNPath(cfg),
+					DSN:              dsn,
 					ServerVersion:    cfg.ServerVersion,
 					SchemaSQL:        schemaSQLOf(schema),
 					AllowDestructive: allowDestructive,

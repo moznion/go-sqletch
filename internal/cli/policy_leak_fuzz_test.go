@@ -1839,6 +1839,14 @@ func checkOnEndCases(t *testing.T, d leakDialect, eng leakEngine) {
 			}
 			// The wrong placement leaks in the guard-off shape.
 			fl, diags := template.NewScanner(drv.profile).ScanFile("q.sql", []byte(hdr+fill(" AND (o.tenant_id = 1)")+"\n"))
+			if tc.refused {
+				// The scanner refuses text after a guarded join's end
+				// marker itself (SQLETCH008). The shape is still rendered
+				// and run to show what that text would do.
+				diags = slices.DeleteFunc(diags, func(d diagnostics.Diagnostic) bool {
+					return d.Code == diagnostics.CodeConjunctNeedsAnd
+				})
+			}
 			if diagnostics.HasErrors(diags) {
 				t.Fatalf("scan: %+v", diags)
 			}

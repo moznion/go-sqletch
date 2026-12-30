@@ -190,7 +190,10 @@ existing projects regenerate byte-identically (`generate`'s stale
 - Type name: `GoName(typname)`; constant name: type name +
   `GoName(label)` (D2) — in both, every rune that cannot occur in a Go
   identifier first becomes `_` (a word break). Doc comment names
-  `schema.typname`. A type name that is still not an exported
+  `schema.typname`; a schema or type name that holds anything but
+  printable characters (a quoted identifier may contain a line break)
+  is written there as a Go string literal, so it stays inside the
+  comment (design 06, `commentText`). Labels are string literals (`%q`). A type name that is still not an exported
   identifier (a CJK first letter) is SQLETCH307, hinting the `text`
   cast.
 - Both are claimed in the per-package generated-name space: a collision

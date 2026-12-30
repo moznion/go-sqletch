@@ -310,6 +310,41 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   are constructor arguments, never struct fields; composition caches
   bind PLANS (positions), never values; generated code sets key.Trees
   before composing so OnQuery logs the `;t=` segment.
+  Owner decision 2026-12-29 (breaking, v0.x): generated code has ONE
+  TREE TYPE PER QUERY (`<Query><Param>`, a struct over `runtime.Tree`
+  whose first field `_ [0]*<itself>` makes the underlying types
+  distinct, so no conversion between two queries' types), and
+  `gen.And`/`gen.Or` are generic over one query's type. A leaf is a
+  predicate INDEX: never hand application code a bare `runtime.Tree`
+  again, and never give two queries' tree types one underlying type.
+  `TestGenerate_FilterTreeTypesArePerQuery` compiles the refusals.
+  Every package-level name a query generates is claimed in ONE registry
+  (`claimType`; `claimConst` for @choose/@order-by constants; the
+  `<query>Frags`/`<query>Shapes` table included): never emit a
+  package-level name that did not go through it (SQLETCH310).
+  `TestGenerate_EveryPackageLevelNameIsClaimed` parses the generated Go
+  and fails on an unclaimed one. Query names may be unexported, so a
+  function parameter can be spelled like a package-level name:
+  `shadowsPackageScope` decides the `Arg` suffix for method AND
+  constructor arguments.
+  Owner decision 2026-12-29: a combination without operands is never
+  the opt-out. `And()` = the zero Tree (ErrFilterRequired on
+  `@filter-tree!`); `Or()` = `ErrTreeEmptyOr` on required AND optional
+  trees, at any depth (it matches nothing and no FALSE rendering
+  exists; `checkCaps` refuses it on every entry point, after the caps).
+  Only `Unscoped()` renders TRUE on purpose.
+- Guarded fragments are anchored at BOTH ends (design 01 §5): the lifted
+  `AND`/comma in front, and `checkGuardTail` behind — the skeleton token
+  after `@endif`/`@end` must be one that cannot extend the fragment's
+  last node (SQLETCH008; per-slot whitelists, a following `@in` refused).
+  R1's conjunct membership compares expression STARTS on TiDB/rqlite and
+  cannot see a tail (`@endif IS NOT TRUE`), so never drop the lexical
+  check in favor of it. A join item can end in a relation name: a
+  keyword the dialect does not reserve is an ALIAS there, so it passes
+  only via `dialect.ReservedClauseKeywords` or after a depth-0 ON/USING
+  (`TestGuardTail_Counterexample_*` pins the words on the engines). A
+  comma is accepted after every join item: it ends the FROM item on
+  all three engines (`checkJoinTailComma`).
 - @order-by: verification = maximal + @default renderings only (plus the
   interactions below); the full permutation space is enumerated for
   exhaustive/property checks.
@@ -617,7 +652,13 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   identifier-comparison section) — never fold its names with
   `strings.ToLower`. devdb DSN
   is a file path resolved config-relative via `cli.sqliteDSNPath`
-  (`:memory:` and `file:` URIs pass through), reset = drop all
+  (`:memory:`, absolute and in-memory `file:` URIs pass through; a
+  plain path is handed over ABSOLUTE — joined to a relative `cfg.Dir`,
+  `./file:..%2Fx.db` would start with `file:` and be read as a URI; a
+  relative `file:` URI is rebuilt as `file:///<absolute path>` — never
+  from a relative `cfg.Dir`, which SQLite reads as an authority and opens
+  at the filesystem root; `config.ParseSQLiteFileURI` is the one
+  classifier Load's SQLETCH306 check and the resolver share), reset = drop all
   tables/views, version pin compares dotted prefix ("3.50" vs
   "3.50.x").
   In-process ⇒ host filesystem: `sqlite.Restrict` (LIMIT_ATTACHED=0 +
