@@ -12,18 +12,18 @@ import (
 // maxNearMatches caps the names an SQLETCH136 hint suggests.
 const maxNearMatches = 3
 
-// UnknownDesignations reports every table a policy designates that the
-// schema snapshot does not have (SQLETCH136, design 14 §19). A policy
+// UnknownDesignations reports every table a policy designates that
+// neither the schema snapshot has nor a query of the run names
+// (SQLETCH136, design 14 §19). A policy
 // designates by name and the weaver has no catalog, so a misspelled
 // name scopes nothing and the table it was meant for is read unscoped,
 // with no other diagnostic. Like a defect of the declaration itself
 // (SQLETCH303) the finding belongs to the config file: one diagnostic
 // per (policy, table) at configPath, in declaration order.
 //
-// It judges the policy set against one snapshot, so a caller runs it
-// once per snapshot (pipeline.Run once per run; the OfflineChecker once
-// per catalog it loads), never per query. A nil rel (no catalog in
-// hand) reports nothing.
+// It judges the policy set against one snapshot and ALL queries of the
+// run, so a caller runs it once beside its resolvedChecks loop, never
+// per query. A nil rel (no catalog in hand) reports nothing.
 //
 // A name is known when any relation of the snapshot shares its "may"
 // key (dialect.RelationFolds), whatever its schema: a table, a view (a
@@ -31,7 +31,16 @@ const maxNearMatches = 3
 // record names (§17). "may" is the key Policy.designates matches
 // queries with, so a name that some server configuration resolves to a
 // table is never reported.
-func UnknownDesignations(pols []Policy, rel *CatalogRelations, configPath string) []diagnostics.Diagnostic {
+//
+// The snapshot does not hold every relation a query can read: a
+// PostgreSQL foreign table that is no inheritance child, a MySQL table
+// of another database. So a name the snapshot lacks is still known when
+// a query of the run names it. queried returns the "may" keys of the
+// relations the run's queries name (AddQueriedRelations over every
+// rendering), or nil when it cannot see all of them, and then nothing
+// is reported. It is called at most once, and only when the snapshot
+// lacks a designated name; a nil queried reports nothing either.
+func UnknownDesignations(pols []Policy, rel *CatalogRelations, queried func() map[string]bool, configPath string) []diagnostics.Diagnostic {
 	if rel == nil || len(pols) == 0 {
 		return nil
 	}
@@ -39,6 +48,8 @@ func UnknownDesignations(pols []Policy, rel *CatalogRelations, configPath string
 	may, _ := dialect.RelationFolds(rel.profile)
 	span := diagnostics.Span{File: configPath}
 	var diags []diagnostics.Diagnostic
+	var named map[string]bool
+	asked := false
 	for i := range pols {
 		p := &pols[i]
 		seen := map[string]bool{}
@@ -48,8 +59,20 @@ func UnknownDesignations(pols []Policy, rel *CatalogRelations, configPath string
 				continue
 			}
 			seen[k] = true
+			if !asked {
+				asked = true
+				if queried != nil {
+					named = queried()
+				}
+			}
+			if named == nil {
+				return nil // the queries are not all known: nothing is judged
+			}
+			if named[k] {
+				continue
+			}
 			d := diagnostics.Errorf(diagnostics.CodePolicyUnknownTable, span,
-				"policy %q designates table %q, but the schema has no table or view of that name: the policy scopes no query through it, and a misspelled name leaves the intended table unscoped",
+				"policy %q designates table %q, but the schema has no table or view of that name and no query names it: the policy scopes no query through it, and a misspelled name leaves the intended table unscoped",
 				p.Name, t)
 			hint := fmt.Sprintf("correct the name in the `tables:` of policy %q, or remove it", p.Name)
 			if near := rel.nearNames(k); len(near) > 0 {
@@ -63,6 +86,18 @@ func UnknownDesignations(pols []Policy, rel *CatalogRelations, configPath string
 		}
 	}
 	return diags
+}
+
+// AddQueriedRelations adds to keys the "may" key of every relation the
+// tree names anywhere, read or written (Tree.DeepTables), whatever its
+// schema qualifier: the names Policy.designates is asked about.
+func AddQueriedRelations(keys map[string]bool, profile dialect.LexerProfile, tree dialect.Tree) {
+	may, _ := dialect.RelationFolds(profile)
+	for _, tr := range tree.DeepTables() {
+		if tr.Name != "" {
+			keys[may(tr.Name)] = true
+		}
+	}
 }
 
 // nearNames lists up to maxNearMatches relation names of the snapshot

@@ -1367,7 +1367,7 @@ query calls it, is outside these rules: what it reads is not visible to
 the snapshot.
 
 A designated name that no table or view of the schema snapshot carries
-is rejected at the configuration (`SQLETCH136`): such a policy scopes
+and that no query names is rejected at the configuration (`SQLETCH136`): such a policy scopes
 nothing through that name, and a misspelling would leave the intended
 table unscoped without any query-level finding.
 

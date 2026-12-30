@@ -480,16 +480,24 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
 ## Known decisions: unknown designated tables (doc 14 §19)
 
 - Owner decision 2026-12-29: a policy `tables:` name that matches no
-  relation of the snapshot is SQLETCH136, an ERROR at the config path
+  relation of the snapshot and that no query of the run names is
+  SQLETCH136, an ERROR at the config path
   (like SQLETCH303), once per (policy, name). `policy.UnknownDesignations`
-  judges the policy set against a `CatalogRelations`, so it runs once
-  per snapshot beside the `cli.resolvedChecks` loop (`pipeline.Run`;
-  the OfflineChecker keeps the result in `catalogMemo`), never per
-  query, and not at all without a catalog.
+  judges the policy set against a `CatalogRelations` and ALL queries,
+  so it runs once beside the `cli.resolvedChecks` loop (`pipeline.Run`
+  and every OfflineChecker Check), never per query, and not at all
+  without a catalog.
 - A name matches through the "may" key, in any schema, against tables,
   views and inheritance-only relations (`CatalogRelations.named`): the
   comparison `Policy.designates` uses. Never report a name that some
   server configuration matches to a relation.
+- The snapshot is not every relation a query can read (a standalone
+  PostgreSQL foreign table, a MySQL table of another database): a name
+  some rendering reads or writes (`Tree.DeepTables()`, "may" key,
+  collected by `cli.queriedRelations` for both callers) is known. The
+  queries are read only when the snapshot lacks a name, and the editor
+  reports nothing unless it sees every query (a file with scan errors
+  hides its relations). Never judge from the snapshot alone again.
 
 ## Known decisions: set-operation branch weaving (doc 14 §13)
 

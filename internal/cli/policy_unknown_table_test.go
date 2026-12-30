@@ -101,3 +101,40 @@ func TestOffline_PolicyDesignatingUnknownTable(t *testing.T) {
 		}
 	}
 }
+
+// The snapshot does not hold every relation a query can read, so the
+// editor, like generate, takes a name that a query of the workspace
+// names as known. It judges only when it sees every query: a file that
+// does not scan hides its relations, and a name is never reported on
+// partial knowledge.
+func TestOffline_PolicyDesignatingNameAQueryNames(t *testing.T) {
+	cfg := writeOfflineProject(t, unknownTableProject(t, "audit_logs"))
+	cfgKey := absClean(cfg.Path)
+	// A generate run commits the catalog before it refuses.
+	if _, err := Run(context.Background(), cfg, ModeGenerate, RunOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	c := NewOfflineChecker(cfg)
+	reading := filepath.Join(cfg.Dir, "queries", "audit.sql")
+	for _, step := range []struct {
+		name    string
+		overlay map[string][]byte
+		want    bool
+	}{
+		{"no query names it", nil, true},
+		{"a query reads it", map[string][]byte{reading: []byte("-- name: Audit :many\nSELECT a.id FROM audit_logs AS a ORDER BY a.id LIMIT 10;\n")}, false},
+		{"a query writes it", map[string][]byte{reading: []byte("-- name: Purge :exec\nDELETE FROM audit_logs WHERE id = :id;\n")}, false},
+		{"a subquery reads it", map[string][]byte{reading: []byte("-- name: Audited :many\nSELECT o.id FROM orders AS o WHERE o.id IN (SELECT a.id FROM audit_logs AS a) ORDER BY o.id LIMIT 10;\n")}, false},
+		{"a file does not scan", map[string][]byte{reading: []byte("-- name: Broken :many\nSELECT o.id FROM orders AS o WHERE TRUE\n@if-present(x)\n  AND o.id = :x\n;\n")}, false},
+		{"another table is read", map[string][]byte{reading: []byte("-- name: More :many\nSELECT o.tenant_id FROM orders AS o ORDER BY o.id LIMIT 10;\n")}, true},
+		{"no query names it again", nil, true},
+	} {
+		res, err := c.Check(step.overlay)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := hasCode(res.Diags[cfgKey], diagnostics.CodePolicyUnknownTable); got != step.want {
+			t.Errorf("%s: SQLETCH136 reported = %v, want %v\n%+v", step.name, got, step.want, res.Diags)
+		}
+	}
+}

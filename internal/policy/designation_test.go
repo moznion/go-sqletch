@@ -24,8 +24,96 @@ func designating(name string, tables ...string) Policy {
 	return Policy{Name: name, Tables: tables, Predicate: "{}.tenant_id = :tenant_id", ParamName: "tenant_id", ParamType: "bigint"}
 }
 
+// noQueries is a run whose queries name no relation.
+func noQueries() map[string]bool { return map[string]bool{} }
+
 func unknownDesignations(profile dialect.LexerProfile, cat *cache.Catalog, pols ...Policy) []diagnostics.Diagnostic {
-	return UnknownDesignations(pols, NewCatalogRelations(profile, cat), "sqletch.yaml")
+	return UnknownDesignations(pols, NewCatalogRelations(profile, cat), noQueries, "sqletch.yaml")
+}
+
+// The snapshot does not hold every relation a query can read (a
+// PostgreSQL foreign table, a MySQL table of another database). A name
+// that a query of the run reads or writes, anywhere in the statement,
+// is known; a name nothing reads stays refused in the same run.
+func TestUnknownDesignations_NameAQueryNamesIsKnown(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		profile dialect.LexerProfile
+		fe      dialect.Frontend
+		sql     string
+	}{
+		{"postgres read", postgres.Profile{}, postgres.Frontend{}, "SELECT o.id FROM remote_orders AS o WHERE o.note = $1"},
+		{"postgres schema-qualified", postgres.Profile{}, postgres.Frontend{}, "SELECT o.id FROM ext.remote_orders AS o"},
+		{"postgres subquery", postgres.Profile{}, postgres.Frontend{}, "SELECT u.id FROM users AS u WHERE u.id IN (SELECT o.id FROM remote_orders AS o)"},
+		{"postgres update", postgres.Profile{}, postgres.Frontend{}, "UPDATE remote_orders SET note = $1 WHERE id = $2"},
+		{"postgres insert", postgres.Profile{}, postgres.Frontend{}, "INSERT INTO remote_orders (id) VALUES ($1)"},
+		{"postgres delete", postgres.Profile{}, postgres.Frontend{}, "DELETE FROM remote_orders WHERE id = $1"},
+		{"mysql other database", mysql.Profile{}, mysql.Frontend{}, "SELECT o.id FROM otherdb.remote_orders AS o WHERE o.note = ?"},
+		{"mysql case variant", mysql.Profile{}, mysql.Frontend{}, "SELECT o.id FROM otherdb.Remote_Orders AS o"},
+		{"mysql update", mysql.Profile{}, mysql.Frontend{}, "UPDATE otherdb.remote_orders SET note = ? WHERE id = ?"},
+		{"sqlite read", sqlite.Profile{}, sqlite.Frontend{}, "SELECT o.id FROM remote_orders AS o WHERE o.note = ?"},
+		{"sqlite delete", sqlite.Profile{}, sqlite.Frontend{}, "DELETE FROM remote_orders WHERE id = ?"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tree, err := tc.fe.Parse(tc.sql)
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls := 0
+			queried := func() map[string]bool {
+				calls++
+				keys := map[string]bool{}
+				AddQueriedRelations(keys, tc.profile, tree)
+				return keys
+			}
+			diags := UnknownDesignations(
+				[]Policy{designating("tenant_scope", "remote_orders", "remote_order"), designating("other", "nope")},
+				NewCatalogRelations(tc.profile, designationCatalog("users")), queried, "sqletch.yaml")
+			if len(diags) != 2 || !strings.Contains(diags[0].Message, `"remote_order"`) || !strings.Contains(diags[1].Message, `"nope"`) {
+				t.Fatalf("want SQLETCH136 for remote_order and nope only, got %+v", diags)
+			}
+			if calls != 1 {
+				t.Errorf("the queries were read %d times, want once", calls)
+			}
+		})
+	}
+}
+
+// PostgreSQL compares a quoted name exactly: a query naming "Orders"
+// does not make the designated name orders known.
+func TestUnknownDesignations_QueriedNamesUseTheDialectsComparison(t *testing.T) {
+	tree, err := postgres.Frontend{}.Parse(`SELECT o.id FROM "Remote_Orders" AS o`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queried := func() map[string]bool {
+		keys := map[string]bool{}
+		AddQueriedRelations(keys, postgres.Profile{}, tree)
+		return keys
+	}
+	diags := UnknownDesignations([]Policy{designating("tenant_scope", "remote_orders")},
+		NewCatalogRelations(postgres.Profile{}, designationCatalog("users")), queried, "sqletch.yaml")
+	if len(diags) != 1 {
+		t.Fatalf("want SQLETCH136, got %+v", diags)
+	}
+}
+
+// The queries are read only when the snapshot lacks a designated name,
+// and when they cannot all be seen (nil) nothing is judged: a name is
+// never reported on partial knowledge.
+func TestUnknownDesignations_QueriesReadOnlyWhenNeeded(t *testing.T) {
+	rel := NewCatalogRelations(postgres.Profile{}, designationCatalog("orders"))
+	called := false
+	queried := func() map[string]bool { called = true; return nil }
+	if diags := UnknownDesignations([]Policy{designating("tenant_scope", "orders")}, rel, queried, "sqletch.yaml"); len(diags) != 0 || called {
+		t.Fatalf("every name is in the snapshot: diags %+v, queries read: %v", diags, called)
+	}
+	if diags := UnknownDesignations([]Policy{designating("tenant_scope", "order")}, rel, queried, "sqletch.yaml"); len(diags) != 0 || !called {
+		t.Fatalf("queries not all known: diags %+v, queries read: %v", diags, called)
+	}
+	if diags := UnknownDesignations([]Policy{designating("tenant_scope", "order")}, rel, nil, "sqletch.yaml"); len(diags) != 0 {
+		t.Fatalf("no view of the queries: %+v", diags)
+	}
 }
 
 // A policy designates tables by name and the weaver has no catalog: a
@@ -100,11 +188,11 @@ func TestUnknownDesignations_UsesTheDialectsNameComparison(t *testing.T) {
 // Without a catalog nothing is judged, and without policies the
 // snapshot's relations are not read.
 func TestUnknownDesignations_SkippedWithoutCatalogOrPolicies(t *testing.T) {
-	if diags := UnknownDesignations([]Policy{designating("tenant_scope", "nope")}, nil, "sqletch.yaml"); len(diags) != 0 {
+	if diags := UnknownDesignations([]Policy{designating("tenant_scope", "nope")}, nil, noQueries, "sqletch.yaml"); len(diags) != 0 {
 		t.Errorf("no catalog: unexpected diagnostics %+v", diags)
 	}
 	rel := NewCatalogRelations(postgres.Profile{}, designationCatalog("orders"))
-	if diags := UnknownDesignations(nil, rel, "sqletch.yaml"); len(diags) != 0 {
+	if diags := UnknownDesignations(nil, rel, noQueries, "sqletch.yaml"); len(diags) != 0 {
 		t.Errorf("no policies: unexpected diagnostics %+v", diags)
 	}
 	if rel.Computed() {

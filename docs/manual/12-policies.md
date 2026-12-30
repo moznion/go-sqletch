@@ -292,7 +292,10 @@ violation appears live in your editor.
 ### Names the schema does not have
 
 Every name in a policy's `tables:` must be a table or a view of the
-schema. A name that matches none (`order` for `orders`) is an error at
+schema, or a relation that a query names (a PostgreSQL foreign table
+and a MySQL table of another database are not part of the schema
+snapshot, so add such a name together with the first query that reads
+it). A name that matches none (`order` for `orders`) is an error at
 `sqletch.yaml` (`SQLETCH136`), and the run generates nothing: the
 policy would scope no query through that name, and the table it was
 meant for would be read unscoped with no other diagnostic. The hint
