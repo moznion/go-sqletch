@@ -93,8 +93,23 @@ For each result column, in order:
    - `coalesce(…)` with at least one total argument
      (`coalesce(nickname, '')` is non-null; `coalesce(a, b)` over two
      nullable columns is not);
-   - casts of total expressions (not on MySQL, where a failing `CAST`
-     yields NULL);
+   - casts: on SQLite a cast of a total expression. On MySQL none (a
+     failing `CAST` yields NULL). On PostgreSQL a cast function can
+     return NULL (`'null'::jsonb::int` on PostgreSQL 18, a
+     user-defined cast), so a cast is total only when it is
+     - written directly on a string literal, to any type (`'5'::int`,
+       `interval '1 day'`), or
+     - a cast to a built-in type of: a number, boolean or bit-string
+       literal (`0::bigint`); `x IS [NOT] NULL`, a boolean test,
+       `EXISTS (…)`, and `AND`/`OR`/`NOT` over these
+       (`(x IS NULL)::int`); or another such cast, as long as no type in
+       the chain is `json`, `jsonb`, an array or a user type
+       (`'5'::text::int`).
+
+     A cast of a column, of an operator expression (`(a = b)::int`),
+     of `coalesce(…)` or of any function call (`count(*)::int`
+     included) is nullable; write
+     `coalesce(<cast>, <literal>)` to get a non-null column;
    - `sum`/`min`/`max`/`avg` over a single `NOT NULL` column of a
      non-null-extended table, under a `GROUP BY` without grouping
      sets, `FILTER`, or `OVER` (every group is non-empty, so the

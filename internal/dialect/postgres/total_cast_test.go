@@ -1,0 +1,128 @@
+package postgres
+
+import "testing"
+
+// A string literal is read by the type's input function, which returns
+// a value for every string it accepts. Any other cast runs a cast
+// function, and a cast function can return NULL for a non-null argument
+// (PostgreSQL 18: 'null'::jsonb::int; any version: CREATE CAST ... WITH
+// FUNCTION). Such a cast is total only toward a built-in type and from a
+// total argument whose type the syntax fixes to a built-in scalar type
+// other than json and jsonb. The engine side is
+// TestCastTotality_Postgres18 in internal/e2e.
+func TestTargetItems_TotalCasts(t *testing.T) {
+	for _, tc := range []struct {
+		item string
+		want bool
+	}{
+		{"'x'", true},
+		{"1", true},
+		{"NULL", false},
+
+		// the typing of a string literal, whatever the type
+		{"'5'::int", true},
+		{"CAST('5' AS int)", true},
+		{"('5')::int", true},
+		{"'x'::text", true},
+		{"'a'::mood", true},
+		{"'a'::s.mood", true},
+		{"'{1}'::int[]", true},
+		{"'abc'::varchar(2)", true},
+		{"interval '1 day'", true},
+		{"date '2026-01-01'", true},
+		{"E'x'::text", true},
+		{"NULL::int", false},
+
+		// a typed constant: built-in targets only
+		{"1::bigint", true},
+		{"1::int8", true},
+		{"1::pg_catalog.int8", true},
+		{"1.5::numeric(5, 2)", true},
+		{"TRUE::int", true},
+		{"B'1'::int", true},
+		{"1::text", true},
+		{"1::mood", false},
+		{"1::s.int8", false},
+		{"1.5::mood", false},
+		{"TRUE::mood", false},
+		{"B'1'::mood", false},
+
+		// a chain of built-in scalar types, judged link by link
+		{"'5'::text::int", true},
+		{"CAST(CAST('5' AS text) AS int)", true},
+		{"1::bigint::int", true},
+		{"1::bigint::int::text", true},
+		{"'x'::text::varchar(3)", true},
+		{"'2026-01-01'::date::timestamp::text", true},
+		{"'5'::text::int[]", true}, // the engine has no such cast
+		{"'null'::jsonb::int", false},
+		{"('null'::jsonb)::int", false},
+		{"'null'::json::text", false},
+		{"'null'::pg_catalog.jsonb::int", false},
+		{"'null'::text::jsonb::int", false},
+		{"'null'::jsonb::text::int", false},
+		{"'a'::mood::text", false},
+		{"'a'::s.text::int", false},
+		{"1::bigint::mood", false},
+		{"'{1}'::int[]::text", false},
+		{"'x'::pg_catalog.unknown::int", false},
+		{"NULL::int::text", false},
+
+		// booleans that no user operator can define
+		{"(t.c IS NULL)::int", true},
+		{"(t.c IS NOT TRUE)::text", true},
+		{"EXISTS (SELECT 1)::int", true},
+		{"(NOT (t.c IS NULL))::int", true},
+		{"(t.c IS NULL AND EXISTS (SELECT 1))::int", true},
+		{"(t.c IS NULL OR TRUE)::int", true},
+		{"(t.c IS NULL)::int::text", true},
+		{"(t.c IS NULL)::mood", false},
+		{"(t.c = 1)::int", false},
+		{"(t.c IS NULL OR t.c = 1)::int", false},
+		{"(NOT t.b)::int", false},
+		{"(NOT 'true')::int", false},
+		{"(t.c IS NULL AND NULL)::int", false},
+		{"(SELECT true)::int", false},
+		{"(1 IN (SELECT 1))::int", false},
+
+		// no function call, the analyzer's never-NULL builtins included: a
+		// user function can take the name, and only the catalog shows it
+		{"count(*)::int", false},
+		{"count(t.c)::text::int", false},
+		{"pg_catalog.count(*)::int", false},
+		{"now()::date", false},
+		{"count(*)::mood", false},
+		{"count(*)::text::jsonb::int", false},
+		{"s.count(*)::int", false},
+		{"\"COUNT\"(1)::int", false},
+		{"sum(t.c)::int", false},
+		{"to_jsonb(1)::int", false},
+		{"lower('x')::text", false},
+
+		// everything else
+		{"coalesce(t.c, 0)::bigint", false},
+		{"coalesce(1, 0)::bigint", false},
+		{"current_user::text", false},
+		{"t.c::int", false},
+		{"(1 + 1)::bigint", false},
+		{"(-1)::bigint", true}, // the parser folds the sign into the constant
+		{"(CASE WHEN true THEN 1 ELSE 2 END)::bigint", false},
+
+		// inside coalesce the same rule decides each argument
+		{"coalesce(t.c, '5'::int)", true},
+		{"coalesce(t.c, 0::bigint)", true},
+		{"coalesce(t.c, 'null'::jsonb::int)", false},
+		{"coalesce(t.c, 1::mood)", false},
+		{"coalesce(t.c, 'null'::jsonb::int, 0)", true},
+		{"coalesce(t.c, (t.c IS NULL)::int)", true},
+		{"coalesce(t.c, count(*)::int)", false},
+	} {
+		items := mustParse(t, "SELECT "+tc.item+" AS x FROM t").TargetItems()
+		if len(items) != 1 {
+			t.Fatalf("%s: %d items", tc.item, len(items))
+		}
+		if items[0].Total != tc.want {
+			t.Errorf("%s: Total = %v, want %v", tc.item, items[0].Total, tc.want)
+		}
+	}
+}

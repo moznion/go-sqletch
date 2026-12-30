@@ -198,6 +198,21 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   must be byte-identical to `ast.RenderShape` for every shape, with
   identical bind order. `TestComposeConformance` pins it; any emission
   change must touch both sides.
+- **A PostgreSQL cast is total only where no cast function can return
+  NULL** (design 05 §3a, `postgres.totalCast`): directly over a string
+  literal (any type: the input function), or toward a built-in type
+  from a total argument whose type the syntax fixes to a built-in
+  scalar type other than json/jsonb (`postgres.knownType`: typed
+  constants, NullTest/BooleanTest/EXISTS and BoolExpr over them, such a
+  cast again). A cast function can return
+  NULL for a non-null argument (`'null'::jsonb::int` on PostgreSQL 18,
+  a user `CREATE CAST` on every version): never admit a column, an
+  A_Expr (user operators), COALESCE, a function call (`count`/`now`
+  included: a user function can take the name, and the facade has no
+  catalog), json/jsonb or a user type into a chain, and add a type to `castSourceTypes` only with
+  evidence that none of its built-in casts returns NULL.
+  `TestCastTotality_Postgres18` runs on a PostgreSQL 18 server
+  (SQLETCH_TEST_PG18_DSN or a container).
 - **Nullability never narrows from guarded fragments.** The analyzer
   intentionally ignores guarded joins/predicates (review
   counterexamples F1a/F1b are permanent must-stay-nullable tests).

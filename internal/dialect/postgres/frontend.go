@@ -1281,7 +1281,7 @@ func totalNode(node *pgquery.Node) bool {
 		// other value function is total.
 		return node.GetSqlvalueFunction().Op != pgquery.SQLValueFunctionOp_SVFOP_CURRENT_SCHEMA
 	case node.GetTypeCast() != nil:
-		return totalNode(node.GetTypeCast().Arg)
+		return totalCast(node.GetTypeCast())
 	case node.GetCoalesceExpr() != nil:
 		for _, arg := range node.GetCoalesceExpr().Args {
 			if totalNode(arg) {
@@ -1289,6 +1289,128 @@ func totalNode(node *pgquery.Node) bool {
 			}
 		}
 		return false
+	}
+	return false
+}
+
+// totalCast reports a cast that cannot return NULL. A string literal is
+// read by the type's input function, which returns a value for every
+// string it accepts, whatever the type. Every other cast runs a cast
+// function, and a cast function may return NULL for a non-null argument
+// (PostgreSQL 18: 'null'::jsonb::int; CREATE CAST ... WITH FUNCTION on
+// every version). Such a cast is total only between built-in types whose
+// casts are known not to: the target is built in, and the argument is
+// total with a statically known built-in scalar type other than json and
+// jsonb (knownType).
+func totalCast(tc *pgquery.TypeCast) bool {
+	if c := tc.Arg.GetAConst(); c != nil && !c.Isnull && c.GetSval() != nil {
+		return true
+	}
+	if !builtinTypeName(tc.TypeName) {
+		return false
+	}
+	_, ok := knownType(tc.Arg)
+	return ok
+}
+
+// castSourceTypes are the built-in scalar types a cast may start from:
+// no cast function from one of them to a built-in type returns NULL for
+// a non-null argument. json and jsonb are absent (a JSON null casts to
+// SQL NULL), and so is every array, pseudo and user type.
+var castSourceTypes = map[string]bool{
+	"bool": true, "int2": true, "int4": true, "int8": true,
+	"float4": true, "float8": true, "numeric": true,
+	"text": true, "varchar": true, "bpchar": true, "bytea": true, "uuid": true,
+	"date": true, "time": true, "timetz": true, "timestamp": true, "timestamptz": true,
+	"interval": true, "bit": true, "varbit": true,
+}
+
+// knownType returns the type of a never-NULL expression when the syntax
+// alone fixes it to one of castSourceTypes:
+//   - a typed constant (1, 1.5, TRUE, B'1'); a string literal has no type
+//     before it is cast;
+//   - a boolean no user operator can define: IS [NOT] NULL, a boolean
+//     test, EXISTS, and AND/OR/NOT over such booleans (an A_Expr is not
+//     one: operators can be user-defined and can return NULL);
+//   - a total cast to such a type, so a chain is judged link by link.
+//
+// Columns, COALESCE, value functions and every function call stay
+// unknown: count and now are never NULL only while no user function
+// takes the name, which the catalog decides and the syntax cannot show.
+func knownType(node *pgquery.Node) (string, bool) {
+	switch {
+	case node == nil:
+		return "", false
+	case node.GetAConst() != nil:
+		c := node.GetAConst()
+		switch {
+		case c.Isnull:
+			return "", false
+		case c.GetBoolval() != nil:
+			return "bool", true
+		case c.GetIval() != nil:
+			return "int4", true
+		case c.GetFval() != nil:
+			return "numeric", true
+		case c.GetBsval() != nil:
+			return "bit", true
+		}
+		return "", false
+	case node.GetNullTest() != nil, node.GetBooleanTest() != nil:
+		return "bool", true
+	case node.GetSubLink() != nil:
+		return "bool", node.GetSubLink().SubLinkType == pgquery.SubLinkType_EXISTS_SUBLINK
+	case node.GetBoolExpr() != nil:
+		args := node.GetBoolExpr().Args
+		for _, arg := range args {
+			if typ, ok := knownType(arg); !ok || typ != "bool" {
+				return "", false
+			}
+		}
+		return "bool", len(args) > 0
+	case node.GetTypeCast() != nil:
+		tc := node.GetTypeCast()
+		if !totalCast(tc) {
+			return "", false
+		}
+		return castSourceType(tc.TypeName)
+	}
+	return "", false
+}
+
+// castSourceType names a cast's target when it is one of castSourceTypes.
+func castSourceType(tn *pgquery.TypeName) (string, bool) {
+	if !builtinTypeName(tn) || len(tn.ArrayBounds) > 0 {
+		return "", false
+	}
+	name := tn.Names[len(tn.Names)-1].GetString_().Sval
+	if len(tn.Names) == 1 {
+		name = typesByName[name].Name
+	}
+	return name, castSourceTypes[name]
+}
+
+// builtinTypeName reports a type name that denotes a built-in type: one
+// the parser qualified with pg_catalog (bigint, numeric, boolean, ...) or
+// the author did, or a bare name of the static type table.
+func builtinTypeName(tn *pgquery.TypeName) bool {
+	if tn == nil || tn.Setof || tn.PctType {
+		return false
+	}
+	names := make([]string, 0, len(tn.Names))
+	for _, n := range tn.Names {
+		s := n.GetString_()
+		if s == nil {
+			return false
+		}
+		names = append(names, s.Sval)
+	}
+	switch len(names) {
+	case 1:
+		_, ok := typesByName[names[0]]
+		return ok
+	case 2:
+		return names[0] == "pg_catalog"
 	}
 	return false
 }

@@ -502,14 +502,41 @@ escape hatches pinned by the adversarial suite:
 1. **Total expressions** (`TargetItem.Total`, per-dialect classifier):
    non-NULL literals, `EXISTS`, `IS [NOT] NULL` / boolean tests,
    non-null value functions (`current_schema` excluded — NULL under an
-   empty search_path), casts of total expressions (MySQL excluded —
-   its CAST yields NULL on conversion failure), and `coalesce` with at
+   empty search_path), casts (below), and `coalesce` with at
    least one total argument. Data-INDEPENDENT forms only: a column
    argument never makes an expression total, so `coalesce(a, b)` over
    two nullable columns stays nullable (the §3 doc's
    "coalesce with a non-nullable column argument" variant remains
    deliberately unimplemented — it would need the instance resolution
    below plus argument-position analysis for marginal gain).
+   Casts differ per dialect. SQLite: a cast of a total expression is
+   total. MySQL: no cast is (its CAST yields NULL on conversion
+   failure). PostgreSQL (`postgres.totalCast`): a cast function can
+   return NULL for a non-null argument (`'null'::jsonb::int` on
+   PostgreSQL 18, a `CREATE CAST … WITH FUNCTION` on every version),
+   so a cast is total in two cases only.
+   - It is written directly on a string literal (`'5'::int`,
+     `interval '1 day'`), whatever the type: the type's input function
+     reads the literal and returns a value for every string it accepts.
+   - Its target is a built-in type — a name qualified `pg_catalog`
+     (the parser qualifies `bigint`, `numeric`, …) or a bare name of
+     the static type table — and its argument is total with a type the
+     syntax alone fixes to a built-in scalar type other than `json`
+     and `jsonb` (`postgres.knownType`, the types in
+     `castSourceTypes`). Such an argument is: a typed constant (`1`,
+     `1.5`, `TRUE`, `B'1'`); `IS [NOT] NULL`, a boolean test,
+     `EXISTS`, and `AND`/`OR`/`NOT` over these; or a cast that is total by
+     this rule and whose own target is such a scalar type, so a chain
+     is judged link by link (`'5'::text::int` is total,
+     `'null'::jsonb::int` and `'null'::text::jsonb::int` are not).
+   A column, an operator expression (operators can be user-defined),
+   `coalesce`, a value function or any function call under a cast is
+   not total (`count(*)::int` included: `count` and `now` are never
+   NULL only while no user function takes the name, which the facade
+   cannot see), and neither is a cast from or to a user type other than the
+   string-literal case. The same rule decides each `coalesce`
+   argument. `TestCastTotality_Postgres18` judges it on a PostgreSQL
+   18 server.
 2. **Strict aggregates under GROUP BY**: `sum`/`min`/`max`/`avg` over
    a single bare-column argument are non-null when (a) the statement
    has a GROUP BY in every shape (every output row's group is non-empty) with no
