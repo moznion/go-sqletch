@@ -229,8 +229,10 @@ LIMIT :limit;
 `@when` accepts `=` and `!=` against a string, integer, or boolean literal.
 All literals compared with one parameter in a query must be of one kind
 (SQLETCH025): the parameter has one Go type. A
-parameter used only in `@when` is typed by the literal; one that also binds in
-SQL keeps its SQL type, and the literal must be of that type (SQLETCH211). A
+parameter that neither binds in SQL nor has a `-- @param` annotation is typed
+by the literal; one that binds in SQL or is annotated has that SQL type, and
+the literal must be of that type (SQLETCH211). A parameter bound only inside
+`@predicate` bodies cannot be a guard parameter (SQLETCH112). A
 `@key` body has no `ORDER BY` and no `ASC`/`DESC`; the `@default` body has the
 whole clause.
 

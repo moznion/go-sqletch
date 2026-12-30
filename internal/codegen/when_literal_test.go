@@ -181,3 +181,58 @@ func TestWhenLiteralAgreement_MatchesGoBuild(t *testing.T) {
 			len(wrong), strings.Join(wrong, "\n"), out)
 	}
 }
+
+// The guards a template can put on a parameter, judged by the Go
+// compiler: whatever rules.CheckLexical and rules.CheckWhenLiterals
+// accept must build, and what they refuse for want of a params-struct
+// field must not (a parameter bound only inside @predicate bodies is a
+// constructor argument).
+func TestWhenGuardPlacement_MatchesGoBuild(t *testing.T) {
+	int8T, textT, float8T := dialect.TypeRef{OID: 20, Name: "int8"}, dialect.TypeRef{OID: 25, Name: "text"},
+		dialect.TypeRef{OID: 701, Name: "float8"}
+	const tree = "  AND @filter-tree!(scope)\n@predicate(nm)\nt.name = :s\n@end\n"
+	cases := []struct {
+		pkg, body string
+		types     map[string]dialect.TypeRef
+	}{
+		{"predwhen", "WHERE TRUE\n" + tree + "@when(s = 'a')\n  AND t.id > 0\n@end\n", map[string]dialect.TypeRef{"s": textT}},
+		{"predpresent", "WHERE TRUE\n" + tree + "@if-present(s)\n  AND t.id > 0\n@endif\n", map[string]dialect.TypeRef{"s": textT}},
+		{"predplain", "WHERE TRUE\n" + tree + "@when(mode = 'a')\n  AND t.id > 0\n@end\n", map[string]dialect.TypeRef{"s": textT}},
+		{"casebound", "WHERE TRUE\n@when(m = 1)\n  AND t.id > 0\n@end\n@choose(sort)\n@case(shifted)\nORDER BY t.id + :m\n@default\nORDER BY t.id\n@end\n",
+			map[string]dialect.TypeRef{"m": int8T}},
+		{"annotated", "WHERE TRUE\n@when(mode = 1)\n  AND t.id > 0\n@end\n", map[string]dialect.TypeRef{"mode": float8T}},
+		{"annotatedbad", "WHERE TRUE\n@when(mode = 1)\n  AND t.id > 0\n@end\n", map[string]dialect.TypeRef{"mode": textT}},
+		{"control", "WHERE TRUE\n@when(mode = 1)\n  AND t.id > 0\n@end\n", nil},
+	}
+	pkgs := map[string]map[string][]byte{}
+	want := map[string]bool{}
+	for _, c := range cases {
+		q := scanOne(t, "-- name: Q :many\nSELECT t.id FROM t\n"+c.body+";\n")
+		diags := rules.CheckLexical(postgres.Profile{}, q)
+		diags = append(diags, rules.CheckWhenLiterals(q, postgres.TypeMap{}, c.types, false)...)
+		want[c.pkg] = !diagnostics.HasErrors(diags)
+		files, gd := Generate(Options{Package: c.pkg}, postgres.TypeMap{}, []QueryInput{{
+			Q: q, Frags: BuildFrags(postgres.Profile{}, q),
+			Columns:    []dialect.ColumnDesc{{Name: "id", Type: int8T}},
+			Nullable:   []bool{false},
+			ParamTypes: c.types,
+		}})
+		if diagnostics.HasErrors(gd) {
+			t.Fatalf("%s: generate: %+v", c.pkg, gd)
+		}
+		pkgs[c.pkg] = files
+	}
+	if !want["predplain"] || !want["casebound"] || !want["annotated"] || !want["control"] {
+		t.Fatalf("legal placements refused: %+v", want)
+	}
+	out, _ := goBuildGenerated(t, pkgs, "-e")
+	broken := map[string]bool{}
+	for _, m := range regexp.MustCompile(`(?m)^(?:\./)?(\w+)/[\w.]+\.go:\d+`).FindAllStringSubmatch(string(out), -1) {
+		broken[m[1]] = true
+	}
+	for _, c := range cases {
+		if want[c.pkg] == broken[c.pkg] {
+			t.Errorf("%s: accepted by the rules = %v, compiles = %v\n%s", c.pkg, want[c.pkg], !broken[c.pkg], out)
+		}
+	}
+}

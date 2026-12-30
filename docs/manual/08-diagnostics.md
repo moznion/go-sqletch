@@ -50,7 +50,7 @@ codes).
 | SQLETCH103 | The query is not exactly one `SELECT`/`UPDATE`/`INSERT`/`DELETE`. |
 | SQLETCH110 | A `@if-present` guard names a parameter that is required anyway, or a `@when` compares against a value the parameter always has (rule R9): the guard is vacuous. |
 | SQLETCH111 | A guard parameter that never binds inside its own guarded fragments (rule R9): presence would have no observable meaning. |
-| SQLETCH112 | A control parameter (`@choose`/`@order-by`/`@filter-tree`) also used as a `:name` bind (rule R9). Control values select shapes; they never travel to the database. |
+| SQLETCH112 | A control parameter (`@choose`/`@order-by`/`@filter-tree`) also used as a `:name` bind (rule R9). Control values select shapes; they never travel to the database. Also reported when a guard (`@when`, `@if-present`) names a parameter that binds only inside `@predicate` bodies: it is an argument of the predicate's constructor, not a field a guard can read. Guard on a separate parameter. |
 | SQLETCH113 | Every conjunct of a WHERE/HAVING is optional (rule R6). Add the explicit `TRUE` anchor (`sqletch fmt` inserts it). |
 | SQLETCH114 | An unqualified column reference matches more than one relation in some shape. Qualify it. |
 | SQLETCH115 | A reference into an optional join's columns outside fragments sharing that guard (rule R3): the column vanishes in shapes where the join is absent. |

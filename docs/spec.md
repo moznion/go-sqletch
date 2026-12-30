@@ -489,13 +489,15 @@ comparison — so the guard could never match the runtime value and the
 fragment would be silently dead; such literals are rejected (SQLETCH015)
 rather than decoded, and the author must spell the value as a plain
 `'…'` literal.
-The parameter's Go type depends on whether it also binds in SQL. A
-parameter that appears only in `@when` conditions (a sanctioned
-pure-control form, cf. R9's closing bullet) takes its Go type from the
+The parameter's Go type depends on whether it has a SQL type. A
+parameter with none — it appears only in `@when` conditions (a
+sanctioned pure-control form, cf. R9's closing bullet) and has no
+`-- @param` annotation — takes its Go type from the
 literal: `string`, a 64-bit integer, or `bool`. A parameter that also
 binds in SQL takes the Go type of its SQL type — inferred by the
-database on PostgreSQL, declared with `-- @param` on MySQL and SQLite —
-and the literal must agree with that Go type, because the generated
+database on PostgreSQL, declared with `-- @param` on MySQL and SQLite;
+so does a parameter that only carries a `-- @param` annotation.
+The literal must agree with that Go type, because the generated
 guard compares the two: a string literal needs a string type, a
 boolean literal a boolean type, and an integer literal an integer type
 that can hold its value, or a floating-point type. A disagreement is
@@ -796,7 +798,8 @@ name is a compile diagnostic.
     -   Every `@if-present` guard parameter must bind in at least one
         fragment among those it guards — otherwise its Go type would be
         uninferable. Pure control parameters that never bind in SQL are
-        exclusively `@when`'s role (typed by the literal) and
+        exclusively `@when`'s role (typed by the literal, or by a
+        `-- @param` annotation when the parameter has one) and
         `@choose`/`@order-by`/`@filter-tree`'s role (typed by their
         generated enum/tree types).
 
