@@ -438,7 +438,7 @@ func main() {
 	// only way left to arrive without a decision, and it errors before
 	// the DB. Unscoped is the explicit opt-out; And/Or compose the
 	// closed vocabulary.
-	_, err = q.FilterUsers(ctx, sqletchruntime.Tree{}, gen.FilterUsersParams{Limit: 100})
+	_, err = q.FilterUsers(ctx, gen.FilterUsersScope{}, gen.FilterUsersParams{Limit: 100})
 	expect(errors.Is(err, sqletchruntime.ErrFilterRequired), "zero tree rejected by @filter-tree!")
 
 	unscoped, err := q.FilterUsers(ctx, gen.FilterUsersUnscoped(), gen.FilterUsersParams{Limit: 100})
@@ -553,7 +553,7 @@ func main() {
 		gen.FilterUsersParams{Limit: 100}, sqletchruntime.ExplainOptions{})
 	die(err)
 	expect(strings.Contains(tplan.ShapeKey, ";t="), "tree shape key: "+tplan.ShapeKey)
-	_, err = q.ExplainFilterUsers(ctx, sqletchruntime.Tree{}, gen.FilterUsersParams{Limit: 1}, sqletchruntime.ExplainOptions{})
+	_, err = q.ExplainFilterUsers(ctx, gen.FilterUsersScope{}, gen.FilterUsersParams{Limit: 1}, sqletchruntime.ExplainOptions{})
 	expect(errors.Is(err, sqletchruntime.ErrFilterRequired), "explain keeps the zero-tree rejection")
 
 	// ANALYZE executes inside a rolled-back transaction: actual timings

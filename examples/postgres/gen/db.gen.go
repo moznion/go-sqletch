@@ -209,9 +209,31 @@ var ShapeSpace = map[string]runtime.ShapeSpaceInfo{
 	"UserAuditActions":  {Enumerable: 1, Exact: true, Unbounded: false},
 }
 
+// filterTreeOf is a query's own @filter-tree type.
+type filterTreeOf[T any] interface {
+	filterTree() runtime.Tree
+	ofFilterTree(runtime.Tree) T
+}
+
 // And / Or combine @filter-tree predicates built with the generated
-// per-query constructors.
-var (
-	And = runtime.And
-	Or  = runtime.Or
-)
+// per-query constructors. Every operand is of one query's tree type,
+// which is also the result's type: predicates of two queries do not
+// combine, and a call without operands does not compile.
+func And[T filterTreeOf[T]](ts ...T) T {
+	var zero T
+	return zero.ofFilterTree(runtime.And(filterTrees(ts)...))
+}
+
+// Or is And's disjunctive counterpart.
+func Or[T filterTreeOf[T]](ts ...T) T {
+	var zero T
+	return zero.ofFilterTree(runtime.Or(filterTrees(ts)...))
+}
+
+func filterTrees[T filterTreeOf[T]](ts []T) []runtime.Tree {
+	out := make([]runtime.Tree, len(ts))
+	for i, t := range ts {
+		out[i] = t.filterTree()
+	}
+	return out
+}

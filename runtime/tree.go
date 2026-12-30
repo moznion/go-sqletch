@@ -8,26 +8,29 @@ import (
 
 // Tree is a runtime-composed boolean combination over a query's closed
 // predicate vocabulary. Values are opaque to the composer: they travel
-// exclusively as bind parameters. Construct trees only through the
-// generated per-query predicate constructors plus And/Or/Unscoped.
+// exclusively as bind parameters.
 //
-// Tree is a value type, not a pointer, so that `nil` is not a Tree —
-// passing it to a required @filter-tree! argument does not compile:
+// Application code does not use Tree directly. Generated code wraps it
+// in one type per query (gen.FilterUsersScope) with that query's
+// predicate constructors, its Unscoped() and the package's And / Or. A
+// leaf holds a predicate INDEX, which means nothing outside its query,
+// so the per-query type is what keeps a leaf out of another query's
+// tree; a Tree built by hand has no such protection.
 //
-//	cannot use nil as runtime.Tree value in argument to FilterUsers
-//
-// That matters because `nil` is the shape a forgotten scope takes. The
-// only zero Tree that survives compilation is one written out as
-// `runtime.Tree{}`, which nobody types by accident; it is still refused
-// at runtime with ErrFilterRequired, and Unscoped() remains the way to
-// say "no scope" on purpose.
+// Tree is a value type, not a pointer, and so are the generated
+// wrappers, so that `nil` is not a tree — passing it to a required
+// @filter-tree! argument does not compile. That matters because `nil`
+// is the shape a forgotten scope takes. The only zero that survives
+// compilation is one written out in full, which nobody types by
+// accident; it is still refused at runtime with ErrFilterRequired, and
+// the generated Unscoped() remains the way to say "no scope" on purpose.
 type Tree struct{ n *node }
 
 // node is the internal representation. Keeping it unexported is what
 // lets Tree be a value while the structure stays shared and cheap to
 // pass around.
 type node struct {
-	op   uint8 // opLeaf, opAnd, opOr, opTrue
+	op   uint8 // opLeaf, opAnd, opOr, opTrue, opEmptyOr
 	kids []*node
 	pred int16
 	args []any
@@ -38,16 +41,26 @@ const (
 	opAnd
 	opOr
 	opTrue
+	// opEmptyOr is an Or without operands. It has no rendering:
+	// checkCaps refuses a tree that holds one with ErrTreeEmptyOr.
+	opEmptyOr
 )
 
 // IsZero reports whether no tree was supplied. It distinguishes "the
 // caller did not decide" from Unscoped(), which is a decision.
 func (t Tree) IsZero() bool { return t.n == nil }
 
-// And combines subtrees conjunctively. And() with no children is TRUE.
+// And combines subtrees conjunctively. Zero Trees among ts drop out.
+// With no operand left it is the zero Tree: nothing was constrained, so
+// a required @filter-tree! refuses it with ErrFilterRequired and an
+// optional one renders TRUE. Use the generated Unscoped() to opt out.
 func And(ts ...Tree) Tree { return combine(opAnd, ts) }
 
-// Or combines subtrees disjunctively. Or() with no children is TRUE.
+// Or combines subtrees disjunctively. Zero Trees among ts drop out.
+// With no operand left it matches nothing, for which no SQL is
+// composed: a query given such a tree, at any depth, returns
+// ErrTreeEmptyOr before any SQL is sent. A caller who builds
+// Or(leaves...) from a list must handle the empty list itself.
 func Or(ts ...Tree) Tree { return combine(opOr, ts) }
 
 func combine(op uint8, ts []Tree) Tree {
@@ -60,7 +73,10 @@ func combine(op uint8, ts []Tree) Tree {
 		}
 	}
 	if len(kids) == 0 {
-		return Unscoped()
+		if op == opOr {
+			return Tree{n: &node{op: opEmptyOr}}
+		}
+		return Tree{}
 	}
 	if len(kids) == 1 {
 		return Tree{n: kids[0]}
@@ -105,6 +121,13 @@ var (
 	// built. Generated predicate constructors always match — this guards
 	// hand-written NewLeaf calls.
 	ErrTreeArity = errors.New("sqletch: filter tree leaf argument count does not match its predicate's parameters")
+	// ErrTreeEmptyOr is returned when a tree holds an Or without
+	// operands. Such an Or matches no row, and the composer renders no
+	// text for that (the only empty form it has is TRUE, which would
+	// match every row). The typical cause is Or(leaves...) over a list
+	// that is empty at run time; the caller decides what an empty list
+	// means and does not run the query for "nothing".
+	ErrTreeEmptyOr = errors.New("sqletch: filter tree holds an Or without operands (it matches nothing; handle the empty list before building the tree)")
 )
 
 // MaxTreeArgs bounds the predicate arguments one tree may contribute.
@@ -116,7 +139,9 @@ var (
 const MaxTreeArgs = 32767
 
 // checkCaps enforces the size caps alone: node count, depth, and the
-// argument budget. It is separate from validate because it must run
+// argument budget. It also refuses an Or without operands, because it
+// is the one walk every entry point runs before the tree is encoded or
+// composed. It is separate from validate because it must run
 // BEFORE anything else walks the tree — the encoder that builds the
 // cache key recurses without a depth bound of its own, so an
 // unvalidated tree would overflow the stack rather than be rejected.
@@ -128,12 +153,14 @@ func (t Tree) checkCaps(caps TreeCaps) error {
 		return nil
 	}
 	nodes, args := 0, 0
+	emptyOr := false
 	var rec func(n *node, depth int) error
 	rec = func(n *node, depth int) error {
 		nodes++
 		if nodes > caps.MaxNodes || depth > caps.MaxDepth {
 			return fmt.Errorf("%w (max %d nodes, depth %d)", ErrTreeTooLarge, caps.MaxNodes, caps.MaxDepth)
 		}
+		emptyOr = emptyOr || n.op == opEmptyOr
 		args += len(n.args)
 		if args > MaxTreeArgs {
 			return fmt.Errorf("%w (max %d predicate arguments)", ErrTreeTooLarge, MaxTreeArgs)
@@ -145,7 +172,13 @@ func (t Tree) checkCaps(caps TreeCaps) error {
 		}
 		return nil
 	}
-	return rec(t.n, 1)
+	if err := rec(t.n, 1); err != nil {
+		return err
+	}
+	if emptyOr {
+		return ErrTreeEmptyOr
+	}
+	return nil
 }
 
 // validate checks caps, predicate ranges, and leaf arity against the

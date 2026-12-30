@@ -471,8 +471,11 @@ enumeration or unverified SQL.
 Like `@if-present`, but the condition compares a **required** parameter
 against a compile-time literal (`op` is `=` or `!=`; `<>` is accepted
 as an alias), evaluated in Go. Literals are strings (with `''`
-escapes), integers, or booleans — the literal fixes the parameter's Go
-type. An integer literal must be a plain decimal digit run that fits a
+escapes), integers, or booleans. All `@when` literals compared with one
+parameter in a query must be of one kind: the parameter has one Go
+type, and a second kind (`@when(m = 'a')` beside `@when(m = 1)`) would
+be compared with a field of that type in the generated Go, which does
+not compile, so it is rejected (SQLETCH025). An integer literal must be a plain decimal digit run that fits a
 64-bit signed integer, with no leading zero: the literal is emitted
 verbatim into the generated Go comparison, where a leading zero would
 read as an octal constant (`010` == 8) and silently change which value
@@ -486,10 +489,17 @@ comparison — so the guard could never match the runtime value and the
 fragment would be silently dead; such literals are rejected (SQLETCH015)
 rather than decoded, and the author must spell the value as a plain
 `'…'` literal.
-The parameter's Go type comes from the literal (it need not bind in
-SQL — a sanctioned pure-control form, cf. R9's closing bullet; if it
-*does* bind, the literal-derived and SQL-inferred types must agree,
-checked in Phase 3). The shape key gains one bit per `@when`. Verification is
+The parameter's Go type depends on whether it also binds in SQL. A
+parameter that appears only in `@when` conditions (a sanctioned
+pure-control form, cf. R9's closing bullet) takes its Go type from the
+literal: `string`, a 64-bit integer, or `bool`. A parameter that also
+binds in SQL takes the Go type of its SQL type — inferred by the
+database on PostgreSQL, declared with `-- @param` on MySQL and SQLite —
+and the literal must agree with that Go type, because the generated
+guard compares the two: a string literal needs a string type, a
+boolean literal a boolean type, and an integer literal an integer type
+that can hold its value, or a floating-point type. A disagreement is
+rejected on every dialect (SQLETCH211). The shape key gains one bit per `@when`. Verification is
 identical to `@if-present`: **all** `@when` fragments are included in
 the maximal rendering, even mutually exclusive ones — an unreachable
 maximal is still deletion-sound for every reachable shape. The
@@ -536,6 +546,12 @@ constructors, so injection remains impossible.
 
 Specification details:
 
+-   Each query has **its own tree type**, and the combinators take and
+    return one query's type. Inside a tree a predicate is identified by
+    its position in the query's predicate list, which means nothing in
+    another query, so a tree built from another query's constructors is
+    refused at compile time: as an argument, as an operand, and through
+    a type conversion.
 -   The composer wraps **every predicate and every subtree in
     parentheses** — a predicate containing a top-level `OR` can never
     change the meaning of its neighbors (P2).
@@ -555,6 +571,13 @@ Specification details:
     `TRUE`), so the fallback is parsed, described, and planned like
     any other rendering, and the runtime's nil/`Unscoped` composition
     is conformance-pinned to it byte-for-byte.
+-   A combination without operands is never the opt-out. `And()` with
+    no operand is the zero value (an error on a required tree, `TRUE`
+    on an optional one). `Or()` with no operand matches nothing, and no
+    rendering exists for that: on required and optional trees alike the
+    generated function returns an error before touching the database.
+    A caller that builds `Or(…)` from a list handles the empty list
+    itself; only `<Query>Unscoped()` removes the filter.
 -   The runtime enforces configurable tree caps (default: 32 nodes,
     depth 8; `filter_tree_caps` in sqletch.yaml, baked into generated
     code) to bound adversarially large inputs.

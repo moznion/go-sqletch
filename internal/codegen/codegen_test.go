@@ -682,10 +682,10 @@ t.tenant_id = :scope_tenant_id
 
 		src := string(files["pick.sql.gen.go"])
 		if !regexp.MustCompile(
-			`func \(q \*Queries\) Pick\(ctx context\.Context, scope runtime\.Tree, arg PickParams\)`).MatchString(src) {
+			`func \(q \*Queries\) Pick\(ctx context\.Context, scope PickScope, arg PickParams\)`).MatchString(src) {
 			t.Errorf("required tree is not an argument\n----\n%s", src)
 		}
-		if regexp.MustCompile(`Scope\s+runtime\.Tree`).MatchString(src) {
+		if regexp.MustCompile(`Scope\s+PickScope`).MatchString(src) {
 			t.Errorf("required tree stayed a params field\n----\n%s", src)
 		}
 		// The nil check stays: an argument can still be given an
@@ -703,7 +703,7 @@ t.tenant_id = :scope_tenant_id
 		if strings.Contains(strings.Join(methodBody(t, src, "Pick"), "\n"), "key.Trees =") {
 			t.Errorf("call site re-derives the tree key segment\n----\n%s", src)
 		}
-		if !strings.Contains(src, "q.hookTree(key, scope, sqlText)") {
+		if !strings.Contains(src, "q.hookTree(key, scope.tree, sqlText)") {
 			t.Errorf("filter-tree query does not hook through hookTree\n----\n%s", src)
 		}
 		if !strings.Contains(string(files["db.gen.go"]), "func (q *Queries) hookTree(") {
@@ -753,7 +753,7 @@ t.tenant_id = :scope_tenant_id
 			t.Fatalf("generate: %+v", diags)
 		}
 		src := string(files["loose.sql.gen.go"])
-		if !regexp.MustCompile(`Scope\s+runtime\.Tree`).MatchString(src) {
+		if !regexp.MustCompile(`Scope\s+LooseScope`).MatchString(src) {
 			t.Errorf("optional tree should stay a params field\n----\n%s", src)
 		}
 		if !regexp.MustCompile(

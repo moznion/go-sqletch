@@ -282,7 +282,12 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
 
 - @when literals: string/integer/boolean; `=`/`!=` (`<>` alias);
   modeled as IfPresent items carrying value atoms so all downstream
-  machinery is shared.
+  machinery is shared. A @when parameter that also binds in SQL is
+  generated with the SQL type's Go type; `rules.CheckWhenLiterals`
+  (in `cli.resolvedChecks`, every dialect) requires the literal to
+  agree with it (SQLETCH211, design 04 §5). It decides from
+  `TypeMap.GoType` only — never add a per-dialect OID list; the Go
+  compiler is its oracle (`TestWhenLiteralAgreement_MatchesGoBuild`).
 - @filter-tree: one block per query (local restriction, documented in
   the spec); WHERE or HAVING conjunct slot, and the conjunct-anchor
   discipline is ENFORCED — directly after an unconditional `AND`,
@@ -295,6 +300,20 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   are constructor arguments, never struct fields; composition caches
   bind PLANS (positions), never values; generated code sets key.Trees
   before composing so OnQuery logs the `;t=` segment.
+  Owner decision 2026-12-29 (breaking, v0.x): generated code has ONE
+  TREE TYPE PER QUERY (`<Query><Param>`, a struct over `runtime.Tree`
+  whose first field `_ [0]*<itself>` makes the underlying types
+  distinct, so no conversion between two queries' types), and
+  `gen.And`/`gen.Or` are generic over one query's type. A leaf is a
+  predicate INDEX: never hand application code a bare `runtime.Tree`
+  again, and never give two queries' tree types one underlying type.
+  `TestGenerate_FilterTreeTypesArePerQuery` compiles the refusals.
+  Owner decision 2026-12-29: a combination without operands is never
+  the opt-out. `And()` = the zero Tree (ErrFilterRequired on
+  `@filter-tree!`); `Or()` = `ErrTreeEmptyOr` on required AND optional
+  trees, at any depth (it matches nothing and no FALSE rendering
+  exists; `checkCaps` refuses it on every entry point, after the caps).
+  Only `Unscoped()` renders TRUE on purpose.
 - @order-by: verification = maximal + @default renderings only (plus the
   interactions below); the full permutation space is enumerated for
   exhaustive/property checks.

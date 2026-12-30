@@ -96,7 +96,7 @@ t.tenant_id = :scope_tenant_id
 	src := string(files["pick.sql.gen.go"])
 	for _, want := range []string{
 		"q.observeReject(ctx, \"Pick\", runtime.ErrFilterRequired)",
-		"q.observeExecTree(ctx, \"Pick\", key, scope, execStart, int64(len(items)), rows.Err())",
+		"q.observeExecTree(ctx, \"Pick\", key, scope.tree, execStart, int64(len(items)), rows.Err())",
 	} {
 		if !strings.Contains(src, want) {
 			t.Errorf("query file missing %q\n----\n%s", want, src)

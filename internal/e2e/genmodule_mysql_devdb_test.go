@@ -409,7 +409,7 @@ func main() {
 	// @filter-tree!: required, unscoped, composed.
 	// Omitting the scope and passing nil are both compile errors now;
 	// the zero Tree is the only undecided value that reaches here.
-	_, err = q.FilterUsers(ctx, sqletchruntime.Tree{}, gen.FilterUsersParams{Limit: 100})
+	_, err = q.FilterUsers(ctx, gen.FilterUsersScope{}, gen.FilterUsersParams{Limit: 100})
 	expect(errors.Is(err, sqletchruntime.ErrFilterRequired), "zero tree rejected by @filter-tree!")
 	unscoped, err := q.FilterUsers(ctx, gen.FilterUsersUnscoped(), gen.FilterUsersParams{Limit: 100})
 	die(err)
