@@ -188,12 +188,20 @@ const (
 	StmtDelete
 )
 
-// ColRef is one column reference anywhere in the statement.
+// ColRef is one reference to a column or to a relation anywhere in the
+// statement: a column reference, `alias.*`, or an entry of the
+// statement's own locking clause (Relation).
 type ColRef struct {
 	Fields     []string // qualified parts, e.g. ["u", "id"] or ["id"]
-	Star       bool     // reference ends in * (e.g. u.*)
-	Loc        int      // byte offset in the parsed SQL
+	Star       bool     // reference ends in * (e.g. u.*); Fields is the part before it
+	Loc        int      // byte offset in the parsed SQL (-1 when the facade cannot tell)
 	InSubquery bool     // inside a sublink/derived table/CTE scope
+	// Relation marks an entry of the table list of the statement's own
+	// locking clause (`FOR UPDATE OF o`): Fields names a relation of the
+	// statement's FROM clause (the alias when it has one), never a
+	// column. A locking clause inside a subquery names only that
+	// subquery's relations and is not reported.
+	Relation bool
 	// ScopeAliases is the set of effective relation names (alias if
 	// present, else table name) introduced by the subquery scope(s)
 	// ENCLOSING this reference — the union across every enclosing

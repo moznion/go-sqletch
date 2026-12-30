@@ -902,6 +902,38 @@ func (t *tree) ColumnRefs() []dialect.ColRef {
 	}
 	var out []dialect.ColRef
 	collectColRefs(n.ProtoReflect(), nil, nil, false, &out)
+	return append(out, t.lockedRelations()...)
+}
+
+// lockedRelations reports the table list of the statement's own locking
+// clauses (`FOR UPDATE OF o, u`) as relation references. PostgreSQL
+// matches each name against the FROM items of that query level only —
+// the alias when there is one — so a locking clause in a subquery never
+// names a relation of this statement and is not reported.
+func (t *tree) lockedRelations() []dialect.ColRef {
+	sel := t.sel()
+	if sel == nil {
+		return nil
+	}
+	var out []dialect.ColRef
+	for _, n := range sel.LockingClause {
+		lc := n.GetLockingClause()
+		if lc == nil {
+			continue
+		}
+		for _, r := range lc.LockedRels {
+			rv := r.GetRangeVar()
+			if rv == nil {
+				continue
+			}
+			cr := dialect.ColRef{Relation: true, Loc: int(rv.Location)}
+			if rv.Schemaname != "" {
+				cr.Fields = append(cr.Fields, rv.Schemaname)
+			}
+			cr.Fields = append(cr.Fields, rv.Relname)
+			out = append(out, cr)
+		}
+	}
 	return out
 }
 

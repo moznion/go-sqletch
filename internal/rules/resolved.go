@@ -15,6 +15,11 @@ import (
 // expansion, ambiguity detection, and the planner-sensitive
 // combination table. See docs/design/03-structural-rules.md §6–7.
 //
+// R3 judges every reference to a relation: column references, a bare
+// name the engine reads as a relation's row (dialect.RowReferences),
+// `alias.*` outside the top-level select list (which is R2's), and the
+// locking clause's table list (ColRef.Relation).
+//
 // Qualified column references are resolved innermost-first (design 03
 // §6): a qualifier introduced by an enclosing subquery scope
 // (ColRef.ScopeAliases) shadows a same-named top-level relation, so the
@@ -30,14 +35,36 @@ func CheckResolved(profile dialect.LexerProfile, q *template.QueryTemplate, maxR
 	var diags []diagnostics.Diagnostic
 	res := newResolver(profile, q, maxR, maxTree, cat)
 
-	// R3: every column reference resolving into an optional join must
-	// be guarded at least as strongly as the join.
+	// R3: every reference resolving into an optional join must be
+	// guarded at least as strongly as the join: a column reference, the
+	// relation's row (a bare name that is no column, where the engine
+	// reads one so), `alias.*` inside an expression or a subquery, and an
+	// entry of the locking clause's table list.
 	for _, cr := range maxTree.ColumnRefs() {
-		if cr.Star || len(cr.Fields) == 0 {
+		if len(cr.Fields) == 0 {
 			continue
 		}
+		field := cr.Fields[len(cr.Fields)-1]
+		refGuards := res.guardsAt(cr.Loc)
 		var cands []*relInfo
-		if len(cr.Fields) >= 2 {
+		switch {
+		case cr.Relation:
+			// A locking clause names relations of the statement's own
+			// FROM clause, by alias when there is one — the key byMay
+			// has. Every relation the name MAY be must cover it.
+			cands = res.byMay[res.relMay(field)]
+		case cr.Star:
+			// A top-level `alias.*` select item is R2's finding.
+			if res.starItems[cr.Loc] {
+				continue
+			}
+			// Innermost-first, like a qualified column below: only an
+			// unqualified relation name can be a nearer scope's.
+			if len(cr.Fields) == 1 && res.scopeContains(cr.ScopeAliases, field) {
+				continue
+			}
+			cands = res.byMay[res.relMay(field)]
+		case len(cr.Fields) >= 2:
 			qualifier := cr.Fields[len(cr.Fields)-2]
 			// Innermost-first resolution: a qualifier introduced by a
 			// nearer subquery scope shadows a same-named top-level
@@ -62,11 +89,11 @@ func CheckResolved(profile dialect.LexerProfile, q *template.QueryTemplate, maxR
 				continue
 			}
 			cands = res.byMay[res.relMay(qualifier)]
-		} else {
+		default:
 			if cr.InSubquery {
 				continue // conservative skip; see doc comment
 			}
-			name := cr.Fields[0]
+			name := field
 			// Output aliases are visible ONLY in ORDER BY (a bare
 			// output-column name binds to the alias, universally across
 			// dialects); in WHERE/HAVING/ON the reference binds to a real
@@ -84,13 +111,16 @@ func CheckResolved(profile dialect.LexerProfile, q *template.QueryTemplate, maxR
 					"unqualified column %q matches %d relations; qualify it", name, len(cands)))
 				continue
 			}
+			if len(cands) == 0 {
+				// No column of that name: the engine may read the row of
+				// the relation of that name.
+				cands = res.rowCandidates(name, refGuards)
+			}
 		}
-		refGuards := res.guardsAt(cr.Loc)
 		for _, rel := range cands {
 			if len(rel.guards) == 0 || supersetAtoms(refGuards, rel.guards) {
 				continue
 			}
-			field := cr.Fields[len(cr.Fields)-1]
 			diags = append(diags, diagnostics.Errorf(diagnostics.CodeScopeViolation,
 				res.spanAt(cr.Loc, len(field)),
 				"%q resolves to the optional join %q guarded by %s, but this reference is not covered by that guard (R3)",
@@ -185,6 +215,13 @@ func (r *relInfo) name() string {
 	return r.Table
 }
 
+// columnsUnknown reports that the catalog does not say which column names
+// the relation has: it names no catalog table (a derived table, a CTE, a
+// table function), or a column alias list renames its columns.
+func (r *relInfo) columnsUnknown() bool {
+	return len(r.mayTables) == 0 || r.Renamed || len(r.ColumnAliases) > 0 || r.JoinColumnsRenamed
+}
+
 func (r *relInfo) fragSpan(q *template.QueryTemplate) diagnostics.Span {
 	if r.frag != nil {
 		return r.frag.Span
@@ -208,6 +245,12 @@ type resolver struct {
 	// ORDER BY item, the only clause where a bare output-alias name binds
 	// to the alias rather than a table column (F2).
 	inOrderBy map[int]bool
+	// starItems holds the parsed-SQL byte offset of every top-level
+	// `qualifier.*` select item: R2 judges those, so R3 leaves them.
+	starItems map[int]bool
+	// readsRow reports whether the engine can read an unqualified name
+	// that is no column as a relation's row (dialect.RowReferences).
+	readsRow func(string) bool
 	// colFold is the engine's column-name key; relMay/relMust are its
 	// relation-name keys (dialect.IdentFolds).
 	colFold, relMay, relMust func(string) string
@@ -222,7 +265,9 @@ func newResolver(profile dialect.LexerProfile, q *template.QueryTemplate, maxR a
 		byMust:        map[string][]*relInfo{},
 		outputAliases: map[string]bool{},
 		inOrderBy:     map[int]bool{},
+		starItems:     map[int]bool{},
 		colFold:       dialect.ColumnFold(profile),
+		readsRow:      func(name string) bool { return dialect.NameReadsRow(profile, name) },
 	}
 	res.relMay, res.relMust = dialect.RelationFolds(profile)
 	for _, rr := range maxTree.Relations() {
@@ -250,6 +295,9 @@ func newResolver(profile dialect.LexerProfile, q *template.QueryTemplate, maxR a
 	for _, ti := range maxTree.TargetItems() {
 		if ti.Name != "" {
 			res.outputAliases[res.colFold(ti.Name)] = true
+		}
+		if ti.Star && ti.Qualifier != "" && ti.Loc >= 0 {
+			res.starItems[ti.Loc] = true
 		}
 	}
 	for _, loc := range maxTree.OrderByLocs() {
@@ -326,6 +374,34 @@ func (res *resolver) columnCandidates(col string) []*relInfo {
 		}
 	}
 	return out
+}
+
+// rowCandidates returns the relations whose row an unqualified name that
+// is no catalog column reads, for a reference under refGuards, or nil
+// when the name is not certainly such a reference.
+//
+// The engine reads a column first, and the catalog does not hold every
+// column: a derived table, a CTE, a table function, a table missing from
+// the catalog and a relation with a column alias list can define the
+// name. Each of them is one more reading, and so is a GROUP BY or
+// ORDER BY output column. The row reading is taken only when every such
+// relation is itself an optional join whose guard does not cover the
+// reference: one that is in every shape of the reference may be what the
+// name reads, and keeps it unreported.
+func (res *resolver) rowCandidates(name string, refGuards []template.GuardAtom) []*relInfo {
+	if !res.readsRow(name) || res.outputAliases[res.colFold(name)] {
+		return nil
+	}
+	rows := res.byMay[res.relMay(name)]
+	uncovered := func(rel *relInfo) bool {
+		return len(rel.guards) > 0 && !supersetAtoms(refGuards, rel.guards)
+	}
+	for _, rel := range res.rels {
+		if rel.columnsUnknown() && !uncovered(rel) {
+			return nil
+		}
+	}
+	return rows
 }
 
 // spanAt maps a rendered offset back to a template span of the given

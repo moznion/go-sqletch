@@ -402,6 +402,11 @@ WHERE TRUE
   AND organization_id = :organization_id   -- SQLETCH115: resolves to ou.organization_id
 ```
 
+A reference to the relation itself counts as well: its row on
+PostgreSQL (`ou IS NOT NULL`, `count(ou)`, `to_jsonb(ou)`,
+`(ou).user_id`, `row_to_json(ou.*)`) and its name in a locking clause
+(`FOR UPDATE OF ou`).
+
 ### 4c. Optional `SET` item (PATCH semantics)
 
 **Template**

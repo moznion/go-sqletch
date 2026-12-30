@@ -3,6 +3,7 @@ package mysql
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -1111,7 +1112,97 @@ func (t *tree) ColumnRefs() []dialect.ColRef {
 	}
 	v := &colRefVisitor{root: n}
 	n.Accept(v)
-	return v.out
+	return append(v.out, t.lockedRelations()...)
+}
+
+// lockedRelations reports the table list of the statement's own locking
+// clause (`FOR UPDATE OF o, u`) as relation references. MySQL matches
+// each name against the tables of that query block only — the alias when
+// there is one — so a locking clause in a subquery never names a
+// relation of this statement and is not reported.
+//
+// The parser gives table names no offsets: they are read from the token
+// stream, the names after the last depth-0 `OF` that follows
+// `FOR UPDATE` / `FOR SHARE`. When the stream does not give exactly the
+// names the tree has, every Loc is -1 (the reference is still reported).
+func (t *tree) lockedRelations() []dialect.ColRef {
+	sel, ok := t.first().(*ast.SelectStmt)
+	if !ok || !hasLock(sel) || len(sel.LockInfo.Tables) == 0 {
+		return nil
+	}
+	out := make([]dialect.ColRef, len(sel.LockInfo.Tables))
+	for i, tn := range sel.LockInfo.Tables {
+		cr := dialect.ColRef{Relation: true, Loc: -1}
+		if tn.Schema.O != "" {
+			cr.Fields = append(cr.Fields, tn.Schema.O)
+		}
+		cr.Fields = append(cr.Fields, tn.Name.O)
+		out[i] = cr
+	}
+	if locs := lockedNameLocs(t.sql); len(locs) == len(out) {
+		for i := range out {
+			out[i].Loc = locs[i]
+		}
+	}
+	return out
+}
+
+// lockedNameLocs returns the byte offset of each table name (its last
+// part) in the table list of the last depth-0 `FOR UPDATE OF` /
+// `FOR SHARE OF` of sql.
+func lockedNameLocs(sql string) []int {
+	src := []byte(sql)
+	profile := Profile{}
+	var toks []dialect.Token
+	depth := 0
+	for pos := 0; ; {
+		tok, err := profile.NextToken(src, pos)
+		if err != nil || tok.Kind == dialect.KindEOF {
+			break
+		}
+		pos = tok.End
+		switch tok.Kind {
+		case dialect.KindWhitespace, dialect.KindLineComment, dialect.KindBlockComment:
+			continue
+		case dialect.KindLParen:
+			depth++
+			continue
+		case dialect.KindRParen:
+			depth--
+			continue
+		}
+		if depth == 0 {
+			toks = append(toks, tok)
+		}
+	}
+	isWord := func(i int, words ...string) bool {
+		if i < 0 || i >= len(toks) || toks[i].Kind != dialect.KindIdent {
+			return false
+		}
+		return slices.Contains(words, dialect.ASCIIUpper(toks[i].Text))
+	}
+	isName := func(i int) bool {
+		return i < len(toks) && (toks[i].Kind == dialect.KindIdent || toks[i].Kind == dialect.KindQuotedIdent)
+	}
+	for i := len(toks) - 1; i >= 2; i-- {
+		if !isWord(i, "OF") || !isWord(i-1, "UPDATE", "SHARE") || !isWord(i-2, "FOR") {
+			continue
+		}
+		var locs []int
+		for j := i + 1; isName(j); {
+			// schema.table: the name is the last part.
+			for j+2 < len(toks) && toks[j+1].Text == "." && isName(j+2) {
+				j += 2
+			}
+			locs = append(locs, toks[j].Start)
+			if j+1 >= len(toks) || toks[j+1].Kind != dialect.KindComma {
+				break
+			}
+			j += 2
+		}
+		return locs
+	}
+	return nil
 }
 
 type colRefVisitor struct {

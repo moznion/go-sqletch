@@ -1049,6 +1049,17 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   checked. UNqualified refs inside subquery scopes are still skipped
   (bare-column innermost resolution unmodeled). The exhaustive/property
   tests are the backstop.
+- R3 also judges references to a relation that name no column (design 03
+  §6): the facades report `alias.*` (`ColRef.Star`) and the statement's
+  own locking list (`ColRef.Relation`, PG and MySQL), and a bare name
+  that is no catalog column is the relation's row where
+  `dialect.RowReferences` says so (PostgreSQL only: SQLite reads `"o"`
+  as a string). The engine reads a column, and in GROUP BY/ORDER BY an
+  output alias, first: a relation whose columns the catalog does not give
+  (derived table, CTE, column alias list) and that is in every shape
+  keeps the name unreported. Never report the row reading without that
+  check (false SQLETCH115), and never drop the top-level `alias.*` skip
+  (R2 owns it).
 - Indeterminate-parameter detection covers SQLSTATE 42P18 and 42725;
   bare `SELECT $1` is NOT an error on modern PostgreSQL.
 - The numeric OID maps to float64 (lossy, documented in typemap.go).
