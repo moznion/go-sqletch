@@ -650,3 +650,108 @@ func markOfEnclosingLoop(m map[string]map[string]int) {
 		}
 	}
 }
+
+type structKey struct {
+	ID   int
+	Tags [2]string
+}
+
+func (k *structKey) reset() { k.ID = 0 }
+
+func (k structKey) id() int { return k.ID }
+
+func keyFieldRewritten(m map[structKey]string) map[structKey][]string {
+	out := map[structKey][]string{}
+	for k, v := range m { // want `appends to the map element out\[k\], which several elements can share`
+		k.ID = 0
+		out[k] = append(out[k], v)
+	}
+	return out
+}
+
+func keyArrayElementRewritten(m map[structKey]string) map[structKey][]string {
+	out := map[structKey][]string{}
+	for k, v := range m { // want `appends to the map element out\[k\], which several elements can share`
+		k.Tags[0] = ""
+		out[k] = append(out[k], v)
+	}
+	return out
+}
+
+func keyFieldIncremented(m map[structKey]string) map[structKey]string {
+	out := map[structKey]string{}
+	for k, v := range m { // want `assigns out\[k\]`
+		k.ID++
+		out[k] += v
+	}
+	return out
+}
+
+func keyResetByPointerMethod(m map[structKey]string) map[structKey][]string {
+	out := map[structKey][]string{}
+	for k, v := range m { // want `calls k.reset for its effect`
+		k.reset()
+		out[k] = append(out[k], v)
+	}
+	return out
+}
+
+func keyArraySliced(m map[structKey]string) map[structKey][]string {
+	out := map[structKey][]string{}
+	for k, v := range m { // want `appends to the map element out\[k\], which several elements can share`
+		clear(k.Tags[:])
+		out[k] = append(out[k], v)
+	}
+	return out
+}
+
+func structKeyLeftIntact(m map[structKey]string) map[structKey][]string {
+	out := map[structKey][]string{}
+	for k, v := range m {
+		id := k.ID
+		tag := k.Tags[0]
+		_, _, _ = id, tag, k.id()
+		out[k] = append(out[k], v)
+	}
+	return out
+}
+
+func appendedThroughMapAlias(m map[string]int) map[string][]string {
+	out := map[string][]string{}
+	for k := range m { // want `appends to the map element out\["shared"\], which several elements can share`
+		dst := out
+		prev := dst["shared"]
+		out["shared"] = append(prev, k)
+	}
+	return out
+}
+
+func appendedThroughMapAliasOfTheFunction(m map[string]int) map[string][]string {
+	out := map[string][]string{}
+	var dst = out
+	for k := range m { // want `appends to the map element out\["shared"\], which several elements can share`
+		prev := dst["shared"]
+		out["shared"] = append(prev, k)
+	}
+	return out
+}
+
+func appendedToEntryReadThroughMapAlias(m map[string]int) map[string][]string {
+	out := map[string][]string{}
+	dst := out
+	for k := range m { // want `appends to the map element out\["shared"\], which several elements can share`
+		out["shared"] = append(dst["shared"], k)
+	}
+	return out
+}
+
+func readThroughAliasOfAnotherMap(m map[string]string, other map[string][]string) map[string][]string {
+	out := map[string][]string{}
+	for _, v := range m {
+		src := other
+		prev := src[v]
+		out[v] = prev
+		out["shared"] = src["shared"]
+	}
+	return out
+}

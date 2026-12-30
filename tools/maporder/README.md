@@ -25,7 +25,7 @@ callee: it is a check of these forms, not a proof (see Limits).
 
 | Form | Why the order cannot matter |
 |---|---|
-| `out[k] = …` at the loop's key, which the body does not reassign; `delete(out, k)` | every element writes an entry of its own |
+| `out[k] = …` at the loop's key, whose value the body does not change; `delete(out, k)` | every element writes an entry of its own |
 | `out[x] = v` at another key, where `v` does not read `out[x]` | the entry is replaced, not accumulated (two elements with one `x`: see Limits) |
 | `n++`, `n += v`, `n \|= v` on an integer | commutative and associative |
 | `x = <constant>`, `x = x \|\| cond`, `x = x && cond` | the same result from every order |
@@ -42,11 +42,17 @@ several elements can share `x`, and the entry then keeps the map's
 order. A value reads the entry also through a variable of the loop that
 was given an entry of that map (`prev := out[x]`, `prev, ok := out[x]`,
 or a variable assigned from such a one): `out[x] = append(prev, k)` is
-reported like the direct form. Which key the variable was read at is
+reported like the direct form. So is a read under another name of the
+map, given by `dst := out` anywhere in the function. Which key the variable was read at is
 not compared, and neither is what was done to it, so
 `out[b] = len(out[a])` through a variable and a read-modify-write of a
 struct entry (`e := out[x]; e.n++; out[x] = e`) are reported too; mark
 them.
+
+The loop's key counts as changed when the body assigns to the variable
+or to a part of its value (`k = normalize(k)`, `k.ID = 0`,
+`k.tags[0] = ""`), assigns it in a nested `range`, or takes its address
+(`&k`, `k.tags[:]` of an array).
 
 "A value of the iteration" is a variable declared inside the loop (the
 key and the element included), anything reached through one, and the
@@ -99,6 +105,9 @@ are not seen:
   (`p := find(k)`), that a copied struct carries in a field
   (`c := h; c.items[0] = k`), or that the map's own elements share (two
   keys with one pointer);
+- another name of a map that a call returns or a pointer gives
+  (`dst := pick(out)`, `p := &out`): an entry read through it is taken
+  as a read of another map;
 - a sort that leaves ties (by span only, by one field): equal elements
   keep the map's order, also under a stable sort;
 - a function that is named like a sort and does not sort, and a sort
