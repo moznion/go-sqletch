@@ -20,11 +20,13 @@ module and not part of `go test ./...`; it runs in the `lint` job of
 Every `for … range` over a map, or over `maps.Keys`, `maps.Values` or
 `maps.All`, in a non-test, non-generated file. A loop passes when every
 statement of its body is one of the forms below; any other loop is
-reported.
+reported. The analyzer judges the shape of the statements and reads no
+callee: it is a check of these forms, not a proof (see Limits).
 
 | Form | Why the order cannot matter |
 |---|---|
-| `out[k] = v`, `delete(out, k)` | a map element is written by the elements that produce its key |
+| `out[k] = …` at the loop's key, `delete(out, k)` | every element writes an entry of its own |
+| `out[x] = v` at another key, where `v` does not read `out[x]` | the entry is replaced, not accumulated (two elements with one `x`: see Limits) |
 | `n++`, `n += v`, `n \|= v` on an integer | commutative and associative |
 | `x = <constant>`, `x = x \|\| cond`, `x = x && cond` | the same result from every order |
 | `if v > hi { hi = v }`, `hi = max(hi, v)` | a running minimum or maximum |
@@ -33,11 +35,26 @@ reported.
 | `return` of values that mention no variable of the loop | every element that returns, returns the same |
 | `continue`; `break` out of a nested statement | all elements are still visited |
 
+The forms that accumulate (`n += v`, `x = x || cond`, `max`) hold for an
+element of an output map too. `out[x] = append(out[x], …)` and
+`out[x] += s` on a string at a key other than the loop's are reported:
+several elements can share `x`, and the entry then keeps the map's
+order.
+
 "A value of the iteration" is a variable declared inside the loop (the
 key and the element included), anything reached through one, and the
-element of the ranged map at the loop's key. "A call that sorts" is a
-call, later in the same function, of a function whose name contains
-`sort` with the slice as an argument.
+element of the ranged map at the loop's key. A variable of the loop
+that is given a pointer, map, slice or interface living outside it
+(`p := h`, `var p = &x`, the element of a nested range over such a
+value) is not one: a write through it leaves the iteration.
+
+"A call that sorts" is a call, later in the same function, with the
+slice as an argument, of `sort.Strings`, `Ints`, `Float64s`, `Slice`,
+`SliceStable`, `Sort`, `Stable`, of `slices.Sort`, `SortFunc`,
+`SortStableFunc`, or of a function or method outside those two packages
+whose own name starts with `sort` or `Sort` (`sortNames`,
+`diagnostics.Sort`). `sort.SearchStrings`, `slices.IsSorted` and a name
+that merely contains the word do not count.
 
 Reported, among others: an append that is not sorted in the same
 function, a call made as a statement (the analyzer does not read the
@@ -49,8 +66,8 @@ floating-point sums, `return` of a value taken from the element, and
 ## Marking a loop
 
 A loop that is order-independent for a reason the analyzer cannot see
-carries a mark with that reason, on the line above the `for` or at its
-end:
+carries a mark with that reason, alone on the line above the `for` or at
+the end of the `for` line:
 
 ```go
 //maporder:ok spans within one file are disjoint: at most one hint contains off
@@ -59,7 +76,8 @@ for name, hint := range q.TypeHints {
 
 The mark is checked too: a mark without a reason, a mark on a loop that
 passes without it, and a mark that is not on a loop over a map are
-reported.
+reported. A mark behind other code belongs to that line only, never to
+the loop below it.
 
 ## Limits
 
@@ -70,6 +88,12 @@ are not seen:
   (`out[normalize(k)] = v`): the last one wins;
 - an effect inside a call that is not a statement and takes no writer
   (`x := record(k)`);
+- a reference to an outside value that a call returns (`p := find(k)`)
+  or that the map's own elements share (two keys with one pointer);
+- a sort that leaves ties (by span only, by one field): equal elements
+  keep the map's order, also under a stable sort;
+- a function that is named like a sort and does not sort, and a sort
+  that a branch skips;
 - a slice that is appended to here and sorted by the caller: mark the
   loop and name the caller.
 

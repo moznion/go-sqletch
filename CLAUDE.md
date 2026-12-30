@@ -197,8 +197,9 @@ The import boundaries above, the ban on Go's Unicode case/space tables
 (identifier comparison keys, below) and `queryGen.resolveType` as the
 one type resolution are CHECKED, not conventions: depguard and forbidigo
 rules in `.golangci.yml`, and `tools/maporder` (its own module, run by
-`run.sh` through `go vet -vettool`) reports every loop over a map that
-could decide an output (testing.md §8.1). A new "must not import / must
+`run.sh` through `go vet -vettool`) reports the loops over a map that
+it cannot show harmless from the shape of their statements
+(testing.md §8.1; what it does not see is in its README, "Limits"). A new "must not import / must
 not call" rule goes into those checks in the same change. A harmless
 map loop the analyzer cannot prove carries `//maporder:ok <reason>`;
 never mark one to silence a finding you have not read.

@@ -301,6 +301,184 @@ func nested(m map[string]map[string]int) {
 	}
 }
 
+// ---- an element of an output map ----
+
+func groupedByLoopKey(m map[string][]string) map[string][]string {
+	out := map[string][]string{}
+	for k, vs := range m {
+		out[k] = append(out[k], vs...)
+	}
+	return out
+}
+
+func countedByOtherKey(m map[string]string) map[string]int {
+	out := map[string]int{}
+	for _, v := range m {
+		out[v]++
+		out[v] += 2
+	}
+	return out
+}
+
+func groupedByOtherKey(m map[string]string) map[string][]string {
+	out := map[string][]string{}
+	for k, v := range m { // want `appends to the map element out\[v\], which several elements can share`
+		out[v] = append(out[v], k)
+	}
+	return out
+}
+
+func groupedInNestedLoop(m map[string][]string) map[string][]string {
+	out := map[string][]string{}
+	for k, vs := range m { // want `appends to the map element out\[v\], which several elements can share`
+		for _, v := range vs {
+			out[v] = append(out[v], k)
+		}
+	}
+	return out
+}
+
+func concatIntoElement(m map[string]string) map[string]string {
+	out := map[string]string{}
+	for k, v := range m { // want `assigns out\[v\]`
+		out[v] += k
+	}
+	return out
+}
+
+func concatIntoElementLong(m map[string]string) map[string]string {
+	out := map[string]string{}
+	for k, v := range m { // want `assigns out\[v\]`
+		out[v] = out[v] + k
+	}
+	return out
+}
+
+// ---- a call that sorts ----
+
+func search(xs []string, x string) int { return sort.SearchStrings(xs, x) }
+
+func resorted(xs []string) []string { return xs }
+
+func sortNames(xs []string) { sort.Strings(xs) }
+
+func notSortedBySearch(m map[string]int) []string {
+	var keys []string
+	for k := range m { // want `appends to keys, which this function does not sort afterwards`
+		keys = append(keys, k)
+	}
+	_ = sort.SearchStrings(keys, "a")
+	return keys
+}
+
+func notSortedByIsSorted(m map[string]int) []string {
+	var keys []string
+	for k := range m { // want `appends to keys, which this function does not sort afterwards`
+		keys = append(keys, k)
+	}
+	_ = slices.IsSorted(keys)
+	return keys
+}
+
+func notSortedByNameInside(m map[string]int) []string {
+	var keys []string
+	for k := range m { // want `appends to keys, which this function does not sort afterwards`
+		keys = append(keys, k)
+	}
+	return resorted(keys)
+}
+
+func sortedByOwnHelper(m map[string]int) []string {
+	var keys []string
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sortNames(keys)
+	return keys
+}
+
+func sortedStable(m map[string]int) []string {
+	var keys []string
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.SliceStable(keys, func(i, j int) bool { return keys[i] < keys[j] })
+	return keys
+}
+
+// ---- a variable of the loop that names a value outside it ----
+
+func aliasPointer(m map[string]int, h *holder) {
+	for k := range m { // want `appends to p.names, which this function does not sort afterwards`
+		p := h
+		p.names = append(p.names, k)
+	}
+}
+
+func aliasAddress(m map[string]int) string {
+	last := ""
+	for k := range m { // want `assigns \*p`
+		p := &last
+		*p = k
+	}
+	return last
+}
+
+func aliasWriter(m map[string]int, w io.Writer) {
+	for k := range m { // want `writes to out`
+		out := w
+		_, _ = io.WriteString(out, k)
+	}
+}
+
+func aliasBuilder(m map[string]int) string {
+	var b strings.Builder
+	for k := range m { // want `writes to p`
+		p := &b
+		_, _ = p.WriteString(k)
+	}
+	return b.String()
+}
+
+func aliasOfAlias(m map[string]int, h *holder) {
+	for k := range m { // want `appends to q.names, which this function does not sort afterwards`
+		p := h
+		q := p
+		q.names = append(q.names, k)
+	}
+}
+
+func aliasDeclared(m map[string]int, h *holder) {
+	for k := range m { // want `appends to p.names, which this function does not sort afterwards`
+		var p = h
+		p.names = append(p.names, k)
+	}
+}
+
+func aliasSlice(m map[string]int, xs []string) {
+	for k := range m { // want `assigns s\[0\]`
+		s := xs
+		s[0] = k
+	}
+}
+
+func copyOfStruct(m map[string]int, h holder) {
+	for k := range m {
+		c := h
+		c.names = nil
+		_ = c
+		_ = k
+	}
+}
+
+func elementPointer(m map[string]*rec) {
+	for k, r := range m {
+		p := m[k]
+		p.seen = true
+		r.n++
+	}
+}
+
 // ---- the mark itself is checked ----
 
 func markNoReason(m map[string]int) {
@@ -323,5 +501,21 @@ func markNotALoop(s []string) {
 	//maporder:ok nothing here // want `//maporder:ok is not on a range over a map`
 	for _, k := range s {
 		sink(k)
+	}
+}
+
+func markOnOtherStatement(m map[string]int) {
+	n := 0             //maporder:ok belongs to nothing // want `//maporder:ok is not on a range over a map`
+	for k := range m { // want `calls sink for its effect`
+		sink(k)
+	}
+	_ = n
+}
+
+func markOfEnclosingLoop(m map[string]map[string]int) {
+	for _, inner := range m { //maporder:ok the sink is a set
+		for k := range inner { // want `calls sink for its effect`
+			sink(k)
+		}
 	}
 }

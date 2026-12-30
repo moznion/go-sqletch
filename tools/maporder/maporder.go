@@ -20,7 +20,6 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
-	"regexp"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -35,9 +34,13 @@ var Analyzer = &analysis.Analyzer{
 
 const mark = "//maporder:ok"
 
-// sortName matches the functions and methods taken as sorting their
-// argument: sort.Strings, sort.Slice, slices.SortFunc, diagnostics.Sort, …
-var sortName = regexp.MustCompile(`(?i)sort`)
+// The standard library's functions and methods that sort their argument
+// in place. The other names of these packages do not: sort.Search…,
+// slices.IsSorted, slices.Sorted (which returns a new slice).
+var (
+	sortPkgSorters   = map[string]bool{"Strings": true, "Ints": true, "Float64s": true, "Slice": true, "SliceStable": true, "Sort": true, "Stable": true}
+	slicesPkgSorters = map[string]bool{"Sort": true, "SortFunc": true, "SortStableFunc": true}
+)
 
 func run(pass *analysis.Pass) (any, error) {
 	for _, file := range pass.Files {
@@ -55,9 +58,14 @@ type markAt struct {
 	pos    token.Pos
 	reason string
 	used   bool
+	// alone: nothing but white space stands before the comment on its
+	// line. Only such a mark belongs to the loop on the next line; a
+	// mark behind code belongs to that code.
+	alone bool
 }
 
 func checkFile(pass *analysis.Pass, file *ast.File) {
+	src, _ := pass.ReadFile(pass.Fset.Position(file.Pos()).Filename)
 	marks := map[int]*markAt{} // by line
 	for _, cg := range file.Comments {
 		for _, c := range cg.List {
@@ -65,7 +73,8 @@ func checkFile(pass *analysis.Pass, file *ast.File) {
 			if !ok || (rest != "" && rest[0] != ' ' && rest[0] != '\t') {
 				continue
 			}
-			marks[pass.Fset.Position(c.Pos()).Line] = &markAt{pos: c.Pos(), reason: strings.TrimSpace(rest)}
+			at := pass.Fset.Position(c.Pos())
+			marks[at.Line] = &markAt{pos: c.Pos(), reason: strings.TrimSpace(rest), alone: aloneOnLine(src, at.Offset)}
 		}
 	}
 
@@ -93,9 +102,14 @@ func checkFile(pass *analysis.Pass, file *ast.File) {
 				break
 			}
 			line := pass.Fset.Position(n.Pos()).Line
+			// The mark at the end of the `for` line, or alone on the
+			// line above it.
 			m := marks[line]
-			if m == nil {
-				m = marks[line-1]
+			if m != nil && m.pos < n.Pos() {
+				m = nil
+			}
+			if above := marks[line-1]; m == nil && above != nil && above.alone {
+				m = above
 			}
 			if m != nil {
 				m.used = true
@@ -119,6 +133,20 @@ func checkFile(pass *analysis.Pass, file *ast.File) {
 			pass.Reportf(m.pos, "%s is not on a range over a map", mark)
 		}
 	}
+}
+
+// aloneOnLine reports whether only white space stands between the start
+// of the line and offset. Without the source it answers no.
+func aloneOnLine(src []byte, offset int) bool {
+	if offset > len(src) || src == nil {
+		return false
+	}
+	for i := offset - 1; i >= 0 && src[i] != '\n'; i-- {
+		if src[i] != ' ' && src[i] != '\t' && src[i] != '\r' {
+			return false
+		}
+	}
+	return true
 }
 
 // overMap reports whether a range over x visits the elements of a map:
@@ -157,10 +185,15 @@ type loop struct {
 	// appended are the slices the loop appends to and that live longer
 	// than one iteration: each must be sorted after the loop.
 	appended []ast.Expr
+	// aliases are the variables of the loop that name a value living
+	// outside it: `p := h` for a pointer, map, slice or interface h of
+	// the function. A write through one leaves the iteration.
+	aliases map[types.Object]bool
 }
 
 // check returns why the loop's result can depend on the order, or "".
 func (l *loop) check() string {
+	l.findAliases()
 	l.stmts(l.rs.Body.List, 0)
 	l.writers()
 	if l.why != "" {
@@ -266,13 +299,26 @@ func (l *loop) assign(lhs, rhs ast.Expr, tok token.Token) {
 	if id, ok := lhs.(*ast.Ident); ok && id.Name == "_" {
 		return
 	}
+	if id, ok := lhs.(*ast.Ident); ok && l.local(l.info.ObjectOf(id)) {
+		return // the variable itself, whatever it names
+	}
 	if l.perIteration(lhs) {
 		return
 	}
-	// A map element: each key is written by the elements that produce
-	// it, whatever the order.
 	if ix, ok := lhs.(*ast.IndexExpr); ok && isMap(l.info.TypeOf(ix.X)) {
-		return
+		// At the loop's own key every element writes an entry of its
+		// own. At another key several elements can meet: a value that
+		// does not read the entry replaces it (the last one wins, a
+		// limit README.md names), one that reads it is judged like any
+		// other accumulation below.
+		plain := tok == token.ASSIGN || tok == token.DEFINE
+		if l.isLoopKey(ix.Index) || plain && (rhs == nil || !mentions(rhs, lhs)) {
+			return
+		}
+		if call, ok := rhs.(*ast.CallExpr); ok && l.builtin(call) == "append" {
+			l.fail("appends to the map element %s, which several elements can share", types.ExprString(lhs))
+			return
+		}
 	}
 	name := types.ExprString(lhs)
 	switch tok {
@@ -353,7 +399,7 @@ func (l *loop) effect(x ast.Expr) {
 	// Every other call is taken to write somewhere: the check does not
 	// read the callee.
 	callee := ast.Unparen(call.Fun)
-	if sortName.MatchString(types.ExprString(callee)) && len(call.Args) > 0 && l.perIteration(call.Args[0]) {
+	if l.sorts(callee) && len(call.Args) > 0 && l.perIteration(call.Args[0]) {
 		return
 	}
 	l.fail("calls %s for its effect", types.ExprString(callee))
@@ -367,7 +413,8 @@ func (l *loop) perIteration(x ast.Expr) bool {
 	for {
 		switch e := ast.Unparen(x).(type) {
 		case *ast.Ident:
-			return l.local(l.info.ObjectOf(e))
+			obj := l.info.ObjectOf(e)
+			return l.local(obj) && !l.aliases[obj]
 		case *ast.SelectorExpr:
 			x = e.X
 		case *ast.StarExpr:
@@ -405,8 +452,152 @@ func (l *loop) usesLocal(x ast.Expr) bool {
 	return found
 }
 
+// sorts reports whether fun is taken as sorting its argument in place:
+// one of the standard library's sorters, or a function or method of
+// another package whose own name starts with "sort" (sortNames,
+// diagnostics.Sort). The check does not read the callee.
+func (l *loop) sorts(fun ast.Expr) bool {
+	fun = ast.Unparen(fun)
+	switch f := fun.(type) { // explicit instantiation
+	case *ast.IndexExpr:
+		fun = ast.Unparen(f.X)
+	case *ast.IndexListExpr:
+		fun = ast.Unparen(f.X)
+	}
+	var id *ast.Ident
+	switch f := fun.(type) {
+	case *ast.Ident:
+		id = f
+	case *ast.SelectorExpr:
+		id = f.Sel
+	default:
+		return false
+	}
+	if fn, ok := l.info.Uses[id].(*types.Func); ok && fn.Pkg() != nil {
+		switch fn.Pkg().Path() {
+		case "sort":
+			return sortPkgSorters[fn.Name()]
+		case "slices":
+			return slicesPkgSorters[fn.Name()]
+		}
+	}
+	return strings.HasPrefix(id.Name, "sort") || strings.HasPrefix(id.Name, "Sort")
+}
+
+// isLoopKey reports whether x is the key variable of the loop.
+func (l *loop) isLoopKey(x ast.Expr) bool {
+	key, ok := l.rs.Key.(*ast.Ident)
+	id, ok2 := ast.Unparen(x).(*ast.Ident)
+	if !ok || !ok2 {
+		return false
+	}
+	obj := l.info.ObjectOf(key)
+	return obj != nil && obj == l.info.ObjectOf(id)
+}
+
+// findAliases collects the variables of the loop that are given a
+// reference to a value outside it: by `p := h`, `var p = &x`, or as the
+// key or element of a nested range over such a value. A value that a
+// call returns is taken as new: the check does not read the callee.
+func (l *loop) findAliases() {
+	l.aliases = map[types.Object]bool{}
+	bind := func(lhs, rhs ast.Expr) bool {
+		id, ok := ast.Unparen(lhs).(*ast.Ident)
+		if !ok || rhs == nil {
+			return false
+		}
+		obj := l.info.ObjectOf(id)
+		if !l.local(obj) || l.aliases[obj] || !isReference(obj.Type()) || !l.outside(rhs) {
+			return false
+		}
+		l.aliases[obj] = true
+		return true
+	}
+	for changed := true; changed; {
+		changed = false
+		ast.Inspect(l.rs.Body, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.AssignStmt:
+				if len(n.Lhs) == len(n.Rhs) {
+					for i := range n.Lhs {
+						changed = bind(n.Lhs[i], n.Rhs[i]) || changed
+					}
+				}
+			case *ast.ValueSpec:
+				if len(n.Names) == len(n.Values) {
+					for i := range n.Names {
+						changed = bind(n.Names[i], n.Values[i]) || changed
+					}
+				}
+			case *ast.RangeStmt:
+				if n.Key != nil {
+					changed = bind(n.Key, n.X) || changed
+				}
+				if n.Value != nil {
+					changed = bind(n.Value, n.X) || changed
+				}
+			}
+			return true
+		})
+	}
+}
+
+// outside reports whether x is a path (a name, a field, an element, an
+// address) to a value that does not belong to one iteration.
+func (l *loop) outside(x ast.Expr) bool {
+	for e := ast.Unparen(x); ; {
+		switch p := e.(type) {
+		case *ast.Ident:
+			if _, ok := l.info.ObjectOf(p).(*types.Var); !ok {
+				return false // nil, a constant, a function
+			}
+			return !l.perIteration(x)
+		case *ast.SelectorExpr:
+			e = ast.Unparen(p.X)
+		case *ast.StarExpr:
+			e = ast.Unparen(p.X)
+		case *ast.UnaryExpr:
+			if p.Op != token.AND {
+				return false
+			}
+			e = ast.Unparen(p.X)
+		case *ast.SliceExpr:
+			e = ast.Unparen(p.X)
+		case *ast.IndexExpr:
+			e = ast.Unparen(p.X)
+		default:
+			return false
+		}
+	}
+}
+
+// mentions reports whether x reads the expression target.
+func mentions(x, target ast.Expr) bool {
+	found := false
+	ast.Inspect(x, func(n ast.Node) bool {
+		if e, ok := n.(ast.Expr); ok && same(e, target) {
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
+// isReference reports whether a copy of a t still names the same
+// value: a pointer, map, slice, channel or interface.
+func isReference(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	switch t.Underlying().(type) {
+	case *types.Pointer, *types.Map, *types.Slice, *types.Chan, *types.Interface:
+		return true
+	}
+	return false
+}
+
 // sortedAfter reports whether the enclosing function, after the loop,
-// passes s to a function whose name says it sorts.
+// passes s to a call that sorts (see sorts).
 func (l *loop) sortedAfter(s ast.Expr) bool {
 	if l.perIteration(s) {
 		return true
@@ -417,16 +608,7 @@ func (l *loop) sortedAfter(s ast.Expr) bool {
 		if !ok || found || call.Pos() < l.rs.End() {
 			return !found
 		}
-		var name string
-		switch f := ast.Unparen(call.Fun).(type) {
-		case *ast.Ident:
-			name = f.Name
-		case *ast.SelectorExpr:
-			name = types.ExprString(f)
-		case *ast.IndexExpr: // explicit instantiation
-			name = types.ExprString(f.X)
-		}
-		if !sortName.MatchString(name) {
+		if !l.sorts(call.Fun) {
 			return true
 		}
 		for _, a := range call.Args {
