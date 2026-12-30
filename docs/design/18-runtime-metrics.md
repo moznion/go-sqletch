@@ -294,9 +294,13 @@ used-vs-reachable coverage without parsing anything.
 A separate Go module (working name
 `github.com/moznion/go-sqletch/contrib/otel`, package `otelsqletch`),
 so the OTel dependency graph never touches `runtime/` or consumers
-who skip it. It is released with the root module: the release
-workflow tags the commit it tags `vX.Y.Z` as `contrib/otel/vX.Y.Z`
-too. Surface:
+who skip it. Inside the repository it builds against the root module
+through a `replace` directive; a consumer's build ignores that
+directive and resolves the version on the `require` line, so that line
+names a released version of the root module that has every runtime
+symbol the adapter uses (`TestModuleRequiresReleasedRoot`).
+It is released with the root module: the release workflow tags the
+commit it tags `vX.Y.Z` as `contrib/otel/vX.Y.Z` too. Surface:
 
 ```go
 // Metrics owns the instrument set; Bind wires one generated Queries
