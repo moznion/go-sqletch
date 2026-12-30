@@ -176,9 +176,11 @@ sqletch **resets** the schema (drops it, then re-applies) before typing
 your queries, so the dev database must be disposable. A database sqletch
 starts itself (leave `database.dsn` empty for a throwaway container or
 temp file) resets automatically. If you point `database.dsn` at your own
-database, a cold run is refused (`SQLETCH204`) until you confirm it is
-disposable with `--allow-destructive` — the guard is there so cloning
-and running a project cannot silently wipe a database you care about.
+database, every run that needs the database is refused (`SQLETCH204`)
+until you state that it is a disposable dev database with
+`--allow-destructive` — the guard is there so cloning and running a
+project cannot silently wipe a database you care about, or copy its
+schema into the committed cache.
 
 ```console
 $ cat sqletch.yaml

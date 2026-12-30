@@ -211,9 +211,14 @@ func TestNullabilityNameFold_MySQL(t *testing.T) {
 func TestNullabilityNameFold_MySQLLowerCaseTableNames(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	t.Cleanup(cancel)
+	// A fixed password is acceptable only on loopback-bound ports.
+	publish, err := devdb.LoopbackPublish(ctx, "3306/tcp", "33060/tcp")
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctr, err := tcmysql.Run(ctx, "mysql:8.4",
 		tcmysql.WithDatabase("sqletch"), tcmysql.WithUsername("sqletch"), tcmysql.WithPassword("sqletch"),
-		testcontainers.WithCmd("--lower-case-table-names=1"))
+		testcontainers.WithCmd("--lower-case-table-names=1"), publish)
 	testcontainers.CleanupContainer(t, ctr)
 	if err != nil {
 		t.Fatal(err)

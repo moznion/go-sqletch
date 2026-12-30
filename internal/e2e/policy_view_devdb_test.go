@@ -163,10 +163,14 @@ func runPolicyViewCLI(t *testing.T, ctx context.Context, dialectName, serverVers
 	// stays offline on a warm cache, refuses and tells the author to run
 	// generate; generate must then not stay offline too: it takes the
 	// snapshot again, and the record is back.
-	type record struct{ json, refused string }
-	records := []record{{`"view_reads": ?true,`, `"actor_names"`}}
+	//
+	// A PostgreSQL catalog without the inheritance record is reported
+	// once, as SQLETCH207: the nullability analysis reads that record
+	// too, so nothing the catalog says of the generated code holds.
+	type record struct{ json, code, refused string }
+	records := []record{{`"view_reads": ?true,`, "SQLETCH134", `"actor_names"`}}
 	if dialectName == "postgres" {
-		records = append(records, record{`"inheritance": ?1,`, `"actors"`})
+		records = append(records, record{`"inheritance": ?1,`, "SQLETCH207", "inheritance record"})
 	}
 	for _, rec := range records {
 		raw, err = os.ReadFile(catPath)
@@ -181,7 +185,7 @@ func runPolicyViewCLI(t *testing.T, ctx context.Context, dialectName, serverVers
 			t.Fatal(err)
 		}
 		code, text = run(func(o, e *bytes.Buffer) int { return cli.Check(ctx, configPath, false, false, opts, o, e) })
-		if code == cli.ExitOK || !strings.Contains(text, "SQLETCH134") || !strings.Contains(text, rec.refused) ||
+		if code == cli.ExitOK || !strings.Contains(text, rec.code) || !strings.Contains(text, rec.refused) ||
 			!strings.Contains(text, "sqletch generate") {
 			t.Errorf("offline check with a catalog lacking %s: exit %d\n%s", rec.json, code, text)
 		}

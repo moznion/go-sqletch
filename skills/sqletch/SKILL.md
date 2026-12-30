@@ -1,6 +1,6 @@
 ---
 name: sqletch
-description: Write, change, and debug sqletch templates - conditional SQL compiled to typed Go by github.com/moznion/go-sqletch. Use when a project has a sqletch.yaml or .sqletch/ directory, when a .sql file or a //sqletch:query const contains @if-present, @when, @choose, @order-by, @filter-tree or @in, when a SQLETCHnnn or SQLETCHLnnn diagnostic appears, when calling code that sqletch generated (sqletch.Present, Omittable, runtime.Tree), or when adding sqletch to a Go project.
+description: Write, change, and debug sqletch templates - conditional SQL compiled to typed Go by github.com/moznion/go-sqletch. Use when a project has a sqletch.yaml or .sqletch/ directory, when a .sql file or a //sqletch:query const contains @if-present, @when, @choose, @order-by, @filter-tree or @in, when a SQLETCHnnn or SQLETCHLnnn diagnostic appears, when calling code that sqletch generated (sqletch.Present, Omittable, gen.And / gen.Or filter trees), or when adding sqletch to a Go project.
 ---
 
 # sqletch
@@ -20,8 +20,9 @@ SQL is written only with the constructs below.
 - Commit `.sqletch/cache/` together with the generated code.
   Ignore `.sqletch/explain/` and `.sqletch/expanded/` in git.
 - Ask the user before you do any of these. Each one removes a protection:
-  - pass `--allow-destructive` (sqletch **drops the schema** of the database
-    at `database.dsn`) or `--allow-server-drift`
+  - pass `--allow-destructive` (it states that the database at
+    `database.dsn` is a disposable dev database: sqletch **drops its
+    schema** and records its tables in the cache) or `--allow-server-drift`
   - add `-- @policy-optout` (the query then reads across tenants, or whatever
     the policy scopes)
   - add `-- @nullable col: false` (an unchecked claim; a NULL then fails at
@@ -40,7 +41,10 @@ SQL is written only with the constructs below.
    when the query has several constructs.
 6. Update the callers, then run `go build ./...` and the project's tests.
 7. Run `sqletch check`. After a successful `generate` it reports
-   `offline: yes`.
+   `offline: yes`. It also compares the generated files with what
+   `generate` would write: after any later edit of a template, the
+   schema or `sqletch.yaml`, run `generate` again before `check`
+   (SQLETCH323 otherwise). Commit the generated files with the cache.
 
 Exit code 1 means the templates or config need a fix. Exit code 2 means the
 environment failed (no Docker, database unreachable): do not change templates
@@ -65,9 +69,12 @@ instead of `latest`, so that the generated code matches the runtime.
 | Generated driver | pgx v5 | database/sql | database/sql |
 
 On MySQL, the session `sql_mode` of every connection that runs the generated
-queries must exclude `NO_BACKSLASH_ESCAPES` and `ANSI_QUOTES` (check with
-`SELECT @@SESSION.sql_mode`): sqletch reads string literals under the default
-mode.
+queries must exclude `ANSI_QUOTES`, `NO_BACKSLASH_ESCAPES`, `PIPES_AS_CONCAT`,
+`HIGH_NOT_PRECEDENCE`, `IGNORE_SPACE` and `REAL_AS_FLOAT`: sqletch reads statements under the
+default mode. `q.CheckSQLMode(ctx)` (MySQL packages only) returns an error
+wrapping `runtime.ErrMySQLSQLMode` when the session it runs on has one. It
+tests one connection: set `sql_mode` in the DSN and call it once at startup.
+Do not name a query `CheckSQLMode` (SQLETCH307).
 
 Annotations go directly after the `-- name:` line. Parameters that only
 select a shape (`@when`, `@choose`, `@order-by`, `@filter-tree`) take none.
@@ -148,6 +155,9 @@ LIMIT :limit;
 
 - Each fragment is exactly one conjunct, join, or list item, and a conjunct
   starts with its own `AND`. Two conjuncts need two blocks.
+- A fragment ends at `@endif`/`@end`. Continue there with `AND`, a comma, the
+  next join or the next clause. Text that extends the fragment, such as
+  `@endif IS NOT TRUE` or `@endif + 10`, is SQLETCH008.
 - If every conjunct is optional, write `WHERE TRUE`.
 - Blocks do not nest. Use `@if-present(a, b)` to require both.
 - An optional join is `INNER` or `LEFT` and only filters. Its columns may be
@@ -231,7 +241,13 @@ ORDER BY u.id ASC
 LIMIT :limit;
 ```
 
-`@when` accepts `=` and `!=` against a string, integer, or boolean literal. A
+`@when` accepts `=` and `!=` against a string, integer, or boolean literal.
+All literals compared with one parameter in a query must be of one kind
+(SQLETCH025): the parameter has one Go type. A
+parameter that neither binds in SQL nor has a `-- @param` annotation is typed
+by the literal; one that binds in SQL or is annotated has that SQL type, and
+the literal must be of that type (SQLETCH211). A parameter bound only inside
+`@predicate` bodies cannot be a guard parameter (SQLETCH112). A
 `@key` body has no `ORDER BY` and no `ASC`/`DESC`; the `@default` body has the
 whole clause.
 
@@ -253,6 +269,15 @@ LIMIT :limit;
 ```
 
 One per query, directly after an unconditional `AND`.
+
+Callers combine the generated predicate constructors with `And` / `Or`.
+Only the generated `<Query>Unscoped()` removes the filter. A combination
+over an empty list (`gen.And(leaves...)`, `gen.Or(leaves...)` with
+`leaves` a `[]gen.<Query><Param>`) does not: the `And` is the zero value
+(`runtime.ErrFilterRequired` on `@filter-tree!`, `TRUE` on `@filter-tree`),
+and the `Or` returns `runtime.ErrTreeEmptyOr` on both. When the operands
+come from a list, return early for the empty list instead of running the
+query.
 
 ### List membership
 
@@ -303,6 +328,12 @@ filtered, err := q.FilterUsers(ctx,
 )
 ```
 
+- A `@filter-tree` value has the query's own type, `gen.<Query><Param>`
+  (`gen.FilterUsersScope`). Build it with that query's predicate constructors,
+  `gen.And` / `gen.Or` and `gen.<Query>Unscoped()`. A tree of another query does
+  not compile. Neither do `nil` and a bare `gen.And()` / `gen.Or()`: with no
+  operand to take the type from, write `gen.Or[gen.FilterUsersScope]()` or
+  spread a `[]gen.FilterUsersScope`.
 - `sqletch.Omittable[T]` (`github.com/moznion/go-sqletch`) means "leave the
   fragment out". `optional.Option[T]` (`github.com/moznion/go-optional`) means
   SQL NULL. An omitted parameter never means `IS NULL`.
@@ -318,6 +349,15 @@ filtered, err := q.FilterUsers(ctx,
     list such as `members AS m(k, org)` (PostgreSQL): rename it in the
     outermost select list instead
   - a `UNION`/`INTERSECT`/`EXCEPT`, or `ROLLUP`/`CUBE`/`GROUPING SETS`
+  - a `NOT NULL` constraint added with `NOT VALID` (PostgreSQL 18): add
+    `ALTER TABLE … VALIDATE CONSTRAINT` to the schema once the rows comply
+  - `RETURNING old.col` of an `INSERT` or `RETURNING new.col` of a `DELETE`
+    (PostgreSQL 18): that row does not exist and is NULL. Name the columns
+    instead of `old.*`/`new.*`, which makes every column `Option[T]`
+  - a cast (PostgreSQL): only a literal, or a cast PostgreSQL ships, to a
+    type spelled as a SQL keyword (`'0'::bigint`, `0::numeric`) or with
+    `pg_catalog.` (`''::pg_catalog.text`) is non-null. `''::text`,
+    `1::text` and `col::int` are not: use `coalesce(<cast>, <literal>)`
 - A parameter from a `policies` entry is a separate method argument with its
   own type, such as `gen.TenantID(id)`. The compiler adds the predicate, so do
   not add it to the template. A policy for `select` also scopes a table that
@@ -329,34 +369,51 @@ filtered, err := q.FilterUsers(ctx,
   scoped table, for its parent, and for a table that has a child in common
   with it: read the table the policy names.
 - `q.WithTx(tx)` runs queries in a transaction.
+- Every query method has an `Explain<Query>` sibling that returns the plan.
+  With `runtime.ExplainOptions{Analyze: true}` the statement really runs and
+  is rolled back. If the error satisfies
+  `errors.Is(err, runtime.ErrExplainRollback)`, that rollback failed or timed
+  out: inside `WithTx`, never commit; roll the transaction back yourself (the
+  failed rollback has returned, so this is not a concurrent call). On
+  `database/sql` the error carries `sql.ErrTxDone` when the transaction ended
+  during the call (its context ended, or other code committed it). Without
+  `WithTx` on `database/sql`, `runtime.ErrExplainRollbackAbandoned` beside it
+  means sqletch's own rollback is still running on its connection; there is
+  nothing to roll back.
 
 ## Common diagnostics
 
 | Code | Fix |
 |---|---|
 | SQLETCH006, SQLETCH007 | The construct is in a position that does not allow it. Move it to the top level of the statement. |
-| SQLETCH008 | Start the optional conjunct with `AND`, or the optional list item with a comma. |
+| SQLETCH008 | Start the optional conjunct with `AND`, or the optional list item with a comma. If the message says "is followed by": after `@endif`/`@end` continue with `AND`, a comma, the next join or the next clause; move any other text into the item it belongs to. |
 | SQLETCH011 | Replace `$1` or `?` with `:name`. |
 | SQLETCH012 | Replace nested blocks with `@if-present(a, b)`. |
+| SQLETCH025 | Write every `@when` literal for the parameter in one kind (string, integer or boolean), or compare a separate parameter. |
 | SQLETCH102 | Split the block so that each holds one conjunct or item. |
 | SQLETCH110 | The guard parameter is also bound outside its block. Remove the guard, or use another parameter. |
 | SQLETCH111 | The guard parameter is not bound in its block. Bind it, or use `@when`. |
 | SQLETCH113 | Add `WHERE TRUE` (`sqletch fmt` does it). |
 | SQLETCH114 | Qualify the column with its table alias. |
-| SQLETCH115, SQLETCH117 | The column belongs to an optional join. Guard the reference identically, or make the join unconditional. |
+| SQLETCH115, SQLETCH117 | The column belongs to an optional join. Guard the reference identically, or make the join unconditional. SQLETCH115 also covers the relation itself: its row (`ou IS NOT NULL`, `count(ou)`, `to_jsonb(ou)`, `ou.*` in an expression) and `FOR UPDATE OF ou`. A bare `ou` inside a subquery, or beside an unconditional CTE, table function or `SELECT *` derived table, is not detected: run `check --exhaustive`. |
 | SQLETCH118 | Keep one unconditional `SET` or `INSERT` item. |
 | SQLETCH119 | Guard the `INSERT` column and value identically, in the same order, at the end. |
-| SQLETCH124, SQLETCH125 | A policy cannot scope this query. Usual causes: the scoped table is in a subquery or CTE, behind an optional join, on the nullable side of an outer join next to a `CROSS JOIN`, `NATURAL` or `USING` join (give every join its own `ON`), or has a column alias list (`orders AS o(x, y)`; rename in the select list). Restructure the query (`12-policies.md`); do not opt out without asking. |
+| SQLETCH124, SQLETCH125 | A policy cannot scope this query. Usual causes: the scoped table is in a subquery or CTE, behind an optional join, on the nullable side of an outer join next to a `CROSS JOIN`, `NATURAL` or `USING` join (give every join its own `ON`), or has a column alias list (`orders AS o(x, y)`; rename in the select list). Another cause: the query uses the policy parameter's name for an `@in` list, a guard, a `@when` value or a control parameter (rename the query's own parameter). Restructure the query (`12-policies.md`); do not opt out without asking. |
 | SQLETCH134 | The query reads a view over a table that a policy scopes. Read the table directly. If the message says the snapshot does not know what the view reads, or does not record which tables inherit from which, run `sqletch generate` against the dev database. For a child table or partition (PostgreSQL), read the table the policy names. Do not add the view or table to the policy or opt out without asking. |
 | SQLETCH135 | A sort key or an `ORDER BY`/`GROUP BY` case reads a result column that is a bare parameter. Cast it in the select list: `:param::text AS name`, and give an occurrence that needs another type its own cast (`LIMIT :param::bigint`). If the item is `"?column?"`, write `:param::text AS "?column?"`. |
+| SQLETCH136 | A policy's `tables:` in `sqletch.yaml` names a table or view that the schema does not have and no query reads or writes (a foreign table or a table of another database counts once a query names it). Correct the name (the hint lists similar ones). Do not remove the entry or the policy without asking: the name is probably a misspelling of a table that must be scoped. |
 | SQLETCH201 | PostgreSQL cannot infer the type. Add a cast: `:param::text`. |
 | SQLETCH202 | The database rejected the SQL. Check names and types against the schema files. If the message names two cases, those cases of different `@choose`/`@order-by` blocks do not fit together. |
 | SQLETCH203 | The cache came from another server version. Ask whether to regenerate the whole cache or to match the version. |
-| SQLETCH204 | sqletch refused to drop the schema at `database.dsn`. Ask the user; an empty `dsn` uses a disposable database. |
+| SQLETCH204 | sqletch refused to use the database at `database.dsn` (it drops the schema there and records the database's tables in the cache). Ask the user; an empty `dsn` uses a disposable database. |
+| SQLETCH205 | `check --exhaustive` found a committed cache file that differs from the database. Delete the file or files the hint names and run `sqletch generate`; never edit cache JSON by hand. |
+| SQLETCH206 | The MySQL dev database session has a `sql_mode` that changes how statements are parsed (the message names the modes). Remove a `SET sql_mode` from the schema files; when the server's global `sql_mode` has them, ask the user to remove them there. An empty `dsn` uses a disposable database. |
+| SQLETCH207 | The committed `catalog.json` comes from an older sqletch release (older nullability rules). Run `sqletch generate` (it needs the dev database once), then `sqletch check` again, and commit the cache and the generated files. |
 | SQLETCH210 | The result columns differ between shapes. Give every `@choose` projection case the same names and types, and cast a projected parameter (`:param::text`). |
-| SQLETCH211 | A parameter has different types in different shapes. Write the same cast at every occurrence. |
+| SQLETCH211 | A parameter has different types in different shapes: write the same cast at every occurrence. Or a `@when` literal does not agree with the type of a parameter that also binds in SQL: write a literal of that type (string for text, integer for numbers, `true`/`false` for booleans; MySQL `BOOLEAN` is an integer), or compare a separate control parameter. |
 | SQLETCH213, SQLETCH216 | The annotation contradicts the database. Correct or remove it. |
 | SQLETCH311 | Add the missing `-- @param` or `-- @column`, or cast to a supported type. |
+| SQLETCH323 | A generated file is out of date, missing or left over. Run `sqletch generate`, then `sqletch check` again. Never edit a `*.gen.go` file. |
 
 `SQLETCHLnnn` codes are performance warnings. Prefer the rewrite in `help:`; if
 the finding is intended, add `-- @nolint SQLETCHL003 (reason)` after the header.
@@ -379,7 +436,8 @@ targets:
 ```
 
 Unknown keys are errors and `${VAR}` is not expanded. Add `sqletch check` to CI;
-it needs no database while the committed cache is complete. sqletch can run
+it needs no database while the committed cache is complete, and it fails
+(SQLETCH323) when the committed generated files are not what `generate` writes. sqletch can run
 beside sqlc: generate into a different package and share the connection.
 
 ## Full manual
@@ -401,7 +459,7 @@ If the module is not in `go.mod`, read
 | `03-annotations.md` | `@param`, `@column`, `@nullable`, `@timeout`, `@nolint`, policy annotations |
 | `04-dialects.md` | type mapping, MySQL native oracle, SQLite limits |
 | `05-config.md` | `sqletch.yaml` keys, several output packages |
-| `07-runtime-and-generated-code.md` | runtime errors, timeouts, `Explain<Query>` |
+| `07-runtime-and-generated-code.md` | runtime errors, timeouts, `Explain<Query>`, `CheckSQLMode` |
 | `08-diagnostics.md` | every diagnostic code |
 | `10-sqlc-migration.md` | porting sqlc queries |
 | `12-policies.md` | tenant scoping and other policies |

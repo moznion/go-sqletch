@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	pgquery "github.com/pganalyze/pg_query_go/v6"
@@ -304,6 +305,103 @@ func (t *tree) HasConflictUpdate() bool {
 	return ins.OnConflictClause.Action == pgquery.OnConflictAction_ONCONFLICT_UPDATE
 }
 
+// oldRow and newRow are the names PostgreSQL 18 gives the row before and the
+// row after the change in a RETURNING list. The bundled parser predates
+// `RETURNING WITH (OLD AS o, NEW AS n)`, which gives them other names, and
+// rejects it.
+const oldRow, newRow = "old", "new"
+
+// ReturningItems implements dialect.ReturningRows. PostgreSQL adds the two
+// names only where the statement has no relation of that name; a relation
+// inside an aliased join group is not visible and does not count.
+func (t *tree) ReturningItems() []dialect.ReturningItem {
+	n := t.stmt()
+	var list []*pgquery.Node
+	switch {
+	case n == nil:
+		return nil
+	case n.GetInsertStmt() != nil:
+		list = n.GetInsertStmt().ReturningList
+	case n.GetUpdateStmt() != nil:
+		list = n.GetUpdateStmt().ReturningList
+	case n.GetDeleteStmt() != nil:
+		list = n.GetDeleteStmt().ReturningList
+	}
+	if len(list) == 0 {
+		return nil
+	}
+	taken := map[string]bool{}
+	for _, rel := range t.Relations() {
+		if rel.JoinAliasHidden {
+			continue
+		}
+		name := rel.Alias
+		if name == "" {
+			name = rel.Table
+		}
+		taken[name] = true
+	}
+	out := make([]dialect.ReturningItem, len(list))
+	for i, item := range list {
+		val := item.GetResTarget().GetVal()
+		if val == nil {
+			// Not an item this facade knows: it may read either row.
+			out[i] = dialect.ReturningItem{Star: true, Old: !taken[oldRow], New: !taken[newRow]}
+			continue
+		}
+		var rows []string
+		collectRowQualifiers(val.ProtoReflect(), &rows)
+		out[i] = dialect.ReturningItem{
+			Star: isStarItem(val),
+			Old:  !taken[oldRow] && slices.Contains(rows, oldRow),
+			New:  !taken[newRow] && slices.Contains(rows, newRow),
+		}
+	}
+	return out
+}
+
+// isStarItem reports whether a list item expands to several columns: `*`,
+// `t.*`, or `(expr).*`.
+func isStarItem(val *pgquery.Node) bool {
+	if cr := val.GetColumnRef(); cr != nil {
+		return slices.ContainsFunc(cr.Fields, func(f *pgquery.Node) bool { return f.GetAStar() != nil })
+	}
+	ind := val.GetAIndirection().GetIndirection()
+	return len(ind) > 0 && ind[len(ind)-1].GetAStar() != nil
+}
+
+// collectRowQualifiers appends the first name of every column reference
+// under m: a qualifier (`old.c`, `old.*`) or a name that stands alone,
+// which can be the whole row. A whole row hands its columns on in many
+// ways (`(old).c`, `c(old)`, `(old::t).c`, a function that takes the
+// row), and the server reports some of them with the table's column as
+// their source, so no form of expression is exempt. A column that has the
+// name of a row is appended too, and subqueries are walked: an extra name
+// only costs an Option.
+func collectRowQualifiers(m protoreflect.Message, out *[]string) {
+	if cr, ok := m.Interface().(*pgquery.ColumnRef); ok {
+		if len(cr.GetFields()) > 0 {
+			if s := cr.Fields[0].GetString_(); s != nil {
+				*out = append(*out, s.Sval)
+			}
+		}
+		return
+	}
+	m.Range(func(fd protoreflect.FieldDescriptor, val protoreflect.Value) bool {
+		switch {
+		case fd.Kind() != protoreflect.MessageKind || fd.IsMap():
+		case fd.IsList():
+			l := val.List()
+			for i := 0; i < l.Len(); i++ {
+				collectRowQualifiers(l.Get(i).Message(), out)
+			}
+		default:
+			collectRowQualifiers(val.Message(), out)
+		}
+		return true
+	})
+}
+
 // NestedDML reports every data-modifying statement nested inside the
 // top-level one. PostgreSQL admits them only as WITH-list bodies (a
 // data-modifying CTE), but the walk is the whole protobuf tree — like
@@ -532,7 +630,9 @@ func collectFromItem(node *pgquery.Node, join dialect.JoinType, nullable bool, o
 		if rf.Alias != nil {
 			alias = rf.Alias.Aliasname
 		}
-		*out = append(*out, dialect.RelRef{Alias: alias, Loc: -1, Join: join, NullableSide: nullable})
+		rel := dialect.RelRef{Alias: alias, Loc: -1, Join: join, NullableSide: nullable}
+		collectColumnRefLocs(rf.ProtoReflect(), &rel.ArgRefs)
+		*out = append(*out, rel)
 	case node.GetRangeTableSample() != nil:
 		// TABLESAMPLE wraps a plain relation; its rows are genuine
 		// table rows, so the relation participates normally.
@@ -540,6 +640,30 @@ func collectFromItem(node *pgquery.Node, join dialect.JoinType, nullable bool, o
 			collectFromItem(r, join, nullable, out)
 		}
 	}
+}
+
+// collectColumnRefLocs appends the location of every column reference
+// under m, at any depth.
+func collectColumnRefLocs(m protoreflect.Message, out *[]int) {
+	if cr, ok := m.Interface().(*pgquery.ColumnRef); ok {
+		if cr.Location >= 0 {
+			*out = append(*out, int(cr.Location))
+		}
+		return
+	}
+	m.Range(func(fd protoreflect.FieldDescriptor, val protoreflect.Value) bool {
+		switch {
+		case fd.Kind() != protoreflect.MessageKind || fd.IsMap():
+		case fd.IsList():
+			l := val.List()
+			for i := 0; i < l.Len(); i++ {
+				collectColumnRefLocs(l.Get(i).Message(), out)
+			}
+		default:
+			collectColumnRefLocs(val.Message(), out)
+		}
+		return true
+	})
 }
 
 // HasSetOperation reports a statement-level UNION/INTERSECT/EXCEPT.
@@ -903,6 +1027,38 @@ func (t *tree) ColumnRefs() []dialect.ColRef {
 	}
 	var out []dialect.ColRef
 	collectColRefs(n.ProtoReflect(), nil, nil, false, &out)
+	return append(out, t.lockedRelations()...)
+}
+
+// lockedRelations reports the table list of the statement's own locking
+// clauses (`FOR UPDATE OF o, u`) as relation references. PostgreSQL
+// matches each name against the FROM items of that query level only —
+// the alias when there is one — so a locking clause in a subquery never
+// names a relation of this statement and is not reported.
+func (t *tree) lockedRelations() []dialect.ColRef {
+	sel := t.sel()
+	if sel == nil {
+		return nil
+	}
+	var out []dialect.ColRef
+	for _, n := range sel.LockingClause {
+		lc := n.GetLockingClause()
+		if lc == nil {
+			continue
+		}
+		for _, r := range lc.LockedRels {
+			rv := r.GetRangeVar()
+			if rv == nil {
+				continue
+			}
+			cr := dialect.ColRef{Relation: true, Loc: int(rv.Location)}
+			if rv.Schemaname != "" {
+				cr.Fields = append(cr.Fields, rv.Schemaname)
+			}
+			cr.Fields = append(cr.Fields, rv.Relname)
+			out = append(out, cr)
+		}
+	}
 	return out
 }
 
@@ -1091,6 +1247,7 @@ func (t *tree) TargetItems() []dialect.TargetItem {
 				item.FuncName = name
 			}
 			item.AggArg = aggArg(fc)
+			item.FieldCall = fieldCall(fc)
 		}
 		item.Total = totalNode(rt.Val)
 		out = append(out, item)
@@ -1243,6 +1400,15 @@ func builtinFuncName(funcname []*pgquery.Node) (string, bool) {
 	return "", false
 }
 
+// fieldCall reports the call form that PostgreSQL's ParseFuncOrColumn
+// reads as the field selection arg.name when no function name takes arg
+// and arg is a row (dialect.TargetItem.FieldCall).
+func fieldCall(fc *pgquery.FuncCall) bool {
+	return len(fc.Funcname) == 1 && len(fc.Args) == 1 && fc.Args[0].GetNamedArgExpr() == nil &&
+		!fc.AggStar && !fc.AggDistinct && !fc.FuncVariadic && !fc.AggWithinGroup &&
+		len(fc.AggOrder) == 0 && fc.AggFilter == nil && fc.Over == nil
+}
+
 // aggArg extracts the single bare-column argument of a plain call —
 // no FILTER, no OVER, exactly one ColumnRef argument.
 func aggArg(fc *pgquery.FuncCall) []string {
@@ -1282,7 +1448,7 @@ func totalNode(node *pgquery.Node) bool {
 		// other value function is total.
 		return node.GetSqlvalueFunction().Op != pgquery.SQLValueFunctionOp_SVFOP_CURRENT_SCHEMA
 	case node.GetTypeCast() != nil:
-		return totalNode(node.GetTypeCast().Arg)
+		return totalCast(node.GetTypeCast())
 	case node.GetCoalesceExpr() != nil:
 		for _, arg := range node.GetCoalesceExpr().Args {
 			if totalNode(arg) {
@@ -1292,6 +1458,168 @@ func totalNode(node *pgquery.Node) bool {
 		return false
 	}
 	return false
+}
+
+// totalCast reports a cast that cannot return NULL. The target must be
+// one of castScalarTypes, named so that no session setting can make the
+// name another type (castScalarType). Then:
+//   - a string literal is read by the type's input function, which
+//     returns a value for every string it accepts; a type modifier adds
+//     the type's own length coercion, a pair of builtinCasts. For a user
+//     type neither holds: its length coercion is a user-defined cast, and
+//     a domain applies the one of its base type;
+//   - every other cast runs what pg_cast holds for the pair of types, and
+//     a cast function may return NULL for a non-null argument (PostgreSQL
+//     18: 'null'::jsonb::int; a CREATE CAST ... WITH FUNCTION on every
+//     version, between two built-in types included wherever pg_cast has
+//     no row for the pair, which is also where the engine converts
+//     through the types' I/O functions: 1::pg_catalog.text). It is total
+//     only when the argument is total with a statically known type
+//     (knownType) and the two types are the same or a pair of
+//     builtinCasts.
+func totalCast(tc *pgquery.TypeCast) bool {
+	dst, ok := castScalarType(tc.TypeName)
+	if !ok {
+		return false
+	}
+	if c := tc.Arg.GetAConst(); c != nil && !c.Isnull && c.GetSval() != nil {
+		return true
+	}
+	src, ok := knownType(tc.Arg)
+	return ok && builtinCast(src, dst)
+}
+
+// castScalarTypes are the pg_catalog types a cast may start from and end
+// at, by their catalog names. json and jsonb are absent (a JSON null
+// casts to SQL NULL), and so is every array, pseudo and user type.
+// builtinCasts is derived for exactly this list: regenerate it after a
+// change here.
+var castScalarTypes = []string{
+	"bit", "bool", "bpchar", "bytea", "date", "float4", "float8",
+	"int2", "int4", "int8", "interval", "numeric", "text", "time",
+	"timestamp", "timestamptz", "timetz", "uuid", "varbit", "varchar",
+}
+
+var castScalarTypeSet = func() map[string]bool {
+	set := make(map[string]bool, len(castScalarTypes))
+	for _, name := range castScalarTypes {
+		set[name] = true
+	}
+	return set
+}()
+
+var builtinCastSet = func() map[[2]string]bool {
+	set := make(map[[2]string]bool, len(builtinCasts))
+	for _, pair := range builtinCasts {
+		set[pair] = true
+	}
+	return set
+}()
+
+// builtinCast reports a cast between two of castScalarTypes that no
+// user-defined cast can take over and that returns a value for every
+// non-null argument it accepts:
+//   - a pair of builtinCasts: pg_cast holds a built-in row for it, and
+//     CREATE CAST refuses a pair that has a row, as DROP CAST refuses a
+//     built-in one. A built-in row is not enough: timestamp to time
+//     returns NULL for infinity, so the table leaves out the pairs whose
+//     cast returned NULL for a sample value;
+//   - a type and itself. A type that takes a modifier (numeric(5, 2))
+//     has its length coercion in builtinCasts; for any other type the
+//     engine applies nothing, a user-defined cast of the type to itself
+//     included.
+//
+// TestBuiltinCastTableMatchesServer derives the table and pins these
+// engine facts. Add a type to castScalarTypes only together with sample
+// values that reach every NULL its built-in casts can return.
+func builtinCast(src, dst string) bool {
+	return src == dst || builtinCastSet[[2]string{src, dst}]
+}
+
+// CastScalarTypes returns the types the cast rule knows, sorted: what
+// the devdb suite reads a server's pg_cast for.
+func CastScalarTypes() []string { return slices.Clone(castScalarTypes) }
+
+// BuiltinCasts returns the pairs (source, target) of CastScalarTypes the
+// cast rule trusts, sorted: what the devdb suite compares with the pairs
+// it derives from a server.
+func BuiltinCasts() [][2]string { return slices.Clone(builtinCasts[:]) }
+
+// knownType returns the type of a never-NULL expression when the syntax
+// alone fixes it to one of castScalarTypes:
+//   - a typed constant (1, 1.5, TRUE, B'1'); a string literal has no type
+//     before it is cast;
+//   - a boolean no user operator can define: IS [NOT] NULL, a boolean
+//     test, EXISTS, and AND/OR/NOT over such booleans (an A_Expr is not
+//     one: operators can be user-defined and can return NULL);
+//   - a total cast to such a type, so a chain is judged link by link.
+//
+// Columns, COALESCE, value functions and every function call stay
+// unknown: count and now are never NULL only while no user function
+// takes the name, which the catalog decides and the syntax cannot show.
+func knownType(node *pgquery.Node) (string, bool) {
+	switch {
+	case node == nil:
+		return "", false
+	case node.GetAConst() != nil:
+		c := node.GetAConst()
+		switch {
+		case c.Isnull:
+			return "", false
+		case c.GetBoolval() != nil:
+			return "bool", true
+		case c.GetIval() != nil:
+			return "int4", true
+		case c.GetFval() != nil:
+			// An integer too large for int4 is an int8 when it fits
+			// one; everything else the lexer hands over is numeric.
+			if _, err := strconv.ParseInt(c.GetFval().Fval, 10, 64); err == nil {
+				return "int8", true
+			}
+			return "numeric", true
+		case c.GetBsval() != nil:
+			return "bit", true
+		}
+		return "", false
+	case node.GetNullTest() != nil, node.GetBooleanTest() != nil:
+		return "bool", true
+	case node.GetSubLink() != nil:
+		return "bool", node.GetSubLink().SubLinkType == pgquery.SubLinkType_EXISTS_SUBLINK
+	case node.GetBoolExpr() != nil:
+		args := node.GetBoolExpr().Args
+		for _, arg := range args {
+			if typ, ok := knownType(arg); !ok || typ != "bool" {
+				return "", false
+			}
+		}
+		return "bool", len(args) > 0
+	case node.GetTypeCast() != nil:
+		tc := node.GetTypeCast()
+		if !totalCast(tc) {
+			return "", false
+		}
+		return castScalarType(tc.TypeName)
+	}
+	return "", false
+}
+
+// castScalarType returns the catalog name of a type name that denotes
+// one of castScalarTypes: the two-part form pg_catalog.<name> only. The
+// parser writes it for the SQL spellings (bigint is pg_catalog.int8,
+// varchar(3) is pg_catalog.varchar), and an author can
+// (x::pg_catalog.text). A one-part name (text, date, int8, and a quoted
+// "bigint") is resolved by the session: a type of pg_temp, or of a
+// schema that search_path puts before pg_catalog, takes the name, and no
+// catalog record here says there is none.
+func castScalarType(tn *pgquery.TypeName) (string, bool) {
+	if tn == nil || tn.Setof || tn.PctType || len(tn.ArrayBounds) > 0 || len(tn.Names) != 2 {
+		return "", false
+	}
+	schema, name := tn.Names[0].GetString_(), tn.Names[1].GetString_()
+	if schema == nil || name == nil || schema.Sval != "pg_catalog" {
+		return "", false
+	}
+	return name.Sval, castScalarTypeSet[name.Sval]
 }
 
 func (t *tree) HasGroupBy() bool {
@@ -1449,6 +1777,43 @@ func (t *tree) OrderByLocs() []int {
 		}
 	}
 	return locs
+}
+
+func (t *tree) OrderByNameLocs() []int {
+	sel := t.sel()
+	if sel == nil {
+		return nil
+	}
+	var locs []int
+	for _, sb := range sel.SortClause {
+		if s := sb.GetSortBy(); s != nil {
+			locs = appendBareNameLoc(locs, s.Node)
+		}
+	}
+	return locs
+}
+
+func (t *tree) GroupByNameLocs() []int {
+	sel := t.sel()
+	if sel == nil {
+		return nil
+	}
+	var locs []int
+	for _, g := range sel.GroupClause {
+		locs = appendBareNameLoc(locs, g)
+	}
+	return locs
+}
+
+// appendBareNameLoc appends n's location when n is one unqualified
+// column name. The parser keeps no node for parentheses, so `(o)` is
+// the same node as `o`, as it is to the engine.
+func appendBareNameLoc(locs []int, n *pgquery.Node) []int {
+	cr := n.GetColumnRef()
+	if cr == nil || len(cr.Fields) != 1 || cr.Fields[0].GetString_() == nil || cr.Location < 0 {
+		return locs
+	}
+	return append(locs, int(cr.Location))
 }
 
 func (t *tree) HasDistinctOn() bool {

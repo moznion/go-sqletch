@@ -6,8 +6,17 @@
 
 const { workspace } = require('vscode');
 const { LanguageClient } = require('vscode-languageclient/node');
+const os = require('os');
+const { serverOptions } = require('./command');
 
 let client;
+
+// workspaceDir is the folder whose sqletch.yaml the server analyzes:
+// the first workspace folder, as the server handles one project.
+function workspaceDir() {
+  const folders = workspace.workspaceFolders;
+  return folders && folders.length > 0 ? folders[0].uri.fsPath : undefined;
+}
 
 exports.activate = function activate() {
   const cfg = workspace.getConfiguration('sqletch');
@@ -17,10 +26,7 @@ exports.activate = function activate() {
   client = new LanguageClient(
     'sqletch',
     'sqletch',
-    {
-      command: cfg.get('path', 'sqletch'),
-      args: ['lsp'],
-    },
+    serverOptions(cfg.inspect('path'), os.homedir(), workspaceDir()),
     {
       documentSelector: [{ language: 'sql' }],
     },

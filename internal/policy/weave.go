@@ -948,23 +948,14 @@ func (w *weaver) applyActive(p *Policy, a applicability, over []string) (*WovenP
 		}
 	}
 
-	// Parameter-kind agreement (design 14 §11.4). A policy binds its
-	// value parameter UNCONDITIONALLY (D3a); reusing a name the query
-	// author already declared is sound only when that parameter is a
-	// plain, always-required value parameter. Sharing the name with an
-	// optional (@if-present) parameter would send NULL in every shape
-	// the caller leaves it None — silently emptying the result, the
-	// exact failure D3 makes the woven parameter a required argument to
-	// prevent; sharing with a control parameter (@when value, presence
-	// guard, or @filter-tree @predicate argument) binds a value where R9
-	// forbids one. Reject loudly instead of weaving a copy the
-	// enforcement pass (SQLETCH124) would then wrongly accept.
-	if p.ParamName != "" {
-		if existing, ok := w.q.Params[p.ParamName]; ok {
-			if why := policyParamKindCollision(existing); why != "" {
-				return fail(w.unweavable(p, paramDeclSpan(w.q, p.ParamName), why))
-			}
-		}
+	// Parameter-role agreement (design 14 §11.4): the policy's name is
+	// free, or a plain value parameter of the query. Reject loudly
+	// instead of weaving a bind the query's own use of the name gives
+	// another type or makes optional (policyParamRoleConflict; Enforce
+	// applies the same rule to a hand-written conjunct).
+	if why := policyParamRoleConflict(w.q, p.ParamName); why != "" {
+		return fail(w.unweavable(p, paramDeclSpan(w.q, p.ParamName), why).
+			WithHint("%s", paramRoleHint(p)))
 	}
 
 	// Parameter-hint agreement (design 14 §11.4).
@@ -1067,24 +1058,78 @@ func (w *weaver) checkSetOpOccurrences(p *Policy, a applicability) (diagnostics.
 	return diagnostics.Diagnostic{}, true
 }
 
-// policyParamKindCollision reports why a policy cannot re-bind an
-// existing query parameter as its unconditional scoping value, or ""
-// when sharing is sound. The unsafe kinds are recognised from
-// scanner-populated fields alone (GuardBit and the per-occurrence
-// InFilterTree flag), so the answer does not depend on the R9
-// classification (Optional) having run: an optional @if-present
-// parameter is always a presence guard, so GuardBit >= 0 already
-// covers it, and Optional is honoured only as belt-and-braces.
-func policyParamKindCollision(existing *template.Param) string {
-	for _, occ := range existing.Occurrences {
-		if occ.InFilterTree {
-			return fmt.Sprintf("the query already binds parameter %q inside a @filter-tree @predicate (a constructor argument); it cannot also be bound as a policy scoping value (R9)", existing.Name)
+// policyParamRoleConflict reports why a policy cannot bind the
+// parameter name as its scoping value in q, or "" when it can (design
+// 14 §11.4). A policy binds one plain scalar value, unconditionally,
+// that the caller is required to supply (D3a). The name is free, or the
+// query already uses it as a plain value parameter; every other role
+// gives the name another Go type or another binding, and R9 is checked
+// on the unwoven template, so nothing later sees the woven bind:
+//
+//   - the control parameter of a @choose, @order-by or @filter-tree
+//     (an enum or a tree, never a SQL value);
+//   - a @filter-tree @predicate argument (a constructor argument);
+//   - an @in list (a slice: the woven scalar placeholder would receive
+//     the whole list);
+//   - an @if-present guard (optional: NULL in every shape the caller
+//     omits it) or a @when value (typed by its literal).
+//
+// Weave refuses on it (SQLETCH125) and Enforce never credits a conjunct
+// in such a query (SQLETCH124): both pass the template they have, and
+// the answer is the same for the unwoven and the woven one, because it
+// reads scanner-populated fields only (the items, GuardBit and
+// GuardAtoms, the per-occurrence flags) and weaving changes none of
+// them. It does not depend on the R9 classification (Optional) having
+// run; Optional is honoured only as belt-and-braces.
+func policyParamRoleConflict(q *template.QueryTemplate, name string) string {
+	if name == "" {
+		return ""
+	}
+	for _, it := range q.Items {
+		construct := ""
+		switch c := it.(type) {
+		case *template.Choose:
+			if c.Param == name {
+				construct = "@choose"
+			}
+		case *template.OrderBy:
+			if c.Param == name {
+				construct = "@order-by"
+			}
+		case *template.FilterTree:
+			if c.Param == name {
+				construct = "@filter-tree"
+			}
+		}
+		if construct != "" {
+			return fmt.Sprintf("the query already uses %q as the control parameter of a %s; a control parameter selects fragments and cannot be bound as a policy scoping value (R9)", name, construct)
 		}
 	}
-	if existing.GuardBit >= 0 || existing.Optional {
-		return fmt.Sprintf("the query already uses parameter %q as a control parameter (an @if-present guard or @when value); an optional guard sends NULL in every shape the caller omits it, and a control parameter cannot be bound as a policy scoping value (R9)", existing.Name)
+	guard := false
+	for _, g := range q.GuardAtoms {
+		guard = guard || g.Param == name
+	}
+	existing, ok := q.Params[name]
+	if ok {
+		for _, occ := range existing.Occurrences {
+			if occ.InFilterTree {
+				return fmt.Sprintf("the query already binds parameter %q inside a @filter-tree @predicate (a constructor argument); it cannot also be bound as a policy scoping value (R9)", name)
+			}
+			if occ.InIn {
+				return fmt.Sprintf("the query already binds parameter %q as an @in list; the policy's scalar conjunct would receive the whole list (R9)", name)
+			}
+		}
+		guard = guard || existing.GuardBit >= 0 || existing.Optional
+	}
+	if guard {
+		return fmt.Sprintf("the query already uses parameter %q as a control parameter (an @if-present guard or @when value); an optional guard sends NULL in every shape the caller omits it, and a control parameter cannot be bound as a policy scoping value (R9)", name)
 	}
 	return ""
+}
+
+// paramRoleHint is the rewrite for a policyParamRoleConflict refusal.
+func paramRoleHint(p *Policy) string {
+	return fmt.Sprintf("rename the query's own parameter so that only the policy uses %q, or opt out explicitly with `-- @policy-optout: %s (reason)`", p.ParamName, p.Name)
 }
 
 // paramDeclSpan points at the author's declaration of name (its first

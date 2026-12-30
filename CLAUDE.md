@@ -198,10 +198,65 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   must be byte-identical to `ast.RenderShape` for every shape, with
   identical bind order. `TestComposeConformance` pins it; any emission
   change must touch both sides.
+- **A PostgreSQL cast is total only where no cast function can return
+  NULL** (design 05 §3a, `postgres.totalCast`). The target must be one
+  of `castScalarTypes` written as the TWO-PART name `pg_catalog.<name>`
+  (`postgres.castScalarType`): the parser writes that for the SQL
+  spellings (`bigint`, `int`, `boolean`, `numeric`, `varchar(3)`,
+  `timestamp`, `interval` …) and an author can (`x::pg_catalog.text`).
+  A one-part name (`text`, `date`, `int8`, `uuid`, `timestamptz`, a
+  quoted `"bigint"`) is resolved by the session — `pg_temp`, or a schema
+  `search_path` puts before `pg_catalog`, takes it — so it is never a
+  known type, as target or as source; never resolve one through the
+  `-- @param` table (`typesByName`). Given such a target, the cast is
+  total directly over a string literal (input function plus the type's
+  own listed length coercion; NOT for a user type or domain, whose
+  length coercion is a user cast), or from a total argument whose type
+  the syntax fixes to one of `castScalarTypes` (`postgres.knownType`:
+  typed constants, NullTest/BooleanTest/EXISTS and BoolExpr over them,
+  such a cast again) to the same type or over a pair of `builtinCasts`.
+  A cast function can return NULL for a non-null argument:
+  `'null'::jsonb::int` on PostgreSQL 18, built-in
+  `'infinity'::timestamp::time`, and a user `CREATE CAST` wherever
+  pg_cast has no row for the pair — between two built-in types too,
+  which is also where the engine converts through I/O functions
+  (`1::pg_catalog.text` is NOT total). `builtinCasts`
+  (`cast_table.go`) is derived by `TestBuiltinCastTableMatchesServer`
+  (devdb; `SQLETCH_UPDATE_CASTTABLE=1` rewrites it): built-in pg_cast
+  rows between the listed types whose cast returned no NULL for the
+  test's sample values. Never add a pair by hand, never accept a pair
+  for being "between built-in types", and add a type to
+  `castScalarTypes` only with samples that reach every NULL its
+  built-in casts return. Never admit a column, an A_Expr (user
+  operators), COALESCE, a function call (`count`/`now` included: a user
+  function can take the name, and the facade has no catalog),
+  json/jsonb or a user type into a chain.
+  `TestCastTotality_UserCasts` and `TestCastTotality_ShadowedTypeNames`
+  hold the counterexamples; `TestCastTotality_Postgres18` runs on a
+  PostgreSQL 18 server (SQLETCH_TEST_PG18_DSN or a container).
 - **Nullability never narrows from guarded fragments.** The analyzer
   intentionally ignores guarded joins/predicates (review
   counterexamples F1a/F1b are permanent must-stay-nullable tests).
   "Guarded INNER join implies non-null FK" is per-shape UNSOUND.
+- **A foreign table's NOT NULL is never trusted** (design 05 §2a):
+  PostgreSQL does not check it, so a relation with a foreign table among
+  its inheritance descendants or partitions never narrows (FROM ONLY and
+  a skeleton IS NOT NULL excepted). `Catalog.ForeignDescendants` reads
+  it from `Catalog.Inherits` (a child that `Catalog.Tables` does not
+  hold); `nameKeys.unenforced` is the one place the analyzer asks, for
+  this and for `HasChildren`. A PostgreSQL catalog
+  without the inheritance record (`Catalog.Inheritance` 0) is unenforced
+  for EVERY table: never read an absent `Inherits` as "no descendants".
+  Hand-built PostgreSQL test catalogs set `Inheritance`.
+  `cli.catalogPredatesNullabilityRecord` is true for such a catalog
+  whatever nullability version it states: `generate` replaces it,
+  policies or not, and `check` reports SQLETCH207 (never per-file
+  SQLETCH323, and before any SQLETCH134 the missing record would cause).
+  The snapshot NAMES the foreign tables (`Catalog.ForeignTables`,
+  `cache.NullabilityVersion` 3): `nameKeys.tables` returns no certain
+  table for a name a foreign table may carry (unqualified: any schema),
+  because `Catalog.Lookup` would take it for a same-named table of
+  another schema.
 - **An aggregate without GROUP BY nulls every bare column** (design 05
   §2c): on SQLite and MySQL it returns a row even for no input, so it
   switches narrowing off (statement) or poisons (body exposing a column).
@@ -267,6 +322,21 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   go-mysql result strings are zero-copy over pooled buffers: anything
   retained past res.Close() must strings.Clone (a corrupted catalog
   silently un-marks null-extended tables).
+- **A not-null constraint that is not validated is nullable** (design 04,
+  catalog model; PostgreSQL 18 `NOT NULL … NOT VALID`): `attnotnull` is true while the
+  old rows keep their NULLs, so `postgres.snapshotQuery` also requires that
+  no `pg_constraint` row (`contype = 'n'`) of the column is unvalidated.
+  Never read `attnotnull` alone. The suites run on PostgreSQL 16:
+  `TestPostgres18NotValidNotNull` starts its own 18 server.
+- **PostgreSQL 18 `old`/`new` in RETURNING** (design 05 §3b): the server
+  reports `old.c`/`new.c` with the target table as source, but `old` is all
+  NULL for an INSERT (upserts included) and `new` for a DELETE.
+  `dialect.ReturningRows` reports the items, `nullability.absentRows`
+  makes them nullable (a star in the list: the whole statement). Every
+  reference counts, a name that stands alone included: a whole row hands
+  its columns on as `c(old)`, `(old::t).c`, a function argument. A relation
+  of the statement named `old`/`new` is that relation. The suites run on
+  PostgreSQL 16: `TestPostgres18ReturningOldNew` starts its own 18 server.
 - **Determinism everywhere**: byte-identical outputs for identical
   inputs (renderings, cache JSON, generated Go, composed SQL). Never
   range over a map into output without sorting.
@@ -282,7 +352,12 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
 
 - @when literals: string/integer/boolean; `=`/`!=` (`<>` alias);
   modeled as IfPresent items carrying value atoms so all downstream
-  machinery is shared.
+  machinery is shared. A @when parameter that also binds in SQL is
+  generated with the SQL type's Go type; `rules.CheckWhenLiterals`
+  (in `cli.resolvedChecks`, every dialect) requires the literal to
+  agree with it (SQLETCH211, design 04 §5). It decides from
+  `TypeMap.GoType` only — never add a per-dialect OID list; the Go
+  compiler is its oracle (`TestWhenLiteralAgreement_MatchesGoBuild`).
 - @filter-tree: one block per query (local restriction, documented in
   the spec); WHERE or HAVING conjunct slot, and the conjunct-anchor
   discipline is ENFORCED — directly after an unconditional `AND`,
@@ -295,6 +370,41 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   are constructor arguments, never struct fields; composition caches
   bind PLANS (positions), never values; generated code sets key.Trees
   before composing so OnQuery logs the `;t=` segment.
+  Owner decision 2026-12-29 (breaking, v0.x): generated code has ONE
+  TREE TYPE PER QUERY (`<Query><Param>`, a struct over `runtime.Tree`
+  whose first field `_ [0]*<itself>` makes the underlying types
+  distinct, so no conversion between two queries' types), and
+  `gen.And`/`gen.Or` are generic over one query's type. A leaf is a
+  predicate INDEX: never hand application code a bare `runtime.Tree`
+  again, and never give two queries' tree types one underlying type.
+  `TestGenerate_FilterTreeTypesArePerQuery` compiles the refusals.
+  Every package-level name a query generates is claimed in ONE registry
+  (`claimType`; `claimConst` for @choose/@order-by constants; the
+  `<query>Frags`/`<query>Shapes` table included): never emit a
+  package-level name that did not go through it (SQLETCH310).
+  `TestGenerate_EveryPackageLevelNameIsClaimed` parses the generated Go
+  and fails on an unclaimed one. Query names may be unexported, so a
+  function parameter can be spelled like a package-level name:
+  `shadowsPackageScope` decides the `Arg` suffix for method AND
+  constructor arguments.
+  Owner decision 2026-12-29: a combination without operands is never
+  the opt-out. `And()` = the zero Tree (ErrFilterRequired on
+  `@filter-tree!`); `Or()` = `ErrTreeEmptyOr` on required AND optional
+  trees, at any depth (it matches nothing and no FALSE rendering
+  exists; `checkCaps` refuses it on every entry point, after the caps).
+  Only `Unscoped()` renders TRUE on purpose.
+- Guarded fragments are anchored at BOTH ends (design 01 §5): the lifted
+  `AND`/comma in front, and `checkGuardTail` behind — the skeleton token
+  after `@endif`/`@end` must be one that cannot extend the fragment's
+  last node (SQLETCH008; per-slot whitelists, a following `@in` refused).
+  R1's conjunct membership compares expression STARTS on TiDB/rqlite and
+  cannot see a tail (`@endif IS NOT TRUE`), so never drop the lexical
+  check in favor of it. A join item can end in a relation name: a
+  keyword the dialect does not reserve is an ALIAS there, so it passes
+  only via `dialect.ReservedClauseKeywords` or after a depth-0 ON/USING
+  (`TestGuardTail_Counterexample_*` pins the words on the engines). A
+  comma is accepted after every join item: it ends the FROM item on
+  all three engines (`checkJoinTailComma`).
 - @order-by: verification = maximal + @default renderings only (plus the
   interactions below); the full permutation space is enumerated for
   exhaustive/property checks.
@@ -396,6 +506,15 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   (`dialect.ASCIILower` — PG downcases ASCII only, so `"É"` does not
   fold); Enforce also refuses a non-bare bound name (SQLETCH124),
   mirroring the weaver's SQLETCH125 (doc 14 §11.10).
+- Policy parameter roles (doc 14 §11.4): a query may share the policy
+  parameter's name only as a plain value parameter. Every other role
+  (@in list, guard, @when value, @choose/@order-by/@filter-tree control,
+  @predicate argument) is SQLETCH125, and Enforce never credits such a
+  query (SQLETCH124); `policy.policyParamRoleConflict` is the one
+  check both share. R9 runs on the UNWOVEN template and a woven bind
+  adds no `Occurrence`: a shared parameter is marked
+  `Param.PolicyBound` on the woven copy, and anything that judges a
+  parameter by its occurrences (doc-20 nullability) must read it.
 - Enforcement (SQLETCH124) re-derives conjunct presence from the woven
   template inside cli.resolvedChecks — do not "optimize" it into
   trusting the weaver's own record; catching weaver regressions is its
@@ -489,11 +608,50 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   need a database) treat a catalog without a record the declared
   policies read (view reads, inheritance) as missing, so it connects.
   Extend it with every new catalog record a policy check reads.
+- **A PostgreSQL snapshot rule that feeds nullability is versioned**
+  (design 04 §3): `cache.Catalog.Nullability` = `cache.NullabilityVersion`
+  (profile `dialect.NullabilityRecord`; MySQL/SQLite catalogs keep their
+  bytes). The fingerprint does not move when such a rule changes, so
+  `cli.catalogPredatesNullabilityRecord` makes `generate` (only generate,
+  with or without policies) treat a catalog of a lower version as missing:
+  it connects once and rewrites catalog, entries and code. Raise the
+  version with every change of what the snapshot reads for the analyzer
+  (a column's NOT NULL, a new record), regenerate
+  examples/postgres, and add an old-warm-cache case with
+  `runStaleNullabilityRecord` (internal/e2e). Never bump
+  `cache.FormatVersion` for this. Plain `check` and the LSP never
+  connect for it: `cli.staleCatalogDiag` reports SQLETCH207 once at
+  `catalog.json`, and `check` stops there (the SQLETCH323 comparison is
+  computed from the same old catalog and would pass or mislead).
+  `check --exhaustive` names both versions in SQLETCH205
+  (`nullabilityRecordDifference`, compared first).
 - `FuzzPolicyRelationCoverage` (testing.md §7.5) judges these rules
   against a model that hands rows to direct parents. Never compute its
   expectation with `SetInherits`/`InheritedFrom`/`SetViewReads` or a
   helper of `viewReadFor`; a new way two relations can share rows is
   added to the model (and to its PostgreSQL DDL) first.
+
+## Known decisions: unknown designated tables (doc 14 §19)
+
+- Owner decision 2026-12-29: a policy `tables:` name that matches no
+  relation of the snapshot and that no query of the run names is
+  SQLETCH136, an ERROR at the config path
+  (like SQLETCH303), once per (policy, name). `policy.UnknownDesignations`
+  judges the policy set against a `CatalogRelations` and ALL queries,
+  so it runs once beside the `cli.resolvedChecks` loop (`pipeline.Run`
+  and every OfflineChecker Check), never per query, and not at all
+  without a catalog.
+- A name matches through the "may" key, in any schema, against tables,
+  views and inheritance-only relations (`CatalogRelations.named`): the
+  comparison `Policy.designates` uses. Never report a name that some
+  server configuration matches to a relation.
+- The snapshot is not every relation a query can read (a standalone
+  PostgreSQL foreign table, a MySQL table of another database): a name
+  some rendering reads or writes (`Tree.DeepTables()`, "may" key,
+  collected by `cli.queriedRelations` for both callers) is known. The
+  queries are read only when the snapshot lacks a name, and the editor
+  reports nothing unless it sees every query (a file with scan errors
+  hides its relations). Never judge from the snapshot alone again.
 
 ## Known decisions: set-operation branch weaving (doc 14 §13)
 
@@ -603,7 +761,13 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   identifier-comparison section) — never fold its names with
   `strings.ToLower`. devdb DSN
   is a file path resolved config-relative via `cli.sqliteDSNPath`
-  (`:memory:` and `file:` URIs pass through), reset = drop all
+  (`:memory:`, absolute and in-memory `file:` URIs pass through; a
+  plain path is handed over ABSOLUTE — joined to a relative `cfg.Dir`,
+  `./file:..%2Fx.db` would start with `file:` and be read as a URI; a
+  relative `file:` URI is rebuilt as `file:///<absolute path>` — never
+  from a relative `cfg.Dir`, which SQLite reads as an authority and opens
+  at the filesystem root; `config.ParseSQLiteFileURI` is the one
+  classifier Load's SQLETCH306 check and the resolver share), reset = drop all
   tables/views, version pin compares dotted prefix ("3.50" vs
   "3.50.x").
   In-process ⇒ host filesystem: `sqlite.Restrict` (LIMIT_ATTACHED=0 +
@@ -816,6 +980,26 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   config key): warning + adopt. Absent record = adopt silently, so
   pre-existing committed caches keep working.
 
+## Known decisions: committed-cache re-verification (SQLETCH205, design 04 §4.1)
+
+- `check --exhaustive` is the ONE command that compares the committed
+  cache's content with the database: catalog vs a live snapshot, every
+  hit vs a fresh Describe, as store bytes (`cli.verifyCommittedCache`).
+  It runs before the epoch flow can adopt a snapshot or fill a miss and
+  writes nothing: a mismatch must leave the committed tree as it was,
+  a missing `env.json` included (`acquireOracle` adopts the server
+  record only after the verification passed; SQLETCH203 stays on connect).
+  Plain `check`, the LSP and `generate` do not verify.
+- PostgreSQL compares through `postgres.EpochNeutral` (the driver's
+  `epochNeutral` hook): relation and user-defined type OIDs differ in
+  every reset database. The rewritten values resolve in no catalog —
+  never feed them to anything but this comparison, and never "fix" a
+  false mismatch by dropping a field from the comparison.
+- The hint says "delete the named file, run `sqletch generate`": a
+  present, rightly keyed file is a hit a warm generate never rewrites.
+  An entry whose source RELATION differs on PostgreSQL names
+  `catalog.json` too: the neutral form hides an edited `tables[].oid`.
+
 ## Known decisions: multi-target output (doc 19)
 
 - `sqletch.yaml` carries `targets:` — a LIST of (queries, output)
@@ -926,9 +1110,37 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
 - The EXPLAIN prefix is a constant from `runtime.ExplainStatement`'s
   closed table — never caller text. ANALYZE wraps EVERY statement (not
   just DML; a SELECT can call side-effecting functions) in a
-  rolled-back tx, a savepoint inside a caller's tx (pgx `Tx.Begin`;
-  database/sql `SAVEPOINT sqletch_explain`); no tx ⇒ `ErrExplainNoTx`.
+  rolled-back tx, a savepoint inside a caller's tx (`pgx.Tx` and
+  `*sql.Tx`: the statements of `runtime.ExplainSavepoint`, rollback
+  then release); no tx ⇒ `ErrExplainNoTx`. The savepoint name is new
+  per call (reserved prefix `sqletch_explain_` + 32 random hex digits):
+  MySQL REPLACES a savepoint whose name is set again and PostgreSQL
+  hides the older one, so never emit a fixed name, never build one
+  from caller text, and never use pgx `Tx.Begin` on a caller's
+  `pgx.Tx` (its `sp_<n>` savepoint stays set after the rollback).
   SQLite: ANALYZE ⇒ `ErrExplainUnsupported` before any DB work.
+- Every ANALYZE scope ends through `runtime.ExplainRollback` (design 22
+  §6.2): the rollback runs under `WithTimeout(WithoutCancel(ctx),
+  runtime.ExplainRollbackTimeout)` (30s), called on the CALLER's
+  goroutine and waited for — never run a caller's `pgx.Tx`/`*sql.Tx`
+  rollback on another goroutine (a `pgx.Tx` allows no concurrent
+  calls, and the caller rolls back next). Only sqletch's OWN
+  database/sql transaction, whose `sql.Tx.Rollback` takes no context,
+  goes through `runtime.ExplainDetachedRollback` and can be left
+  running at the deadline (`ErrExplainRollbackAbandoned` beside
+  `ErrExplainRollback`; wrap it nowhere else). A rollback that fails or
+  times out is ALWAYS reported as `ErrExplainRollback`, joined with
+  the EXPLAIN's error when there is one. Never go back to reporting it
+  only when the EXPLAIN succeeded: inside a caller's transaction the
+  caller would commit the explained statement. A successful rollback
+  leaves the driver's error unchanged. `sql.ErrTxDone` is NOT exempt:
+  it does not say whether a caller's `*sql.Tx` was committed or rolled
+  back. sqletch's own database/sql transaction is begun through
+  `runtime.ExplainOwnTx`, under a context the call's cancellation does
+  not end once `BeginTx` has returned: database/sql would otherwise
+  roll it back itself and drop the rollback's error. Never begin it
+  under the call's context. Both sentinels
+  are no pre-SQL rejections: no observer event, no otel label.
 - `codegen.Options.Explain` must be set for StyleQuestion (MySQL and
   SQLite share it); zero is only inferred as PostgreSQL for
   StyleDollar. `opts` is reserved in `argIdent`; `explain`/`explainTx`
@@ -936,6 +1148,46 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
 - MySQL 8.4 server behaviors are passed through, not second-guessed:
   TREE prints `<not executable by iterator executor>` for single-table
   UPDATE/DELETE; `EXPLAIN ANALYZE FORMAT=JSON` is ERROR 1235 by default.
+
+## Known decisions: generated-code currency (design 07 §2.1)
+
+- Owner decision 2026-12-29: `check` (and `--exhaustive`) compares the
+  files `generate` would write with the files on disk: SQLETCH323, an
+  ERROR, once per out-of-date, missing or leftover `*.gen.go` file, at
+  that file. A policy added to sqletch.yaml without a re-run of
+  `generate` used to leave unscoped code under a green check. A project
+  that never generated fails; tests that only want "the pipeline, no
+  writes" generate first.
+- `cli.staleGenerated` reads the SAME `codegen.Generate` result the
+  write loop in `pipeline.Run` uses: never produce the compared bytes
+  another way, and keep it in step with `removeStaleGenerated`
+  (leftovers are reported exactly where generate sweeps). Byte equality
+  of whole files, no normalization.
+- Read-only, no database: a warm check stays offline. Reported only
+  when no target has an error. The LSP does not run it.
+
+## Known decisions: MySQL sql_mode check (design 06 §2.1, 04 §2.3)
+
+- sqletch reads MySQL statements under the default `sql_mode`.
+  `runtime.MySQLParseModes` is the CLOSED list of modes that change the
+  parse: ANSI_QUOTES, NO_BACKSLASH_ESCAPES, PIPES_AS_CONCAT,
+  HIGH_NOT_PRECEDENCE, IGNORE_SPACE, REAL_AS_FLOAT. A mode joins it
+  when the server's lexer or parser reads the same bytes as another
+  token, tree, function or type (REAL_AS_FLOAT: the type name REAL),
+  shown by an executed statement whose result differs
+  (`TestMySQLSQLModeChangesMeaning`, devdb, which also classifies every
+  8.4 mode); modes that act after the parse (values, errors) stay
+  out. Whole comma-separated names are matched, never substrings.
+- Generated MySQL packages carry `(*Queries).CheckSQLMode(ctx)`
+  (wraps `runtime.ErrMySQLSQLMode`). It is opt-in: never call it from
+  `New` or a query method, never add it to `Querier`. It proves one
+  session at one moment; the docs must not claim more (the pool rule is
+  "sql_mode in the DSN + check at startup"). `CheckSQLMode` is in
+  `queriesMethodNames` (SQLETCH307) for every dialect.
+- The dev database is held to the same list: `devdb.acquireMySQL`
+  refuses such a session before the reset AND after the schema
+  statements, which run on the oracle's session
+  (`*devdb.SQLModeError` → SQLETCH206 via `cli.sqlModeDiag`).
 
 ## Known decisions: server_version_file (design 07 §1.1)
 
@@ -952,6 +1204,23 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
 - Both sources are held to the image-tag alphabet (1-64 ASCII
   `[A-Za-z0-9._-]`, alphanumeric first, SQLETCH301): the value is
   spliced into the container image reference.
+
+## Known decisions: dev-database container exposure (design 04 §2.2)
+
+- Containers sqletch starts publish their ports on 127.0.0.1 and get a
+  random password per container (128 bits, hex); `devdb/container.go`
+  is the one place for both. Never bring back a fixed password in
+  production code; a test helper may keep one only with the
+  `devdb.LoopbackPublish` customizer.
+- The loopback binding applies only when testcontainers' own
+  `DaemonHost` is `localhost` or a loopback address. Any other host
+  (remote daemon, docker-in-docker) keeps all interfaces: a loopback
+  port there is unreachable from the sqletch process. Do not bind
+  unconditionally.
+- The password must not reach an error, a diagnostic, the cache or
+  generated code (`TestDevContainer_PasswordNeverPrinted`); never wrap
+  a container DSN into an error text. Ryuk's port is testcontainers'
+  and stays as it is (documented limit).
 
 ## Known decisions: PostgreSQL dev-database DSN policy (design 07, audit F4)
 
@@ -1040,6 +1309,22 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   `"COUNT"` / unquoted `mİn` are user functions — lowering them narrowed
   NULL results on a real server), MySQL/SQLite `dialect.ASCIILower`
   (MySQL 8.4 matches builtins ASCII-only). Never TiDB's `FnName.L`.
+- A builtin name grants only while no user function carries it (design
+  05 §2b): on PostgreSQL `count(bigint)` beats `count("any")` for an
+  unqualified call. The snapshot records the collisions
+  (`cache.Catalog.ShadowedBuiltins`, omitempty: catalogs without one
+  keep their bytes; `cache.NullabilityVersion` 2 says the snapshot looked) for the names in `dialect.NullabilityBuiltins`; a
+  name added to `funcWhitelist`/`strictAggs` must be added there too
+  (`TestNullabilityBuiltinsCoverEveryGrantingName`). MySQL needs no
+  record (`TestMySQLStoredFunctionNeverShadowsBuiltin`). The snapshot
+  finds user functions by `pg_proc.oid >= 16384`, never by schema (a
+  superuser can create one in `pg_catalog`) and never by `prokind`.
+- PostgreSQL reads `f(x)` as the field `x.f` when no function `f` takes
+  a row `x` (`now(s)`, `max(b.p)` over a composite column): a
+  `TargetItem.FieldCall` grants under a builtin name only over a catalog
+  column of a built-in type (`instanceResolver.scalarColumn`); `count`
+  takes "any" and is exempt. A name added to the whitelists needs the
+  same question: which argument types does the builtin take?
 - Type names (2026-11-21): `TypeByName` on all three dialects and SQLite
   `AffinityRef` (engine decltypes) fold with `dialect.ASCIILower` /
   `ASCIIUpper` — `İnt4`/`bİgint` are unknown types (SQLETCH311), and
@@ -1067,6 +1352,27 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   checked. UNqualified refs inside subquery scopes are still skipped
   (bare-column innermost resolution unmodeled). The exhaustive/property
   tests are the backstop.
+- R3 also judges references to a relation that name no column (design 03
+  §6): the facades report `alias.*` (`ColRef.Star`) and the statement's
+  own locking list (`ColRef.Relation`, PG and MySQL), and a bare name
+  that is no catalog column is the relation's row where
+  `dialect.RowReferences` says so (PostgreSQL only: SQLite reads `"o"`
+  as a string). The engine reads a column first: a relation whose columns
+  the catalog does not give (derived table, CTE, column alias list) and
+  that is in every shape keeps the name unreported. An output alias takes
+  a bare name from R3 ONLY at a position a facade reports
+  (`Tree.OrderByNameLocs` / `GroupByNameLocs`: a statement-level item
+  that is the name and nothing else): WHERE, HAVING, the select list and
+  ORDER BY/GROUP BY expressions read the FROM clause on every engine.
+  Never exempt by alias name alone, or by a clause-wide location. A
+  relation of unknown columns suppresses the row reading only when it can
+  define the name (`resolver.mayDefine`: not a derived table whose select
+  list states other names, not the table function holding the reference)
+  and is in every shape; a schema-qualified star in a subquery is the
+  scope's only when `DeepTables` shows a further table of that name
+  (`resolver.starInScope`: it passes by an alias of that spelling). Never report the row reading without that
+  check (false SQLETCH115), and never drop the top-level `alias.*` skip
+  (R2 owns it).
 - Indeterminate-parameter detection covers SQLSTATE 42P18 and 42725;
   bare `SELECT $1` is NOT an error on modern PostgreSQL.
 - The numeric OID maps to float64 (lossy, documented in typemap.go).

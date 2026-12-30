@@ -28,45 +28,63 @@ var filterUsersFrags = []runtime.Frag{
 	{Kind: runtime.Skel, Text: "\nORDER BY u.id\nLIMIT :limit;\n\n", ParamSpans: []runtime.Span{{Start: 21, End: 27}}, ParamIdx: []int16{3}},
 }
 
+// FilterUsersScope is a filter tree over the predicates of @filter-tree(scope) in FilterUsers.
+// Build one with the FilterUsers… constructors and combine them with And / Or;
+// a tree of another query is a different type, does not compile here,
+// and cannot be converted to this one.
+type FilterUsersScope struct {
+	_    [0]*FilterUsersScope
+	tree runtime.Tree
+}
+
+// IsZero reports whether t is the zero value: no tree was supplied.
+func (t FilterUsersScope) IsZero() bool { return t.tree.IsZero() }
+
+func (t FilterUsersScope) filterTree() runtime.Tree { return t.tree }
+
+func (FilterUsersScope) ofFilterTree(t runtime.Tree) FilterUsersScope {
+	return FilterUsersScope{tree: t}
+}
+
 // FilterUsersTenant builds the "tenant" predicate of @filter-tree(scope).
-func FilterUsersTenant(scopeTenantID int64) runtime.Tree {
-	return runtime.NewLeaf(0, scopeTenantID)
+func FilterUsersTenant(scopeTenantID int64) FilterUsersScope {
+	return FilterUsersScope{tree: runtime.NewLeaf(0, scopeTenantID)}
 }
 
 // FilterUsersStatusEq builds the "status_eq" predicate of @filter-tree(scope).
-func FilterUsersStatusEq(scopeStatus string) runtime.Tree {
-	return runtime.NewLeaf(1, scopeStatus)
+func FilterUsersStatusEq(scopeStatus string) FilterUsersScope {
+	return FilterUsersScope{tree: runtime.NewLeaf(1, scopeStatus)}
 }
 
 // FilterUsersEmailPrefix builds the "email_prefix" predicate of @filter-tree(scope).
-func FilterUsersEmailPrefix(scopePrefix string) runtime.Tree {
-	return runtime.NewLeaf(2, scopePrefix)
+func FilterUsersEmailPrefix(scopePrefix string) FilterUsersScope {
+	return FilterUsersScope{tree: runtime.NewLeaf(2, scopePrefix)}
 }
 
 // FilterUsersUnscoped is the explicit, greppable opt-out: it renders TRUE.
-func FilterUsersUnscoped() runtime.Tree { return runtime.Unscoped() }
+func FilterUsersUnscoped() FilterUsersScope { return FilterUsersScope{tree: runtime.Unscoped()} }
 
 // scope is required (@filter-tree!; FilterUsersUnscoped() opts out).
-func (q *Queries) FilterUsers(ctx context.Context, scope runtime.Tree, arg FilterUsersParams) ([]FilterUsersRow, error) {
+func (q *Queries) FilterUsers(ctx context.Context, scope FilterUsersScope, arg FilterUsersParams) ([]FilterUsersRow, error) {
 	var key runtime.ShapeKey
 	if scope.IsZero() {
 		q.observeReject(ctx, "FilterUsers", runtime.ErrFilterRequired)
 		return nil, runtime.ErrFilterRequired
 	}
-	sqlText, binds, err := q.cache.GetTreeStyle(runtime.StyleQuestion, "FilterUsers", filterUsersFrags, key, scope, runtime.TreeCaps{MaxNodes: 32, MaxDepth: 8})
+	sqlText, binds, err := q.cache.GetTreeStyle(runtime.StyleQuestion, "FilterUsers", filterUsersFrags, key, scope.tree, runtime.TreeCaps{MaxNodes: 32, MaxDepth: 8})
 	if err != nil {
 		q.observeReject(ctx, "FilterUsers", err)
 		return nil, err
 	}
-	args := runtime.ResolveArgs(binds, []any{nil /* predicate arg */, nil /* predicate arg */, nil /* predicate arg */, arg.Limit}, runtime.TreeArgs(scope))
-	q.hookTree(key, scope, sqlText)
+	args := runtime.ResolveArgs(binds, []any{nil /* predicate arg */, nil /* predicate arg */, nil /* predicate arg */, arg.Limit}, runtime.TreeArgs(scope.tree))
+	q.hookTree(key, scope.tree, sqlText)
 	var execStart time.Time
 	if q.obs.Load() != nil {
 		execStart = time.Now()
 	}
 	rows, err := q.db.QueryContext(ctx, sqlText, args...)
 	if err != nil {
-		q.observeExecTree(ctx, "FilterUsers", key, scope, execStart, -1, err)
+		q.observeExecTree(ctx, "FilterUsers", key, scope.tree, execStart, -1, err)
 		return nil, err
 	}
 	defer rows.Close()
@@ -74,28 +92,30 @@ func (q *Queries) FilterUsers(ctx context.Context, scope runtime.Tree, arg Filte
 	for rows.Next() {
 		var i FilterUsersRow
 		if err := rows.Scan(&i.ID, &i.Email); err != nil {
-			q.observeExecTree(ctx, "FilterUsers", key, scope, execStart, -1, err)
+			q.observeExecTree(ctx, "FilterUsers", key, scope.tree, execStart, -1, err)
 			return nil, err
 		}
 		items = append(items, i)
 	}
-	q.observeExecTree(ctx, "FilterUsers", key, scope, execStart, int64(len(items)), rows.Err())
+	q.observeExecTree(ctx, "FilterUsers", key, scope.tree, execStart, int64(len(items)), rows.Err())
 	return items, rows.Err()
 }
 
 // ExplainFilterUsers EXPLAINs the statement FilterUsers would send for these
 // arguments instead of executing it (design doc 22); with
-// opts.Analyze it runs inside a transaction that is rolled back.
-func (q *Queries) ExplainFilterUsers(ctx context.Context, scope runtime.Tree, arg FilterUsersParams, opts runtime.ExplainOptions) (runtime.Plan, error) {
+// opts.Analyze it runs inside a transaction that is rolled back. On a
+// Queries bound by WithTx that is a savepoint of your transaction: use
+// the transaction for nothing else until the call returns.
+func (q *Queries) ExplainFilterUsers(ctx context.Context, scope FilterUsersScope, arg FilterUsersParams, opts runtime.ExplainOptions) (runtime.Plan, error) {
 	var key runtime.ShapeKey
 	if scope.IsZero() {
 		return runtime.Plan{}, runtime.ErrFilterRequired
 	}
-	sqlText, binds, err := q.cache.GetTreeStyle(runtime.StyleQuestion, "FilterUsers", filterUsersFrags, key, scope, runtime.TreeCaps{MaxNodes: 32, MaxDepth: 8})
+	sqlText, binds, err := q.cache.GetTreeStyle(runtime.StyleQuestion, "FilterUsers", filterUsersFrags, key, scope.tree, runtime.TreeCaps{MaxNodes: 32, MaxDepth: 8})
 	if err != nil {
 		return runtime.Plan{}, err
 	}
-	args := runtime.ResolveArgs(binds, []any{nil /* predicate arg */, nil /* predicate arg */, nil /* predicate arg */, arg.Limit}, runtime.TreeArgs(scope))
-	key.Trees = []string{scope.Encode()}
+	args := runtime.ResolveArgs(binds, []any{nil /* predicate arg */, nil /* predicate arg */, nil /* predicate arg */, arg.Limit}, runtime.TreeArgs(scope.tree))
+	key.Trees = []string{scope.tree.Encode()}
 	return q.explain(ctx, "FilterUsers", key.String(), opts, sqlText, args)
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,6 +45,15 @@ func AcquireSQLite(ctx context.Context, cfg Config) (*sqlite3.Conn, func(), erro
 	if err := ctx.Err(); err != nil {
 		return nil, func() {}, err
 	}
+	// The user-supplied-DSN guard reads the configuration only, so it
+	// refuses before the engine opens the path: opening a path that
+	// does not exist creates the file. `:memory:` holds no persistent
+	// data — there is nothing to destroy and nothing of the developer's
+	// to describe — and an empty DSN is the self-provisioned temp file;
+	// both are exempt.
+	if cfg.DSN != ":memory:" && cfg.guardReset() {
+		return nil, func() {}, &DestructiveResetError{Server: "SQLite"}
+	}
 	removeDir := func() {}
 	path := cfg.DSN
 	if path == "" {
@@ -55,6 +65,14 @@ func AcquireSQLite(ctx context.Context, cfg Config) (*sqlite3.Conn, func(), erro
 		path = filepath.Join(dir, "dev.sqlite")
 	}
 
+	// The driver runs a DSN's `_pragma` parameters inside Open: before
+	// the restriction below. They are taken
+	// out of the URI here and run further down, once both are in place.
+	path, pragmas, err := splitDSNPragmas(path)
+	if err != nil {
+		removeDir()
+		return nil, func() {}, fmt.Errorf("open SQLite dev database: %w", err)
+	}
 	conn, err := sqlite3.Open(path)
 	if err != nil {
 		removeDir()
@@ -88,13 +106,16 @@ func AcquireSQLite(ctx context.Context, cfg Config) (*sqlite3.Conn, func(), erro
 		}
 	}
 
-	if hasSchema(cfg.SchemaSQL) {
-		// `:memory:` holds no persistent data — a reset can destroy
-		// nothing, so it is exempt from the user-supplied-DSN guard.
-		if cfg.DSN != ":memory:" && cfg.guardReset() {
+	// A DSN pragma can write to the database (user_version,
+	// journal_mode, …), so it runs only past the guard above.
+	for _, p := range pragmas {
+		if err := execDSNPragma(conn, guard, p); err != nil {
 			closeAll()
-			return nil, func() {}, &DestructiveResetError{Server: "SQLite"}
+			return nil, func() {}, fmt.Errorf("database.dsn _pragma=%s: %w", p, err)
 		}
+	}
+
+	if hasSchema(cfg.SchemaSQL) {
 		if err := resetSQLite(conn); err != nil {
 			closeAll()
 			return nil, func() {}, fmt.Errorf("reset dev database schema: %w", err)
@@ -113,6 +134,67 @@ func AcquireSQLite(ctx context.Context, cfg Config) (*sqlite3.Conn, func(), erro
 		}
 	}
 	return conn, closeAll, nil
+}
+
+// splitDSNPragmas takes the `_pragma` parameters out of a `file:` URI
+// and returns them in order with the URI that is left. It reads the
+// query the way the driver does (url.Parse, url.ParseQuery), so what it
+// finds is what the driver would have run; a query the driver cannot
+// parse is an error. A DSN without a `_pragma` is returned unchanged.
+func splitDSNPragmas(dsn string) (string, []string, error) {
+	if !strings.HasPrefix(dsn, "file:") {
+		return dsn, nil, nil
+	}
+	u, err := url.Parse(dsn)
+	if err != nil {
+		return "", nil, err
+	}
+	q, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return "", nil, err
+	}
+	pragmas := q["_pragma"]
+	if len(pragmas) == 0 {
+		return dsn, nil, nil
+	}
+	// The other parameters keep their spelling.
+	var rest []string
+	for pair := range strings.SplitSeq(u.RawQuery, "&") {
+		key, _, _ := strings.Cut(pair, "=")
+		if k, err := url.QueryUnescape(key); err == nil && k == "_pragma" {
+			continue
+		}
+		rest = append(rest, pair)
+	}
+	u.RawQuery = strings.Join(rest, "&")
+	u.ForceQuery = false
+	return u.String(), pragmas, nil
+}
+
+// execDSNPragma runs one `_pragma` value as exactly one PRAGMA
+// statement on the restricted connection.
+func execDSNPragma(conn *sqlite3.Conn, guard *sqlite.Guard, pragma string) error {
+	stmt, tail, err := conn.Prepare("PRAGMA " + pragma)
+	if err != nil {
+		return guard.Refusal(err)
+	}
+	if stmt == nil {
+		return errors.New("not a statement")
+	}
+	if strings.Trim(tail, " \t\r\n;") != "" {
+		_ = stmt.Close()
+		return errors.New("more than one statement")
+	}
+	for stmt.Step() {
+	}
+	err = stmt.Err()
+	if cerr := stmt.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return guard.Refusal(err)
+	}
+	return nil
 }
 
 func querySQLiteVersion(conn *sqlite3.Conn) (string, error) {

@@ -31,6 +31,12 @@ func New(db DBTX) *Queries {
 	return &Queries{db: db, cache: runtime.NewComposedCache(256)}
 }
 
+// WithTx returns a Queries that runs on tx. Where the database has
+// EXPLAIN ANALYZE, an Explain method called with opts.Analyze on it
+// executes its statement between a savepoint and the rollback to that
+// savepoint, and the rollback undoes everything the transaction did in
+// between. Wait for such a call to return before you run another query
+// or Explain, or Commit or Rollback, on the same transaction.
 func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 	nq := &Queries{db: tx, cache: q.cache}
 	if p := q.onQuery.Load(); p != nil {
@@ -172,9 +178,31 @@ var ShapeSpace = map[string]runtime.ShapeSpaceInfo{
 	"UsersInStatuses": {Enumerable: 1, Exact: true, Unbounded: true},
 }
 
+// filterTreeOf is a query's own @filter-tree type.
+type filterTreeOf[T any] interface {
+	filterTree() runtime.Tree
+	ofFilterTree(runtime.Tree) T
+}
+
 // And / Or combine @filter-tree predicates built with the generated
-// per-query constructors.
-var (
-	And = runtime.And
-	Or  = runtime.Or
-)
+// per-query constructors. Every operand is of one query's tree type,
+// which is also the result's type: predicates of two queries do not
+// combine, and a call without operands does not compile.
+func And[T filterTreeOf[T]](ts ...T) T {
+	var zero T
+	return zero.ofFilterTree(runtime.And(filterTrees(ts)...))
+}
+
+// Or is And's disjunctive counterpart.
+func Or[T filterTreeOf[T]](ts ...T) T {
+	var zero T
+	return zero.ofFilterTree(runtime.Or(filterTrees(ts)...))
+}
+
+func filterTrees[T filterTreeOf[T]](ts []T) []runtime.Tree {
+	out := make([]runtime.Tree, len(ts))
+	for i, t := range ts {
+		out[i] = t.filterTree()
+	}
+	return out
+}

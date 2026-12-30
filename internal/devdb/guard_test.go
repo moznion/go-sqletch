@@ -3,7 +3,12 @@ package devdb
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io/fs"
+	"net"
+	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	sqlite3 "github.com/ncruces/go-sqlite3"
@@ -146,5 +151,140 @@ func TestAcquireSQLite_MemoryExemptFromGuard(t *testing.T) {
 	}
 	if conn == nil {
 		t.Fatal("nil connection")
+	}
+}
+
+// The guard does not depend on the schema: schema files that hold no
+// statement reset nothing, but the run would still describe queries
+// against whatever the database contains and record its tables in the
+// committed catalog. A user-supplied DSN is refused all the same.
+func TestAcquireSQLite_UserDSNRefusedWithoutSchema(t *testing.T) {
+	for name, schema := range map[string][]string{
+		"no input":         nil,
+		"empty input":      {""},
+		"whitespace input": {" \n\t", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "dev.sqlite")
+			seedSQLite(t, path)
+
+			conn, cleanup, err := AcquireSQLite(context.Background(), Config{DSN: path, SchemaSQL: schema})
+			cleanup()
+
+			var dre *DestructiveResetError
+			if !errors.As(err, &dre) {
+				t.Fatalf("want *DestructiveResetError, got %v (conn %v)", err, conn)
+			}
+			if dre.Server != "SQLite" {
+				t.Errorf("Server = %q, want SQLite", dre.Server)
+			}
+			if !sqliteHasTable(t, path, "keep") {
+				t.Error("pre-existing data was destroyed despite the refusal")
+			}
+		})
+	}
+}
+
+// With the opt-in and no statement to apply, the database is used as it
+// is: nothing is reset.
+func TestAcquireSQLite_UserDSNWithoutSchemaAllowedByFlag(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dev.sqlite")
+	seedSQLite(t, path)
+
+	conn, cleanup, err := AcquireSQLite(context.Background(), Config{DSN: path, AllowDestructive: true})
+	defer cleanup()
+	if err != nil || conn == nil {
+		t.Fatalf("AcquireSQLite with --allow-destructive: %v", err)
+	}
+	if !sqliteHasTable(t, path, "keep") {
+		t.Error("a run without schema statements must not reset the database")
+	}
+}
+
+func TestAcquireSQLite_MemoryExemptWithoutSchema(t *testing.T) {
+	conn, cleanup, err := AcquireSQLite(context.Background(), Config{DSN: ":memory:"})
+	defer cleanup()
+	if err != nil || conn == nil {
+		t.Fatalf(":memory: must not be gated: %v", err)
+	}
+}
+
+// dialCounter listens on loopback and counts the connections it is
+// offered: the server's own account of whether sqletch dialed.
+func dialCounter(t *testing.T) (addr *net.TCPAddr, dials *atomic.Int32) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	dials = new(atomic.Int32)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			dials.Add(1)
+			_ = c.Close()
+		}
+	}()
+	return ln.Addr().(*net.TCPAddr), dials
+}
+
+// On the server dialects the refusal comes before the dial: without the
+// opt-in nothing of a user-supplied DSN is used, so no ambient password
+// is offered to the server it names. With and without schema statements.
+func TestAcquire_UserDSNRefusedBeforeDial(t *testing.T) {
+	for name, schema := range map[string][]string{
+		"schema":    {"CREATE TABLE users (id int)"},
+		"no schema": {""},
+	} {
+		t.Run("PostgreSQL/"+name, func(t *testing.T) {
+			addr, dials := dialCounter(t)
+			dsn := fmt.Sprintf("postgres://dev@127.0.0.1:%d/app?sslmode=disable&connect_timeout=2", addr.Port)
+			_, cleanup, err := Acquire(context.Background(), Config{DSN: dsn, SchemaSQL: schema})
+			cleanup()
+			var dre *DestructiveResetError
+			if !errors.As(err, &dre) || dre.Server != "PostgreSQL" {
+				t.Fatalf("want *DestructiveResetError for PostgreSQL, got %v", err)
+			}
+			if n := dials.Load(); n != 0 {
+				t.Errorf("the refused DSN was dialed %d time(s)", n)
+			}
+		})
+		t.Run("MySQL/"+name, func(t *testing.T) {
+			addr, dials := dialCounter(t)
+			dsn := fmt.Sprintf("dev:pw@tcp(127.0.0.1:%d)/app", addr.Port)
+			_, cleanup, err := AcquireMySQL(context.Background(), Config{DSN: dsn, SchemaSQL: schema})
+			cleanup()
+			var dre *DestructiveResetError
+			if !errors.As(err, &dre) || dre.Server != "MySQL" {
+				t.Fatalf("want *DestructiveResetError for MySQL, got %v", err)
+			}
+			if n := dials.Load(); n != 0 {
+				t.Errorf("the refused DSN was dialed %d time(s)", n)
+			}
+		})
+	}
+}
+
+// The guard decides from the configuration alone, so it must refuse
+// before the engine opens the path: opening creates the file.
+func TestAcquireSQLite_RefusalCreatesNoFile(t *testing.T) {
+	for _, schema := range [][]string{{"CREATE TABLE users (id INTEGER PRIMARY KEY)"}, nil} {
+		path := filepath.Join(t.TempDir(), "absent.sqlite")
+		conn, cleanup, err := AcquireSQLite(context.Background(), Config{DSN: path, SchemaSQL: schema})
+		cleanup()
+		if conn != nil {
+			t.Fatalf("schema %v: got a connection despite the refusal", schema)
+		}
+		var dre *DestructiveResetError
+		if !errors.As(err, &dre) {
+			t.Fatalf("schema %v: want *DestructiveResetError, got %v", schema, err)
+		}
+		if _, statErr := os.Stat(path); !errors.Is(statErr, fs.ErrNotExist) {
+			t.Errorf("schema %v: the refused acquisition left a file behind (stat: %v)", schema, statErr)
+		}
 	}
 }

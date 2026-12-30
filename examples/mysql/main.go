@@ -90,7 +90,7 @@ func main() {
 	// Omitting the scope does not compile, and neither does passing nil
 	// (the argument is a value type). The zero Tree is the only way left
 	// to arrive here without a decision, and it is refused.
-	_, err = q.FilterUsers(ctx, runtime.Tree{}, gen.FilterUsersParams{Limit: 10})
+	_, err = q.FilterUsers(ctx, gen.FilterUsersScope{}, gen.FilterUsersParams{Limit: 10})
 	if !errors.Is(err, runtime.ErrFilterRequired) {
 		log.Fatalf("expected ErrFilterRequired, got %v", err)
 	}

@@ -215,6 +215,24 @@ func TablesInherit(profile LexerProfile) bool {
 	return ok && p.TableInheritance()
 }
 
+// NullabilityRecord is implemented by lexer profiles whose catalog
+// snapshot states under which rules it read the facts the nullability
+// analyzer narrows from (cache.Catalog.Nullability, PostgreSQL). A
+// committed catalog of such a dialect with a version below
+// cache.NullabilityVersion was taken under older rules; generate takes
+// the snapshot again. MySQL and SQLite catalogs carry no such record
+// and leave it unimplemented.
+type NullabilityRecord interface {
+	NullabilityRecord() bool
+}
+
+// RecordsNullability reports whether profile's catalog snapshot carries
+// the nullability record.
+func RecordsNullability(profile LexerProfile) bool {
+	p, ok := profile.(NullabilityRecord)
+	return ok && p.NullabilityRecord()
+}
+
 // TrailingJoinQual is implemented by lexer profiles whose dialect allows
 // a join qualification (ON/USING) only directly after the join's right
 // operand, and allows EVERY join to have none — an outer join included
@@ -280,6 +298,26 @@ type NamedProvenance interface {
 func ProvenanceIsNamed(profile LexerProfile) bool {
 	p, ok := profile.(NamedProvenance)
 	return ok && p.NamedProvenance()
+}
+
+// RowReferences is implemented by lexer profiles whose engine reads an
+// unqualified name that is no column as the row of the FROM item of that
+// name (PostgreSQL: `WHERE o IS NOT NULL`, `count(o)`, `to_jsonb(o)`,
+// `(o).name`, `name(o)`). A column of that name always wins. MySQL and
+// SQLite read such a name only as a column (SQLite also reads a
+// double-quoted one as a string), so they leave it unimplemented.
+type RowReferences interface {
+	// RowReference reports whether name, as the parser returns it, can be
+	// read as a row. It cannot when the engine gives every table a column
+	// of that name (a system column).
+	RowReference(name string) bool
+}
+
+// NameReadsRow reports whether profile's engine can read the unqualified
+// name, when it is no column, as the row of a relation.
+func NameReadsRow(profile LexerProfile, name string) bool {
+	p, ok := profile.(RowReferences)
+	return ok && p.RowReference(name)
 }
 
 // LexError is returned for unterminated strings/comments; the scanner

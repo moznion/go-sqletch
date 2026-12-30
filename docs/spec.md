@@ -148,8 +148,10 @@ here because the implementation must uphold them:
     readability); the remaining fragment body is the complete AST node
     R1 demands, and verification renderings and runtime composition
     wrap it in the same parentheses — **what is verified is byte-wise
-    what is composed**. Fragments are joined with single newlines, so
-    a trailing line comment can never swallow a neighboring fragment.
+    what is composed**. Fragments are joined with single newlines, and
+    a fragment body that ends in a line comment keeps the newline that
+    ends the comment, so a trailing line comment can never swallow a
+    neighboring fragment or synthesized text.
 
 ------------------------------------------------------------------------
 
@@ -477,8 +479,11 @@ enumeration or unverified SQL.
 Like `@if-present`, but the condition compares a **required** parameter
 against a compile-time literal (`op` is `=` or `!=`; `<>` is accepted
 as an alias), evaluated in Go. Literals are strings (with `''`
-escapes), integers, or booleans — the literal fixes the parameter's Go
-type. An integer literal must be a plain decimal digit run that fits a
+escapes), integers, or booleans. All `@when` literals compared with one
+parameter in a query must be of one kind: the parameter has one Go
+type, and a second kind (`@when(m = 'a')` beside `@when(m = 1)`) would
+be compared with a field of that type in the generated Go, which does
+not compile, so it is rejected (SQLETCH025). An integer literal must be a plain decimal digit run that fits a
 64-bit signed integer, with no leading zero: the literal is emitted
 verbatim into the generated Go comparison, where a leading zero would
 read as an octal constant (`010` == 8) and silently change which value
@@ -492,10 +497,19 @@ comparison — so the guard could never match the runtime value and the
 fragment would be silently dead; such literals are rejected (SQLETCH015)
 rather than decoded, and the author must spell the value as a plain
 `'…'` literal.
-The parameter's Go type comes from the literal (it need not bind in
-SQL — a sanctioned pure-control form, cf. R9's closing bullet; if it
-*does* bind, the literal-derived and SQL-inferred types must agree,
-checked in Phase 3). The shape key gains one bit per `@when`. Verification is
+The parameter's Go type depends on whether it has a SQL type. A
+parameter with none — it appears only in `@when` conditions (a
+sanctioned pure-control form, cf. R9's closing bullet) and has no
+`-- @param` annotation — takes its Go type from the
+literal: `string`, a 64-bit integer, or `bool`. A parameter that also
+binds in SQL takes the Go type of its SQL type — inferred by the
+database on PostgreSQL, declared with `-- @param` on MySQL and SQLite;
+so does a parameter that only carries a `-- @param` annotation.
+The literal must agree with that Go type, because the generated
+guard compares the two: a string literal needs a string type, a
+boolean literal a boolean type, and an integer literal an integer type
+that can hold its value, or a floating-point type. A disagreement is
+rejected on every dialect (SQLETCH211). The shape key gains one bit per `@when`. Verification is
 identical to `@if-present`: **all** `@when` fragments are included in
 the maximal rendering, even mutually exclusive ones — an unreachable
 maximal is still deletion-sound for every reachable shape. The
@@ -542,6 +556,12 @@ constructors, so injection remains impossible.
 
 Specification details:
 
+-   Each query has **its own tree type**, and the combinators take and
+    return one query's type. Inside a tree a predicate is identified by
+    its position in the query's predicate list, which means nothing in
+    another query, so a tree built from another query's constructors is
+    refused at compile time: as an argument, as an operand, and through
+    a type conversion.
 -   The composer wraps **every predicate and every subtree in
     parentheses** — a predicate containing a top-level `OR` can never
     change the meaning of its neighbors (P2).
@@ -561,6 +581,17 @@ Specification details:
     `TRUE`), so the fallback is parsed, described, and planned like
     any other rendering, and the runtime's nil/`Unscoped` composition
     is conformance-pinned to it byte-for-byte.
+-   A combination without operands is never the opt-out. Written
+    without operands, `gen.And()` and `gen.Or()` do not compile: the
+    combinators take the query's type from their operands. A
+    combination has no operands at run time when it is given an empty
+    list of the query's tree type, or an explicit type argument and
+    nothing else. Then an `And` is the zero value (an error on a
+    required tree, `TRUE` on an optional one). An `Or` matches nothing,
+    and no rendering exists for that: on required and optional trees
+    alike the generated function returns an error before touching the
+    database. A caller that builds `Or(…)` from a list handles the
+    empty list itself; only `<Query>Unscoped()` removes the filter.
 -   The runtime enforces configurable tree caps (default: 32 nodes,
     depth 8; `filter_tree_caps` in sqletch.yaml, baked into generated
     code) to bound adversarially large inputs.
@@ -782,7 +813,8 @@ name is a compile diagnostic.
     -   Every `@if-present` guard parameter must bind in at least one
         fragment among those it guards — otherwise its Go type would be
         uninferable. Pure control parameters that never bind in SQL are
-        exclusively `@when`'s role (typed by the literal) and
+        exclusively `@when`'s role (typed by the literal, or by a
+        `-- @param` annotation when the parameter has one) and
         `@choose`/`@order-by`/`@filter-tree`'s role (typed by their
         generated enum/tree types).
 
@@ -795,7 +827,8 @@ name is a compile diagnostic.
 -   SQL comments are legal anywhere the dialect allows them; `-- @param`
     comments are compiler directives. Fragment bytes, including
     comments, are preserved verbatim in composed SQL (P2's newline
-    joining keeps trailing line comments safe).
+    joining, and the newline kept after a body's trailing line comment,
+    keep such comments from reaching the text that follows).
 -   Whitespace is preserved inside fragments and normalized to single
     newlines between them — this is what makes "byte-identical composed
     SQL per shape key" well-defined.
@@ -1328,15 +1361,18 @@ Rules, settled deliberately (D1–D6 in the design record):
   is conservatively treated as touching it.
 - **A designated table introduced by a guarded (`@if-present`) join is
   rejected** (`SQLETCH125`): it cannot be unconditionally scoped.
-- **A parameter-name collision with an incompatible kind is rejected**
-  (`SQLETCH125`): the woven parameter is a *required* value bound
-  unconditionally, so it may share a name only with a plain required
+- **A parameter-name collision with an incompatible role is rejected**
+  (`SQLETCH125`): the woven parameter is a *required* scalar value
+  bound unconditionally, so it may share a name only with a plain
   value parameter the author already declared. A collision with an
   optional (`@if-present`) parameter would bind `NULL` in every shape a
-  caller omits it (silently emptying the result), and a collision with
-  a control parameter (`@when`, presence guard, or `@filter-tree`
-  `@predicate` argument) would bind a value where a control parameter
-  belongs — both rejected loudly rather than woven.
+  caller omits it (silently emptying the result); a collision with a
+  control parameter (`@when`, presence guard, `@choose`, `@order-by`,
+  `@filter-tree` or its `@predicate` argument) would bind a value
+  where a control parameter belongs; a collision with an `@in` list
+  would bind the whole list to a scalar — all rejected loudly rather
+  than woven, and never credited by enforcement (`SQLETCH124`). A
+  shared parameter is never derived nullable.
 - **The policy parameter is an ordinary parameter**: it appears in the
   affected queries' generated `Params` structs, typed by the oracle
   (Tier 1, where `param.type` is asserted like a `-- @param` hint) or
@@ -1374,6 +1410,11 @@ which tables inherit from which is treated like one that does not state
 what a view reads. A function, whether a view or the
 query calls it, is outside these rules: what it reads is not visible to
 the snapshot.
+
+A designated name that no table or view of the schema snapshot carries
+and that no query names is rejected at the configuration (`SQLETCH136`): such a policy scopes
+nothing through that name, and a misspelling would leave the intended
+table unscoped without any query-level finding.
 
 The opt-out is a per-query annotation with a mandatory reason:
 
@@ -1441,9 +1482,10 @@ they guarantee the predicate is *present*, not that its runtime
 argument is *correct*. They complement, not replace, `@filter-tree!`
 (caller-chosen filters) and database RLS (runtime defense in depth for
 non-sqletch clients). On MySQL the guarantee assumes that the session
-`sql_mode` of every connection running the queries reads string
-literals as the default mode does: neither `NO_BACKSLASH_ESCAPES` nor
-`ANSI_QUOTES`.
+`sql_mode` of every connection running the queries parses a statement
+as the default mode does: none of `ANSI_QUOTES`,
+`NO_BACKSLASH_ESCAPES`, `PIPES_AS_CONCAT`, `HIGH_NOT_PRECEDENCE`,
+`IGNORE_SPACE` and `REAL_AS_FLOAT`.
 
 ------------------------------------------------------------------------
 

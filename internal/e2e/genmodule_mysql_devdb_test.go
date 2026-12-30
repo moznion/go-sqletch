@@ -40,7 +40,7 @@ func TestMySQLCLIAndGeneratedModule(t *testing.T) {
 
 	dir := t.TempDir()
 	var queriesSrc strings.Builder
-	for _, name := range []string{"search_users", "in_list", "update_user_profile", "create_user", "create_note", "set_note_tag", "when_and_having", "order_by_users", "filter_tree"} {
+	for _, name := range []string{"search_users", "in_list", "update_user_profile", "create_user", "create_note", "set_note_tag", "when_and_having", "order_by_users", "filter_tree", "filter_tree_having"} {
 		queriesSrc.WriteString(mysqlCorpus[name])
 		queriesSrc.WriteString("\n")
 	}
@@ -208,7 +208,8 @@ func expect(cond bool, msg string) {
 }
 
 // obs records doc-18 observer events (see the pgx fixture for the
-// full rationale); this fixture has two deliberate rejects.
+// full rationale); this fixture has two deliberate misuses and four
+// refused @filter-tree combinations.
 type obs struct {
 	composeHits, composeMisses, execs, rejects int
 }
@@ -409,7 +410,7 @@ func main() {
 	// @filter-tree!: required, unscoped, composed.
 	// Omitting the scope and passing nil are both compile errors now;
 	// the zero Tree is the only undecided value that reaches here.
-	_, err = q.FilterUsers(ctx, sqletchruntime.Tree{}, gen.FilterUsersParams{Limit: 100})
+	_, err = q.FilterUsers(ctx, gen.FilterUsersScope{}, gen.FilterUsersParams{Limit: 100})
 	expect(errors.Is(err, sqletchruntime.ErrFilterRequired), "zero tree rejected by @filter-tree!")
 	unscoped, err := q.FilterUsers(ctx, gen.FilterUsersUnscoped(), gen.FilterUsersParams{Limit: 100})
 	die(err)
@@ -423,14 +424,40 @@ func main() {
 	die(err)
 	expect(len(either) == 2, "banned OR alice*")
 
+	// A combination without operands never removes the filter: an Or
+	// is refused on a required and on an optional tree, at any depth,
+	// and an And is the zero value. What is refused sends no SQL: the
+	// OnQuery hook does not fire and no exec is observed.
+	sentBefore, execsBefore := shapes, ob.execs
+	var noLeaves []gen.FilterUsersScope // a list that is empty at run time
+	_, err = q.FilterUsers(ctx, gen.Or(noLeaves...), gen.FilterUsersParams{Limit: 100})
+	expect(errors.Is(err, sqletchruntime.ErrTreeEmptyOr), "empty Or refused by @filter-tree!")
+	_, err = q.FilterUsers(ctx, gen.And(gen.FilterUsersTenant(1), gen.Or[gen.FilterUsersScope]()), gen.FilterUsersParams{Limit: 100})
+	expect(errors.Is(err, sqletchruntime.ErrTreeEmptyOr), "empty Or refused below an And")
+	_, err = q.FilterUsers(ctx, gen.And(noLeaves...), gen.FilterUsersParams{Limit: 100})
+	expect(errors.Is(err, sqletchruntime.ErrFilterRequired), "empty And is the zero value for @filter-tree!")
+	_, err = q.TenantVolumes(ctx, gen.TenantVolumesParams{Vol: gen.Or[gen.TenantVolumesVol]()})
+	expect(errors.Is(err, sqletchruntime.ErrTreeEmptyOr), "empty Or refused by an optional @filter-tree")
+	_, err = q.ExplainFilterUsers(ctx, gen.Or(noLeaves...), gen.FilterUsersParams{Limit: 100}, sqletchruntime.ExplainOptions{})
+	expect(errors.Is(err, sqletchruntime.ErrTreeEmptyOr), "explain keeps the empty-Or rejection")
+	expect(shapes == sentBefore && ob.execs == execsBefore, "a refused tree sends no SQL")
+
+	// On an optional tree an empty And is the unset field: TRUE.
+	allVolumes, err := q.TenantVolumes(ctx, gen.TenantVolumesParams{})
+	die(err)
+	emptyAnd, err := q.TenantVolumes(ctx, gen.TenantVolumesParams{Vol: gen.And[gen.TenantVolumesVol]()})
+	die(err)
+	expect(len(allVolumes) > 0 && len(emptyAnd) == len(allVolumes), "empty And renders TRUE on an optional @filter-tree")
+	expect(shapes == sentBefore+2 && ob.execs == execsBefore+2, "the optional tree's two calls ran")
+
 	expect(shapes >= 8, "OnQuery hook observed the calls")
 
 	// Doc-17 observability on the expanding dialect: every cache
-	// access pairs with one exec, the two deliberate misuses are
-	// rejects, and @in makes the query's shape space unbounded.
+	// access pairs with one exec, the two deliberate misuses and the
+	// four refused combinations are rejects, and @in makes the query's shape space unbounded.
 	expect(ob.execs > 5 && ob.execs == ob.composeHits+ob.composeMisses,
 		"one exec event per cache access")
-	expect(ob.rejects == 2, "the two deliberate misuses are rejects")
+	expect(ob.rejects == 6, "the two deliberate misuses and the four refused combinations are rejects")
 	stats := q.Cache().Stats()
 	expect(stats.Hits+stats.Misses == uint64(ob.composeHits+ob.composeMisses),
 		"cache stats agree with observer events")
@@ -505,8 +532,57 @@ func main() {
 	die(tx.Rollback())
 	expect(nicknameOf(q) == before, "caller's tx rolled back cleanly after the savepoint")
 
+	// A savepoint the caller holds survives the ANALYZE, whatever its
+	// name: MySQL replaces a savepoint when the name is set again, so
+	// the ANALYZE scope must never reuse a name the caller can hold.
+	tx, err = db.BeginTx(ctx, nil)
+	die(err)
+	qtx = q.WithTx(tx)
+	_, err = qtx.UpdateUserProfile(ctx, gen.UpdateUserProfileParams{ID: 2, Nickname: sqletch.Present(optional.Some("kept"))})
+	die(err)
+	for _, name := range []string{"sqletch_explain", "sqletch_explain_"} {
+		_, err = tx.ExecContext(ctx, "SAVEPOINT "+name)
+		die(err)
+		_, err = qtx.UpdateUserProfile(ctx, gen.UpdateUserProfileParams{ID: 2, Nickname: sqletch.Present(optional.Some("after-savepoint"))})
+		die(err)
+		_, err = qtx.ExplainUpdateUserProfile(ctx,
+			gen.UpdateUserProfileParams{ID: 2, Nickname: sqletch.Present(optional.Some("explained"))},
+			sqletchruntime.ExplainOptions{Analyze: true})
+		die(err)
+		expect(nicknameOf(qtx) == "after-savepoint", name+": the explained write is gone, the caller's write stays")
+		_, err = tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT "+name)
+		expect(err == nil, fmt.Sprintf("%s: the caller's savepoint still exists after ANALYZE: %v", name, err))
+		expect(nicknameOf(qtx) == "kept", name+": rolling back to the caller's savepoint undoes exactly the caller's later write")
+	}
+	_, err = qtx.UpdateUserProfile(ctx, gen.UpdateUserProfileParams{ID: 2, Nickname: sqletch.Present(optional.Some("usable"))})
+	die(err)
+	expect(nicknameOf(qtx) == "usable", "the caller's transaction stays usable")
+	die(tx.Rollback())
+	expect(nicknameOf(q) == before, "caller's tx with its own savepoint rolled back cleanly")
+
 	_, err = gen.New(noBegin{db}).ExplainUsersInStatuses(ctx, inArg, sqletchruntime.ExplainOptions{Analyze: true})
 	expect(errors.Is(err, sqletchruntime.ErrExplainNoTx), "ANALYZE without a transaction is refused")
+
+	// CheckSQLMode answers for the session it runs on: the pool's
+	// default session passes, and a connection with a parse-changing
+	// mode is refused while the pool's other connections still pass.
+	die(q.CheckSQLMode(ctx))
+	mconn, err := db.Conn(ctx)
+	die(err)
+	die(gen.New(mconn).CheckSQLMode(ctx))
+	_, err = mconn.ExecContext(ctx, "SET SESSION sql_mode = 'ANSI'")
+	die(err)
+	err = gen.New(mconn).CheckSQLMode(ctx)
+	expect(errors.Is(err, sqletchruntime.ErrMySQLSQLMode), "a session in ANSI mode is refused")
+	expect(strings.HasSuffix(err.Error(), ": ANSI_QUOTES, PIPES_AS_CONCAT, IGNORE_SPACE, REAL_AS_FLOAT"), "the refusal names the modes: "+err.Error())
+	_, err = mconn.ExecContext(ctx, "SET SESSION sql_mode = DEFAULT")
+	die(err)
+	die(gen.New(mconn).CheckSQLMode(ctx))
+	die(mconn.Close())
+	tx, err = db.BeginTx(ctx, nil)
+	die(err)
+	die(q.WithTx(tx).CheckSQLMode(ctx))
+	die(tx.Rollback())
 
 	fmt.Println("E2E-OK")
 }

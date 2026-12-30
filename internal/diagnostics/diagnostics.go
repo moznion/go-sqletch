@@ -79,6 +79,12 @@ const (
 // from the engine's (security audit F11/F12; docs/design/01 §1).
 const CodeLoneCR Code = "SQLETCH024"
 
+// CodeWhenLiteralKinds reports @when conditions that compare one parameter
+// with literals of two kinds (string, integer, boolean) in one query. The
+// parameter has one Go type, taken from the literal, so the generated
+// comparison against the other kind would not compile.
+const CodeWhenLiteralKinds Code = "SQLETCH025"
+
 // Rules-phase codes (R1 runs in P2's pipeline position; see
 // docs/design/02-rendering.md and 03-structural-rules.md).
 const (
@@ -87,25 +93,26 @@ const (
 	CodeNodeIncomplete    Code = "SQLETCH102" // fragment is not one complete node (R1)
 	CodeNotSingleDML      Code = "SQLETCH103" // not exactly one SELECT/UPDATE/INSERT/DELETE
 
-	CodeVacuousGuard      Code = "SQLETCH110" // required param used as guard (R9)
-	CodeGuardNeverBinds   Code = "SQLETCH111" // guard param binds nowhere under itself (R9)
-	CodeChooseParamBinds  Code = "SQLETCH112" // @choose control param used as :name (R9)
-	CodeUnanchoredClause  Code = "SQLETCH113" // all conjuncts optional, no anchor (R6)
-	CodeAmbiguousRef      Code = "SQLETCH114" // unqualified ref matches several relations
-	CodeScopeViolation    Code = "SQLETCH115" // reference into optional join w/o guard (R3)
-	CodePlannerSensitive  Code = "SQLETCH116" // e.g. FOR UPDATE + optional LEFT JOIN
-	CodeStarExpansion     Code = "SQLETCH117" // SELECT * would include optional-join columns (R2)
-	CodeUnanchoredSet     Code = "SQLETCH118" // every SET/INSERT-list item optional, no anchor (R6)
-	CodePairedGuards      Code = "SQLETCH119" // INSERT column/value guard pairing broken (R7)
-	CodeInParamScalarMix  Code = "SQLETCH120" // an @in list param also bound as a plain scalar (R9)
-	CodeOrderByDistinct   Code = "SQLETCH122" // @order-by under DISTINCT ON (prefix-sensitive)
-	CodeOrderByNeedsDflt  Code = "SQLETCH123" // WITH TIES requires an @order-by @default
-	CodePolicyUnscoped    Code = "SQLETCH124" // designated table without the scoping conjunct in every shape
-	CodePolicyUnweavable  Code = "SQLETCH125" // a policy applies but cannot be woven into this query
-	CodePolicyBadOptOut   Code = "SQLETCH126" // @policy-optout names an unknown or inapplicable policy
-	CodePolicyUnannotated Code = "SQLETCH127" // require_annotation: the query neither applies nor opts out
-	CodePolicyViewRead    Code = "SQLETCH134" // a view over a designated table is read, and the policy cannot scope it (128–133 are retired lint spellings)
-	CodeUntypedOutputRef  Code = "SQLETCH135" // an @order-by/@choose sort or grouping item reads a result column that is a parameter without a cast (premise P1)
+	CodeVacuousGuard       Code = "SQLETCH110" // required param used as guard (R9)
+	CodeGuardNeverBinds    Code = "SQLETCH111" // guard param binds nowhere under itself (R9)
+	CodeChooseParamBinds   Code = "SQLETCH112" // @choose control param used as :name (R9)
+	CodeUnanchoredClause   Code = "SQLETCH113" // all conjuncts optional, no anchor (R6)
+	CodeAmbiguousRef       Code = "SQLETCH114" // unqualified ref matches several relations
+	CodeScopeViolation     Code = "SQLETCH115" // reference into optional join w/o guard (R3)
+	CodePlannerSensitive   Code = "SQLETCH116" // e.g. FOR UPDATE + optional LEFT JOIN
+	CodeStarExpansion      Code = "SQLETCH117" // SELECT * would include optional-join columns (R2)
+	CodeUnanchoredSet      Code = "SQLETCH118" // every SET/INSERT-list item optional, no anchor (R6)
+	CodePairedGuards       Code = "SQLETCH119" // INSERT column/value guard pairing broken (R7)
+	CodeInParamScalarMix   Code = "SQLETCH120" // an @in list param also bound as a plain scalar (R9)
+	CodeOrderByDistinct    Code = "SQLETCH122" // @order-by under DISTINCT ON (prefix-sensitive)
+	CodeOrderByNeedsDflt   Code = "SQLETCH123" // WITH TIES requires an @order-by @default
+	CodePolicyUnscoped     Code = "SQLETCH124" // designated table without the scoping conjunct in every shape
+	CodePolicyUnweavable   Code = "SQLETCH125" // a policy applies but cannot be woven into this query
+	CodePolicyBadOptOut    Code = "SQLETCH126" // @policy-optout names an unknown or inapplicable policy
+	CodePolicyUnannotated  Code = "SQLETCH127" // require_annotation: the query neither applies nor opts out
+	CodePolicyViewRead     Code = "SQLETCH134" // a view over a designated table is read, and the policy cannot scope it (128–133 are retired lint spellings)
+	CodeUntypedOutputRef   Code = "SQLETCH135" // an @order-by/@choose sort or grouping item reads a result column that is a parameter without a cast (premise P1)
+	CodePolicyUnknownTable Code = "SQLETCH136" // a policy designates a table the schema does not have
 )
 
 // Performance-lint codes (docs/design/24-performance-lints.md), in
@@ -151,8 +158,11 @@ const (
 	CodeOracleFailure         Code = "SQLETCH202" // prepare/describe failed
 	CodeCacheServerDrift      Code = "SQLETCH203" // committed cache was generated against a different server version
 	CodeDestructiveReset      Code = "SQLETCH204" // refused to reset a user-supplied database's schema (pass --allow-destructive)
+	CodeCacheMismatch         Code = "SQLETCH205" // check --exhaustive: the committed cache differs from what the database reports
+	CodeDevSQLMode            Code = "SQLETCH206" // MySQL dev database session has a sql_mode that changes how statements are parsed
+	CodeCatalogStale          Code = "SQLETCH207" // check/LSP: the committed catalog was written under older nullability rules (run generate)
 	CodeColumnAgreement       Code = "SQLETCH210" // renderings disagree on result columns
-	CodeParamAgreement        Code = "SQLETCH211" // renderings disagree on a param's type
+	CodeParamAgreement        Code = "SQLETCH211" // renderings disagree on a param's type, or a @when literal with it
 	CodeOptionalInsertNotNull Code = "SQLETCH212" // optional NOT NULL column without default (warning)
 	CodeParamHintConflict     Code = "SQLETCH213" // `-- @param` hint disagrees with the oracle (Tier 1)
 	CodeNativeUnsupported     Code = "SQLETCH214" // native oracle: query construct outside the modeled subset
@@ -221,6 +231,12 @@ const (
 	// write outside the project, bypassing SQLETCH306 (security audit
 	// F15).
 	CodeSQLiteFileAccess Code = "SQLETCH322"
+
+	// CodeGeneratedStale: `check` found a generated file on disk that
+	// is not what `generate` writes for the current templates, schema
+	// and config — different bytes, missing, or a leftover *.gen.go
+	// (docs/design/07-cli-config.md "Generated-code currency").
+	CodeGeneratedStale Code = "SQLETCH323"
 )
 
 type Diagnostic struct {

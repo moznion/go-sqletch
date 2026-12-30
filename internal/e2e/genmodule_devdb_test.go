@@ -58,7 +58,7 @@ func TestGeneratedModuleEndToEnd(t *testing.T) {
 	}
 	defer cleanup()
 
-	conn, connCleanup, err := devdb.Acquire(ctx, devdb.Config{DSN: dsn})
+	conn, connCleanup, err := devdb.Acquire(ctx, devdb.Config{DSN: dsn, AllowDestructive: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestGeneratedModuleEndToEnd(t *testing.T) {
 	// Full pipeline for the corpus + the :one/:maybe-one nullable-
 	// columns queries.
 	var inputs []codegen.QueryInput
-	for _, src := range []string{corpus["search_users"], corpus["list_audit_logs"], corpus["update_user_profile"], corpus["create_user"], corpus["signups_by_bucket"], corpus["when_and_having"], corpus["order_by_users"], corpus["filter_tree"], corpus["in_list"], corpus["create_note"], corpus["set_note_tag"], getUserProfile, findUserByEmail} {
+	for _, src := range []string{corpus["search_users"], corpus["list_audit_logs"], corpus["update_user_profile"], corpus["create_user"], corpus["signups_by_bucket"], corpus["when_and_having"], corpus["order_by_users"], corpus["filter_tree"], corpus["filter_tree_having"], corpus["in_list"], corpus["create_note"], corpus["set_note_tag"], getUserProfile, findUserByEmail} {
 		q := compile(t, src)
 		if d := rules.CheckLexical(postgres.Profile{}, q); len(d) != 0 {
 			t.Fatalf("lexical: %+v", d)
@@ -438,7 +438,7 @@ func main() {
 	// only way left to arrive without a decision, and it errors before
 	// the DB. Unscoped is the explicit opt-out; And/Or compose the
 	// closed vocabulary.
-	_, err = q.FilterUsers(ctx, sqletchruntime.Tree{}, gen.FilterUsersParams{Limit: 100})
+	_, err = q.FilterUsers(ctx, gen.FilterUsersScope{}, gen.FilterUsersParams{Limit: 100})
 	expect(errors.Is(err, sqletchruntime.ErrFilterRequired), "zero tree rejected by @filter-tree!")
 
 	unscoped, err := q.FilterUsers(ctx, gen.FilterUsersUnscoped(), gen.FilterUsersParams{Limit: 100})
@@ -456,6 +456,32 @@ func main() {
 		gen.FilterUsersParams{Limit: 100})
 	die(err)
 	expect(len(either) == 2, "banned OR alice*")
+
+	// A combination without operands never removes the filter: an Or
+	// is refused on a required and on an optional tree, at any depth,
+	// and an And is the zero value. What is refused sends no SQL: the
+	// OnQuery hook does not fire and no exec is observed.
+	sentBefore, execsBefore := shapes, ob.execs
+	var noLeaves []gen.FilterUsersScope // a list that is empty at run time
+	_, err = q.FilterUsers(ctx, gen.Or(noLeaves...), gen.FilterUsersParams{Limit: 100})
+	expect(errors.Is(err, sqletchruntime.ErrTreeEmptyOr), "empty Or refused by @filter-tree!")
+	_, err = q.FilterUsers(ctx, gen.And(gen.FilterUsersTenant(1), gen.Or[gen.FilterUsersScope]()), gen.FilterUsersParams{Limit: 100})
+	expect(errors.Is(err, sqletchruntime.ErrTreeEmptyOr), "empty Or refused below an And")
+	_, err = q.FilterUsers(ctx, gen.And(noLeaves...), gen.FilterUsersParams{Limit: 100})
+	expect(errors.Is(err, sqletchruntime.ErrFilterRequired), "empty And is the zero value for @filter-tree!")
+	_, err = q.TenantVolumes(ctx, gen.TenantVolumesParams{Vol: gen.Or[gen.TenantVolumesVol]()})
+	expect(errors.Is(err, sqletchruntime.ErrTreeEmptyOr), "empty Or refused by an optional @filter-tree")
+	_, err = q.ExplainFilterUsers(ctx, gen.Or(noLeaves...), gen.FilterUsersParams{Limit: 100}, sqletchruntime.ExplainOptions{})
+	expect(errors.Is(err, sqletchruntime.ErrTreeEmptyOr), "explain keeps the empty-Or rejection")
+	expect(shapes == sentBefore && ob.execs == execsBefore, "a refused tree sends no SQL")
+
+	// On an optional tree an empty And is the unset field: TRUE.
+	allVolumes, err := q.TenantVolumes(ctx, gen.TenantVolumesParams{})
+	die(err)
+	emptyAnd, err := q.TenantVolumes(ctx, gen.TenantVolumesParams{Vol: gen.And[gen.TenantVolumesVol]()})
+	die(err)
+	expect(len(allVolumes) > 0 && len(emptyAnd) == len(allVolumes), "empty And renders TRUE on an optional @filter-tree")
+	expect(shapes == sentBefore+2 && ob.execs == execsBefore+2, "the optional tree's two calls ran")
 
 	// @in: a slice parameter crosses as one array bind (= ANY($n)).
 	// Empty slice means "matches nothing", never "matches everything".
@@ -506,12 +532,12 @@ func main() {
 
 	// Doc-17 observability: every cache access in this fixture is
 	// followed by exactly one execution, the three deliberate misuses
-	// (zero @choose, duplicate order key, zero tree) are rejects that
-	// never reach compose or the DB, and the scrape surface coheres.
+	// (zero @choose, duplicate order key, zero tree) and the four
+	// refused combinations are rejects that never reach the DB, and the scrape surface coheres.
 	expect(ob.execs > 20 && ob.execs == ob.composeHits+ob.composeMisses,
 		"one exec event per cache access")
 	expect(ob.composeHits > 0, "repeated shapes hit the cache")
-	expect(ob.rejects == 3, "the three deliberate misuses are rejects")
+	expect(ob.rejects == 7, "the three deliberate misuses and the four refused combinations are rejects")
 	expect(!ob.emptyKey, "exec events carry the canonical shape key")
 	stats := q.Cache().Stats()
 	expect(stats.Hits+stats.Misses == uint64(ob.composeHits+ob.composeMisses),
@@ -553,7 +579,7 @@ func main() {
 		gen.FilterUsersParams{Limit: 100}, sqletchruntime.ExplainOptions{})
 	die(err)
 	expect(strings.Contains(tplan.ShapeKey, ";t="), "tree shape key: "+tplan.ShapeKey)
-	_, err = q.ExplainFilterUsers(ctx, sqletchruntime.Tree{}, gen.FilterUsersParams{Limit: 1}, sqletchruntime.ExplainOptions{})
+	_, err = q.ExplainFilterUsers(ctx, gen.FilterUsersScope{}, gen.FilterUsersParams{Limit: 1}, sqletchruntime.ExplainOptions{})
 	expect(errors.Is(err, sqletchruntime.ErrFilterRequired), "explain keeps the zero-tree rejection")
 
 	// ANALYZE executes inside a rolled-back transaction: actual timings
@@ -595,6 +621,38 @@ func main() {
 	inTx, err := qtx.GetUserProfile(ctx, gen.GetUserProfileParams{ID: 2})
 	die(err)
 	expect(inTx.Nickname.TakeOr("") == "in-tx", "savepoint undid only the explained write")
+	die(tx.Rollback(ctx))
+
+	// A savepoint the caller holds survives the ANALYZE, whatever its
+	// name. sp_1 is the name pgx's Tx.Begin would set and leave behind,
+	// hiding the caller's savepoint of that name.
+	tx, err = conn.Begin(ctx)
+	die(err)
+	qtx = q.WithTx(tx)
+	nicknameIn := func() string {
+		p, err := qtx.GetUserProfile(ctx, gen.GetUserProfileParams{ID: 2})
+		die(err)
+		return p.Nickname.TakeOr("<null>")
+	}
+	_, err = qtx.UpdateUserProfile(ctx, gen.UpdateUserProfileParams{ID: 2, Nickname: sqletch.Present(optional.Some("kept"))})
+	die(err)
+	for _, name := range []string{"sp_1", "sqletch_explain"} {
+		_, err = tx.Exec(ctx, "SAVEPOINT "+name)
+		die(err)
+		_, err = qtx.UpdateUserProfile(ctx, gen.UpdateUserProfileParams{ID: 2, Nickname: sqletch.Present(optional.Some("after-savepoint"))})
+		die(err)
+		_, err = qtx.ExplainUpdateUserProfile(ctx,
+			gen.UpdateUserProfileParams{ID: 2, Nickname: sqletch.Present(optional.Some("explained"))},
+			sqletchruntime.ExplainOptions{Analyze: true})
+		die(err)
+		expect(nicknameIn() == "after-savepoint", name+": the explained write is gone, the caller's write stays")
+		_, err = tx.Exec(ctx, "ROLLBACK TO SAVEPOINT "+name)
+		expect(err == nil, fmt.Sprintf("%s: the caller's savepoint still exists after ANALYZE: %v", name, err))
+		expect(nicknameIn() == "kept", name+": rolling back to the caller's savepoint undoes exactly the caller's later write, got "+nicknameIn())
+	}
+	_, err = qtx.UpdateUserProfile(ctx, gen.UpdateUserProfileParams{ID: 2, Nickname: sqletch.Present(optional.Some("usable"))})
+	die(err)
+	expect(nicknameIn() == "usable", "the caller's transaction stays usable")
 	die(tx.Rollback(ctx))
 
 	// A DBTX that cannot begin a transaction never runs ANALYZE.

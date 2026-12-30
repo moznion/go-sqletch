@@ -13,6 +13,7 @@ import (
 
 	"github.com/moznion/go-sqletch/internal/dialect"
 	mysqldialect "github.com/moznion/go-sqletch/internal/dialect/mysql"
+	"github.com/moznion/go-sqletch/runtime"
 )
 
 // AcquireMySQLDSN is AcquireMySQL for callers that need to hand the
@@ -37,6 +38,10 @@ func AcquireMySQL(ctx context.Context, cfg Config) (*gomysqlclient.Conn, func(),
 }
 
 func acquireMySQL(ctx context.Context, cfg Config) (*gomysqlclient.Conn, string, func(), error) {
+	if cfg.guardReset() {
+		// Before the DSN is parsed or dialed: nothing of it is used.
+		return nil, "", func() {}, &DestructiveResetError{Server: "MySQL"}
+	}
 	stopContainer := func() {}
 	dsn := cfg.DSN
 	if dsn == "" {
@@ -44,19 +49,34 @@ func acquireMySQL(ctx context.Context, cfg Config) (*gomysqlclient.Conn, string,
 		if cfg.ServerVersion != "" {
 			image = "mysql:" + cfg.ServerVersion
 		}
-		ctr, err := tcmysql.Run(ctx, image,
-			tcmysql.WithDatabase("sqletch"),
-			tcmysql.WithUsername("sqletch"),
-			tcmysql.WithPassword("sqletch"),
-		)
+		// Loopback-only ports and a random password (container.go). The
+		// image gives root the same password; 33060 is the X protocol
+		// port the module exposes beside 3306.
+		password, err := containerPassword()
+		if err != nil {
+			return nil, "", func() {}, err
+		}
+		publish, err := LoopbackPublish(ctx, "3306/tcp", "33060/tcp")
 		if err != nil {
 			return nil, "", func() {}, fmt.Errorf("start MySQL dev database container: %w", err)
 		}
+		ctr, err := tcmysql.Run(ctx, image,
+			tcmysql.WithDatabase("sqletch"),
+			tcmysql.WithUsername("sqletch"),
+			tcmysql.WithPassword(password),
+			publish,
+		)
+		if err != nil {
+			// Run can fail after the container exists.
+			_ = testcontainers.TerminateContainer(ctr)
+			return nil, "", func() {}, fmt.Errorf("start MySQL dev database container: %w", err)
+		}
 		stopContainer = func() { _ = testcontainers.TerminateContainer(ctr) }
+		// The DSN holds the password: it is never put into an error.
 		dsn, err = ctr.ConnectionString(ctx)
 		if err != nil {
 			stopContainer()
-			return nil, "", func() {}, err
+			return nil, "", func() {}, fmt.Errorf("locate MySQL dev database container: %w", err)
 		}
 	}
 
@@ -75,6 +95,13 @@ func acquireMySQL(ctx context.Context, cfg Config) (*gomysqlclient.Conn, string,
 		stopContainer()
 	}
 
+	// Before anything is reset, applied or described: a session that
+	// parses statements differently verifies other statements.
+	if err := checkMySQLSQLMode(conn); err != nil {
+		closeAll()
+		return nil, "", func() {}, err
+	}
+
 	if cfg.wantVersion() {
 		r, err := conn.Execute("SELECT VERSION()")
 		if err != nil {
@@ -91,10 +118,6 @@ func acquireMySQL(ctx context.Context, cfg Config) (*gomysqlclient.Conn, string,
 	}
 
 	if hasSchema(cfg.SchemaSQL) {
-		if cfg.guardReset() {
-			closeAll()
-			return nil, "", func() {}, &DestructiveResetError{Server: "MySQL"}
-		}
 		if err := resetMySQL(conn); err != nil {
 			closeAll()
 			return nil, "", func() {}, fmt.Errorf("reset dev database schema: %w", err)
@@ -107,8 +130,49 @@ func acquireMySQL(ctx context.Context, cfg Config) (*gomysqlclient.Conn, string,
 				}
 			}
 		}
+		// The schema statements ran on this session, and it is the one
+		// the oracle describes on: a SET they issued counts as well.
+		if err := checkMySQLSQLMode(conn); err != nil {
+			closeAll()
+			return nil, "", func() {}, err
+		}
 	}
 	return conn, dsn, closeAll, nil
+}
+
+// SQLModeError signals that the MySQL dev database session runs with a
+// sql_mode under which the server parses a statement differently from
+// the way sqletch reads it (runtime.MySQLParseModes; SQLETCH206 at the
+// CLI layer). Describing and planning there would verify other
+// statements than the ones the templates spell.
+type SQLModeError struct {
+	Modes []string // the listed modes found, in the list's order
+}
+
+func (e *SQLModeError) Error() string {
+	return fmt.Sprintf("the MySQL dev database session runs with sql_mode %s: sqletch reads every statement under the default sql_mode, and with this mode the server parses a statement differently, so its answers would describe another statement than the template's",
+		strings.Join(e.Modes, ", "))
+}
+
+// checkMySQLSQLMode refuses a session that has a parse-changing
+// sql_mode. The connection takes no session variables from the DSN, so
+// the mode is the server's global default until a schema statement
+// changes it; acquireMySQL asks before and after the schema.
+func checkMySQLSQLMode(conn *gomysqlclient.Conn) error {
+	r, err := conn.Execute(runtime.MySQLSQLModeQuery)
+	if err != nil {
+		return fmt.Errorf("read the dev database sql_mode: %w", err)
+	}
+	mode, err := r.GetString(0, 0)
+	mode = strings.Clone(mode) // GetString aliases pooled buffers
+	r.Close()
+	if err != nil {
+		return fmt.Errorf("read the dev database sql_mode: %w", err)
+	}
+	if found := runtime.MySQLParseModesIn(mode); len(found) > 0 {
+		return &SQLModeError{Modes: found}
+	}
+	return nil
 }
 
 // splitStatements splits schema SQL on top-level semicolons using the
