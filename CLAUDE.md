@@ -480,7 +480,7 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
 ## Known decisions: unknown designated tables (doc 14 §19)
 
 - Owner decision 2026-12-29: a policy `tables:` name that matches no
-  relation of the snapshot is SQLETCH135, an ERROR at the config path
+  relation of the snapshot is SQLETCH136, an ERROR at the config path
   (like SQLETCH303), once per (policy, name). `policy.UnknownDesignations`
   judges the policy set against a `CatalogRelations`, so it runs once
   per snapshot beside the `cli.resolvedChecks` loop (`pipeline.Run`;

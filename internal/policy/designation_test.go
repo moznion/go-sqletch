@@ -30,7 +30,7 @@ func unknownDesignations(profile dialect.LexerProfile, cat *cache.Catalog, pols 
 
 // A policy designates tables by name and the weaver has no catalog: a
 // name no relation of the schema carries scopes nothing, silently. It
-// is SQLETCH135 at the config path, once per (policy, table).
+// is SQLETCH136 at the config path, once per (policy, table).
 func TestUnknownDesignations_TypoIsRefused(t *testing.T) {
 	cat := designationCatalog("orders", "order_items", "users")
 	diags := unknownDesignations(postgres.Profile{}, cat, designating("tenant_scope", "order", "order_items"))
@@ -39,7 +39,7 @@ func TestUnknownDesignations_TypoIsRefused(t *testing.T) {
 	}
 	d := diags[0]
 	if d.Code != diagnostics.CodePolicyUnknownTable || d.Severity != diagnostics.Error {
-		t.Errorf("want an SQLETCH135 error, got %s (%v)", d.Code, d.Severity)
+		t.Errorf("want an SQLETCH136 error, got %s (%v)", d.Code, d.Severity)
 	}
 	if d.Span != (diagnostics.Span{File: "sqletch.yaml"}) {
 		t.Errorf("the diagnostic belongs to the config file, got span %+v", d.Span)

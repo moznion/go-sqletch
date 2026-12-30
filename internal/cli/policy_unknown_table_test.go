@@ -23,7 +23,7 @@ func unknownTableProject(t *testing.T, designated string) map[string]string {
 
 // A policy whose `tables:` entry matches no relation of the schema (a
 // typo) would leave the real table unscoped without a word. generate
-// and check refuse the run with SQLETCH135 at the config file, once.
+// and check refuse the run with SQLETCH136 at the config file, once.
 func TestRun_PolicyDesignatingUnknownTableIsRefused(t *testing.T) {
 	for _, mode := range []Mode{ModeGenerate, ModeCheck} {
 		cfg := writeOfflineProject(t, unknownTableProject(t, "order"))
@@ -38,7 +38,7 @@ func TestRun_PolicyDesignatingUnknownTableIsRefused(t *testing.T) {
 			}
 		}
 		if len(got) != 1 {
-			t.Fatalf("mode %v: want exactly one SQLETCH135, got %+v", mode, res.Diags)
+			t.Fatalf("mode %v: want exactly one SQLETCH136, got %+v", mode, res.Diags)
 		}
 		if got[0].Span.File != cfg.Path || got[0].Severity != diagnostics.Error {
 			t.Errorf("mode %v: want an error at the config path %q, got %+v", mode, cfg.Path, got[0])
@@ -97,7 +97,7 @@ func TestOffline_PolicyDesignatingUnknownTable(t *testing.T) {
 			}
 		}
 		if n != 1 {
-			t.Fatalf("want exactly one SQLETCH135 at the config file on every Check, got %+v", res.Diags)
+			t.Fatalf("want exactly one SQLETCH136 at the config file on every Check, got %+v", res.Diags)
 		}
 	}
 }

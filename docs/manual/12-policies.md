@@ -293,7 +293,7 @@ violation appears live in your editor.
 
 Every name in a policy's `tables:` must be a table or a view of the
 schema. A name that matches none (`order` for `orders`) is an error at
-`sqletch.yaml` (`SQLETCH135`), and the run generates nothing: the
+`sqletch.yaml` (`SQLETCH136`), and the run generates nothing: the
 policy would scope no query through that name, and the table it was
 meant for would be read unscoped with no other diagnostic. The hint
 lists similar names of the schema. Names are compared the way the

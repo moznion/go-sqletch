@@ -749,7 +749,7 @@ otherwise.
 | `SQLETCH124` | A query touches a policy-designated table without the scoping conjunct in every shape, and has no opt-out. |
 | `SQLETCH125` | A policy applies to this query but cannot be woven: the designated table is in a position sqletch cannot scope (subquery/CTE per D6, nullable outer-join side whose own `ON` is missing or not certain per D2, guarded-join relation per D5, a set-operation operand with no WHERE slot or a branch split the parser and the weaver do not agree on per §13), its bound name is not a bare identifier (§11.3), its columns are renamed by a column alias list (§11.12), or the query already declares the policy's parameter name with a conflicting *type* (§11.4) or a conflicting *kind* — an optional `@if-present`/`@when` control parameter or a `@filter-tree` `@predicate` argument (§11.4). Opt out explicitly or restructure. |
 | `SQLETCH126` | `-- @policy-optout` names an unknown policy, or one that does not apply to this query. |
-| `SQLETCH135` | A policy designates a table the schema snapshot does not have (§19). Reported at the config path. |
+| `SQLETCH136` | A policy designates a table the schema snapshot does not have (§19). Reported at the config path. |
 | `SQLETCH303` | A policy declaration in `sqletch.yaml` is malformed, or its predicate does not parse as one complete boolean node. |
 
 ## 7. Cache impact — none
@@ -2177,7 +2177,7 @@ touch no designated name.
 ### 19.1 The rule
 
 A designated name that matches no relation of the schema snapshot is
-`SQLETCH135`, an error. The finding is about the declaration, not
+`SQLETCH136`, an error. The finding is about the declaration, not
 about a query, so it is attributed to the config path like
 `SQLETCH303`: one diagnostic per (policy, name), in declaration order,
 naming the policy and the name. The hint lists up to three relation

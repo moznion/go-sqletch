@@ -9,11 +9,11 @@ import (
 	"github.com/moznion/go-sqletch/internal/dialect"
 )
 
-// maxNearMatches caps the names an SQLETCH135 hint suggests.
+// maxNearMatches caps the names an SQLETCH136 hint suggests.
 const maxNearMatches = 3
 
 // UnknownDesignations reports every table a policy designates that the
-// schema snapshot does not have (SQLETCH135, design 14 §19). A policy
+// schema snapshot does not have (SQLETCH136, design 14 §19). A policy
 // designates by name and the weaver has no catalog, so a misspelled
 // name scopes nothing and the table it was meant for is read unscoped,
 // with no other diagnostic. Like a defect of the declaration itself

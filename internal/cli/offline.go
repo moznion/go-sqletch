@@ -155,7 +155,7 @@ type catalogMemo struct {
 	// long as cat does, so a Check of an unchanged snapshot computes
 	// nothing again and a replaced snapshot never meets the old value.
 	rel *policy.CatalogRelations
-	// designationDiags are the SQLETCH135s of the policy set against
+	// designationDiags are the SQLETCH136s of the policy set against
 	// cat, computed at the first Check that has the catalog
 	// (designated) and kept as long as cat is.
 	designated       bool
@@ -365,7 +365,7 @@ func (c *OfflineChecker) Check(overlay map[string][]byte) (WorkspaceCheck, error
 	// partial oracle data must not produce half-true agreement
 	// diagnostics.
 	if rel, store, fp, ok := c.loadCatalog(); ok {
-		// The policy set against the snapshot (SQLETCH135): judged once
+		// The policy set against the snapshot (SQLETCH136): judged once
 		// per snapshot and, like the other config findings, republished
 		// at the config file on every Check.
 		if m := c.catMemo; !m.designated {
