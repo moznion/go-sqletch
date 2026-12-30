@@ -32,6 +32,12 @@ func New(db DBTX) *Queries {
 	return &Queries{db: db, cache: runtime.NewComposedCache(256)}
 }
 
+// WithTx returns a Queries that runs on tx. Where the database has
+// EXPLAIN ANALYZE, an Explain method called with opts.Analyze on it
+// executes its statement between a savepoint and the rollback to that
+// savepoint, and the rollback undoes everything the transaction did in
+// between. Wait for such a call to return before you run another query
+// or Explain, or Commit or Rollback, on the same transaction.
 func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 	nq := &Queries{db: tx, cache: q.cache}
 	if p := q.onQuery.Load(); p != nil {

@@ -159,6 +159,14 @@ diagnostic call) is irrelevant.
   by the runtime from a constant and characters it generates, never
   from caller text, and generated code holds no savepoint SQL of its
   own. The prefix `sqletch_explain_` is reserved for sqletch.
+- The savepoint sequence is three statements on the caller's
+  transaction, and neither driver makes a sequence atomic: `*sql.Tx`
+  serializes single calls only. The contract is therefore the
+  caller's: during an `Analyze` call on a `WithTx` value the
+  transaction is used for nothing else — no query, no other `Explain`,
+  no `Commit` or `Rollback` — until the call returns. The generated
+  `WithTx` and `Explain<Query>` comments and `ExplainOptions.Analyze`
+  state it.
 - Any other DBTX: `ErrExplainNoTx` — never an un-wrapped ANALYZE.
 - Every scope ends through `runtime.ExplainRollback` (§6.2).
 

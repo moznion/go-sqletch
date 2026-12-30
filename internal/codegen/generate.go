@@ -1360,7 +1360,9 @@ func (g *queryGen) writeExplainFunc(w *strings.Builder, paramsName string, choos
 	params := append(methodParams(requiredArgs, paramsName), "opts runtime.ExplainOptions")
 	fmt.Fprintf(w, "\n// Explain%s EXPLAINs the statement %s would send for these\n", q.Name, q.Name)
 	fmt.Fprint(w, "// arguments instead of executing it (design doc 22); with\n")
-	fmt.Fprint(w, "// opts.Analyze it runs inside a transaction that is rolled back.\n")
+	fmt.Fprint(w, "// opts.Analyze it runs inside a transaction that is rolled back. On a\n")
+	fmt.Fprint(w, "// Queries bound by WithTx that is a savepoint of your transaction: use\n")
+	fmt.Fprint(w, "// the transaction for nothing else until the call returns.\n")
 	fmt.Fprintf(w, "func (q *Queries) Explain%s(%s) (runtime.Plan, error) {\n", q.Name, strings.Join(params, ", "))
 	g.writePreamble(w, chooses, orders, filter, ins, requiredArgs, func(_, returned string) string {
 		return fmt.Sprintf("\t\treturn runtime.Plan{}, %s\n", returned)
@@ -1851,6 +1853,12 @@ func New(db DBTX) *Queries {
 	return &Queries{db: db, cache: runtime.NewComposedCache(256)}
 }
 
+// WithTx returns a Queries that runs on tx. Where the database has
+// EXPLAIN ANALYZE, an Explain method called with opts.Analyze on it
+// executes its statement between a savepoint and the rollback to that
+// savepoint, and the rollback undoes everything the transaction did in
+// between. Wait for such a call to return before you run another query
+// or Explain, or Commit or Rollback, on the same transaction.
 func (q *Queries) WithTx(tx pgx.Tx) *Queries {
 	nq := &Queries{db: tx, cache: q.cache}
 	if p := q.onQuery.Load(); p != nil {
@@ -1979,6 +1987,12 @@ func New(db DBTX) *Queries {
 	return &Queries{db: db, cache: runtime.NewComposedCache(256)}
 }
 
+// WithTx returns a Queries that runs on tx. Where the database has
+// EXPLAIN ANALYZE, an Explain method called with opts.Analyze on it
+// executes its statement between a savepoint and the rollback to that
+// savepoint, and the rollback undoes everything the transaction did in
+// between. Wait for such a call to return before you run another query
+// or Explain, or Commit or Rollback, on the same transaction.
 func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 	nq := &Queries{db: tx, cache: q.cache}
 	if p := q.onQuery.Load(); p != nil {

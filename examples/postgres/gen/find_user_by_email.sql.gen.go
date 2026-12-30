@@ -54,7 +54,9 @@ func (q *Queries) FindUserByEmail(ctx context.Context, arg FindUserByEmailParams
 
 // ExplainFindUserByEmail EXPLAINs the statement FindUserByEmail would send for these
 // arguments instead of executing it (design doc 22); with
-// opts.Analyze it runs inside a transaction that is rolled back.
+// opts.Analyze it runs inside a transaction that is rolled back. On a
+// Queries bound by WithTx that is a savepoint of your transaction: use
+// the transaction for nothing else until the call returns.
 func (q *Queries) ExplainFindUserByEmail(ctx context.Context, arg FindUserByEmailParams, opts runtime.ExplainOptions) (runtime.Plan, error) {
 	var key runtime.ShapeKey
 	sqlText, argIdx := q.cache.Get("FindUserByEmail", findUserByEmailFrags, key)

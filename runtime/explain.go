@@ -30,6 +30,11 @@ type ExplainOptions struct {
 	// Analyze executes the statement to report actual row counts and
 	// timings. The generated code always runs it inside a transaction
 	// (or savepoint) that is rolled back, whatever the statement kind.
+	// On a caller's transaction (WithTx) the rollback to the savepoint
+	// undoes everything that transaction did since the savepoint, so
+	// the caller must not use the transaction for anything else — a
+	// query, another Explain, Commit or Rollback — until the call
+	// returns.
 	Analyze bool
 	Format  ExplainFormat
 }
