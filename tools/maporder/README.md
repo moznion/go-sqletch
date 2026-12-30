@@ -25,7 +25,7 @@ callee: it is a check of these forms, not a proof (see Limits).
 
 | Form | Why the order cannot matter |
 |---|---|
-| `out[k] = …` at the loop's key, `delete(out, k)` | every element writes an entry of its own |
+| `out[k] = …` at the loop's key, which the body does not reassign; `delete(out, k)` | every element writes an entry of its own |
 | `out[x] = v` at another key, where `v` does not read `out[x]` | the entry is replaced, not accumulated (two elements with one `x`: see Limits) |
 | `n++`, `n += v`, `n \|= v` on an integer | commutative and associative |
 | `x = <constant>`, `x = x \|\| cond`, `x = x && cond` | the same result from every order |

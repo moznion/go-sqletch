@@ -578,7 +578,7 @@ every pull request.
 | `internal/lsp` imports the standard library, `diagnostics`, `template` and `config` only | depguard `lsp-stdlib-only` |
 | `runtime` imports the standard library only | depguard `runtime-stdlib-only` |
 | The module-root package imports neither go-optional nor `encoding/json` | depguard `root-package` |
-| No Unicode case folding or classification (`strings.ToLower`, `strings.EqualFold`, `unicode.IsSpace`, …) and no `strings.Fields` outside the files that spell generated Go identifiers (`naming.go`, `enums.go`, `generate.go` in `internal/codegen`) | forbidigo |
+| No Unicode case folding or classification (`strings.ToLower`, `strings.EqualFold`, `unicode.IsSpace`, …) outside the files that spell generated Go identifiers (`naming.go`, `enums.go`, `generate.go` in `internal/codegen`); no `strings.Fields` anywhere | forbidigo |
 | Codegen resolves types through `queryGen.resolveType` | forbidigo |
 | A loop over a map does not decide an output | `tools/maporder` |
 

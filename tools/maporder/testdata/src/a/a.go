@@ -311,6 +311,25 @@ func groupedByLoopKey(m map[string][]string) map[string][]string {
 	return out
 }
 
+func groupedByRewrittenKey(m map[string]string) map[string]string {
+	out := map[string]string{}
+	for k, v := range m { // want `assigns out\[k\]`
+		k = strings.TrimSpace(k)
+		out[k] += v
+	}
+	return out
+}
+
+func groupedByKeyThroughPointer(m map[string][]string) map[string][]string {
+	out := map[string][]string{}
+	for k, vs := range m { // want `appends to the map element out\[k\], which several elements can share`
+		p := &k
+		*p = ""
+		out[k] = append(out[k], vs...)
+	}
+	return out
+}
+
 func countedByOtherKey(m map[string]string) map[string]int {
 	out := map[string]int{}
 	for _, v := range m {

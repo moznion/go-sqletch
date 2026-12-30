@@ -20,6 +20,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -65,7 +66,9 @@ type markAt struct {
 }
 
 func checkFile(pass *analysis.Pass, file *ast.File) {
-	src, _ := pass.ReadFile(pass.Fset.Position(file.Pos()).Filename)
+	// The file as it is on disk: a //line directive renames positions,
+	// not the file to read.
+	src, _ := pass.ReadFile(pass.Fset.File(file.Pos()).Name())
 	marks := map[int]*markAt{} // by line
 	for _, cg := range file.Comments {
 		for _, c := range cg.List {
@@ -484,7 +487,10 @@ func (l *loop) sorts(fun ast.Expr) bool {
 	return strings.HasPrefix(id.Name, "sort") || strings.HasPrefix(id.Name, "Sort")
 }
 
-// isLoopKey reports whether x is the key variable of the loop.
+// isLoopKey reports whether x is the key variable of the loop and
+// still holds the map's key: the body neither assigns it nor takes its
+// address. A key the body rewrites (`k = normalize(k)`) can be the same
+// for two elements.
 func (l *loop) isLoopKey(x ast.Expr) bool {
 	key, ok := l.rs.Key.(*ast.Ident)
 	id, ok2 := ast.Unparen(x).(*ast.Ident)
@@ -492,7 +498,28 @@ func (l *loop) isLoopKey(x ast.Expr) bool {
 		return false
 	}
 	obj := l.info.ObjectOf(key)
-	return obj != nil && obj == l.info.ObjectOf(id)
+	if obj == nil || obj != l.info.ObjectOf(id) {
+		return false
+	}
+	is := func(e ast.Expr) bool {
+		id, ok := ast.Unparen(e).(*ast.Ident)
+		return ok && l.info.ObjectOf(id) == obj
+	}
+	changed := false
+	ast.Inspect(l.rs.Body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.AssignStmt:
+			if slices.ContainsFunc(n.Lhs, is) {
+				changed = true
+			}
+		case *ast.IncDecStmt:
+			changed = changed || is(n.X)
+		case *ast.UnaryExpr:
+			changed = changed || n.Op == token.AND && is(n.X)
+		}
+		return !changed
+	})
+	return !changed
 }
 
 // findAliases collects the variables of the loop that are given a
