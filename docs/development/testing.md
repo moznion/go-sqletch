@@ -555,7 +555,8 @@ plus, when the change touches a fuzzed package, its target for at least
 the CI duration locally. A task is never reported complete with a
 failing, skipped or missing test.
 
-CI also runs `govulncheck` over both modules (`vulncheck.yml`) on
+CI also runs `govulncheck` over the three modules (the root,
+`contrib/otel`, `tools/maporder`; `vulncheck.yml`) on
 every change and once a day, with the latest stable Go toolchain. The
 scan includes test files (`-test`) and the `devdb` build tag, so the
 real-database suites and test-only dependencies are covered. It
