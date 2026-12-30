@@ -245,7 +245,9 @@ func (r *recordingNext) ObserveReject(context.Context, string, error) { r.reject
 
 func TestTraceObserver(t *testing.T) {
 	rec := tracetest.NewSpanRecorder()
-	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(rec))
+	// The sampler is set here: the SDK otherwise takes it from
+	// OTEL_TRACES_SAMPLER, and always_off records no span.
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.AlwaysSample()), sdktrace.WithSpanProcessor(rec))
 	t.Cleanup(func() { _ = tp.Shutdown(context.Background()) })
 
 	next := &recordingNext{}
