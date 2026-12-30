@@ -27,6 +27,7 @@ composition of pre-verified constant fragments.
 go test ./...                              # unit suites (no DB)
 go test -tags devdb ./internal/e2e/        # real-DB E2E (needs Docker or SQLETCH_TEST_DSN)
 golangci-lint run --build-tags devdb ./... # must be 0 issues before "done"
+tools/maporder/run.sh                      # map-order check, must report nothing
 goimports -w .                             # run after every change
 go run ./cmd/sqletch generate --config examples/postgres/sqletch.yaml
 go test ./internal/template -run '^$' -fuzz=FuzzScan -fuzztime=15s
@@ -190,7 +191,17 @@ cmd/sqletch         P7  cobra wiring only
 ```
 
 Only `internal/dialect/postgres` may import pg_query/pgx (plus
-`runtime`/generated code for pgx binding).
+`internal/devdb`, tests, and generated code for pgx binding).
+
+The import boundaries above, the ban on Go's Unicode case/space tables
+(identifier comparison keys, below) and `queryGen.resolveType` as the
+one type resolution are CHECKED, not conventions: depguard and forbidigo
+rules in `.golangci.yml`, and `tools/maporder` (its own module, run by
+`run.sh` through `go vet -vettool`) reports every loop over a map that
+could decide an output (testing.md §8.1). A new "must not import / must
+not call" rule goes into those checks in the same change. A harmless
+map loop the analyzer cannot prove carries `//maporder:ok <reason>`;
+never mark one to silence a finding you have not read.
 
 ## Load-bearing invariants — do not break
 

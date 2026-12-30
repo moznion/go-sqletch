@@ -80,7 +80,9 @@ runtime → (stdlib only; driver interfaces via type parameters /
 `internal/dialect` defines interfaces; `internal/dialect/postgres` is
 the only implementation in v0.1. Nothing outside `dialect/postgres`
 may import pg_query or pgx directly (enforced by a depguard lint rule),
-except `runtime`/generated code which binds pgx per the driver choice.
+except `internal/devdb`, which opens the dev-database connection it
+hands to that driver, tests, which use pgx as an independent client,
+and generated code, which binds pgx per the driver choice.
 
 ## Core data model (shared vocabulary)
 

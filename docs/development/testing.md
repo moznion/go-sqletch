@@ -547,12 +547,52 @@ All of these, with zero findings:
 go test ./...
 go test -tags devdb ./...                  # Docker or SQLETCH_TEST_DSN / SQLETCH_TEST_MYSQL_DSN
 golangci-lint run --build-tags devdb ./...
+tools/maporder/run.sh                      # map-order check, §8.1
 goimports -l .                             # prints nothing
 ```
 
 plus, when the change touches a fuzzed package, its target for at least
 the CI duration locally. A task is never reported complete with a
 failing, skipped or missing test.
+
+### 8.1 Static checks of invariants
+
+Some invariants are properties of the code that a test observes only by
+chance: an import that crosses a package boundary changes no behavior,
+and a loop in map order differs between two runs only when the runtime
+draws two orders. These are checked on the source, in the `lint` job of
+every pull request.
+
+| Invariant | Check |
+|---|---|
+| pgx and pg_query stay in `internal/dialect/postgres` (`internal/devdb` opens the connection it hands to that driver; tests use pgx as an independent client) | depguard `postgres-libraries` |
+| Scanner, rendering, rules, lints, policy, nullability, cache and codegen take the dialect through the `internal/dialect` interfaces | depguard `dialect-implementations` |
+| `internal/lsp` imports the standard library, `diagnostics`, `template` and `config` only | depguard `lsp-stdlib-only` |
+| `runtime` imports the standard library only | depguard `runtime-stdlib-only` |
+| The module-root package imports neither go-optional nor `encoding/json` | depguard `root-package` |
+| No Unicode case folding or classification (`strings.ToLower`, `strings.EqualFold`, `unicode.IsSpace`, …) and no `strings.Fields` outside generated-identifier naming in `internal/codegen` | forbidigo |
+| Codegen resolves types through `queryGen.resolveType` | forbidigo |
+| A loop over a map does not decide an output | `tools/maporder` |
+
+The depguard and forbidigo rules are in `.golangci.yml`; the map-order
+analyzer and the forms it accepts are in `tools/maporder/README.md`.
+
+Rules for these checks:
+
+- A new invariant of this kind (a package that MUST NOT import another,
+  a function that MUST NOT be called) is added to the table and to the
+  check in the change that introduces it.
+- A finding is fixed in the code. `//nolint` for depguard or forbidigo
+  and `//maporder:ok` both need a reason on the same line, and the
+  reason says why the invariant holds there, not that the check is
+  wrong.
+- A changed rule is shown to report: plant one violation per rule,
+  observe the finding, remove it. The analyzer's own forms are pinned
+  by `go test -C tools/maporder ./...`.
+- The exemptions are part of the rule. `strings.TrimSpace` is not
+  forbidden: it is used on text no engine compares (config values,
+  directive reasons, statement emptiness); text an engine compares is
+  trimmed with `dialect.ASCIITrimSpace`.
 
 ## 9. Reviewer checklist
 

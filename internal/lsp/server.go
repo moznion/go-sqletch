@@ -378,6 +378,7 @@ func definitionAt(file *template.QueryFile, off int) (diagnostics.Span, bool) {
 		return off >= sp.Start && off < sp.End
 	}
 	for _, q := range file.Queries {
+		//maporder:ok spans within one file are disjoint: at most one hint contains off
 		for name, hint := range q.TypeHints {
 			if !contains(hint.Span, off) {
 				continue

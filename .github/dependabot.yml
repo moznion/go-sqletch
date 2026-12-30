@@ -35,6 +35,12 @@ updates:
         applies-to: security-updates
         patterns:
           - "*"
+  # tools/maporder is a module of its own (the map-order analyzer); it
+  # shares no requirement with the root module.
+  - package-ecosystem: "gomod"
+    directory: "/tools/maporder"
+    schedule:
+      interval: "weekly"
   # Also updates .github/workflows/actions.lock in the same pull request.
   - package-ecosystem: "github-actions"
     directory: "/"

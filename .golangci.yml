@@ -2,6 +2,11 @@ version: "2"
 
 linters:
   default: standard
+  enable:
+    # Invariants that hold by construction of the code, checked here
+    # because no test can see them (docs/development/testing.md §8.1).
+    - depguard
+    - forbidigo
   settings:
     staticcheck:
       checks: ["all"]
@@ -11,6 +16,122 @@ linters:
         - fmt.Fprintf
         - fmt.Fprintln
         - fmt.Fprint
+    depguard:
+      rules:
+        # design 00: the PostgreSQL libraries stay behind the dialect
+        # driver. internal/devdb hands the connection it opens to that
+        # driver; tests use pgx as an independent client.
+        postgres-libraries:
+          list-mode: lax
+          files:
+            - "!$test"
+            - "!**/internal/dialect/postgres/**"
+            - "!**/internal/devdb/**"
+            - "!**/examples/**"
+            - "!**/spike/**"
+          deny:
+            - pkg: github.com/jackc
+              desc: only internal/dialect/postgres (and internal/devdb) may import pgx/pgconn
+            - pkg: github.com/pganalyze
+              desc: only internal/dialect/postgres may import pg_query
+        # design 00: these packages work on the dialect INTERFACES, so
+        # that no rule, lint or emission depends on one engine's parser.
+        dialect-implementations:
+          list-mode: lax
+          files:
+            - "!$test"
+            - "**/internal/template/**"
+            - "**/internal/gosrc/**"
+            - "**/internal/ast/**"
+            - "**/internal/shape/**"
+            - "**/internal/rules/**"
+            - "**/internal/lint/**"
+            - "**/internal/policy/**"
+            - "**/internal/nullability/**"
+            - "**/internal/cache/**"
+            - "**/internal/codegen/**"
+            - "**/internal/pathpat/**"
+            - "**/internal/diagnostics/**"
+            - "**/internal/lsp/**"
+          deny:
+            - pkg: github.com/moznion/go-sqletch/internal/dialect/postgres
+              desc: this package takes the dialect through the internal/dialect interfaces
+            - pkg: github.com/moznion/go-sqletch/internal/dialect/mysql
+              desc: this package takes the dialect through the internal/dialect interfaces
+            - pkg: github.com/moznion/go-sqletch/internal/dialect/sqlite
+              desc: this package takes the dialect through the internal/dialect interfaces
+        # design 10: the language server is the standard library plus
+        # diagnostics, template and config; the checker is injected.
+        lsp-stdlib-only:
+          list-mode: strict
+          files:
+            - "!$test"
+            - "**/internal/lsp/**"
+          allow:
+            - $gostd
+            - github.com/moznion/go-sqletch/internal/diagnostics
+            - github.com/moznion/go-sqletch/internal/template
+            - github.com/moznion/go-sqletch/internal/config
+        # design 00/06: generated code imports runtime, so everything
+        # runtime imports becomes a dependency of every consumer.
+        runtime-stdlib-only:
+          list-mode: strict
+          files:
+            - "!$test"
+            - "**/runtime/*.go"
+            - "!**/contrib/**"
+          allow:
+            - $gostd
+        # design 20: the module-root package (Omittable) has no JSON
+        # methods and does not depend on go-optional.
+        root-package:
+          list-mode: lax
+          files:
+            - "!$test"
+            - "!**/internal/**"
+            - "!**/cmd/**"
+            - "!**/runtime/**"
+            - "!**/examples/**"
+            - "!**/spike/**"
+            - "!**/contrib/**"
+            - "!**/tools/**"
+          deny:
+            - pkg: github.com/moznion/go-optional
+              desc: the root package must not import go-optional (design 20)
+            - pkg: encoding/json
+              desc: the root package has no JSON methods (design 20)
+    forbidigo:
+      analyze-types: true
+      forbid:
+        # design 01 (identifier comparison keys): an engine compares
+        # names with its own table, never with Go's Unicode tables
+        # (Kelvin sign -> k, dotless i, long s).
+        - pattern: ^strings\.(ToLower|ToUpper|ToTitle|Title|EqualFold)$
+          msg: "Unicode case folding: use dialect.IdentFolds / dialect.ASCIILower / ASCIIUpper / ASCIIEqualFold (design 01)"
+        - pattern: ^bytes\.(ToLower|ToUpper|ToTitle|Title|EqualFold)$
+          msg: "Unicode case folding: use dialect.IdentFolds / dialect.ASCIILower / ASCIIUpper / ASCIIEqualFold (design 01)"
+        - pattern: ^unicode\.(ToLower|ToUpper|ToTitle|SimpleFold|IsUpper|IsLower|IsLetter|IsDigit|IsSpace)$
+          msg: "Go's Unicode tables are not an engine's: use the dialect's lexer profile or the dialect.ASCII* helpers (design 01)"
+        - pattern: ^strings\.(Fields|FieldsSeq)$
+          msg: "Unicode whitespace splitting: use dialect.ASCIIFields (U+00A0 is an identifier byte to MySQL and SQLite)"
+        # design 26: the static TypeMap does not know enums.
+        - pattern: ^.*\.GoType$
+          pkg: ^github\.com/moznion/go-sqletch/internal/dialect$
+          msg: "codegen resolves types through queryGen.resolveType (static TypeMap, then enum)"
+  exclusions:
+    rules:
+      - path: _test\.go
+        linters: [forbidigo]
+      # Generated Go identifiers follow Go's own rules.
+      - path: internal/codegen/
+        linters: [forbidigo]
+        text: "design 01"
+      - path-except: internal/codegen/
+        linters: [forbidigo]
+        text: "queryGen.resolveType"
+      # Not part of the tool: sample projects and the WASM spike.
+      - path: ^(examples|spike)/
+        linters: [forbidigo]
 
 formatters:
   enable:
