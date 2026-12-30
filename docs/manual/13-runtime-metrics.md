@@ -101,6 +101,22 @@ Reading them:
   `shape_key_limit` means callers are pushing past the configured
   caps — misuse or abuse, worth alerting on.
 
+The `error` label of `sqletch.reject.count` (and the
+`sqletch.reject_error` attribute of the `sqletch.reject` span event)
+takes one value per runtime sentinel, matched with `errors.Is`:
+
+| `error` | Sentinel | The call was refused because |
+| --- | --- | --- |
+| `choose_required` | `runtime.ErrChooseRequired` | a required `@choose` parameter has its zero value |
+| `order_key` | `runtime.ErrOrderKey` | an `@order-by` selection is out of range or repeats a key |
+| `filter_required` | `runtime.ErrFilterRequired` | a `@filter-tree!` argument is the zero `Tree` |
+| `tree_too_large` | `runtime.ErrTreeTooLarge` | a filter tree exceeds the configured caps |
+| `tree_predicate` | `runtime.ErrTreePredicate` | a filter-tree leaf names a predicate the query does not have |
+| `tree_arity` | `runtime.ErrTreeArity` | a filter-tree leaf carries a different number of arguments than its predicate takes |
+| `shape_key_limit` | `runtime.ErrShapeKeyLimit` | a construct exceeds the shape-key encoding limit (for example an `@in` list past 32767 elements) |
+| `shape_not_expanded` | `runtime.ErrShapeNotExpanded` | the shape is missing from the static expansion table (stale generated code) |
+| `other` | none of the above | the error matches no sentinel |
+
 ## Cardinality policy
 
 The shape key never appears as a per-event metric label: its
