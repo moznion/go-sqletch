@@ -56,6 +56,10 @@ Input: `t.Params` occurrence data from P1. Algorithm per param `p`:
 6. `@choose` params are control params: required unless `@default`
    exists; they must **not** also appear as `:name` bind refs
    (`SQLETCH112` — the enum is not a SQL value).
+7. A parameter whose occurrences are all inside `@predicate` bodies is
+   an argument of the predicate's constructor, not a params-struct
+   field: a guard atom on it (`@when` or `@if-present`) is `SQLETCH112`
+   at the guard.
 
 Ordering note: R9 is purely lexical (occurrence × guard bookkeeping),
 which is why it runs pre-oracle; type agreement across renderings is

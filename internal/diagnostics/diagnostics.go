@@ -160,7 +160,7 @@ const (
 	CodeCacheMismatch         Code = "SQLETCH205" // check --exhaustive: the committed cache differs from what the database reports
 	CodeCatalogStale          Code = "SQLETCH207" // check/LSP: the committed catalog was written under older nullability rules (run generate)
 	CodeColumnAgreement       Code = "SQLETCH210" // renderings disagree on result columns
-	CodeParamAgreement        Code = "SQLETCH211" // renderings disagree on a param's type
+	CodeParamAgreement        Code = "SQLETCH211" // renderings disagree on a param's type, or a @when literal with it
 	CodeOptionalInsertNotNull Code = "SQLETCH212" // optional NOT NULL column without default (warning)
 	CodeParamHintConflict     Code = "SQLETCH213" // `-- @param` hint disagrees with the oracle (Tier 1)
 	CodeNativeUnsupported     Code = "SQLETCH214" // native oracle: query construct outside the modeled subset

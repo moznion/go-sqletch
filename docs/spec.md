@@ -473,12 +473,11 @@ enumeration or unverified SQL.
 Like `@if-present`, but the condition compares a **required** parameter
 against a compile-time literal (`op` is `=` or `!=`; `<>` is accepted
 as an alias), evaluated in Go. Literals are strings (with `''`
-escapes), integers, or booleans — the literal fixes the parameter's Go
-type. All `@when` literals compared with one parameter in a query must
-therefore be of one kind: a second kind (`@when(m = 'a')` beside
-`@when(m = 1)`) would be compared with a field of the first kind's type
-in the generated Go, which does not compile, so it is rejected
-(SQLETCH025). An integer literal must be a plain decimal digit run that fits a
+escapes), integers, or booleans. All `@when` literals compared with one
+parameter in a query must be of one kind: the parameter has one Go
+type, and a second kind (`@when(m = 'a')` beside `@when(m = 1)`) would
+be compared with a field of that type in the generated Go, which does
+not compile, so it is rejected (SQLETCH025). An integer literal must be a plain decimal digit run that fits a
 64-bit signed integer, with no leading zero: the literal is emitted
 verbatim into the generated Go comparison, where a leading zero would
 read as an octal constant (`010` == 8) and silently change which value
@@ -492,10 +491,19 @@ comparison — so the guard could never match the runtime value and the
 fragment would be silently dead; such literals are rejected (SQLETCH015)
 rather than decoded, and the author must spell the value as a plain
 `'…'` literal.
-The parameter's Go type comes from the literal (it need not bind in
-SQL — a sanctioned pure-control form, cf. R9's closing bullet; if it
-*does* bind, the literal-derived and SQL-inferred types must agree,
-checked in Phase 3). The shape key gains one bit per `@when`. Verification is
+The parameter's Go type depends on whether it has a SQL type. A
+parameter with none — it appears only in `@when` conditions (a
+sanctioned pure-control form, cf. R9's closing bullet) and has no
+`-- @param` annotation — takes its Go type from the
+literal: `string`, a 64-bit integer, or `bool`. A parameter that also
+binds in SQL takes the Go type of its SQL type — inferred by the
+database on PostgreSQL, declared with `-- @param` on MySQL and SQLite;
+so does a parameter that only carries a `-- @param` annotation.
+The literal must agree with that Go type, because the generated
+guard compares the two: a string literal needs a string type, a
+boolean literal a boolean type, and an integer literal an integer type
+that can hold its value, or a floating-point type. A disagreement is
+rejected on every dialect (SQLETCH211). The shape key gains one bit per `@when`. Verification is
 identical to `@if-present`: **all** `@when` fragments are included in
 the maximal rendering, even mutually exclusive ones — an unreachable
 maximal is still deletion-sound for every reachable shape. The
@@ -796,7 +804,8 @@ name is a compile diagnostic.
     -   Every `@if-present` guard parameter must bind in at least one
         fragment among those it guards — otherwise its Go type would be
         uninferable. Pure control parameters that never bind in SQL are
-        exclusively `@when`'s role (typed by the literal) and
+        exclusively `@when`'s role (typed by the literal, or by a
+        `-- @param` annotation when the parameter has one) and
         `@choose`/`@order-by`/`@filter-tree`'s role (typed by their
         generated enum/tree types).
 

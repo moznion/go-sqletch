@@ -236,6 +236,10 @@ LIMIT :limit;
 `@when` accepts `=` and `!=` against a string, integer, or boolean literal.
 All literals compared with one parameter in a query must be of one kind
 (SQLETCH025): the parameter has one Go type. A
+parameter that neither binds in SQL nor has a `-- @param` annotation is typed
+by the literal; one that binds in SQL or is annotated has that SQL type, and
+the literal must be of that type (SQLETCH211). A parameter bound only inside
+`@predicate` bodies cannot be a guard parameter (SQLETCH112). A
 `@key` body has no `ORDER BY` and no `ASC`/`DESC`; the `@default` body has the
 whole clause.
 
@@ -385,7 +389,7 @@ filtered, err := q.FilterUsers(ctx,
 | SQLETCH205 | `check --exhaustive` found a committed cache file that differs from the database. Delete the file or files the hint names and run `sqletch generate`; never edit cache JSON by hand. |
 | SQLETCH207 | The committed `catalog.json` comes from an older sqletch release (older nullability rules). Run `sqletch generate` (it needs the dev database once), then `sqletch check` again, and commit the cache and the generated files. |
 | SQLETCH210 | The result columns differ between shapes. Give every `@choose` projection case the same names and types, and cast a projected parameter (`:param::text`). |
-| SQLETCH211 | A parameter has different types in different shapes. Write the same cast at every occurrence. |
+| SQLETCH211 | A parameter has different types in different shapes: write the same cast at every occurrence. Or a `@when` literal does not agree with the type of a parameter that also binds in SQL: write a literal of that type (string for text, integer for numbers, `true`/`false` for booleans; MySQL `BOOLEAN` is an integer), or compare a separate control parameter. |
 | SQLETCH213, SQLETCH216 | The annotation contradicts the database. Correct or remove it. |
 | SQLETCH311 | Add the missing `-- @param` or `-- @column`, or cast to a supported type. |
 | SQLETCH323 | A generated file is out of date, missing or left over. Run `sqletch generate`, then `sqletch check` again. Never edit a `*.gen.go` file. |

@@ -669,6 +669,10 @@ func resolvedChecks(drv driver, dialectName string, pols []policy.Policy, q *tem
 				name, name, dialectName))
 		}
 	}
+	// @when literal agreement, on the FINAL parameter types (oracle or
+	// annotation): the one rule of every dialect, decided from the Go
+	// type code generation gives the parameter.
+	diags = append(diags, rules.CheckWhenLiterals(q, drv.typemap, paramTypes, drv.expandIn)...)
 	if drv.columnHintsRequired {
 		// SQLite: expression columns have no declared type; fill them
 		// from `-- @column` annotations, in every rendering's Desc
