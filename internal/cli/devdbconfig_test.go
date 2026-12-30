@@ -121,7 +121,7 @@ func TestRun_SQLiteRelativeDSNIsConfigRelative(t *testing.T) {
 		t.Fatalf("config: %v", diags)
 	}
 	// A user-supplied dsn resets the schema, so the run must opt in.
-	res, err := Run(context.Background(), cfg, ModeCheck, RunOptions{AllowDestructive: true})
+	res, err := Run(context.Background(), cfg, ModeGenerate, RunOptions{AllowDestructive: true})
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -171,7 +171,43 @@ func TestRun_UserDSNRefusedWithoutAllowDestructive(t *testing.T) {
 	}
 }
 
-// The same run with AllowDestructive proceeds: no SQLETCH204.
+// A `_pragma` in the DSN is repository-controlled SQL: without
+// --allow-destructive it must not run on the user's database either.
+// The driver would run it while opening, before the guard.
+func TestRun_UserDSNPragmaRefusedWithoutAllowDestructive(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := writeSQLiteProject(t, dir, "3", `"file:dev.sqlite3?_pragma=user_version(1337)"`)
+	dbPath := filepath.Join(dir, "dev.sqlite3")
+	seedSQLiteFile(t, dbPath)
+
+	cfg, diags := config.Load(cfgPath)
+	if diagnostics.HasErrors(diags) {
+		t.Fatalf("config: %v", diags)
+	}
+	res, err := Run(context.Background(), cfg, ModeCheck, RunOptions{})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if findCode(res.Diags, diagnostics.CodeDestructiveReset) == nil {
+		t.Fatalf("want %s, got %v", diagnostics.CodeDestructiveReset, res.Diags)
+	}
+	conn, err := sqlite3.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	stmt, _, err := conn.Prepare("PRAGMA user_version")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stmt.Close() }()
+	if !stmt.Step() || stmt.ColumnInt(0) != 0 {
+		t.Errorf("the refused run wrote to the database: user_version = %d", stmt.ColumnInt(0))
+	}
+}
+
+// The same run with AllowDestructive proceeds: no SQLETCH204. (generate,
+// because a check of a project without generated files is SQLETCH323.)
 func TestRun_UserDSNAllowedWithAllowDestructive(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := writeSQLiteProject(t, dir, "3", "dev.sqlite3")
@@ -180,7 +216,7 @@ func TestRun_UserDSNAllowedWithAllowDestructive(t *testing.T) {
 	if diagnostics.HasErrors(diags) {
 		t.Fatalf("config: %v", diags)
 	}
-	res, err := Run(context.Background(), cfg, ModeCheck, RunOptions{AllowDestructive: true})
+	res, err := Run(context.Background(), cfg, ModeGenerate, RunOptions{AllowDestructive: true})
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}

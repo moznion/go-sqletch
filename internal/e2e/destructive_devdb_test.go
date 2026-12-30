@@ -64,12 +64,21 @@ cache:
 		t.Errorf("want %s in output:\n%s", diagnostics.CodeDestructiveReset, errW.String())
 	}
 
-	// Cold check WITH the flag: the reset proceeds and the query verifies.
+	// Cold run WITH the flag: the reset proceeds and the query verifies.
+	// (generate: a check of a project without generated files is
+	// SQLETCH323.)
+	out.Reset()
+	errW.Reset()
+	code = cli.Generate(ctx, configPath, false, cli.RunOptions{AllowDestructive: true}, &out, &errW)
+	if code != cli.ExitOK {
+		t.Fatalf("cold generate with --allow-destructive: exit %d\n%s%s",
+			code, out.String(), errW.String())
+	}
 	out.Reset()
 	errW.Reset()
 	code = cli.Check(ctx, configPath, false, false, cli.RunOptions{AllowDestructive: true}, &out, &errW)
 	if code != cli.ExitOK {
-		t.Fatalf("cold check with --allow-destructive: exit %d\n%s%s",
+		t.Fatalf("check with --allow-destructive: exit %d\n%s%s",
 			code, out.String(), errW.String())
 	}
 }

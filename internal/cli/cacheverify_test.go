@@ -63,6 +63,25 @@ func runMode(t *testing.T, cfg config.Config, mode Mode) *Result {
 	return res
 }
 
+// regenerateFromTampered brings the generated code in line with the
+// tampered cache, as a forged commit would: plain check compares the
+// files on disk with what generate writes (SQLETCH323), so a cache edit
+// alone is already reported there. The warm run must be offline and
+// must leave the forged files as they are.
+func regenerateFromTampered(t *testing.T, cfg config.Config) map[string]string {
+	t.Helper()
+	tampered := readCacheFiles(t, cfg)
+	if res := runMode(t, cfg, ModeGenerate); len(res.Diags) != 0 || !res.Offline {
+		t.Fatalf("warm generate over the tampered cache: offline=%v %+v", res.Offline, res.Diags)
+	}
+	for rel, b := range readCacheFiles(t, cfg) {
+		if tampered[rel] != b {
+			t.Fatalf("%s was rewritten by the warm generate", rel)
+		}
+	}
+	return tampered
+}
+
 // tamperCacheFile replaces old with new in one committed cache file and
 // fails when the file does not hold old exactly once.
 func tamperCacheFile(t *testing.T, cfg config.Config, rel, old, repl string) {
@@ -113,7 +132,7 @@ func TestCacheVerify_TamperedEntryIsSQLETCH205(t *testing.T) {
 	cfg := writeCacheVerifyProject(t)
 	mustGenerate(t, cfg)
 	tamperCacheFile(t, cfg, cacheVerifyEntry, `"src_att": 3`, `"src_att": 2`)
-	tampered := readCacheFiles(t, cfg)
+	tampered := regenerateFromTampered(t, cfg)
 
 	// Plain check stays offline and does not look.
 	if res := runMode(t, cfg, ModeCheck); len(res.Diags) != 0 || !res.Offline {
@@ -155,7 +174,7 @@ func TestCacheVerify_TamperedCatalogIsSQLETCH205(t *testing.T) {
 	fresh := readCacheFiles(t, cfg)
 	// nickname is the only nullable column of the schema.
 	tamperCacheFile(t, cfg, "catalog.json", `"not_null": false`, `"not_null": true`)
-	tampered := readCacheFiles(t, cfg)
+	tampered := regenerateFromTampered(t, cfg)
 
 	if res := runMode(t, cfg, ModeCheck); len(res.Diags) != 0 || !res.Offline {
 		t.Fatalf("plain check must stay offline and silent: offline=%v %+v", res.Offline, res.Diags)

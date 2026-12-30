@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -604,6 +605,7 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 	if diagnostics.HasErrors(res.Diags) {
 		return res, nil
 	}
+	var stale []diagnostics.Diagnostic
 	for ti, t := range resolution.Targets {
 		files, diags := codegen.Generate(codegen.Options{
 			Package:  t.Package,
@@ -614,7 +616,17 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 			Explain:        drv.explain,
 		}, drv.typemap, inputsByTarget[ti])
 		res.Diags = append(res.Diags, diags...)
-		if diagnostics.HasErrors(res.Diags) || mode != ModeGenerate {
+		if diagnostics.HasErrors(res.Diags) {
+			continue
+		}
+		if mode != ModeGenerate {
+			// check writes nothing; it compares the bytes generate
+			// would write with the files on disk (design 07 §2.1).
+			d, err := staleGenerated(cfg, t, files)
+			if err != nil {
+				return nil, err
+			}
+			stale = append(stale, d...)
 			continue
 		}
 		outDir := t.Abs(cfg)
@@ -636,7 +648,14 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 		}
 		res.Diags = append(res.Diags, d...)
 	}
-	if diagnostics.HasErrors(res.Diags) || mode != ModeGenerate {
+	if diagnostics.HasErrors(res.Diags) {
+		return res, nil
+	}
+	if mode != ModeGenerate {
+		// Only a run that produced every target's bytes judges the
+		// files on disk: after an error in any target the findings are
+		// dropped, the error being what the author has to fix first.
+		res.Diags = append(res.Diags, stale...)
 		return res, nil
 	}
 	// The committed tree is now exactly the live set: every entry this
@@ -976,6 +995,71 @@ func removeStaleGenerated(cfg config.Config, t config.ResolvedTarget, written ma
 		}
 	}
 	return nil, nil
+}
+
+// staleGenerated is `check`'s read-only counterpart of generate's write
+// loop and removeStaleGenerated: one SQLETCH323 per file in a target's
+// output directory that is not what generate leaves there — a file
+// whose bytes differ from the ones generate writes, a file generate
+// writes that is absent, and a *.gen.go generate removes. `files` is
+// codegen.Generate's own result, so the two commands cannot disagree
+// about what the output is.
+//
+// A passing check then means the code that ships is the code that was
+// verified: without the comparison, a template, schema or config change
+// (a policy added to sqletch.yaml) that was never followed by generate
+// left the old code in place under a green check.
+//
+// Leftovers are reported only where generate sweeps them: an output
+// directory outside the project is never swept, so a *.gen.go there
+// that this run does not produce is not sqletch's to judge.
+func staleGenerated(cfg config.Config, t config.ResolvedTarget, files map[string][]byte) ([]diagnostics.Diagnostic, error) {
+	dir := t.Abs(cfg)
+	report := func(name, format string) diagnostics.Diagnostic {
+		return diagnostics.Errorf(diagnostics.CodeGeneratedStale,
+			diagnostics.Span{File: filepath.Join(dir, name)}, format, name).
+			WithHint("run `sqletch generate`")
+	}
+	names := make([]string, 0, len(files))
+	for name := range files {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var diags []diagnostics.Diagnostic
+	for _, name := range names {
+		prev, err := os.ReadFile(filepath.Join(dir, name))
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			diags = append(diags, report(name,
+				"generated file %s is missing: `sqletch generate` writes it for the current templates, schema and config"))
+		case err != nil:
+			return nil, err
+		case !bytes.Equal(prev, files[name]):
+			diags = append(diags, report(name,
+				"generated file %s is out of date: `sqletch generate` writes different content for the current templates, schema and config, so the code on disk is not the code this check verified"))
+		}
+	}
+	if outsideProject(cfg, t.Path) {
+		return diags, nil
+	}
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return diags, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".gen.go") {
+			continue
+		}
+		if _, ok := files[e.Name()]; ok {
+			continue
+		}
+		diags = append(diags, report(e.Name(),
+			"generated file %s is left over: nothing in the current templates and config produces it, and `sqletch generate` removes it"))
+	}
+	return diags, nil
 }
 
 // PrintDiags renders diagnostics in text or JSON to w.
