@@ -80,10 +80,23 @@ func TestGenerate_ExplainMethod(t *testing.T) {
 		"runtime.ExplainStatement(runtime.ExplainPostgres, opts, sqlText)",
 		"Begin(context.Context) (pgx.Tx, error)",
 		"runtime.ErrExplainNoTx",
-		"tx.Rollback(context.WithoutCancel(ctx))",
+		"done(context.WithoutCancel(ctx))",
+		"case pgx.Tx:", "sp := runtime.ExplainSavepoint()", "db.Exec(ctx, sp.Savepoint)",
+		"db.Exec(c, sp.Rollback)", "db.Exec(c, sp.Release)",
+		"return tx, tx.Rollback, nil",
 	} {
 		if !strings.Contains(db, want) {
 			t.Errorf("db.gen.go missing %q:\n%s", want, db)
+		}
+	}
+	// A caller's pgx.Tx comes before the Begin case (a pgx.Tx has Begin
+	// too), and no savepoint name is fixed in generated code.
+	if strings.Index(db, "case pgx.Tx:") > strings.Index(db, "Begin(context.Context) (pgx.Tx, error)") {
+		t.Errorf("the pgx.Tx case must precede the Begin case:\n%s", db)
+	}
+	for _, banned := range []string{`"SAVEPOINT`, `"sqletch_explain`, "sp_"} {
+		if strings.Contains(db, banned) {
+			t.Errorf("db.gen.go must not carry a savepoint name of its own (%q):\n%s", banned, db)
 		}
 	}
 }
@@ -267,12 +280,20 @@ func TestGenerate_ExplainDialectFlavors(t *testing.T) {
 		db := string(files["db.gen.go"])
 		for _, want := range []string{
 			"runtime.ExplainStatement(runtime.ExplainMySQL, opts, sqlText)",
-			`"SAVEPOINT sqletch_explain"`, `"ROLLBACK TO SAVEPOINT sqletch_explain"`, `"RELEASE SAVEPOINT sqletch_explain"`,
+			"sp := runtime.ExplainSavepoint()", "db.ExecContext(ctx, sp.Savepoint)",
+			"db.ExecContext(c, sp.Rollback)", "db.ExecContext(c, sp.Release)",
 			"BeginTx(context.Context, *sql.TxOptions) (*sql.Tx, error)",
 			"runtime.ErrExplainNoTx",
 		} {
 			if !strings.Contains(db, want) {
 				t.Errorf("mysql db.gen.go missing %q:\n%s", want, db)
+			}
+		}
+		// The savepoint name is per call (runtime.ExplainSavepoint): a
+		// fixed one would replace a caller's savepoint of that name.
+		for _, banned := range []string{"SAVEPOINT", "sqletch_explain"} {
+			if strings.Contains(db, `"`+banned) {
+				t.Errorf("mysql db.gen.go must not carry a savepoint statement of its own (%q):\n%s", banned, db)
 			}
 		}
 	})

@@ -173,19 +173,21 @@ func (q *Queries) explain(ctx context.Context, query, shapeKey string, opts runt
 
 // explainTx opens the rolled-back scope an ANALYZE runs in: a
 // transaction on a *sql.DB or *sql.Conn, a savepoint inside a caller's
-// *sql.Tx. done rolls it back.
+// *sql.Tx. done rolls it back. The savepoint's name is new on every
+// call, so it never replaces a savepoint the caller holds.
 func (q *Queries) explainTx(ctx context.Context) (DBTX, func() error, error) {
 	switch db := q.db.(type) {
 	case *sql.Tx:
-		if _, err := db.ExecContext(ctx, "SAVEPOINT sqletch_explain"); err != nil {
+		sp := runtime.ExplainSavepoint()
+		if _, err := db.ExecContext(ctx, sp.Savepoint); err != nil {
 			return nil, nil, err
 		}
 		return db, func() error {
 			c := context.WithoutCancel(ctx)
-			if _, err := db.ExecContext(c, "ROLLBACK TO SAVEPOINT sqletch_explain"); err != nil {
+			if _, err := db.ExecContext(c, sp.Rollback); err != nil {
 				return err
 			}
-			_, err := db.ExecContext(c, "RELEASE SAVEPOINT sqletch_explain")
+			_, err := db.ExecContext(c, sp.Release)
 			return err
 		}, nil
 	case interface {

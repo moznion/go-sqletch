@@ -1,6 +1,8 @@
 package runtime
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -109,6 +111,36 @@ func ExplainStatement(d ExplainDialect, opts ExplainOptions, sql string) (string
 		return "", fmt.Errorf("%w: %v has no EXPLAIN ANALYZE", ErrExplainUnsupported, d)
 	}
 	return prefix + sql, nil
+}
+
+// explainSavepointPrefix starts every savepoint name sqletch sets
+// inside a caller's transaction. Names with this prefix are reserved.
+const explainSavepointPrefix = "sqletch_explain_"
+
+// SavepointStatements are the three statements of one ANALYZE scope
+// inside a caller's transaction. All three carry the same name.
+type SavepointStatements struct {
+	Savepoint string // SAVEPOINT <name>
+	Rollback  string // ROLLBACK TO SAVEPOINT <name>
+	Release   string // RELEASE SAVEPOINT <name>
+}
+
+// ExplainSavepoint returns the savepoint statements for one
+// Explain<Query> call with Analyze inside a caller's transaction. The
+// name is new on every call — the reserved prefix followed by 32
+// random hexadecimal digits, never caller text — so it cannot equal a
+// savepoint the caller holds: MySQL replaces a savepoint whose name is
+// set again, PostgreSQL hides the older one. It is an unquoted
+// identifier of 48 bytes on both. Part of the generated-code contract.
+func ExplainSavepoint() SavepointStatements {
+	var b [16]byte
+	_, _ = rand.Read(b[:]) // never fails (crypto/rand aborts the program instead)
+	name := explainSavepointPrefix + hex.EncodeToString(b[:])
+	return SavepointStatements{
+		Savepoint: "SAVEPOINT " + name,
+		Rollback:  "ROLLBACK TO SAVEPOINT " + name,
+		Release:   "RELEASE SAVEPOINT " + name,
+	}
 }
 
 // SQLitePlanRow is one row of SQLite's EXPLAIN QUERY PLAN output (the

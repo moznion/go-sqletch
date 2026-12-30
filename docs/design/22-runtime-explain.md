@@ -133,15 +133,31 @@ volatile function with side effects, and statement-kind detection would
 be one more thing to get wrong. The cost (a transaction around a
 diagnostic call) is irrelevant.
 
-- pgx (`DBTX` = Conn / Pool / Tx): the DBTX is asserted to
-  `interface{ Begin(context.Context) (pgx.Tx, error) }` — Conn, Pool,
-  pgxpool.Conn and Tx all satisfy it; on a `pgx.Tx` this is a
-  savepoint. Rollback runs under `context.WithoutCancel(ctx)` so a
-  cancelled ctx still rolls back; a rollback failure is reported when
-  the explain itself succeeded.
+- pgx, Conn / Pool / pgxpool.Conn: the DBTX is asserted to
+  `interface{ Begin(context.Context) (pgx.Tx, error) }`; `Begin` +
+  `Rollback`.
+  `pgx.Tx` (checked first, since it has `Begin` too): `SAVEPOINT` /
+  `ROLLBACK TO SAVEPOINT` / `RELEASE SAVEPOINT` on the caller's
+  transaction, never `Tx.Begin`. pgx names the savepoint of
+  `Tx.Begin` `sp_<n>` and leaves it set after the rollback, where it
+  hides a savepoint of that name the caller holds.
+  Rollback runs under `context.WithoutCancel(ctx)` so a cancelled ctx
+  still rolls back; a rollback failure is reported when the explain
+  itself succeeded.
 - database/sql (`*sql.DB`, `*sql.Conn`): `BeginTx` + `Rollback`.
-  `*sql.Tx`: `SAVEPOINT sqletch_explain` / `ROLLBACK TO SAVEPOINT` /
+  `*sql.Tx`: `SAVEPOINT` / `ROLLBACK TO SAVEPOINT` /
   `RELEASE SAVEPOINT`, so the caller's transaction stays usable.
+- Both savepoint paths take their three statements from
+  `runtime.ExplainSavepoint`, which names the savepoint anew on every
+  call: `sqletch_explain_` followed by 32 random hexadecimal digits (48
+  bytes, an unquoted identifier within PostgreSQL's 63-byte and MySQL's
+  64-character limits). MySQL replaces a savepoint whose name is set
+  again, and PostgreSQL hides the older one until the newer is
+  released, so a fixed name would take away a savepoint of that name
+  the caller holds. Like the EXPLAIN prefix, the statements are built
+  by the runtime from a constant and characters it generates, never
+  from caller text, and generated code holds no savepoint SQL of its
+  own. The prefix `sqletch_explain_` is reserved for sqletch.
 - Any other DBTX: `ErrExplainNoTx` — never an un-wrapped ANALYZE.
 
 Rollback does not undo non-transactional effects (sequence advances,

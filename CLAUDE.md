@@ -908,8 +908,14 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
 - The EXPLAIN prefix is a constant from `runtime.ExplainStatement`'s
   closed table — never caller text. ANALYZE wraps EVERY statement (not
   just DML; a SELECT can call side-effecting functions) in a
-  rolled-back tx, a savepoint inside a caller's tx (pgx `Tx.Begin`;
-  database/sql `SAVEPOINT sqletch_explain`); no tx ⇒ `ErrExplainNoTx`.
+  rolled-back tx, a savepoint inside a caller's tx (`pgx.Tx` and
+  `*sql.Tx`: the statements of `runtime.ExplainSavepoint`, rollback
+  then release); no tx ⇒ `ErrExplainNoTx`. The savepoint name is new
+  per call (reserved prefix `sqletch_explain_` + 32 random hex digits):
+  MySQL REPLACES a savepoint whose name is set again and PostgreSQL
+  hides the older one, so never emit a fixed name, never build one
+  from caller text, and never use pgx `Tx.Begin` on a caller's
+  `pgx.Tx` (its `sp_<n>` savepoint stays set after the rollback).
   SQLite: ANALYZE ⇒ `ErrExplainUnsupported` before any DB work.
 - `codegen.Options.Explain` must be set for StyleQuestion (MySQL and
   SQLite share it); zero is only inferred as PostgreSQL for
