@@ -147,6 +147,75 @@ plan, err = q.ExplainSearchUsers(ctx, arg, runtime.ExplainOptions{
   `Begin`/`BeginTx`) gets `runtime.ErrExplainNoTx`. Rollback cannot
   undo non-transactional effects: sequence advances, MyISAM tables,
   side effects of functions the statement calls.
+- **A failed rollback is reported as `runtime.ErrExplainRollback`.**
+  The rollback runs even when the call's context is cancelled or
+  expired, under a deadline of its own
+  (`runtime.ExplainRollbackTimeout`, 30 seconds). When it fails or
+  does not finish in time, the error satisfies
+  `errors.Is(err, runtime.ErrExplainRollback)` and still carries the
+  rollback's error and, if the EXPLAIN failed too, that error. The
+  explained statement may then still be in the transaction. What to
+  do depends on whose transaction it is:
+
+  - **Your transaction (`WithTx`).** Never commit it. The rollback
+    statements sqletch sent have returned before `Explain<Query>`
+    returned, so nothing else is using your transaction or its
+    connection. Roll it back with your usual call, on the goroutine
+    that owns it:
+
+    ```go
+    _, err := q.WithTx(tx).ExplainUpdateUser(ctx, arg, runtime.ExplainOptions{Analyze: true})
+    if errors.Is(err, runtime.ErrExplainRollback) {
+    	// Never commit: the explained UPDATE may still be in tx.
+    	_ = tx.Rollback()    // database/sql (*sql.Tx)
+    	_ = tx.Rollback(ctx) // pgx (pgx.Tx); use a context that has not ended
+    }
+    ```
+
+    The error tells two cases apart:
+
+    - The rollback statement returned an error (the error carries the
+      driver's or server's error). The transaction is usually still
+      open with the explained statement in it, and your rollback
+      removes it.
+    - The cleanup deadline expired (the error carries
+      `context.DeadlineExceeded` from the rollback, not only from the
+      EXPLAIN). The driver has given up the statement and returned,
+      but the server may still be working on it, and most drivers
+      close the connection at that point. Your rollback then fails
+      too, or is not sent.
+
+    If your rollback fails as well, do not send anything else on that
+    transaction: close its connection (or release it to the pool,
+    which drops a broken one) and let the server discard the
+    transaction with it.
+
+    On database/sql the error can carry `sql.ErrTxDone`: your
+    transaction ended while `Explain<Query>` ran. If the context you
+    began it under ended, database/sql rolled it back and dropped that
+    rollback's error. If your code committed it from another
+    goroutine, the explained statement is committed.
+  - **sqletch's transaction (`Queries` on a pool, `*sql.DB`, a
+    connection).** There is nothing for you to roll back. On
+    database/sql the error can also satisfy
+    `errors.Is(err, runtime.ErrExplainRollbackAbandoned)`: the
+    cleanup deadline expired while `sql.Tx.Rollback`, which takes no
+    context, was still running, and it keeps running after the call
+    returned. It uses a transaction only sqletch holds, so no call of
+    yours can collide with it. Its connection stays in use until the
+    driver returns: with a `*sql.Conn`, your next call on that
+    connection waits for it, so do not start one that must not block,
+    and prefer closing the connection once it is free. With a
+    `*sql.DB` the pool hands out other connections meanwhile.
+
+  `ErrExplainRollbackAbandoned` is the only sign that the rollback is
+  still running. A `context.DeadlineExceeded` in the same error does
+  not say so: it can come from the EXPLAIN itself.
+
+  A deadline that expires during an ANALYZE produces this error too
+  when the driver closes the connection on expiry (pgx by default,
+  go-sql-driver/mysql): the rollback cannot be sent, and the server
+  discards the transaction with the connection.
 - The same pre-SQL errors as the query method apply (zero required
   `@choose`, zero required tree, …).
 - `Plan.ShapeKey` is the key `OnQuery` reports. `Explain<Query>` does
@@ -183,7 +252,8 @@ doc, "API contract (v1)"):
 - **For you**: `TreeCaps`, the sentinel
   errors above, and the EXPLAIN types (`ExplainOptions`,
   `ExplainFormat`, `Plan`, `ErrExplainUnsupported`,
-  `ErrExplainNoTx`). Filter trees are values — build them in HTTP
+  `ErrExplainNoTx`, `ErrExplainRollback`,
+  `ErrExplainRollbackAbandoned`). Filter trees are values — build them in HTTP
   handlers or use-case layers and pass them down; the repository stays
   the only place that knows SQL.
 - **For generated code**: fragment tables, composers, caches. Public

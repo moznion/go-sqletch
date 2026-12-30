@@ -5,7 +5,6 @@ package gen
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -145,15 +144,13 @@ func (q *Queries) explain(ctx context.Context, query, shapeKey string, opts runt
 	}
 	db := q.db
 	if opts.Analyze {
-		var done func() error
+		var done func(context.Context) error
 		if db, done, err = q.explainTx(ctx); err != nil {
 			return runtime.Plan{}, fmt.Errorf("%s: %w", query, err)
 		}
 		defer func() {
-			// ErrTxDone: database/sql already rolled back (ctx ended);
-			// sqletch never commits, so the effects are gone either way.
-			if rerr := done(); rerr != nil && !errors.Is(rerr, sql.ErrTxDone) && err == nil {
-				plan, err = runtime.Plan{}, rerr
+			if err = runtime.ExplainRollback(ctx, err, done); err != nil {
+				plan = runtime.Plan{}
 			}
 		}()
 	}
@@ -181,15 +178,17 @@ func (q *Queries) explain(ctx context.Context, query, shapeKey string, opts runt
 // transaction on a *sql.DB or *sql.Conn, a savepoint inside a caller's
 // *sql.Tx. done rolls it back. The savepoint's name is new on every
 // call, so it never replaces a savepoint the caller holds.
-func (q *Queries) explainTx(ctx context.Context) (DBTX, func() error, error) {
+func (q *Queries) explainTx(ctx context.Context) (DBTX, func(context.Context) error, error) {
 	switch db := q.db.(type) {
 	case *sql.Tx:
 		sp := runtime.ExplainSavepoint()
 		if _, err := db.ExecContext(ctx, sp.Savepoint); err != nil {
 			return nil, nil, err
 		}
-		return db, func() error {
-			c := context.WithoutCancel(ctx)
+		return db, func(c context.Context) error {
+			// sql.ErrTxDone is reported like any other error: it does
+			// not say whether the caller's transaction was rolled
+			// back or committed.
 			if _, err := db.ExecContext(c, sp.Rollback); err != nil {
 				return err
 			}
@@ -199,11 +198,17 @@ func (q *Queries) explainTx(ctx context.Context) (DBTX, func() error, error) {
 	case interface {
 		BeginTx(context.Context, *sql.TxOptions) (*sql.Tx, error)
 	}:
-		tx, err := db.BeginTx(ctx, nil)
+		// runtime.ExplainOwnTx begins the transaction under a context
+		// that the call's cancellation does not end, so database/sql
+		// never rolls it back behind this code, and bounds
+		// Tx.Rollback, which takes no context. Only this transaction,
+		// which nothing else holds, is ever left to a rollback that
+		// is still running.
+		tx, done, err := runtime.ExplainOwnTx(ctx, func(c context.Context) (*sql.Tx, error) { return db.BeginTx(c, nil) })
 		if err != nil {
 			return nil, nil, err
 		}
-		return tx, tx.Rollback, nil
+		return tx, done, nil
 	}
 	return nil, nil, runtime.ErrExplainNoTx
 }

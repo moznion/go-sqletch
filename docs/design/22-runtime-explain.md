@@ -64,6 +64,10 @@ type Plan struct {
 
 var ErrExplainUnsupported // option combination the dialect cannot express
 var ErrExplainNoTx        // Analyze, but the DBTX cannot open a tx/savepoint
+var ErrExplainRollback    // the rollback after an Analyze failed (§6.2)
+var ErrExplainRollbackAbandoned // beside it: that rollback is still running
+
+const ExplainRollbackTimeout = 30 * time.Second // deadline of that rollback
 ```
 
 `runtime.ExplainStatement(dialect, opts, sql)` builds `Statement`; it,
@@ -141,9 +145,6 @@ diagnostic call) is irrelevant.
   transaction, never `Tx.Begin`. pgx names the savepoint of
   `Tx.Begin` `sp_<n>` and leaves it set after the rollback, where it
   hides a savepoint of that name the caller holds.
-  Rollback runs under `context.WithoutCancel(ctx)` so a cancelled ctx
-  still rolls back; a rollback failure is reported when the explain
-  itself succeeded.
 - database/sql (`*sql.DB`, `*sql.Conn`): `BeginTx` + `Rollback`.
   `*sql.Tx`: `SAVEPOINT` / `ROLLBACK TO SAVEPOINT` /
   `RELEASE SAVEPOINT`, so the caller's transaction stays usable.
@@ -167,6 +168,7 @@ diagnostic call) is irrelevant.
   `WithTx` and `Explain<Query>` comments and `ExplainOptions.Analyze`
   state it.
 - Any other DBTX: `ErrExplainNoTx` — never an un-wrapped ANALYZE.
+- Every scope ends through `runtime.ExplainRollback` (§6.2).
 
 Rollback does not undo non-transactional effects (sequence advances,
 MyISAM tables, external side effects of functions). Documented.
@@ -182,10 +184,91 @@ an ANALYZE must not be the one way to execute a deadline-bound query
 without its deadline. It applies to plain EXPLAIN as well, for one
 rule rather than a mode-dependent one. `@timeout none` (or no
 effective deadline) emits nothing, as for the query method (design 23
-D6). Expiry surfaces exactly as design 23 §5 tabulates per driver; the
-rollback runs under `context.WithoutCancel`, so an expired deadline
-still rolls back, and the expiry error (not a rollback error) is what
-the caller sees.
+D6). Expiry surfaces exactly as design 23 §5 tabulates per driver, and
+the rollback still runs (§6.2). Where the driver keeps the connection
+(pgx with `CancelRequestContextWatcherHandler`), the rollback succeeds
+and the expiry error is all the caller sees. Where the driver closes
+the connection on expiry (pgx by default, go-sql-driver/mysql), the
+rollback cannot be sent: the server discards the transaction with the
+connection, and the caller gets the expiry error joined with
+`ErrExplainRollback`. A caller's `*sql.Tx` that was begun under the
+expired context is ended by database/sql itself; the savepoint
+statements then return `sql.ErrTxDone`, which is reported the same way
+(§6.2).
+
+### 6.2 The rollback is bounded and its failure is always reported
+
+The generated `explain` helper hands the rollback to
+`runtime.ExplainRollback(ctx, err, rollback)`, which decides the
+call's error. Generated code holds no cleanup logic of its own.
+
+- **The cleanup context.** The rollback runs under
+  `context.WithTimeout(context.WithoutCancel(ctx),
+  runtime.ExplainRollbackTimeout)`: a cancelled or expired call still
+  rolls back, and a connection that hangs does not hold the call
+  forever.
+- **A rollback that takes the context is waited for.** The savepoint
+  statements on a caller's `pgx.Tx` or `*sql.Tx` and pgx's
+  `Tx.Rollback` take the cleanup context, and `ExplainRollback` calls
+  them on the caller's goroutine. When the call returns, the rollback
+  has returned: sqletch never uses a caller's transaction or connection
+  from a second goroutine (a `pgx.Tx` does not allow concurrent
+  calls). The deadline holds because pgx and database/sql drivers end
+  a statement whose context expires.
+- **Only sqletch's own database/sql transaction can be abandoned.**
+  `sql.Tx.Rollback` takes no context, so the generated code wraps it
+  in `runtime.ExplainDetachedRollback`, which runs it on a goroutine
+  and returns at the deadline. The call then carries
+  `ErrExplainRollbackAbandoned` beside `ErrExplainRollback`, and the
+  rollback is still running; it ends when the driver returns. Nothing
+  but sqletch holds that transaction, so no caller can use it
+  meanwhile. Its connection stays in use until then: database/sql
+  makes the next call on a caller's `*sql.Conn`, and `DB.Close`, wait
+  for it. The sentinel is what tells this case apart; a
+  `context.DeadlineExceeded` in the joined error can come from the
+  EXPLAIN itself.
+- **The deadline is 30 seconds** (`runtime.ExplainRollbackTimeout`, a
+  constant, not configurable). A rollback is one round trip on
+  PostgreSQL, while InnoDB undoes the statement's writes row by row, so
+  the deadline must cover the rollback of what a diagnostic ANALYZE
+  wrote. It is not derived from `-- @timeout`: that deadline has
+  usually expired when the cleanup starts.
+- **A failed rollback is always reported.** When the rollback (or, on
+  a savepoint, its `ROLLBACK TO SAVEPOINT` or `RELEASE SAVEPOINT`)
+  returns an error or does not finish by the deadline, the call
+  returns `ErrExplainRollback` wrapping that error, joined with the
+  EXPLAIN's error when the EXPLAIN failed as well. `errors.Is` and
+  `errors.As` reach every one of them; no `Plan` is returned. The
+  sentinel means: the explained statement may not have been rolled
+  back. Inside a caller's transaction the caller must not commit and
+  rolls that transaction back itself, which is an ordinary sequential
+  call because the failed rollback has returned.
+- **A rollback that succeeds changes nothing**: the EXPLAIN's error is
+  returned as the driver produced it (design 23).
+- **database/sql never ends sqletch's own transaction.** When the
+  context a `*sql.Tx` was begun under ends, database/sql rolls the
+  transaction back on a goroutine of its own and drops that rollback's
+  error; it keeps the connection in the pool when the driver can reset
+  a session (`driver.SessionResetter` and `driver.Validator`, as
+  go-sql-driver/mysql). A failed rollback would then go unreported.
+  The generated code therefore begins its own transaction through
+  `runtime.ExplainOwnTx`: `BeginTx` gets a context that carries the
+  call's values and follows the call's context only until `BeginTx`
+  has returned. Afterwards only the generated rollback ends the
+  transaction, and its result reaches `ExplainRollback`. The EXPLAIN
+  statement and the row scan still take the call's context, so they
+  are cancelled when it is. When the call's context ends before
+  `BeginTx` has returned, the call returns that context's error and
+  uses no transaction; one that was begun is rolled back by
+  database/sql, and nothing ran in it.
+- **`sql.ErrTxDone` is reported like any other error.** It says that
+  the transaction has ended, not how: a caller's `*sql.Tx` may have
+  been committed from another goroutine while the EXPLAIN ran, or
+  rolled back by database/sql when the context it was begun under
+  ended, with that rollback's error dropped. When a savepoint
+  statement returns it, the call returns `ErrExplainRollback` wrapping
+  `sql.ErrTxDone` and no `Plan`. sqletch's own transaction cannot
+  return it (previous item).
 
 ## 7. Observability
 
@@ -219,7 +302,19 @@ so a cache observer sees its compose hit/miss like any lookup.
   outputs; PG ANALYZE of an `UPDATE` leaves the row unchanged, from a
   Conn and from inside a caller's Tx (which stays usable); MySQL
   ANALYZE from `*sql.DB` and `*sql.Tx`; SQLite ANALYZE →
-  `ErrExplainUnsupported`. The deadline (§6.1) is pinned in codegen
+  `ErrExplainUnsupported`. The rollback rules (§6.2):
+  `TestExplainRollback_*` and `TestExplainDetachedRollback_*`
+  (runtime: joined errors, the cleanup context, a context rollback
+  that has returned when the call returns, an abandoned rollback that
+  is still running after the call returned and finishes later),
+  `TestExplainOwnTx_*` (the context sqletch's own database/sql
+  transaction is begun under) and
+  `TestGenerate_ExplainRollbackFaults` (generated code run against a
+  fake pgx DBTX and a database/sql driver stub, all four scopes, plus
+  a caller's `*sql.Tx` that ends with the call's context or is
+  committed while the EXPLAIN runs);
+  `TestQueryTimeout{Postgres,MySQL}` pin the lost rollback after an
+  expiry that closed the connection. The deadline (§6.1) is pinned in codegen
   (`TestGenerate_ExplainTimeout`) and against real engines in
   `TestQueryTimeout{Postgres,MySQL}` (an ANALYZE of the slow statement
   expires with the driver's documented error).

@@ -80,7 +80,7 @@ func TestGenerate_ExplainMethod(t *testing.T) {
 		"runtime.ExplainStatement(runtime.ExplainPostgres, opts, sqlText)",
 		"Begin(context.Context) (pgx.Tx, error)",
 		"runtime.ErrExplainNoTx",
-		"done(context.WithoutCancel(ctx))",
+		"runtime.ExplainRollback(ctx, err, done)",
 		"case pgx.Tx:", "sp := runtime.ExplainSavepoint()", "db.Exec(ctx, sp.Savepoint)",
 		"db.Exec(c, sp.Rollback)", "db.Exec(c, sp.Release)",
 		"return tx, tx.Rollback, nil",
@@ -284,6 +284,8 @@ func TestGenerate_ExplainDialectFlavors(t *testing.T) {
 			"db.ExecContext(c, sp.Rollback)", "db.ExecContext(c, sp.Release)",
 			"BeginTx(context.Context, *sql.TxOptions) (*sql.Tx, error)",
 			"runtime.ErrExplainNoTx",
+			"runtime.ExplainRollback(ctx, err, done)",
+			"runtime.ExplainOwnTx(ctx, func(c context.Context) (*sql.Tx, error) { return db.BeginTx(c, nil) })",
 		} {
 			if !strings.Contains(db, want) {
 				t.Errorf("mysql db.gen.go missing %q:\n%s", want, db)

@@ -185,7 +185,7 @@ func generatePackage(opts Options, tm dialect.TypeMap, queries []QueryInput) (ma
 		space := shapeSpaceVar(shapeSpaces)
 		switch explainDialect {
 		case runtime.ExplainMySQL:
-			files["db.gen.go"] = []byte(dbFileQuestion(opts.Package, []string{"errors", "strings"}, treeHook+explainHelperMySQL, space))
+			files["db.gen.go"] = []byte(dbFileQuestion(opts.Package, []string{"strings"}, treeHook+explainHelperMySQL, space))
 		case runtime.ExplainSQLite:
 			files["db.gen.go"] = []byte(dbFileQuestion(opts.Package, nil, treeHook+explainHelperSQLite, space))
 		default:
@@ -1609,7 +1609,9 @@ func (q *Queries) observeExecTree(ctx context.Context, query string, key runtime
 
 // explainHelperPostgres is db.gen.go's Explain<Query> back end for pgx
 // (design 22). The rollback defer is registered before rows.Close's, so
-// the rows are closed first (LIFO). A caller's pgx.Tx gets the
+// the rows are closed first (LIFO). runtime.ExplainRollback runs the
+// rollback under the cleanup deadline and reports its failure with
+// runtime.ErrExplainRollback, also when the EXPLAIN failed (§6.2). A caller's pgx.Tx gets the
 // statements of runtime.ExplainSavepoint instead of Tx.Begin: pgx names
 // its savepoint sp_<n> and leaves it set after the rollback, which
 // hides a savepoint of that name the caller holds.
@@ -1633,8 +1635,8 @@ func (q *Queries) explain(ctx context.Context, query, shapeKey string, opts runt
 			return runtime.Plan{}, fmt.Errorf("%s: %w", query, runtime.ErrExplainNoTx)
 		}
 		defer func() {
-			if rerr := done(context.WithoutCancel(ctx)); rerr != nil && err == nil {
-				plan, err = runtime.Plan{}, rerr
+			if err = runtime.ExplainRollback(ctx, err, done); err != nil {
+				plan = runtime.Plan{}
 			}
 		}()
 	}
@@ -1708,15 +1710,13 @@ func (q *Queries) explain(ctx context.Context, query, shapeKey string, opts runt
 	}
 	db := q.db
 	if opts.Analyze {
-		var done func() error
+		var done func(context.Context) error
 		if db, done, err = q.explainTx(ctx); err != nil {
 			return runtime.Plan{}, fmt.Errorf("%s: %w", query, err)
 		}
 		defer func() {
-			// ErrTxDone: database/sql already rolled back (ctx ended);
-			// sqletch never commits, so the effects are gone either way.
-			if rerr := done(); rerr != nil && !errors.Is(rerr, sql.ErrTxDone) && err == nil {
-				plan, err = runtime.Plan{}, rerr
+			if err = runtime.ExplainRollback(ctx, err, done); err != nil {
+				plan = runtime.Plan{}
 			}
 		}()
 	}
@@ -1744,15 +1744,17 @@ func (q *Queries) explain(ctx context.Context, query, shapeKey string, opts runt
 // transaction on a *sql.DB or *sql.Conn, a savepoint inside a caller's
 // *sql.Tx. done rolls it back. The savepoint's name is new on every
 // call, so it never replaces a savepoint the caller holds.
-func (q *Queries) explainTx(ctx context.Context) (DBTX, func() error, error) {
+func (q *Queries) explainTx(ctx context.Context) (DBTX, func(context.Context) error, error) {
 	switch db := q.db.(type) {
 	case *sql.Tx:
 		sp := runtime.ExplainSavepoint()
 		if _, err := db.ExecContext(ctx, sp.Savepoint); err != nil {
 			return nil, nil, err
 		}
-		return db, func() error {
-			c := context.WithoutCancel(ctx)
+		return db, func(c context.Context) error {
+			// sql.ErrTxDone is reported like any other error: it does
+			// not say whether the caller's transaction was rolled
+			// back or committed.
 			if _, err := db.ExecContext(c, sp.Rollback); err != nil {
 				return err
 			}
@@ -1762,11 +1764,17 @@ func (q *Queries) explainTx(ctx context.Context) (DBTX, func() error, error) {
 	case interface {
 		BeginTx(context.Context, *sql.TxOptions) (*sql.Tx, error)
 	}:
-		tx, err := db.BeginTx(ctx, nil)
+		// runtime.ExplainOwnTx begins the transaction under a context
+		// that the call's cancellation does not end, so database/sql
+		// never rolls it back behind this code, and bounds
+		// Tx.Rollback, which takes no context. Only this transaction,
+		// which nothing else holds, is ever left to a rollback that
+		// is still running.
+		tx, done, err := runtime.ExplainOwnTx(ctx, func(c context.Context) (*sql.Tx, error) { return db.BeginTx(c, nil) })
 		if err != nil {
 			return nil, nil, err
 		}
-		return tx, tx.Rollback, nil
+		return tx, done, nil
 	}
 	return nil, nil, runtime.ErrExplainNoTx
 }

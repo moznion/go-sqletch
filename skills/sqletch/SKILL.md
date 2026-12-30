@@ -361,6 +361,17 @@ filtered, err := q.FilterUsers(ctx,
   scoped table, for its parent, and for a table that has a child in common
   with it: read the table the policy names.
 - `q.WithTx(tx)` runs queries in a transaction.
+- Every query method has an `Explain<Query>` sibling that returns the plan.
+  With `runtime.ExplainOptions{Analyze: true}` the statement really runs and
+  is rolled back. If the error satisfies
+  `errors.Is(err, runtime.ErrExplainRollback)`, that rollback failed or timed
+  out: inside `WithTx`, never commit; roll the transaction back yourself (the
+  failed rollback has returned, so this is not a concurrent call). On
+  `database/sql` the error carries `sql.ErrTxDone` when the transaction ended
+  during the call (its context ended, or other code committed it). Without
+  `WithTx` on `database/sql`, `runtime.ErrExplainRollbackAbandoned` beside it
+  means sqletch's own rollback is still running on its connection; there is
+  nothing to roll back.
 
 ## Common diagnostics
 

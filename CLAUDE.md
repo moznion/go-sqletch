@@ -1101,6 +1101,28 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   from caller text, and never use pgx `Tx.Begin` on a caller's
   `pgx.Tx` (its `sp_<n>` savepoint stays set after the rollback).
   SQLite: ANALYZE ⇒ `ErrExplainUnsupported` before any DB work.
+- Every ANALYZE scope ends through `runtime.ExplainRollback` (design 22
+  §6.2): the rollback runs under `WithTimeout(WithoutCancel(ctx),
+  runtime.ExplainRollbackTimeout)` (30s), called on the CALLER's
+  goroutine and waited for — never run a caller's `pgx.Tx`/`*sql.Tx`
+  rollback on another goroutine (a `pgx.Tx` allows no concurrent
+  calls, and the caller rolls back next). Only sqletch's OWN
+  database/sql transaction, whose `sql.Tx.Rollback` takes no context,
+  goes through `runtime.ExplainDetachedRollback` and can be left
+  running at the deadline (`ErrExplainRollbackAbandoned` beside
+  `ErrExplainRollback`; wrap it nowhere else). A rollback that fails or
+  times out is ALWAYS reported as `ErrExplainRollback`, joined with
+  the EXPLAIN's error when there is one. Never go back to reporting it
+  only when the EXPLAIN succeeded: inside a caller's transaction the
+  caller would commit the explained statement. A successful rollback
+  leaves the driver's error unchanged. `sql.ErrTxDone` is NOT exempt:
+  it does not say whether a caller's `*sql.Tx` was committed or rolled
+  back. sqletch's own database/sql transaction is begun through
+  `runtime.ExplainOwnTx`, under a context the call's cancellation does
+  not end once `BeginTx` has returned: database/sql would otherwise
+  roll it back itself and drop the rollback's error. Never begin it
+  under the call's context. Both sentinels
+  are no pre-SQL rejections: no observer event, no otel label.
 - `codegen.Options.Explain` must be set for StyleQuestion (MySQL and
   SQLite share it); zero is only inferred as PostgreSQL for
   StyleDollar. `opts` is reserved in `argIdent`; `explain`/`explainTx`

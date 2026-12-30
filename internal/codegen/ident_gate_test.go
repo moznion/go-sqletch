@@ -288,10 +288,10 @@ func buildGenerated(t *testing.T, pkgs map[string]map[string][]byte) {
 	}
 }
 
-// goBuildGenerated is buildGenerated returning the compiler's verdict
-// instead of failing, for tests that expect some files not to compile.
-// gcflags are passed to the compiler.
-func goBuildGenerated(t *testing.T, pkgs map[string]map[string][]byte, gcflags ...string) ([]byte, error) {
+// writeGeneratedModule writes pkgs (directory -> file -> content) into a
+// temporary module `sqletchgen` that resolves this repository through a
+// replace directive, and returns its directory.
+func writeGeneratedModule(t *testing.T, pkgs map[string]map[string][]byte) string {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("compile test skipped in -short")
@@ -341,6 +341,15 @@ func goBuildGenerated(t *testing.T, pkgs map[string]map[string][]byte, gcflags .
 	if err := os.WriteFile(filepath.Join(dir, "go.sum"), parentSum, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	return dir
+}
+
+// goBuildGenerated is buildGenerated returning the compiler's verdict
+// instead of failing, for tests that expect some files not to compile.
+// gcflags are passed to the compiler.
+func goBuildGenerated(t *testing.T, pkgs map[string]map[string][]byte, gcflags ...string) ([]byte, error) {
+	t.Helper()
+	dir := writeGeneratedModule(t, pkgs)
 
 	// Read-only build (the default): the require graph above is complete, so no
 	// module resolution is attempted and GOPROXY=off keeps it hermetic/offline.
