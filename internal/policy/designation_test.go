@@ -98,6 +98,12 @@ func TestUnknownDesignations_CTENameIsNotAQueriedRelation(t *testing.T) {
 		{"mysql CTE", mysql.Profile{}, mysql.Frontend{}, "WITH remote_orders AS (SELECT id FROM users) SELECT o.id FROM remote_orders AS o", false},
 		{"mysql CTE, case variant", mysql.Profile{}, mysql.Frontend{}, "WITH Remote_Orders AS (SELECT id FROM users) SELECT o.id FROM Remote_Orders AS o", false},
 		{"sqlite CTE", sqlite.Profile{}, sqlite.Frontend{}, "WITH remote_orders AS (SELECT id FROM users) SELECT o.id FROM remote_orders AS o", false},
+		{"postgres CTE of a WHERE subquery", postgres.Profile{}, postgres.Frontend{}, "SELECT u.id FROM users AS u WHERE u.id IN (WITH remote_orders AS (SELECT id FROM users) SELECT id FROM remote_orders)", false},
+		{"postgres CTE of a set-operation branch", postgres.Profile{}, postgres.Frontend{}, "SELECT id FROM users UNION ALL (WITH remote_orders AS (SELECT id FROM users) SELECT id FROM remote_orders)", false},
+		{"postgres CTE below a recursive CTE", postgres.Profile{}, postgres.Frontend{}, "WITH RECURSIVE r AS (SELECT id FROM users UNION ALL SELECT r.id FROM r WHERE r.id < 0), remote_orders AS (SELECT id FROM r) SELECT o.id FROM remote_orders AS o", false},
+		{"sqlite CTE of a set-operation statement", sqlite.Profile{}, sqlite.Frontend{}, "WITH remote_orders AS (SELECT id FROM users) SELECT id FROM users UNION ALL SELECT id FROM remote_orders", false},
+		{"mysql CTE of a CTE body", mysql.Profile{}, mysql.Frontend{}, "WITH a AS (WITH remote_orders AS (SELECT id FROM users) SELECT id FROM remote_orders) SELECT a.id FROM a", false},
+		{"mysql CTE of a FROM subquery", mysql.Profile{}, mysql.Frontend{}, "SELECT d.id FROM (WITH remote_orders AS (SELECT id FROM users) SELECT id FROM remote_orders) AS d", false},
 		// A qualified name is never a CTE.
 		{"postgres qualified beside a CTE", postgres.Profile{}, postgres.Frontend{}, "WITH remote_orders AS (SELECT id FROM users) SELECT o.id FROM ext.remote_orders AS o", true},
 		{"mysql qualified beside a CTE", mysql.Profile{}, mysql.Frontend{}, "WITH remote_orders AS (SELECT id FROM users) SELECT o.id FROM otherdb.remote_orders AS o", true},
@@ -118,6 +124,31 @@ func TestUnknownDesignations_CTENameIsNotAQueriedRelation(t *testing.T) {
 				t.Fatalf("known = %v, want %v: %+v", known, tc.known, diags)
 			}
 		})
+	}
+}
+
+// The walk over a deeply nested statement asks each level once: forty
+// levels took longer than any test may run when every level was walked
+// again from each level around it.
+func TestAddQueriedRelations_DeepNestingIsLinear(t *testing.T) {
+	for _, wrap := range []func(string) string{
+		func(q string) string { return "WITH c AS (" + q + ") SELECT id FROM c" },
+		func(q string) string { return "SELECT d.id FROM (" + q + ") AS d" },
+		func(q string) string { return "SELECT u.id FROM users AS u WHERE u.id IN (" + q + ")" },
+	} {
+		sql := "WITH remote_orders AS (SELECT id FROM users) SELECT id FROM remote_orders"
+		for range 40 {
+			sql = wrap(sql)
+		}
+		tree, err := postgres.Frontend{}.Parse(sql)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys := map[string]bool{}
+		AddQueriedRelations(keys, postgres.Profile{}, tree)
+		if keys["remote_orders"] || !keys["users"] {
+			t.Errorf("keys = %v, want users and not the CTE name\n%s", keys, sql[:80])
+		}
 	}
 }
 
