@@ -200,6 +200,7 @@ const (
 	tLeaf
 	tAnd
 	tOr
+	tEmptyOr // norm only: an Or left without operands
 )
 
 type mtree struct {
@@ -234,8 +235,9 @@ func (m *mtree) build() runtime.Tree {
 }
 
 // norm applies what the constructors document: a zero tree drops out of a
-// combination, an empty combination is TRUE, a combination of one is that
-// one. nil = the zero tree.
+// combination, an And left without operands is the zero tree, an Or left
+// without operands matches nothing (tEmptyOr: no statement, an error), a
+// combination of one is that one. nil = the zero tree.
 func (m *mtree) norm() *mtree {
 	switch m.op {
 	case tZero:
@@ -251,11 +253,19 @@ func (m *mtree) norm() *mtree {
 	}
 	switch len(kids) {
 	case 0:
-		return &mtree{op: tTrue}
+		if m.op == tOr {
+			return &mtree{op: tEmptyOr}
+		}
+		return nil
 	case 1:
 		return kids[0]
 	}
 	return &mtree{op: m.op, kids: kids}
+}
+
+// emptyOr reports whether a normalized tree holds an Or without operands.
+func (m *mtree) emptyOr() bool {
+	return m.op == tEmptyOr || slices.ContainsFunc(m.kids, (*mtree).emptyOr)
 }
 
 func (m *mtree) size() (nodes, depth int) {
@@ -290,6 +300,8 @@ func (m *mtree) eval(preds []treePred, r treeRow) tv {
 	switch m.op {
 	case tTrue:
 		return tvTrue
+	case tEmptyOr:
+		return tvFalse // never executed: wantErr refuses the tree
 	case tLeaf:
 		args := make([]nint, len(m.args))
 		for i, a := range m.args {
@@ -448,6 +460,9 @@ func (c treeCase) wantErr(preds []treePred) error {
 	}
 	if nodes, depth := n.size(); nodes > runtime.DefaultTreeCaps.MaxNodes || depth > runtime.DefaultTreeCaps.MaxDepth {
 		return runtime.ErrTreeTooLarge
+	}
+	if n.emptyOr() {
+		return runtime.ErrTreeEmptyOr
 	}
 	return n.defect(preds)
 }
@@ -783,6 +798,13 @@ func fixedTreeCases() []treeCase {
 		// that binds another value there returns id 1.
 		with(func(c *treeCase) { c.tree = &mtree{op: tTrue}; c.skip = 101 }),
 		with(func(c *treeCase) { c.kind = tmplJoin; c.tree = &mtree{op: tTrue}; c.skip = 102 }),
+		// Combinations without operands. Or(): matches nothing, no
+		// statement. And(): the zero tree, never the opt-out.
+		with(func(c *treeCase) { c.tree = &mtree{op: tOr} }),
+		with(func(c *treeCase) { c.tree = &mtree{op: tOr}; c.required = true }),
+		with(func(c *treeCase) { c.tree = all(leaf(0, 1), &mtree{op: tOr, kids: []*mtree{{op: tZero}}}) }),
+		with(func(c *treeCase) { c.tree = &mtree{op: tAnd}; c.required = true }),
+		with(func(c *treeCase) { c.tree = &mtree{op: tAnd, kids: []*mtree{{op: tZero}}} }),
 	}
 }
 
@@ -797,8 +819,9 @@ func TestTreeBinds_FixedCases_SQLite(t *testing.T) {
 func checkFixedTreeCases(t *testing.T, h *treeBinds) {
 	t.Helper()
 	wantErrs := map[int]error{1: runtime.ErrFilterRequired, 13: runtime.ErrTreeTooLarge, 15: runtime.ErrTreeTooLarge,
-		16: runtime.ErrTreePredicate, 17: runtime.ErrTreeArity, 18: runtime.ErrTreeArity}
-	wantRows := map[int]int{0: 17, 2: 17, 3: 0, 4: 6, 12: 6, 14: 11, 19: 17, 20: 4}
+		16: runtime.ErrTreePredicate, 17: runtime.ErrTreeArity, 18: runtime.ErrTreeArity,
+		21: runtime.ErrTreeEmptyOr, 22: runtime.ErrTreeEmptyOr, 23: runtime.ErrTreeEmptyOr, 24: runtime.ErrFilterRequired}
+	wantRows := map[int]int{0: 17, 2: 17, 3: 0, 4: 6, 12: 6, 14: 11, 19: 17, 20: 4, 25: 17}
 	for i, c := range fixedTreeCases() {
 		o := h.check(t, c)
 		if !errors.Is(o.err, wantErrs[i]) || (wantErrs[i] == nil && o.err != nil) {
@@ -936,6 +959,7 @@ func checkTreeBindCorpus(t *testing.T, h *treeBinds, n int) {
 		{"three or more leaf arguments", manyArgs, n * 10 / 100},
 		{"zero tree where one is required", errs[runtime.ErrFilterRequired], n * 1 / 100},
 		{"tree past the caps", errs[runtime.ErrTreeTooLarge], n * 1 / 100},
+		{"an Or without operands", errs[runtime.ErrTreeEmptyOr], n * 1 / 100},
 		{"unknown predicate", errs[runtime.ErrTreePredicate], n * 1 / 100},
 		{"wrong number of arguments", errs[runtime.ErrTreeArity], n * 2 / 100},
 		{"a row excluded through the first :skip", skipFirst, n * 20 / 100},

@@ -17,7 +17,7 @@
 //     per-predicate constructors are generated into your package),
 //     [TreeCaps], and the sentinel errors [ErrFilterRequired],
 //     [ErrChooseRequired], [ErrOrderKey], [ErrTreeTooLarge],
-//     [ErrTreePredicate], [ErrTreeArity]. These follow Go API
+//     [ErrTreePredicate], [ErrTreeArity], [ErrTreeEmptyOr]. These follow Go API
 //     compatibility for all v1 releases.
 //
 //     The observability surface — [Observer], [CacheStats],
