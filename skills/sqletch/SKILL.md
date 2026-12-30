@@ -65,9 +65,12 @@ instead of `latest`, so that the generated code matches the runtime.
 | Generated driver | pgx v5 | database/sql | database/sql |
 
 On MySQL, the session `sql_mode` of every connection that runs the generated
-queries must exclude `NO_BACKSLASH_ESCAPES` and `ANSI_QUOTES` (check with
-`SELECT @@SESSION.sql_mode`): sqletch reads string literals under the default
-mode.
+queries must exclude `ANSI_QUOTES`, `NO_BACKSLASH_ESCAPES`, `PIPES_AS_CONCAT`,
+`HIGH_NOT_PRECEDENCE` and `IGNORE_SPACE`: sqletch reads statements under the
+default mode. `q.CheckSQLMode(ctx)` (MySQL packages only) returns an error
+wrapping `runtime.ErrMySQLSQLMode` when the session it runs on has one. It
+tests one connection: set `sql_mode` in the DSN and call it once at startup.
+Do not name a query `CheckSQLMode` (SQLETCH307).
 
 Annotations go directly after the `-- name:` line. Parameters that only
 select a shape (`@when`, `@choose`, `@order-by`, `@filter-tree`) take none.
@@ -347,6 +350,7 @@ filtered, err := q.FilterUsers(ctx,
 | SQLETCH202 | The database rejected the SQL. Check names and types against the schema files. If the message names two cases, those cases of different `@choose`/`@order-by` blocks do not fit together. |
 | SQLETCH203 | The cache came from another server version. Ask whether to regenerate the whole cache or to match the version. |
 | SQLETCH204 | sqletch refused to drop the schema at `database.dsn`. Ask the user; an empty `dsn` uses a disposable database. |
+| SQLETCH206 | The MySQL server at `database.dsn` has a global `sql_mode` that changes how statements are parsed (the message names the modes). Ask the user to remove them on that server; an empty `dsn` uses a disposable database. |
 | SQLETCH210 | The result columns differ between shapes. Give every `@choose` projection case the same names and types, and cast a projected parameter (`:param::text`). |
 | SQLETCH211 | A parameter has different types in different shapes. Write the same cast at every occurrence. |
 | SQLETCH213, SQLETCH216 | The annotation contradicts the database. Correct or remove it. |
@@ -395,7 +399,7 @@ If the module is not in `go.mod`, read
 | `03-annotations.md` | `@param`, `@column`, `@nullable`, `@timeout`, `@nolint`, policy annotations |
 | `04-dialects.md` | type mapping, MySQL native oracle, SQLite limits |
 | `05-config.md` | `sqletch.yaml` keys, several output packages |
-| `07-runtime-and-generated-code.md` | runtime errors, timeouts, `Explain<Query>` |
+| `07-runtime-and-generated-code.md` | runtime errors, timeouts, `Explain<Query>`, `CheckSQLMode` |
 | `08-diagnostics.md` | every diagnostic code |
 | `10-sqlc-migration.md` | porting sqlc queries |
 | `12-policies.md` | tenant scoping and other policies |

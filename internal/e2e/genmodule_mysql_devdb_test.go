@@ -508,6 +508,27 @@ func main() {
 	_, err = gen.New(noBegin{db}).ExplainUsersInStatuses(ctx, inArg, sqletchruntime.ExplainOptions{Analyze: true})
 	expect(errors.Is(err, sqletchruntime.ErrExplainNoTx), "ANALYZE without a transaction is refused")
 
+	// CheckSQLMode answers for the session it runs on: the pool's
+	// default session passes, and a connection with a parse-changing
+	// mode is refused while the pool's other connections still pass.
+	die(q.CheckSQLMode(ctx))
+	mconn, err := db.Conn(ctx)
+	die(err)
+	die(gen.New(mconn).CheckSQLMode(ctx))
+	_, err = mconn.ExecContext(ctx, "SET SESSION sql_mode = 'ANSI'")
+	die(err)
+	err = gen.New(mconn).CheckSQLMode(ctx)
+	expect(errors.Is(err, sqletchruntime.ErrMySQLSQLMode), "a session in ANSI mode is refused")
+	expect(strings.HasSuffix(err.Error(), ": ANSI_QUOTES, PIPES_AS_CONCAT, IGNORE_SPACE"), "the refusal names the modes: "+err.Error())
+	_, err = mconn.ExecContext(ctx, "SET SESSION sql_mode = DEFAULT")
+	die(err)
+	die(gen.New(mconn).CheckSQLMode(ctx))
+	die(mconn.Close())
+	tx, err = db.BeginTx(ctx, nil)
+	die(err)
+	die(q.WithTx(tx).CheckSQLMode(ctx))
+	die(tx.Rollback())
+
 	fmt.Println("E2E-OK")
 }
 

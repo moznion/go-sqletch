@@ -25,11 +25,14 @@
 //     [ComposedCache] methods (design doc 18) — is USER API too, as
 //     is the EXPLAIN surface (design doc 22): [ExplainOptions],
 //     [ExplainFormat], [Plan], [SQLitePlanRow],
-//     [ErrExplainUnsupported], [ErrExplainNoTx].
+//     [ErrExplainUnsupported], [ErrExplainNoTx]. So is the MySQL
+//     sql_mode check: [ErrMySQLSQLMode], [MySQLParseModes],
+//     [MySQLParseModesIn].
 //
 //   - The GENERATED-CODE CONTRACT — [Frag], [ShapeKey], [Bind],
 //     [Compose] and friends, [ComposedCache], [Expanded],
-//     [ExplainDialect], [ExplainStatement], [SQLitePlan]. These are
+//     [ExplainDialect], [ExplainStatement], [SQLitePlan],
+//     [CheckMySQLSQLMode], [MySQLSQLModeQuery]. These are
 //     public only because generated code lives outside this module.
 //     They also follow Go API compatibility within v1, but their
 //     semantics are pinned to the sqletch compiler: after upgrading

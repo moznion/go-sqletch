@@ -13,6 +13,7 @@ import (
 
 	"github.com/moznion/go-sqletch/internal/dialect"
 	mysqldialect "github.com/moznion/go-sqletch/internal/dialect/mysql"
+	"github.com/moznion/go-sqletch/runtime"
 )
 
 // AcquireMySQLDSN is AcquireMySQL for callers that need to hand the
@@ -75,6 +76,13 @@ func acquireMySQL(ctx context.Context, cfg Config) (*gomysqlclient.Conn, string,
 		stopContainer()
 	}
 
+	// Before anything is reset, applied or described: a session that
+	// parses statements differently verifies other statements.
+	if err := checkMySQLSQLMode(conn); err != nil {
+		closeAll()
+		return nil, "", func() {}, err
+	}
+
 	if cfg.wantVersion() {
 		r, err := conn.Execute("SELECT VERSION()")
 		if err != nil {
@@ -109,6 +117,40 @@ func acquireMySQL(ctx context.Context, cfg Config) (*gomysqlclient.Conn, string,
 		}
 	}
 	return conn, dsn, closeAll, nil
+}
+
+// SQLModeError signals that the MySQL dev database session runs with a
+// sql_mode under which the server parses a statement differently from
+// the way sqletch reads it (runtime.MySQLParseModes; SQLETCH206 at the
+// CLI layer). Describing and planning there would verify other
+// statements than the ones the templates spell.
+type SQLModeError struct {
+	Modes []string // the listed modes found, in the list's order
+}
+
+func (e *SQLModeError) Error() string {
+	return fmt.Sprintf("the MySQL dev database session runs with sql_mode %s: sqletch reads every statement under the default sql_mode, and with this mode the server parses a statement differently, so its answers would describe another statement than the template's",
+		strings.Join(e.Modes, ", "))
+}
+
+// checkMySQLSQLMode refuses a session that has a parse-changing
+// sql_mode. The mode is the server's global default: the connection
+// takes no session variables from the DSN.
+func checkMySQLSQLMode(conn *gomysqlclient.Conn) error {
+	r, err := conn.Execute(runtime.MySQLSQLModeQuery)
+	if err != nil {
+		return fmt.Errorf("read the dev database sql_mode: %w", err)
+	}
+	mode, err := r.GetString(0, 0)
+	mode = strings.Clone(mode) // GetString aliases pooled buffers
+	r.Close()
+	if err != nil {
+		return fmt.Errorf("read the dev database sql_mode: %w", err)
+	}
+	if found := runtime.MySQLParseModesIn(mode); len(found) > 0 {
+		return &SQLModeError{Modes: found}
+	}
+	return nil
 }
 
 // splitStatements splits schema SQL on top-level semicolons using the

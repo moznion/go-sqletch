@@ -132,11 +132,27 @@ func dsnPolicyDiag(cfg config.Config, err error) (diagnostics.Diagnostic, bool) 
 	return d, true
 }
 
+// sqlModeDiag converts devdb's refusal of a MySQL dev database session
+// whose sql_mode changes how statements are parsed into SQLETCH206
+// against the config file. The oracle's answers there belong to other
+// statements than the ones sqletch read, so nothing is described, and
+// the refusal comes before the schema reset.
+func sqlModeDiag(cfg config.Config, err error) (diagnostics.Diagnostic, bool) {
+	var me *devdb.SQLModeError
+	if !errors.As(err, &me) {
+		return diagnostics.Diagnostic{}, false
+	}
+	d := diagnostics.Errorf(diagnostics.CodeDevSQLMode, diagnostics.Span{File: cfg.Path}, "%v", me)
+	d.Hint = fmt.Sprintf("remove %s from the server's global sql_mode (the dev database connection takes its session sql_mode from there, not from database.dsn), or leave database.dsn empty to use a disposable container",
+		strings.Join(me.Modes, ", "))
+	return d, true
+}
+
 // acquireDiag maps the oracle-acquisition errors that are user-facing
 // configuration refusals rather than environment failures.
 func acquireDiag(cfg config.Config, err error) (diagnostics.Diagnostic, bool) {
 	for _, f := range []func(config.Config, error) (diagnostics.Diagnostic, bool){
-		versionPinDiag, destructiveResetDiag, dsnPolicyDiag,
+		versionPinDiag, destructiveResetDiag, dsnPolicyDiag, sqlModeDiag,
 	} {
 		if d, ok := f(cfg, err); ok {
 			return d, true

@@ -174,7 +174,7 @@ func Generate(opts Options, tm dialect.TypeMap, queries []QueryInput) (map[strin
 		space := shapeSpaceVar(shapeSpaces)
 		switch explainDialect {
 		case runtime.ExplainMySQL:
-			files["db.gen.go"] = []byte(dbFileQuestion(opts.Package, []string{"errors", "strings"}, treeHook+explainHelperMySQL, space))
+			files["db.gen.go"] = []byte(dbFileQuestion(opts.Package, []string{"errors", "strings"}, treeHook+explainHelperMySQL+checkSQLModeMySQL, space))
 		case runtime.ExplainSQLite:
 			files["db.gen.go"] = []byte(dbFileQuestion(opts.Package, nil, treeHook+explainHelperSQLite, space))
 		default:
@@ -790,6 +790,7 @@ var queriesMethodNames = map[string]bool{
 	"hook": true, "hookTree": true, "observeExec": true,
 	"observeReject": true, "observeExecResult": true, "observeExecTree": true,
 	"explain": true, "explainTx": true,
+	"CheckSQLMode": true,
 }
 
 // importPkgIdents are the package identifiers a generated query body may
@@ -1628,6 +1629,22 @@ func (q *Queries) explainTx(ctx context.Context) (DBTX, func() error, error) {
 		return tx, tx.Rollback, nil
 	}
 	return nil, nil, runtime.ErrExplainNoTx
+}
+`
+
+// checkSQLModeMySQL is db.gen.go's sql_mode check for MySQL packages
+// (design 06 §2.1). Nothing generated calls it: a caller opts in.
+const checkSQLModeMySQL = `
+// CheckSQLMode reads @@SESSION.sql_mode on the connection this call
+// runs on and returns an error wrapping runtime.ErrMySQLSQLMode when
+// that session has a mode under which the server parses a statement
+// differently from the way sqletch verified it
+// (runtime.MySQLParseModes). It answers for that one session only: a
+// *sql.DB is a pool, so set sql_mode in the DSN, where every pooled
+// connection gets it, and call this once at startup, or call it on
+// each *sql.Conn you hand to New.
+func (q *Queries) CheckSQLMode(ctx context.Context) error {
+	return runtime.CheckMySQLSQLMode(q.db.QueryRowContext(ctx, runtime.MySQLSQLModeQuery))
 }
 `
 

@@ -454,10 +454,14 @@ a query may have both) and database row-level security (runtime
 defense in depth that also covers non-sqletch clients) — use RLS *as
 well*, not instead, where it exists.
 
-On MySQL the guarantee holds for servers that read a string literal the
-way sqletch does: under the default `sql_mode`. With
+On MySQL the guarantee holds for sessions that parse a statement the way
+sqletch does: under the default `sql_mode`. Five modes change the
+parse: `ANSI_QUOTES`, `NO_BACKSLASH_ESCAPES`, `PIPES_AS_CONCAT`, `HIGH_NOT_PRECEDENCE` and `IGNORE_SPACE`. With
 `NO_BACKSLASH_ESCAPES` or `ANSI_QUOTES` a string in the template can end
 elsewhere, and text that was inside it (an `OR`, a comment opener)
-becomes part of the statement, beside the woven predicate. Keep both
-modes out of the session `sql_mode` of every connection that runs the
-generated queries ([Dialects — MySQL](04-dialects.md#mysql)).
+becomes part of the statement, beside the woven predicate. Keep all
+five out of the session `sql_mode` of every connection that runs the
+generated queries, and call the generated `CheckSQLMode` at startup to
+have a session with one of them refused
+([Dialects — MySQL](04-dialects.md#mysql),
+[Checking the MySQL sql_mode](07-runtime-and-generated-code.md#checking-the-mysql-sql_mode)).

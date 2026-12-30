@@ -919,6 +919,26 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   TREE prints `<not executable by iterator executor>` for single-table
   UPDATE/DELETE; `EXPLAIN ANALYZE FORMAT=JSON` is ERROR 1235 by default.
 
+## Known decisions: MySQL sql_mode check (design 06 §2.1, 04 §2.2)
+
+- sqletch reads MySQL statements under the default `sql_mode`.
+  `runtime.MySQLParseModes` is the CLOSED list of modes that change the
+  parse: ANSI_QUOTES, NO_BACKSLASH_ESCAPES, PIPES_AS_CONCAT,
+  HIGH_NOT_PRECEDENCE, IGNORE_SPACE. A mode joins it only with an
+  executed statement whose result differs
+  (`TestMySQLSQLModeChangesMeaning`, devdb, which also classifies every
+  8.4 mode); modes that change values or errors but not the parse stay
+  out. Whole comma-separated names are matched, never substrings.
+- Generated MySQL packages carry `(*Queries).CheckSQLMode(ctx)`
+  (wraps `runtime.ErrMySQLSQLMode`). It is opt-in: never call it from
+  `New` or a query method, never add it to `Querier`. It proves one
+  session at one moment; the docs must not claim more (the pool rule is
+  "sql_mode in the DSN + check at startup"). `CheckSQLMode` is in
+  `queriesMethodNames` (SQLETCH307) for every dialect.
+- The dev database is held to the same list: `devdb.acquireMySQL`
+  refuses such a session before the reset (`*devdb.SQLModeError` →
+  SQLETCH206 via `cli.sqlModeDiag`).
+
 ## Known decisions: server_version_file (design 07 §1.1)
 
 - Owner decision 2026-12-11: `server_version_file` reads the version
