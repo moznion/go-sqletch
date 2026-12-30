@@ -36,6 +36,15 @@ type Catalog struct {
 	// partition): the rows of a child are returned by a read of each
 	// relation it inherits from, whatever the child is.
 	Inherits []Inherit `json:"inherits,omitempty"`
+	// Nullability is the version of the nullability record this snapshot
+	// carries (NullabilityVersion): which rules the engine was asked
+	// under for the facts the nullability analyzer narrows from. Only a
+	// dialect that versions this record (dialect.NullabilityRecord) sets
+	// it. On such a dialect a catalog with a lower version was taken
+	// under older rules, and its facts can grant a non-null verdict the
+	// current rules withhold; the schema fingerprint does not tell the
+	// two apart (design 04 §3).
+	Nullability int `json:"nullability,omitempty"`
 	// ShadowedBuiltins lists, sorted, the builtin function names the
 	// nullability analyzer grants under (dialect.NullabilityBuiltins)
 	// that a user-defined function of this schema carries too. On
@@ -57,6 +66,15 @@ type Inherit struct {
 
 // InheritanceVersion is the current version of the inheritance record.
 const InheritanceVersion = 1
+
+// NullabilityVersion is the current version of the nullability record:
+//
+//	1: Column.NotNull is false for a column whose not-null constraint is
+//	   not validated (PostgreSQL 18 NOT VALID).
+//
+// Raise it whenever a snapshot starts to record a fact differently, or
+// a new fact, that the nullability analyzer narrows from.
+const NullabilityVersion = 1
 
 // RelName names a relation the way the engine's catalog reports it.
 type RelName struct {

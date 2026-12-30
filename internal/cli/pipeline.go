@@ -279,12 +279,17 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 
 	// ---- oracle (cache-aware) -------------------------------------------
 	cat, haveCat := store.LoadCatalog(fp)
-	if mode == ModeGenerate && haveCat && catalogPredatesPolicyRecords(drv.profile, pols, cat) {
-		// generate takes the snapshot again, as for a missing catalog:
-		// the refusal this catalog causes (SQLETCH134) tells the author
-		// to run generate, and a warm cache would otherwise never
-		// connect. check keeps reporting the refusal: it must not start
-		// to need a database because the committed cache is old.
+	if mode == ModeGenerate && haveCat &&
+		(catalogPredatesPolicyRecords(drv.profile, pols, cat) || catalogPredatesNullabilityRecord(drv.profile, cat)) {
+		// generate takes the snapshot again, as for a missing catalog.
+		// For a policy record: the refusal this catalog causes
+		// (SQLETCH134) tells the author to run generate, and a warm
+		// cache would otherwise never connect. For the nullability
+		// record: the code generate writes must not narrow from facts
+		// read under older rules. check keeps running on the committed
+		// catalog (and keeps reporting the refusal): it writes no code,
+		// and must not start to need a database because the committed
+		// cache is old.
 		haveCat = false
 	}
 	type miss struct {
@@ -989,6 +994,15 @@ func sameCatalog(a, b *cache.Catalog) bool {
 	ab, errA := cache.EncodeCatalog(a)
 	bb, errB := cache.EncodeCatalog(b)
 	return errA == nil && errB == nil && bytes.Equal(ab, bb)
+}
+
+// catalogPredatesNullabilityRecord reports whether a committed catalog
+// was taken under an older nullability record than the current one
+// (cache.NullabilityVersion), on a dialect whose snapshot states it
+// (design 04 §3). The schema fingerprint is the same under both, so
+// nothing else tells such a catalog from a current one.
+func catalogPredatesNullabilityRecord(profile dialect.LexerProfile, cat *cache.Catalog) bool {
+	return dialect.RecordsNullability(profile) && cat.Nullability < cache.NullabilityVersion
 }
 
 // catalogPredatesPolicyRecords reports whether a committed catalog lacks
