@@ -308,6 +308,9 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   predicate INDEX: never hand application code a bare `runtime.Tree`
   again, and never give two queries' tree types one underlying type.
   `TestGenerate_FilterTreeTypesArePerQuery` compiles the refusals.
+  Every package-level name a query generates is claimed in ONE registry
+  (`claimType`; `claimConst` for @choose/@order-by constants): never
+  emit a package-level name that did not go through it (SQLETCH310).
   Owner decision 2026-12-29: a combination without operands is never
   the opt-out. `And()` = the zero Tree (ErrFilterRequired on
   `@filter-tree!`); `Or()` = `ErrTreeEmptyOr` on required AND optional

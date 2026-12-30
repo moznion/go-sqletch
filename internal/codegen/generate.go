@@ -285,11 +285,28 @@ func (g *queryGen) emit(typeNames map[string]string, policyTypes map[string]*pol
 			return
 		}
 		if prev, ok := typeNames[name]; ok {
+			if prev == q.Name {
+				fail(diagnostics.CodeNameCollision, q.HeaderSpan,
+					"query %s generates the package-level name %q more than once; rename the @choose/@order-by/@filter-tree parameter, @case, @key or @predicate that produces it", q.Name, name)
+				return
+			}
 			fail(diagnostics.CodeNameCollision, q.HeaderSpan,
-				"generated type %q collides between queries %s and %s", name, prev, q.Name)
+				"generated name %q collides between queries %s and %s", name, prev, q.Name)
 			return
 		}
 		typeNames[name] = q.Name
+	}
+	// A @choose case and an @order-by key are package-level constants,
+	// in the one identifier space of the types and constructors above:
+	// they go through the same registry, so a constant named like a
+	// tree type (or any other claimed name) is a diagnostic whichever
+	// is declared first. pkgConsts keeps the constants apart for the
+	// enum check's wording.
+	claimConst := func(name string) {
+		claimType(name)
+		if typeNames[name] == q.Name {
+			g.pkgConsts[name] = q.Name
+		}
 	}
 
 	// A query becomes a method on *Queries; a name that lands on one of
@@ -310,10 +327,20 @@ func (g *queryGen) emit(typeNames map[string]string, policyTypes map[string]*pol
 		case *template.Choose:
 			cm := chooseMeta{c: c, enumName: q.Name + GoName(c.Param), numNamed: len(c.Cases)}
 			claimType(cm.enumName)
+			if c.Default != nil {
+				claimConst(cm.enumName + "Default")
+			}
+			for _, cs := range c.Cases {
+				claimConst(cm.enumName + GoName(cs.Name))
+			}
 			chooses = append(chooses, cm)
 		case *template.OrderBy:
 			om := orderMeta{o: c, typeName: q.Name + GoName(c.Param) + "Key"}
 			claimType(om.typeName)
+			for _, k := range c.Keys {
+				claimConst(q.Name + GoName(c.Param) + GoName(k.Name) + "Asc")
+				claimConst(q.Name + GoName(c.Param) + GoName(k.Name) + "Desc")
+			}
 			orders = append(orders, om)
 		case *template.InExpr:
 			ins = append(ins, c)
@@ -621,10 +648,6 @@ func (g *queryGen) emit(typeNames map[string]string, policyTypes map[string]*pol
 		}
 		for _, cs := range cm.c.Cases {
 			fmt.Fprintf(w, "\t%s%s\n", cm.enumName, GoName(cs.Name))
-			g.pkgConsts[cm.enumName+GoName(cs.Name)] = q.Name
-		}
-		if cm.c.Default != nil {
-			g.pkgConsts[cm.enumName+"Default"] = q.Name
 		}
 		fmt.Fprint(w, ")\n\n")
 	}
@@ -634,8 +657,6 @@ func (g *queryGen) emit(typeNames map[string]string, policyTypes map[string]*pol
 		for i, k := range om.o.Keys {
 			fmt.Fprintf(w, "\t%s%sAsc %s = %d\n", prefix, GoName(k.Name), om.typeName, i*2)
 			fmt.Fprintf(w, "\t%s%sDesc %s = %d\n", prefix, GoName(k.Name), om.typeName, i*2+1)
-			g.pkgConsts[prefix+GoName(k.Name)+"Asc"] = q.Name
-			g.pkgConsts[prefix+GoName(k.Name)+"Desc"] = q.Name
 		}
 		fmt.Fprint(w, ")\n\n")
 	}

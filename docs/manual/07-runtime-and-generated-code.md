@@ -38,8 +38,9 @@ rows, err := q.SearchUsers(ctx, gen.SearchUsersParams{...})
   error.
 - Errors before any SQL is sent: zero value of a required `@choose`
   (`runtime.ErrChooseRequired`), invalid `@order-by` selection
-  (`runtime.ErrOrderKey`), `nil` required tree
-  (`runtime.ErrFilterRequired`), oversized tree or one past
+  (`runtime.ErrOrderKey`), zero-value required tree
+  (`runtime.ErrFilterRequired`), a tree holding an `Or` without
+  operands (`runtime.ErrTreeEmptyOr`), oversized tree or one past
   `runtime.MaxTreeArgs` predicate arguments (`runtime.ErrTreeTooLarge`),
   and an `@in` list longer than `runtime.MaxInArity` on the expanding
   dialects (`runtime.ErrShapeKeyLimit`). The last two bound values the

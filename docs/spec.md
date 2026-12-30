@@ -489,13 +489,15 @@ comparison — so the guard could never match the runtime value and the
 fragment would be silently dead; such literals are rejected (SQLETCH015)
 rather than decoded, and the author must spell the value as a plain
 `'…'` literal.
-The parameter's Go type depends on whether it also binds in SQL. A
-parameter that appears only in `@when` conditions (a sanctioned
-pure-control form, cf. R9's closing bullet) takes its Go type from the
+The parameter's Go type depends on whether it has a SQL type. A
+parameter with none — it appears only in `@when` conditions (a
+sanctioned pure-control form, cf. R9's closing bullet) and has no
+`-- @param` annotation — takes its Go type from the
 literal: `string`, a 64-bit integer, or `bool`. A parameter that also
 binds in SQL takes the Go type of its SQL type — inferred by the
-database on PostgreSQL, declared with `-- @param` on MySQL and SQLite —
-and the literal must agree with that Go type, because the generated
+database on PostgreSQL, declared with `-- @param` on MySQL and SQLite;
+so does a parameter that only carries a `-- @param` annotation.
+The literal must agree with that Go type, because the generated
 guard compares the two: a string literal needs a string type, a
 boolean literal a boolean type, and an integer literal an integer type
 that can hold its value, or a floating-point type. A disagreement is
@@ -571,13 +573,17 @@ Specification details:
     `TRUE`), so the fallback is parsed, described, and planned like
     any other rendering, and the runtime's nil/`Unscoped` composition
     is conformance-pinned to it byte-for-byte.
--   A combination without operands is never the opt-out. `And()` with
-    no operand is the zero value (an error on a required tree, `TRUE`
-    on an optional one). `Or()` with no operand matches nothing, and no
-    rendering exists for that: on required and optional trees alike the
-    generated function returns an error before touching the database.
-    A caller that builds `Or(…)` from a list handles the empty list
-    itself; only `<Query>Unscoped()` removes the filter.
+-   A combination without operands is never the opt-out. Written
+    without operands, `gen.And()` and `gen.Or()` do not compile: the
+    combinators take the query's type from their operands. A
+    combination has no operands at run time when it is given an empty
+    list of the query's tree type, or an explicit type argument and
+    nothing else. Then an `And` is the zero value (an error on a
+    required tree, `TRUE` on an optional one). An `Or` matches nothing,
+    and no rendering exists for that: on required and optional trees
+    alike the generated function returns an error before touching the
+    database. A caller that builds `Or(…)` from a list handles the
+    empty list itself; only `<Query>Unscoped()` removes the filter.
 -   The runtime enforces configurable tree caps (default: 32 nodes,
     depth 8; `filter_tree_caps` in sqletch.yaml, baked into generated
     code) to bound adversarially large inputs.
@@ -796,7 +802,8 @@ name is a compile diagnostic.
     -   Every `@if-present` guard parameter must bind in at least one
         fragment among those it guards — otherwise its Go type would be
         uninferable. Pure control parameters that never bind in SQL are
-        exclusively `@when`'s role (typed by the literal) and
+        exclusively `@when`'s role (typed by the literal, or by a
+        `-- @param` annotation when the parameter has one) and
         `@choose`/`@order-by`/`@filter-tree`'s role (typed by their
         generated enum/tree types).
 

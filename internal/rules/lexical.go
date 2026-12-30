@@ -230,6 +230,19 @@ func checkParamDiscipline(q *template.QueryTemplate) []diagnostics.Diagnostic {
 			continue
 		}
 		if inFT {
+			// A predicate parameter is a constructor argument, never a
+			// params-struct field: a guard would read a field the
+			// generated code does not have.
+			for _, g := range q.GuardAtoms {
+				if g.Param != name {
+					continue
+				}
+				diags = append(diags, diagnostics.Errorf(diagnostics.CodeChooseParamBinds,
+					guardSpan(q, g),
+					"%q binds only inside a @predicate (constructor argument), so no guard can read it; a guard parameter is a field of the query's params (R9)", name).
+					WithHint("guard on a separate control parameter and keep %s for the @predicate", ":"+name))
+				break
+			}
 			p.Optional = false
 			continue
 		}

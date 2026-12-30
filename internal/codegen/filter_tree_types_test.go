@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -128,6 +129,186 @@ func TestGenerate_FilterTreeTypeNameCollision(t *testing.T) {
 				}
 			}
 			t.Fatalf("want %s, got %+v", diagnostics.CodeNameCollision, diags)
+		})
+	}
+}
+
+// A @choose case and an @order-by key become package-level constants
+// named <Query><Param><Case>, the same space as the tree type
+// <Query><Param>, the predicate constructors and <Query>Unscoped. A
+// name both produce is SQLETCH310, in whichever order the constructs
+// and the queries come; without the diagnostic the package would not
+// compile ("redeclared in this block").
+func TestGenerate_FilterTreeNameVsConstant(t *testing.T) {
+	tree := func(query, mode, param, pred string) string {
+		return "-- name: " + query + " :many\nSELECT t.id FROM t\nWHERE TRUE\n  AND @filter-tree" + mode + "(" + param + ")\n@predicate(" + pred + ")\nt.tenant_id = :tenant_id\n@end"
+	}
+	choose := func(param, kase string) string {
+		return "\n@choose(" + param + ")\n@case(" + kase + ")\nORDER BY t.id ASC\n@default\nORDER BY t.id DESC\n@end"
+	}
+	orderBy := func(param, key string) string {
+		return "\n@order-by(" + param + ")\n@key(" + key + ")\nt.id\n@default\nORDER BY t.id ASC\n@end"
+	}
+	plain := func(query string) string { return "-- name: " + query + " :many\nSELECT t.id FROM t" }
+
+	for name, srcs := range map[string][]string{
+		"tree type and @choose constant of one query":   {tree("Pick", "!", "sort_scope", "tenant") + choose("sort", "scope") + ";\n"},
+		"optional tree type and @choose constant":       {tree("Pick", "", "sort_scope", "tenant") + choose("sort", "scope") + ";\n"},
+		"tree type and @choose default constant":        {tree("Pick", "!", "sort_default", "tenant") + choose("sort", "scope") + ";\n"},
+		"tree type and @order-by constant of one query": {tree("Pick", "!", "sort_id_asc", "tenant") + orderBy("sort", "id") + ";\n"},
+		"predicate constructor and @choose constant":    {tree("Pick", "!", "scope", "sort_scope") + choose("sort", "scope") + ";\n"},
+		"opt-out constructor and @choose constant":      {plain("Pic") + choose("k_sort", "unscoped") + ";\n", tree("PicKSort", "!", "scope", "tenant") + ";\n"},
+		"tree type first, constant in a later query":    {tree("Pic", "!", "k_sort_scope", "tenant") + ";\n", plain("PicK") + choose("sort", "scope") + ";\n"},
+		"constant first, tree type in a later query":    {plain("Pic") + choose("k_sort", "scope") + ";\n", tree("PicKSort", "!", "scope", "tenant") + ";\n"},
+		"constant first, constructor in a later query":  {plain("Pic") + choose("k_sort", "tenant") + ";\n", tree("PicKSort", "!", "scope", "tenant") + ";\n"},
+		"params struct of a later query and a constant": {plain("Pic") + choose("k_sort", "params") + ";\n", plain("PicKSort") + ";\n"},
+		"two @choose constants of one query":            {plain("Pick") + choose("sort_a", "b") + choose("sort", "a_b") + ";\n"},
+	} {
+		for _, reversed := range []bool{false, true} {
+			sub := name
+			if reversed {
+				if len(srcs) == 1 {
+					continue
+				}
+				sub += " (inputs reversed)"
+			}
+			t.Run(sub, func(t *testing.T) {
+				var inputs []QueryInput
+				for _, src := range srcs {
+					q := scanOne(t, src)
+					inputs = append(inputs, QueryInput{
+						Q: q, Frags: BuildFrags(postgres.Profile{}, q),
+						Columns:    []dialect.ColumnDesc{{Name: "id", Type: dialect.TypeRef{OID: 20}}},
+						Nullable:   []bool{false},
+						ParamTypes: map[string]dialect.TypeRef{"tenant_id": {OID: 20}},
+					})
+				}
+				if reversed {
+					slices.Reverse(inputs)
+				}
+				files, diags := Generate(Options{Package: "gen"}, postgres.TypeMap{}, inputs)
+				if hasCode(diags, diagnostics.CodeNameCollision) {
+					return
+				}
+				if diagnostics.HasErrors(diags) {
+					t.Fatalf("want %s, got %+v", diagnostics.CodeNameCollision, diags)
+				}
+				out, err := buildGeneratedOutput(t, map[string]map[string][]byte{"gen": files})
+				t.Fatalf("want %s, got %+v; the generated package builds with: %v\n%s", diagnostics.CodeNameCollision, diags, err, out)
+			})
+		}
+	}
+}
+
+// Names that only look alike stay accepted: the registry compares whole
+// identifiers.
+func TestGenerate_FilterTreeNameNextToConstants(t *testing.T) {
+	src := "-- name: Pick :many\nSELECT t.id FROM t\nWHERE TRUE\n  AND @filter-tree!(scope)\n@predicate(tenant)\nt.tenant_id = :tenant_id\n@end" +
+		"\n@choose(sort)\n@case(scope)\nORDER BY t.id ASC\n@default\nORDER BY t.id DESC\n@end;\n"
+	q := scanOne(t, src)
+	files, diags := Generate(Options{Package: "gen"}, postgres.TypeMap{}, []QueryInput{{
+		Q: q, Frags: BuildFrags(postgres.Profile{}, q),
+		Columns:    []dialect.ColumnDesc{{Name: "id", Type: dialect.TypeRef{OID: 20}}},
+		Nullable:   []bool{false},
+		ParamTypes: map[string]dialect.TypeRef{"tenant_id": {OID: 20}},
+	}})
+	if len(diags) != 0 {
+		t.Fatalf("generate: %+v", diags)
+	}
+	buildGenerated(t, map[string]map[string][]byte{"gen": files})
+}
+
+// The manual's @filter-tree examples (docs/manual/02-template-language.md),
+// the skill's and design 16's forced composition, compiled against the
+// generated package: the documented spellings stay ones a caller can
+// write, and the ones documented as refused stay refused.
+func TestGenerate_FilterTreeDocExamplesCompile(t *testing.T) {
+	var inputs []QueryInput
+	for _, src := range []string{
+		"-- name: ListOrders :many\nSELECT o.id FROM orders AS o\nWHERE TRUE\n  AND @filter-tree!(scope)\n@predicate(tenant)\no.tenant_id = :tenant_id\n@predicate(status_eq)\no.status = :status\n@predicate(created_in)\no.created_at >= :from AND o.created_at < :to\n@end\nORDER BY o.id DESC;\n",
+		"-- name: SearchUsers :many\nSELECT o.id FROM orders AS o\nWHERE TRUE\n  AND @filter-tree(criteria)\n@predicate(status_eq)\no.status = :status\n@end\nLIMIT :limit;\n",
+	} {
+		q := scanOne(t, src)
+		inputs = append(inputs, QueryInput{
+			Q: q, Frags: BuildFrags(postgres.Profile{}, q),
+			Columns:  []dialect.ColumnDesc{{Name: "id", Type: dialect.TypeRef{OID: 20}}},
+			Nullable: []bool{false},
+			ParamTypes: map[string]dialect.TypeRef{
+				"tenant_id": {OID: 20}, "status": {OID: 25}, "from": {OID: 1184}, "to": {OID: 1184}, "limit": {OID: 20},
+			},
+		})
+	}
+	files, diags := Generate(Options{Package: "gen"}, postgres.TypeMap{}, inputs)
+	if diagnostics.HasErrors(diags) {
+		t.Fatalf("generate: %+v", diags)
+	}
+	const header = "package app\n\nimport (\n\t\"context\"\n\t\"time\"\n\n\t\"sqletchgen/gen\"\n)\n\nvar _ time.Time\n\n"
+	ok := header + `type OrderRepo struct{ q *gen.Queries }
+
+func (r *OrderRepo) List(ctx context.Context, scope gen.ListOrdersScope) ([]gen.ListOrdersRow, error) {
+	return r.q.ListOrders(ctx, scope, gen.ListOrdersParams{})
+}
+
+func listForTenants(ctx context.Context, q *gen.Queries, tenantIDs []int64) ([]gen.ListOrdersRow, error) {
+	if len(tenantIDs) == 0 {
+		return nil, nil // nothing is visible
+	}
+	leaves := make([]gen.ListOrdersScope, len(tenantIDs))
+	for i, id := range tenantIDs {
+		leaves[i] = gen.ListOrdersTenant(id)
+	}
+	rows, err := q.ListOrders(ctx, gen.Or(leaves...), gen.ListOrdersParams{})
+	return rows, err
+}
+
+func use(ctx context.Context, repo *OrderRepo, q *gen.Queries, tenantID int64, from, to time.Time) {
+	var leaves []gen.ListOrdersScope // empty at run time
+	_ = gen.Or(leaves...)
+	_ = gen.And(leaves...)
+	_ = gen.Or[gen.ListOrdersScope]()
+	_ = gen.And[gen.ListOrdersScope]()
+	_ = gen.And(gen.ListOrdersTenant(tenantID), gen.Or(leaves...))
+	_ = gen.Or(gen.ListOrdersScope{})
+
+	_, _ = repo.List(ctx, gen.ListOrdersTenant(tenantID))
+	_, _ = repo.List(ctx, gen.And(
+		gen.ListOrdersTenant(tenantID),
+		gen.Or(
+			gen.ListOrdersStatusEq("active"),
+			gen.ListOrdersCreatedIn(from, to),
+		),
+	))
+	_, _ = repo.List(ctx, gen.ListOrdersUnscoped())
+
+	crit := gen.Or(gen.SearchUsersStatusEq("active"), gen.SearchUsersStatusEq("banned"))
+	_, _ = q.SearchUsers(ctx, gen.SearchUsersParams{Criteria: crit, Limit: 50})
+	_, _ = q.SearchUsers(ctx, gen.SearchUsersParams{Limit: 50})
+
+	// Design 16: an optional extra filter under a forced leaf.
+	var filter gen.ListOrdersScope
+	_, _ = q.ListOrders(ctx, gen.And(gen.ListOrdersTenant(tenantID), filter), gen.ListOrdersParams{})
+}
+`
+	buildGenerated(t, map[string]map[string][]byte{"gen": files, "app": {"app.go": []byte(ok)}})
+
+	for name, body := range map[string]string{
+		"a bare And":                 "_ = gen.And()",
+		"a bare Or":                  "_ = gen.Or()",
+		"nil for a required tree":    "_, _ = q.ListOrders(ctx, nil, gen.ListOrdersParams{})",
+		"nil for an optional tree":   "_, _ = q.SearchUsers(ctx, gen.SearchUsersParams{Criteria: nil})",
+		"a slice of runtime.Tree":    "_ = gen.Or(make([]runtime.Tree, 1)...)",
+		"a pointer to the tree type": "var f *gen.ListOrdersScope\n\t_ = gen.And(gen.ListOrdersTenant(1), f)",
+		"an omitted required tree":   "_, _ = q.ListOrders(ctx, gen.ListOrdersParams{})",
+	} {
+		t.Run(name, func(t *testing.T) {
+			bad := "package app\n\nimport (\n\t\"context\"\n\n\t\"github.com/moznion/go-sqletch/runtime\"\n\t\"sqletchgen/gen\"\n)\n\nvar _ = runtime.Unscoped\n\nfunc use(ctx context.Context, q *gen.Queries) {\n\t" + body + "\n}\n"
+			out, err := buildGeneratedOutput(t, map[string]map[string][]byte{"gen": files, "app": {"app.go": []byte(bad)}})
+			if err == nil {
+				t.Fatalf("the compiler accepted: %s", body)
+			}
+			if !strings.Contains(out, "app.go") {
+				t.Fatalf("the build failed somewhere else:\n%s", out)
+			}
 		})
 	}
 }
