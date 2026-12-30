@@ -825,6 +825,26 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   config key): warning + adopt. Absent record = adopt silently, so
   pre-existing committed caches keep working.
 
+## Known decisions: committed-cache re-verification (SQLETCH205, design 04 §4.1)
+
+- `check --exhaustive` is the ONE command that compares the committed
+  cache's content with the database: catalog vs a live snapshot, every
+  hit vs a fresh Describe, as store bytes (`cli.verifyCommittedCache`).
+  It runs before the epoch flow can adopt a snapshot or fill a miss and
+  writes nothing: a mismatch must leave the committed tree as it was,
+  a missing `env.json` included (`acquireOracle` adopts the server
+  record only after the verification passed; SQLETCH203 stays on connect).
+  Plain `check`, the LSP and `generate` do not verify.
+- PostgreSQL compares through `postgres.EpochNeutral` (the driver's
+  `epochNeutral` hook): relation and user-defined type OIDs differ in
+  every reset database. The rewritten values resolve in no catalog —
+  never feed them to anything but this comparison, and never "fix" a
+  false mismatch by dropping a field from the comparison.
+- The hint says "delete the named file, run `sqletch generate`": a
+  present, rightly keyed file is a hit a warm generate never rewrites.
+  An entry whose source RELATION differs on PostgreSQL names
+  `catalog.json` too: the neutral form hides an edited `tables[].oid`.
+
 ## Known decisions: multi-target output (doc 19)
 
 - `sqletch.yaml` carries `targets:` — a LIST of (queries, output)
@@ -945,6 +965,23 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
 - MySQL 8.4 server behaviors are passed through, not second-guessed:
   TREE prints `<not executable by iterator executor>` for single-table
   UPDATE/DELETE; `EXPLAIN ANALYZE FORMAT=JSON` is ERROR 1235 by default.
+
+## Known decisions: generated-code currency (design 07 §2.1)
+
+- Owner decision 2026-12-29: `check` (and `--exhaustive`) compares the
+  files `generate` would write with the files on disk: SQLETCH323, an
+  ERROR, once per out-of-date, missing or leftover `*.gen.go` file, at
+  that file. A policy added to sqletch.yaml without a re-run of
+  `generate` used to leave unscoped code under a green check. A project
+  that never generated fails; tests that only want "the pipeline, no
+  writes" generate first.
+- `cli.staleGenerated` reads the SAME `codegen.Generate` result the
+  write loop in `pipeline.Run` uses: never produce the compared bytes
+  another way, and keep it in step with `removeStaleGenerated`
+  (leftovers are reported exactly where generate sweeps). Byte equality
+  of whole files, no normalization.
+- Read-only, no database: a warm check stays offline. Reported only
+  when no target has an error. The LSP does not run it.
 
 ## Known decisions: server_version_file (design 07 §1.1)
 
