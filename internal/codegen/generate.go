@@ -904,7 +904,15 @@ func (g *queryGen) writeFilterConstructors(w *strings.Builder, filter *template.
 func lowerFirst(items []string) []string {
 	out := make([]string, len(items))
 	for i, s := range items {
-		out[i] = lowerCamel(s)
+		// Lower the identifier alone: with the type attached, a name
+		// that is one initialism ("ID int64") is not at the end of
+		// the string and would keep its last capital ("iD int64"),
+		// unlike the bare name the body uses ("id").
+		name, rest, _ := strings.Cut(s, " ")
+		out[i] = lowerCamel(name)
+		if rest != "" {
+			out[i] += " " + rest
+		}
 	}
 	return out
 }
