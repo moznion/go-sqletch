@@ -434,15 +434,17 @@ only `ErrFilterRequired` at runtime stood between that and an unscoped
 read. It is now an argument too.
 
 For the tree the guarantee goes one step further than it can for a
-policy parameter. `Tree` became a value type, so `nil` is not a Tree:
+policy parameter. The tree is a value of the query's own struct type,
+so `nil` is not a tree:
 
     q.FilterUsers(ctx, nil, gen.FilterUsersParams{Limit: 20})
-    → cannot use nil as runtime.Tree value in argument to q.FilterUsers
+    → cannot use nil as gen.FilterUsersScope value in argument to q.FilterUsers
 
 Both shapes a forgotten scope takes — omitting the argument and passing
-`nil` — are now compile errors. The one zero left is `runtime.Tree{}`,
-written out in full, which is not something a caller produces by
-accident; `ErrFilterRequired` refuses it, and `Tree.IsZero` keeps it
+`nil` — are now compile errors. The one zero left is the type's zero
+value (`gen.FilterUsersScope{}`), written out in full, which is not
+something a caller produces by accident; `ErrFilterRequired` refuses
+it, and `IsZero` keeps it
 distinct from `Unscoped()` so that "did not decide" and "decided not to
 scope" cannot collapse into each other.
 

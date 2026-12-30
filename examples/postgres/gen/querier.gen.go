@@ -6,14 +6,13 @@ import (
 	"context"
 
 	"github.com/moznion/go-optional"
-	"github.com/moznion/go-sqletch/runtime"
 )
 
 // Querier lets user code mock the generated queries.
 type Querier interface {
 	AllAuditActions(ctx context.Context, arg AllAuditActionsParams) ([]AllAuditActionsRow, error)
 	CountAuditLogs(ctx context.Context, tenantID TenantID, arg CountAuditLogsParams) (CountAuditLogsRow, error)
-	FilterUsers(ctx context.Context, scope runtime.Tree, arg FilterUsersParams) ([]FilterUsersRow, error)
+	FilterUsers(ctx context.Context, scope FilterUsersScope, arg FilterUsersParams) ([]FilterUsersRow, error)
 	FindUserByEmail(ctx context.Context, arg FindUserByEmailParams) (optional.Option[FindUserByEmailRow], error)
 	GetUserProfile(ctx context.Context, arg GetUserProfileParams) (GetUserProfileRow, error)
 	ListAuditLogs(ctx context.Context, arg ListAuditLogsParams) ([]ListAuditLogsRow, error)

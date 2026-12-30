@@ -44,10 +44,9 @@ func TestCombineDropsZeroChildren(t *testing.T) {
 	if got := And(leaf, Tree{}).Encode(); got != leaf.Encode() {
 		t.Errorf("And(leaf, zero) = %q, want %q", got, leaf.Encode())
 	}
-	if got := And(Tree{}, Tree{}).Encode(); got != Unscoped().Encode() {
-		t.Errorf("And(zero, zero) = %q, want TRUE", got)
-	}
-	if And(Tree{}, Tree{}).IsZero() {
-		t.Error("And of zeros produced a zero Tree; it must be an explicit TRUE")
+	// A combination of nothing is not a decision either: it stays the
+	// zero Tree (tree_empty_test.go), never the opt-out Unscoped().
+	if !And(Tree{}, Tree{}).IsZero() {
+		t.Error("And of zeros is not the zero Tree; a required @filter-tree! would accept it")
 	}
 }

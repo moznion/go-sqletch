@@ -295,6 +295,20 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   are constructor arguments, never struct fields; composition caches
   bind PLANS (positions), never values; generated code sets key.Trees
   before composing so OnQuery logs the `;t=` segment.
+  Owner decision 2026-12-29 (breaking, v0.x): generated code has ONE
+  TREE TYPE PER QUERY (`<Query><Param>`, a struct over `runtime.Tree`
+  whose first field `_ [0]*<itself>` makes the underlying types
+  distinct, so no conversion between two queries' types), and
+  `gen.And`/`gen.Or` are generic over one query's type. A leaf is a
+  predicate INDEX: never hand application code a bare `runtime.Tree`
+  again, and never give two queries' tree types one underlying type.
+  `TestGenerate_FilterTreeTypesArePerQuery` compiles the refusals.
+  Owner decision 2026-12-29: a combination without operands is never
+  the opt-out. `And()` = the zero Tree (ErrFilterRequired on
+  `@filter-tree!`); `Or()` = `ErrTreeEmptyOr` on required AND optional
+  trees, at any depth (it matches nothing and no FALSE rendering
+  exists; `checkCaps` refuses it on every entry point, after the caps).
+  Only `Unscoped()` renders TRUE on purpose.
 - Guarded fragments are anchored at BOTH ends (design 01 §5): the lifted
   `AND`/comma in front, and `checkGuardTail` behind — the skeleton token
   after `@endif`/`@end` must be one that cannot extend the fragment's
