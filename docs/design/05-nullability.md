@@ -512,23 +512,46 @@ escape hatches pinned by the adversarial suite:
    Casts differ per dialect. SQLite: a cast of a total expression is
    total. MySQL: no cast is (its CAST yields NULL on conversion
    failure). PostgreSQL (`postgres.totalCast`): a cast function can
-   return NULL for a non-null argument (`'null'::jsonb::int` on
-   PostgreSQL 18, a `CREATE CAST … WITH FUNCTION` on every version),
-   so a cast is total in two cases only.
+   return NULL for a non-null argument. `'null'::jsonb::int` does on
+   PostgreSQL 18, the built-in `'infinity'::timestamp::time` does, and
+   so can a `CREATE CAST … WITH FUNCTION`, which a user can define for
+   every pair of types pg_cast holds no row for: two built-in types
+   included, and the pairs the engine otherwise converts through the
+   types' I/O functions (`1::text`, `'5'::text::int`) or refuses
+   (`1::date`). A cast is therefore total in two cases only.
    - It is written directly on a string literal (`'5'::int`,
      `interval '1 day'`), whatever the type: the type's input function
      reads the literal and returns a value for every string it accepts.
-   - Its target is a built-in type — a name qualified `pg_catalog`
-     (the parser qualifies `bigint`, `numeric`, …) or a bare name of
-     the static type table — and its argument is total with a type the
-     syntax alone fixes to a built-in scalar type other than `json`
-     and `jsonb` (`postgres.knownType`, the types in
-     `castSourceTypes`). Such an argument is: a typed constant (`1`,
-     `1.5`, `TRUE`, `B'1'`); `IS [NOT] NULL`, a boolean test,
-     `EXISTS`, and `AND`/`OR`/`NOT` over these; or a cast that is total by
-     this rule and whose own target is such a scalar type, so a chain
-     is judged link by link (`'5'::text::int` is total,
-     `'null'::jsonb::int` and `'null'::text::jsonb::int` are not).
+   - Its argument is total with a type the syntax alone fixes to one
+     of the scalar types in `castScalarTypes` (`postgres.knownType`;
+     `json`, `jsonb`, arrays and user types are not among them), its
+     target is one of these types, and the two are the same type or a
+     pair of `builtinCasts`. A type name denotes such a type by its
+     catalog name, bare (`int8`, `text`) or qualified `pg_catalog`
+     (the parser writes `bigint` as `pg_catalog.int8`); a bare SQL
+     spelling reaches the tree only from a quoted identifier, and
+     `"bigint"` is a user type. An argument of a known type is: a
+     typed constant (`1`, `1.5`, `TRUE`, `B'1'`); `IS [NOT] NULL`, a
+     boolean test, `EXISTS`, and `AND`/`OR`/`NOT` over these; or a
+     cast that is total by this rule and whose own target is such a
+     scalar type, so a chain is judged link by link
+     (`'2026-01-01'::date::timestamp` and `(x IS NULL)::int::bigint`
+     are total; `'5'::text::int`, `'null'::jsonb::int` and
+     `'infinity'::timestamp::time` are not).
+
+   `builtinCasts` holds the pairs of `castScalarTypes` for which
+   PostgreSQL 16's pg_cast has a built-in row and whose cast returned a
+   value for every sample argument. A pair with a built-in row cannot
+   get a user-defined cast: `CREATE CAST` refuses a pair that has a
+   row, and `DROP CAST` refuses a built-in row. A cast of a type to
+   itself is total too: a type that takes a modifier (`numeric(5, 2)`)
+   has its length coercion in the table, and for every other type the
+   engine applies nothing, a user-defined cast of the type to itself
+   included. `TestBuiltinCastTableMatchesServer` derives the table
+   from a server and asks the engine for each of these facts;
+   `TestCastTotality_Postgres18` checks that PostgreSQL 18 still holds
+   every pair.
+
    A column, an operator expression (operators can be user-defined),
    `coalesce`, a value function or any function call under a cast is
    not total (`count(*)::int` included: `count` and `now` are never
@@ -536,7 +559,7 @@ escape hatches pinned by the adversarial suite:
    cannot see), and neither is a cast from or to a user type other than the
    string-literal case. The same rule decides each `coalesce`
    argument. `TestCastTotality_Postgres18` judges it on a PostgreSQL
-   18 server.
+   18 server, `TestCastTotality_UserCasts` against user-defined casts.
 2. **Strict aggregates under GROUP BY**: `sum`/`min`/`max`/`avg` over
    a single bare-column argument are non-null when (a) the statement
    has a GROUP BY in every shape (every output row's group is non-empty) with no

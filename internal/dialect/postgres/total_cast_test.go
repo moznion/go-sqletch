@@ -6,10 +6,12 @@ import "testing"
 // a value for every string it accepts. Any other cast runs a cast
 // function, and a cast function can return NULL for a non-null argument
 // (PostgreSQL 18: 'null'::jsonb::int; any version: CREATE CAST ... WITH
-// FUNCTION). Such a cast is total only toward a built-in type and from a
-// total argument whose type the syntax fixes to a built-in scalar type
-// other than json and jsonb. The engine side is
-// TestCastTotality_Postgres18 in internal/e2e.
+// FUNCTION, between built-in types too wherever pg_cast has no row).
+// Such a cast is total only from a total argument whose type the syntax
+// fixes to a scalar type of castScalarTypes, toward the same type or one
+// pg_cast holds a built-in row for (builtinCasts). The engine side is
+// TestCastTotality_Postgres18, TestCastTotality_UserCasts and
+// TestBuiltinCastTableMatchesServer in internal/e2e.
 func TestTargetItems_TotalCasts(t *testing.T) {
 	for _, tc := range []struct {
 		item string
@@ -40,7 +42,14 @@ func TestTargetItems_TotalCasts(t *testing.T) {
 		{"1.5::numeric(5, 2)", true},
 		{"TRUE::int", true},
 		{"B'1'::int", true},
-		{"1::text", true},
+		{"1::int4", true}, // the same type: the engine applies nothing
+		{"1::numeric", true},
+		{"3000000000::int", true}, // int8 to int4
+		{"3000000000::bigint", true},
+		{"3000000000::bit(8)", true}, // int8 has a cast to bit, numeric has none
+		{"1.5::bit(8)", false},
+		{"99999999999999999999::bit(8)", false}, // too large for int8: numeric
+		{"1e3::int", true},
 		{"1::mood", false},
 		{"1::s.int8", false},
 		{"1.5::mood", false},
@@ -48,13 +57,68 @@ func TestTargetItems_TotalCasts(t *testing.T) {
 		{"B'1'::mood", false},
 
 		// a chain of built-in scalar types, judged link by link
-		{"'5'::text::int", true},
-		{"CAST(CAST('5' AS text) AS int)", true},
 		{"1::bigint::int", true},
-		{"1::bigint::int::text", true},
+		{"CAST(CAST(1 AS bigint) AS int)", true},
+		{"1::bigint::int::numeric(5, 2)", true},
 		{"'x'::text::varchar(3)", true},
-		{"'2026-01-01'::date::timestamp::text", true},
-		{"'5'::text::int[]", true}, // the engine has no such cast
+		{"'x'::varchar(3)::text::bpchar", true},
+		{"'2026-01-01'::date::timestamp", true},
+		{"'2026-01-01'::date::timestamp::date::timestamptz", true},
+		{"'1'::bool::int::bool", true},
+		{"'x'::text::text", true},
+		{"'a'::bytea::bytea", true},
+		{"'5'::text::int[]", false},
+		{"1::int[]", false},
+
+		// no built-in row in pg_cast for the pair: the engine converts
+		// through the I/O functions or refuses, and CREATE CAST can put a
+		// function there
+		{"1::text", false},
+		{"1::varchar(3)", false},
+		{"'5'::text::int", false},
+		{"CAST(CAST('5' AS text) AS int)", false},
+		{"1::bigint::int::text", false},
+		{"'2026-01-01'::date::timestamp::text", false},
+		{"'2026-01-01'::date::text", false},
+		{"'x'::text::date", false},
+		{"1::date", false},
+		{"1::uuid", false},
+		{"TRUE::bigint", false},
+		{"1.5::text", false},
+		{"'x'::text::bytea", false},
+		{"'x'::bytea::text", false},
+		{"1::text::varchar(3)", false},
+
+		// a built-in cast function that returns NULL (an infinite
+		// timestamp has no time of day)
+		{"'infinity'::timestamp::time", false},
+		{"'infinity'::timestamptz::time", false},
+		{"'infinity'::timestamptz::timetz", false},
+		{"'infinity'::date::timestamp::time(0)", false},
+		{"'infinity'::timestamp::date", true},
+		{"'12:00'::timetz::time", true},
+
+		// a quoted identifier that spells a SQL type name is a user type;
+		// a catalog name is the type, quoted or not
+		{"1::\"bigint\"", false},
+		{"1::\"integer\"", false},
+		{"TRUE::\"int\"", false},
+		{"1::\"decimal\"", false},
+		{"1::\"double precision\"", false},
+		{"1::\"boolean\"", false},
+		{"'a'::\"bigint\"", true}, // the typing of a string literal
+		{"'a'::\"bigint\"::text", false},
+		{"'1'::\"integer\"::bigint", false},
+		{"'1'::\"int\"::\"bigint\"", false},
+		{"'x'::\"character varying\"::text", false},
+		{"'x'::\"char\"::text", false}, // pg_catalog."char", not one of the scalar types
+		{"1::pg_catalog.\"bigint\"", false},
+		{"1::\"int8\"", true},
+		{"1::\"INT8\"", false},
+		{"1::public.int8", false},
+		{"1::pg_catalog.public.int8", false},
+		{"1::oid", false},
+		{"1::regclass", false},
 		{"'null'::jsonb::int", false},
 		{"('null'::jsonb)::int", false},
 		{"'null'::json::text", false},
@@ -75,7 +139,10 @@ func TestTargetItems_TotalCasts(t *testing.T) {
 		{"(NOT (t.c IS NULL))::int", true},
 		{"(t.c IS NULL AND EXISTS (SELECT 1))::int", true},
 		{"(t.c IS NULL OR TRUE)::int", true},
-		{"(t.c IS NULL)::int::text", true},
+		{"(t.c IS NULL)::int::text", false},
+		{"(t.c IS NULL)::text::varchar(5)", true},
+		{"(t.c IS NULL)::int::bigint", true},
+		{"(t.c IS NULL)::bigint", false}, // bool has a cast to int4 only
 		{"(t.c IS NULL)::mood", false},
 		{"(t.c = 1)::int", false},
 		{"(t.c IS NULL OR t.c = 1)::int", false},

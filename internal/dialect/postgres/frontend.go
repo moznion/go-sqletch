@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	pgquery "github.com/pganalyze/pg_query_go/v6"
@@ -1295,38 +1296,86 @@ func totalNode(node *pgquery.Node) bool {
 
 // totalCast reports a cast that cannot return NULL. A string literal is
 // read by the type's input function, which returns a value for every
-// string it accepts, whatever the type. Every other cast runs a cast
-// function, and a cast function may return NULL for a non-null argument
-// (PostgreSQL 18: 'null'::jsonb::int; CREATE CAST ... WITH FUNCTION on
-// every version). Such a cast is total only between built-in types whose
-// casts are known not to: the target is built in, and the argument is
-// total with a statically known built-in scalar type other than json and
-// jsonb (knownType).
+// string it accepts, whatever the type. Every other cast runs what
+// pg_cast holds for the pair of types, and a cast function may return
+// NULL for a non-null argument (PostgreSQL 18: 'null'::jsonb::int; a
+// CREATE CAST ... WITH FUNCTION on every version, between two built-in
+// types included wherever pg_cast has no row for the pair, which is also
+// where the engine converts through the types' I/O functions:
+// 1::text). Such a cast is total only when the argument is total with a
+// statically known type (knownType), the target is one of
+// castScalarTypes, and the two are the same type or a pair of
+// builtinCasts.
 func totalCast(tc *pgquery.TypeCast) bool {
 	if c := tc.Arg.GetAConst(); c != nil && !c.Isnull && c.GetSval() != nil {
 		return true
 	}
-	if !builtinTypeName(tc.TypeName) {
+	dst, ok := castScalarType(tc.TypeName)
+	if !ok {
 		return false
 	}
-	_, ok := knownType(tc.Arg)
-	return ok
+	src, ok := knownType(tc.Arg)
+	return ok && builtinCast(src, dst)
 }
 
-// castSourceTypes are the built-in scalar types a cast may start from:
-// no cast function from one of them to a built-in type returns NULL for
-// a non-null argument. json and jsonb are absent (a JSON null casts to
-// SQL NULL), and so is every array, pseudo and user type.
-var castSourceTypes = map[string]bool{
-	"bool": true, "int2": true, "int4": true, "int8": true,
-	"float4": true, "float8": true, "numeric": true,
-	"text": true, "varchar": true, "bpchar": true, "bytea": true, "uuid": true,
-	"date": true, "time": true, "timetz": true, "timestamp": true, "timestamptz": true,
-	"interval": true, "bit": true, "varbit": true,
+// castScalarTypes are the pg_catalog types a cast may start from and end
+// at, by their catalog names. json and jsonb are absent (a JSON null
+// casts to SQL NULL), and so is every array, pseudo and user type.
+// builtinCasts is derived for exactly this list: regenerate it after a
+// change here.
+var castScalarTypes = []string{
+	"bit", "bool", "bpchar", "bytea", "date", "float4", "float8",
+	"int2", "int4", "int8", "interval", "numeric", "text", "time",
+	"timestamp", "timestamptz", "timetz", "uuid", "varbit", "varchar",
 }
+
+var castScalarTypeSet = func() map[string]bool {
+	set := make(map[string]bool, len(castScalarTypes))
+	for _, name := range castScalarTypes {
+		set[name] = true
+	}
+	return set
+}()
+
+var builtinCastSet = func() map[[2]string]bool {
+	set := make(map[[2]string]bool, len(builtinCasts))
+	for _, pair := range builtinCasts {
+		set[pair] = true
+	}
+	return set
+}()
+
+// builtinCast reports a cast between two of castScalarTypes that no
+// user-defined cast can take over and that returns a value for every
+// non-null argument it accepts:
+//   - a pair of builtinCasts: pg_cast holds a built-in row for it, and
+//     CREATE CAST refuses a pair that has a row, as DROP CAST refuses a
+//     built-in one. A built-in row is not enough: timestamp to time
+//     returns NULL for infinity, so the table leaves out the pairs whose
+//     cast returned NULL for a sample value;
+//   - a type and itself. A type that takes a modifier (numeric(5, 2))
+//     has its length coercion in builtinCasts; for any other type the
+//     engine applies nothing, a user-defined cast of the type to itself
+//     included.
+//
+// TestBuiltinCastTableMatchesServer derives the table and pins these
+// engine facts. Add a type to castScalarTypes only together with sample
+// values that reach every NULL its built-in casts can return.
+func builtinCast(src, dst string) bool {
+	return src == dst || builtinCastSet[[2]string{src, dst}]
+}
+
+// CastScalarTypes returns the types the cast rule knows, sorted: what
+// the devdb suite reads a server's pg_cast for.
+func CastScalarTypes() []string { return slices.Clone(castScalarTypes) }
+
+// BuiltinCasts returns the pairs (source, target) of CastScalarTypes the
+// cast rule trusts, sorted: what the devdb suite compares with the pairs
+// it derives from a server.
+func BuiltinCasts() [][2]string { return slices.Clone(builtinCasts[:]) }
 
 // knownType returns the type of a never-NULL expression when the syntax
-// alone fixes it to one of castSourceTypes:
+// alone fixes it to one of castScalarTypes:
 //   - a typed constant (1, 1.5, TRUE, B'1'); a string literal has no type
 //     before it is cast;
 //   - a boolean no user operator can define: IS [NOT] NULL, a boolean
@@ -1351,6 +1400,11 @@ func knownType(node *pgquery.Node) (string, bool) {
 		case c.GetIval() != nil:
 			return "int4", true
 		case c.GetFval() != nil:
+			// An integer too large for int4 is an int8 when it fits
+			// one; everything else the lexer hands over is numeric.
+			if _, err := strconv.ParseInt(c.GetFval().Fval, 10, 64); err == nil {
+				return "int8", true
+			}
 			return "numeric", true
 		case c.GetBsval() != nil:
 			return "bit", true
@@ -1373,46 +1427,38 @@ func knownType(node *pgquery.Node) (string, bool) {
 		if !totalCast(tc) {
 			return "", false
 		}
-		return castSourceType(tc.TypeName)
+		return castScalarType(tc.TypeName)
 	}
 	return "", false
 }
 
-// castSourceType names a cast's target when it is one of castSourceTypes.
-func castSourceType(tn *pgquery.TypeName) (string, bool) {
-	if !builtinTypeName(tn) || len(tn.ArrayBounds) > 0 {
+// castScalarType returns the catalog name of a type name that denotes
+// one of castScalarTypes: a pg_catalog type by its catalog name, either
+// qualified (the parser writes bigint as pg_catalog.int8) or bare. A
+// bare SQL spelling (bigint, integer, boolean) reaches the tree only
+// from a quoted identifier, and "bigint" is a user type.
+func castScalarType(tn *pgquery.TypeName) (string, bool) {
+	if tn == nil || tn.Setof || tn.PctType || len(tn.ArrayBounds) > 0 {
 		return "", false
-	}
-	name := tn.Names[len(tn.Names)-1].GetString_().Sval
-	if len(tn.Names) == 1 {
-		name = typesByName[name].Name
-	}
-	return name, castSourceTypes[name]
-}
-
-// builtinTypeName reports a type name that denotes a built-in type: one
-// the parser qualified with pg_catalog (bigint, numeric, boolean, ...) or
-// the author did, or a bare name of the static type table.
-func builtinTypeName(tn *pgquery.TypeName) bool {
-	if tn == nil || tn.Setof || tn.PctType {
-		return false
 	}
 	names := make([]string, 0, len(tn.Names))
 	for _, n := range tn.Names {
 		s := n.GetString_()
 		if s == nil {
-			return false
+			return "", false
 		}
 		names = append(names, s.Sval)
 	}
-	switch len(names) {
-	case 1:
-		_, ok := typesByName[names[0]]
-		return ok
-	case 2:
-		return names[0] == "pg_catalog"
+	var name string
+	switch {
+	case len(names) == 1:
+		name = names[0]
+	case len(names) == 2 && names[0] == "pg_catalog":
+		name = names[1]
+	default:
+		return "", false
 	}
-	return false
+	return name, castScalarTypeSet[name]
 }
 
 func (t *tree) HasGroupBy() bool {

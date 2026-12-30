@@ -95,21 +95,32 @@ For each result column, in order:
      nullable columns is not);
    - casts: on SQLite a cast of a total expression. On MySQL none (a
      failing `CAST` yields NULL). On PostgreSQL a cast function can
-     return NULL (`'null'::jsonb::int` on PostgreSQL 18, a
-     user-defined cast), so a cast is total only when it is
+     return NULL (`'null'::jsonb::int` on PostgreSQL 18,
+     `'infinity'::timestamp::time`, a user-defined cast), so a cast
+     is total only when it is
      - written directly on a string literal, to any type (`'5'::int`,
        `interval '1 day'`), or
-     - a cast to a built-in type of: a number, boolean or bit-string
-       literal (`0::bigint`); `x IS [NOT] NULL`, a boolean test,
-       `EXISTS (…)`, and `AND`/`OR`/`NOT` over these
-       (`(x IS NULL)::int`); or another such cast, as long as no type in
-       the chain is `json`, `jsonb`, an array or a user type
-       (`'5'::text::int`).
+     - a cast between two built-in scalar types that PostgreSQL ships
+       a cast for (a user cannot define a cast for such a pair), of: a
+       number, boolean or bit-string literal (`0::bigint`);
+       `x IS [NOT] NULL`, a boolean test, `EXISTS (…)`, and
+       `AND`/`OR`/`NOT` over these (`(x IS NULL)::int`); or another
+       such cast (`'2026-01-01'::date::timestamp`). The types are the
+       integer, floating-point and `numeric` types, `boolean`, `text`,
+       `varchar`, `char`, the bit strings and the date/time types.
+       A conversion PostgreSQL does without a shipped cast is not
+       total, because a user-defined cast can replace it: an integer or
+       a date to `text` (`1::text`), `text` to anything but `varchar`
+       and `char` (`'5'::text::int`). Neither are the casts of a
+       `timestamp` or `timestamptz` to `time` or `timetz` (NULL for
+       `infinity`), nor a cast to a quoted type name that spells a SQL
+       type (`1::"bigint"` names a user type).
 
      A cast of a column, of an operator expression (`(a = b)::int`),
      of `coalesce(…)` or of any function call (`count(*)::int`
      included) is nullable; write
-     `coalesce(<cast>, <literal>)` to get a non-null column;
+     `coalesce(<cast>, <literal>)` to get a non-null column, with the
+     literal typed directly (`coalesce(n::text, '')`);
    - `sum`/`min`/`max`/`avg` over a single `NOT NULL` column of a
      non-null-extended table, under a `GROUP BY` without grouping
      sets, `FILTER`, or `OVER` (every group is non-empty, so the

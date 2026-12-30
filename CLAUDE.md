@@ -200,17 +200,31 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   change must touch both sides.
 - **A PostgreSQL cast is total only where no cast function can return
   NULL** (design 05 §3a, `postgres.totalCast`): directly over a string
-  literal (any type: the input function), or toward a built-in type
-  from a total argument whose type the syntax fixes to a built-in
-  scalar type other than json/jsonb (`postgres.knownType`: typed
-  constants, NullTest/BooleanTest/EXISTS and BoolExpr over them, such a
-  cast again). A cast function can return
-  NULL for a non-null argument (`'null'::jsonb::int` on PostgreSQL 18,
-  a user `CREATE CAST` on every version): never admit a column, an
-  A_Expr (user operators), COALESCE, a function call (`count`/`now`
+  literal (any type: the input function), or from a total argument
+  whose type the syntax fixes to one of `castScalarTypes`
+  (`postgres.knownType`: typed constants, NullTest/BooleanTest/EXISTS
+  and BoolExpr over them, such a cast again) to the same type or over a
+  pair of `builtinCasts`. A cast function can return NULL for a
+  non-null argument: `'null'::jsonb::int` on PostgreSQL 18, built-in
+  `'infinity'::timestamp::time`, and a user `CREATE CAST` wherever
+  pg_cast has no row for the pair — between two built-in types too,
+  which is also where the engine converts through I/O functions
+  (`1::text`, `'5'::text::int` are NOT total). `builtinCasts`
+  (`cast_table.go`) is derived by `TestBuiltinCastTableMatchesServer`
+  (devdb; `SQLETCH_UPDATE_CASTTABLE=1` rewrites it): built-in pg_cast
+  rows between the listed types whose cast returned no NULL for the
+  test's sample values. Never add a pair by hand, never accept a pair
+  for being "between built-in types", and add a type to
+  `castScalarTypes` only with samples that reach every NULL its
+  built-in casts return. A type name counts by its pg_catalog NAME
+  (`int8`, bare or `pg_catalog`-qualified; the parser writes `bigint`
+  as `pg_catalog.int8`): a bare SQL spelling comes from a quoted
+  identifier and is a user type (`"bigint"`), so never resolve it
+  through the `-- @param` table (`typesByName`). Never admit a column,
+  an A_Expr (user operators), COALESCE, a function call (`count`/`now`
   included: a user function can take the name, and the facade has no
-  catalog), json/jsonb or a user type into a chain, and add a type to `castSourceTypes` only with
-  evidence that none of its built-in casts returns NULL.
+  catalog), json/jsonb or a user type into a chain.
+  `TestCastTotality_UserCasts` holds the user-cast counterexamples;
   `TestCastTotality_Postgres18` runs on a PostgreSQL 18 server
   (SQLETCH_TEST_PG18_DSN or a container).
 - **Nullability never narrows from guarded fragments.** The analyzer
