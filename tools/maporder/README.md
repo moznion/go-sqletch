@@ -39,7 +39,14 @@ The forms that accumulate (`n += v`, `x = x || cond`, `max`) hold for an
 element of an output map too. `out[x] = append(out[x], …)` and
 `out[x] += s` on a string at a key other than the loop's are reported:
 several elements can share `x`, and the entry then keeps the map's
-order.
+order. A value reads the entry also through a variable of the loop that
+was given an entry of that map (`prev := out[x]`, `prev, ok := out[x]`,
+or a variable assigned from such a one): `out[x] = append(prev, k)` is
+reported like the direct form. Which key the variable was read at is
+not compared, and neither is what was done to it, so
+`out[b] = len(out[a])` through a variable and a read-modify-write of a
+struct entry (`e := out[x]; e.n++; out[x] = e`) are reported too; mark
+them.
 
 "A value of the iteration" is a variable declared inside the loop (the
 key and the element included), anything reached through one, and the

@@ -330,6 +330,84 @@ func groupedByKeyThroughPointer(m map[string][]string) map[string][]string {
 	return out
 }
 
+func appendedThroughTemporary(m map[string]int) map[string][]string {
+	out := map[string][]string{}
+	for k := range m { // want `appends to the map element out\["shared"\], which several elements can share`
+		prev := out["shared"]
+		out["shared"] = append(prev, k)
+	}
+	return out
+}
+
+func appendedThroughLookup(m map[string]string) map[string][]string {
+	out := map[string][]string{}
+	for k, v := range m { // want `appends to the map element out\[v\], which several elements can share`
+		prev, ok := out[v]
+		if !ok {
+			prev = nil
+		}
+		out[v] = append(prev, k)
+	}
+	return out
+}
+
+func appendedThroughTwoTemporaries(m map[string]string) map[string][]string {
+	out := map[string][]string{}
+	for k, v := range m { // want `appends to the map element out\[v\], which several elements can share`
+		var prev = out[v]
+		next := prev
+		out[v] = append(next, k)
+	}
+	return out
+}
+
+func concatThroughTemporary(m map[string]string) map[string]string {
+	out := map[string]string{}
+	for k, v := range m { // want `assigns out\[v\]`
+		prev := out[v]
+		out[v] = prev + k
+	}
+	return out
+}
+
+func appendedAtLoopKeyThroughTemporary(m map[string][]string) map[string][]string {
+	out := map[string][]string{}
+	for k, vs := range m {
+		prev := out[k]
+		out[k] = append(prev, vs...)
+	}
+	return out
+}
+
+func replacedByIndependentValue(m map[string]string, other map[string][]string) map[string][]string {
+	out := map[string][]string{}
+	for k, v := range m {
+		fromOther := other[v]
+		out[v] = fromOther
+		out["shared"] = []string{}
+		out[k+v] = append([]string{}, k)
+	}
+	return out
+}
+
+func rangedMapAtRewrittenKey(m map[string]string) {
+	for k, v := range m { // want `assigns m\[k\]`
+		k = strings.TrimSpace(k)
+		m[k] += v
+	}
+}
+
+func keyAssignedByNestedRange(m map[string]string, others map[string]int) map[string][]string {
+	out := map[string][]string{}
+	for k, v := range m { // want `appends to the map element out\[k\], which several elements can share`
+		for k = range others {
+			_ = k
+		}
+		out[k] = append(out[k], v)
+	}
+	return out
+}
+
 func countedByOtherKey(m map[string]string) map[string]int {
 	out := map[string]int{}
 	for _, v := range m {
