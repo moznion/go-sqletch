@@ -1674,6 +1674,52 @@ func (t *tree) OrderByLocs() []int {
 	return t.bLocs(locs)
 }
 
+func (t *tree) OrderByNameLocs() []int {
+	sel := t.sel()
+	if sel == nil {
+		return nil
+	}
+	var locs []int
+	for _, ot := range sel.OrderingTerms {
+		locs = appendBareNameLoc(locs, ot.X, true)
+	}
+	return t.bLocs(locs)
+}
+
+func (t *tree) GroupByNameLocs() []int {
+	sel := t.sel()
+	if sel == nil {
+		return nil
+	}
+	var locs []int
+	for _, e := range sel.GroupByExprs {
+		locs = appendBareNameLoc(locs, e, false)
+	}
+	return t.bLocs(locs)
+}
+
+// appendBareNameLoc appends e's location when e is one unqualified name,
+// looking through parentheses and, with collate, through COLLATE: SQLite
+// matches an ORDER BY item with an output column whatever its collation
+// (`ORDER BY x COLLATE nocase`), and a GROUP BY item never.
+func appendBareNameLoc(locs []int, e rsql.Expr, collate bool) []int {
+	for {
+		if p, ok := e.(*rsql.ParenExpr); ok {
+			e = p.X
+			continue
+		}
+		if c, ok := e.(*rsql.CollateExpr); ok && collate {
+			e = c.X
+			continue
+		}
+		break
+	}
+	if id, ok := e.(*rsql.Ident); ok {
+		locs = append(locs, id.NamePos.Offset)
+	}
+	return locs
+}
+
 // HasDistinctOn: SQLite has no DISTINCT ON.
 func (t *tree) HasDistinctOn() bool { return false }
 

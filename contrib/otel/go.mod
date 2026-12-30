@@ -3,7 +3,7 @@ module github.com/moznion/go-sqletch/contrib/otel
 go 1.27.3
 
 require (
-	github.com/moznion/go-sqletch v0.0.0
+	github.com/moznion/go-sqletch v0.0.14
 	go.opentelemetry.io/otel v1.48.0
 	go.opentelemetry.io/otel/metric v1.48.0
 	go.opentelemetry.io/otel/sdk v1.48.0

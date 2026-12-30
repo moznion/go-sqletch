@@ -103,6 +103,16 @@ policies:                      # cross-query policies (see the policies chapter)
   or template the file before sqletch reads it. Empty means
   auto-managed: a disposable container (PostgreSQL/MySQL) or a temp
   file (SQLite) — never "use the environment".
+  The container is reachable from your machine only: its ports are
+  published on `127.0.0.1`, and its password is random per container
+  and never printed. When the Docker daemon is not on your machine
+  (`DOCKER_HOST=tcp://…`, sqletch itself running in a container,
+  `TESTCONTAINERS_HOST_OVERRIDE`), the ports are published on all
+  interfaces of the daemon's host, because a loopback port there could
+  not be reached; the random password still applies. The cleanup
+  container that testcontainers starts beside it (Ryuk) publishes its
+  own port on all interfaces; it holds no project data, and
+  `TESTCONTAINERS_RYUK_DISABLED=true` turns it off.
   Because the DSN is committed with the repository while the driver
   would complete it from *your* environment, a PostgreSQL DSN is held
   to a policy (SQLETCH321): only the keys `host`, `port`, `dbname`,
@@ -112,9 +122,19 @@ policies:                      # cross-query policies (see the policies chapter)
   only when that host is loopback (`localhost`, `127.0.0.0/8`, `::1`, a
   unix socket); any other host gets only the DSN's own password, and
   only over SCRAM-SHA-256 (cleartext and MD5 requests are refused).
+  A SQLite `file:` DSN may carry `_pragma=` parameters. They run under
+  the same rule as the reset: on a database you supplied, only with
+  `--allow-destructive` (SQLETCH204 otherwise, and nothing is written),
+  each as one `PRAGMA` statement. The directory pragmas a schema file
+  may not use are refused in the DSN too.
   Whatever it points at is treated as **disposable** — sqletch resets
   it (drops the public schema / all tables) before applying
-  `schema.files`. Never point it at data you care about. On
+  `schema.files`, and records the tables it holds in the committed
+  cache. Never point it at data you care about. Every run that needs
+  the database at a `dsn` you set is refused (SQLETCH204) until you
+  pass `--allow-destructive`, which states that the database is a
+  disposable dev database; the refusal does not depend on what
+  `schema.files` contain. On
   PostgreSQL that reset hands out new object identities (OIDs), which
   the committed cache records; so with a configured DSN, any run that
   has to reach the database re-describes every query and rewrites the

@@ -113,9 +113,12 @@ tests pin the exclusion so all dialects agree.
 
 Derivation considers only parameters that are:
 
-- author-written (`Param.Policy == ""`) — a policy scoping value is
-  never nullable; it is additionally unreachable by rule because its
-  woven occurrence sits in `WHERE`/`ON`;
+- not bound by a policy — neither woven in (`Param.Policy`) nor an
+  author-written parameter a policy's conjunct binds too
+  (`Param.PolicyBound`, design 14 §11.4). A policy scoping value is
+  never nullable; the woven bind sits in `WHERE`/`ON` but is
+  synthesized text without an occurrence, so the every-occurrence rule
+  alone would not see it;
 - not `@filter-tree` predicate arguments, not `@in` lists, not `@when`
   control parameters (typed by literal);
 - **fully visible in the maximal rendering**: an occurrence inside a

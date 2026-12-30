@@ -84,6 +84,7 @@ func TestRun_SQLiteOrdinarySchemaNotRefused(t *testing.T) {
 	if diagnostics.HasErrors(diags) {
 		t.Fatalf("config: %v", diags)
 	}
+	generateFirst(t, cfg, RunOptions{AllowDestructive: true})
 	res, err := Run(context.Background(), cfg, ModeCheck, RunOptions{AllowDestructive: true})
 	if err != nil {
 		t.Fatal(err)

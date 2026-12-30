@@ -141,6 +141,39 @@ narrow such a table's columns unless the reference is `FROM ONLY`
 parents are exempt: partitions cannot drop an inherited NOT NULL
 (42P16, pinned by the probe).
 
+**Foreign descendants**: PostgreSQL never checks a foreign table's
+NOT NULL, and a read of a partitioned table or an inheritance parent
+returns the rows of its foreign partitions and children. The snapshot
+keeps no table for a foreign table, but `Catalog.Inherits` lists its
+inheritance edge, so a descendant that `Catalog.Tables` does not hold
+is one (`Catalog.ForeignDescendants`; no catalog field of its own).
+The analyzer treats every relation above such a descendant, at any
+depth, like a table with `has_children`: no narrowing unless the
+reference is `FROM ONLY` or a skeleton IS NOT NULL filter applies
+(`nameKeys.unenforced` is the one place both hazards are read).
+
+A PostgreSQL catalog without the inheritance record
+(`Catalog.Inheritance` below `cache.InheritanceVersion`) does not say
+which tables have descendants, so `nameKeys.unenforced` holds for every
+table of it: nothing narrows except under `FROM ONLY` or a skeleton
+IS NOT NULL filter, whichever caller hands the analyzer the catalog.
+`generate` does not keep such a catalog, with or without policies, and
+`check` reports it as `SQLETCH207` instead of comparing generated
+files (design 04 §3). The foreign-descendant rule reads
+`Catalog.Inherits` as every snapshot with a nullability record already
+wrote it, so it needs no new version of that record.
+
+**Foreign table names**: the catalog holds no table for a foreign
+table, so a name written in a query could be taken for the catalog table
+of the same name in another schema, although the search path finds the
+foreign table first: with `aux.ft` and a foreign `public.ft`,
+`max(f.id) … FROM ft AS f GROUP BY f.k` reads the foreign table. The
+snapshot names the foreign tables (`Catalog.ForeignTables`, nullability
+record version 3), and `nameKeys.tables` gives a name that may denote
+one (unqualified: in any schema) no certain table: no grant follows
+from it. The schema-qualified name of the catalog table still narrows.
+`TestNullabilitySoundness_ForeignPartition` executes both.
+
 ## 2b. Recursive provenance (2026-08)
 
 Derived tables and CTEs originally triggered a wholesale kill-switch.
@@ -369,6 +402,45 @@ and `mİn` impersonate count/min on PostgreSQL — NULL results narrowed,
 pinned in `nullability_soundness_devdb_test.go`
 (`quoted_uppercase_function_is_not_count`, `non_ascii_function_is_not_min`).
 
+A builtin name proves something only while no user-defined function
+carries it. PostgreSQL resolves an unqualified call through the
+search path to the best argument match, so a user function
+`count(bigint)` beats `pg_catalog.count("any")`, and `max(varchar)`
+beats `max(text)`; both can return NULL. The PostgreSQL snapshot
+therefore records which of the names the analyzer grants under
+(`dialect.NullabilityBuiltins`: the total functions and the strict
+aggregates) a function that initdb did not create (`pg_proc.oid` from
+16384 on) carries, whatever its schema (`pg_catalog` included: a
+superuser can create one there), kind or arguments
+(`Catalog.ShadowedBuiltins`, design 04 §3). A target item whose
+`FuncName` is recorded is nullable under every rule that keys on the
+name, the `pg_catalog`-qualified call included. The snapshot cannot
+know the session's search path, so the schema of the user function is
+not considered. `TestNullabilityBuiltinOverload` executes both
+overloads on PostgreSQL.
+
+A call with one argument can also be no call at all: PostgreSQL reads
+`f(x)` as the field `x.f` when no function `f` takes `x` and `x` is
+a row with a field `f`. `now(s)` over `(SELECT NULL::timestamptz AS
+now) AS s` returns the column, and `max(b.p)` over a column of a
+composite type with a field `max` returns that field (no builtin
+`max`, `min`, `sum` or `avg` takes a row on PostgreSQL 16). The
+facade marks the form (`TargetItem.FieldCall`: an unqualified name, one
+argument, nothing else), and for such an item a name grants only when
+the argument is a catalog column of a built-in type
+(`instanceResolver.scalarColumn`; the catalog does not say whether a
+user-defined type is a row, so an enum or domain column loses the
+strict-aggregate verdict too). `count` is exempt: `count("any")` takes
+every argument, so the function is found before the field is tried.
+`TestNullabilityFieldCall` executes these on PostgreSQL.
+
+MySQL and SQLite record nothing. MySQL resolves an unqualified call to
+the builtin even when the default database holds a stored function of
+that name; the stored function needs its schema qualifier, and a
+qualified call has no `FuncName`
+(`TestMySQLStoredFunctionNeverShadowsBuiltin`). SQLite has no SQL
+statement that defines a function.
+
 ## 2c. Aggregates without GROUP BY
 
 A SELECT that aggregates without GROUP BY returns one row even when no input
@@ -502,14 +574,81 @@ escape hatches pinned by the adversarial suite:
 1. **Total expressions** (`TargetItem.Total`, per-dialect classifier):
    non-NULL literals, `EXISTS`, `IS [NOT] NULL` / boolean tests,
    non-null value functions (`current_schema` excluded — NULL under an
-   empty search_path), casts of total expressions (MySQL excluded —
-   its CAST yields NULL on conversion failure), and `coalesce` with at
+   empty search_path), casts (below), and `coalesce` with at
    least one total argument. Data-INDEPENDENT forms only: a column
    argument never makes an expression total, so `coalesce(a, b)` over
    two nullable columns stays nullable (the §3 doc's
    "coalesce with a non-nullable column argument" variant remains
    deliberately unimplemented — it would need the instance resolution
    below plus argument-position analysis for marginal gain).
+   Casts differ per dialect. SQLite: a cast of a total expression is
+   total. MySQL: no cast is (its CAST yields NULL on conversion
+   failure). PostgreSQL (`postgres.totalCast`): a cast function can
+   return NULL for a non-null argument. `'null'::jsonb::int` does on
+   PostgreSQL 18, the built-in `'infinity'::timestamp::time` does, and
+   so can a `CREATE CAST … WITH FUNCTION`, which a user can define for
+   every pair of types pg_cast holds no row for: two built-in types
+   included, and the pairs the engine otherwise converts through the
+   types' I/O functions (`1::text`, `'5'::text::int`) or refuses
+   (`1::date`). What a one-part type name denotes is also the
+   session's decision: a type of `pg_temp`, or of a schema that
+   `search_path` puts before `pg_catalog`, takes the name `text`,
+   `date` or `int8`.
+
+   A cast is therefore total only when its target is one of the scalar
+   types in `castScalarTypes` (`json`, `jsonb`, arrays and user types
+   are not among them), written as the two-part name
+   `pg_catalog.<name>` (`postgres.castScalarType`). The parser writes
+   that form for the SQL spellings — `bigint`, `int`, `smallint`,
+   `boolean`, `real`, `double precision`, `numeric`, `char`,
+   `varchar`, `bit`, `timestamp`, `time` (with or without time zone),
+   `interval` — and an author writes it for the others
+   (`x::pg_catalog.text`, `pg_catalog.date`, `pg_catalog.bytea`). A
+   one-part name (`text`, `date`, `int8`, `timestamptz`, `uuid`, a
+   quoted `"bigint"`) is not a known type, as a target or as the source
+   of a further cast. Given such a target, one of two cases must hold.
+   - The cast is written directly on a string literal (`'5'::int`,
+     `interval '1 day'`, `'abc'::varchar(2)`): the type's input
+     function reads the literal and returns a value for every string it
+     accepts, and a type modifier adds the type's own length coercion,
+     a pair of `builtinCasts`. A user type gives no such guarantee
+     (its length coercion is a user-defined cast, and a domain applies
+     the one of its base type), so `'a'::mood` is not total.
+   - Its argument is total with a type the syntax alone fixes to one
+     of `castScalarTypes` (`postgres.knownType`), and the two types are
+     the same or a pair of `builtinCasts`. An argument of a known type
+     is: a typed constant (`1`, `1.5`, `TRUE`, `B'1'`);
+     `IS [NOT] NULL`, a boolean test, `EXISTS`, and `AND`/`OR`/`NOT`
+     over these; or a cast that is total by this rule, so a chain is
+     judged link by link (`'2026-01-01'::timestamp::pg_catalog.date`
+     and `(x IS NULL)::int::bigint` are total; `'5'::varchar::int`,
+     `'2026-01-01'::date::timestamp`, `'null'::jsonb::int` and
+     `'infinity'::timestamp::time` are not).
+
+   `builtinCasts` holds the pairs of `castScalarTypes` for which
+   PostgreSQL 16's pg_cast has a built-in row and whose cast returned a
+   value for every sample argument. A pair with a built-in row cannot
+   get a user-defined cast: `CREATE CAST` refuses a pair that has a
+   row, and `DROP CAST` refuses a built-in row. A cast of a type to
+   itself is total too: a type that takes a modifier (`numeric(5, 2)`)
+   has its length coercion in the table, and for every other type the
+   engine applies nothing, a user-defined cast of the type to itself
+   included. `TestBuiltinCastTableMatchesServer` derives the table
+   from a server and asks the engine for each of these facts, and that
+   a string literal typed as each of the types never gives NULL;
+   `TestCastTotality_Postgres18` checks that PostgreSQL 18 still holds
+   every pair.
+
+   A column, an operator expression (operators can be user-defined),
+   `coalesce`, a value function or any function call under a cast is
+   not total (`count(*)::int` included: `count` and `now` are never
+   NULL only while no user function takes the name, which the facade
+   cannot see), and neither is a cast from or to a user type. The same
+   rule decides each `coalesce` argument.
+   `TestCastTotality_Postgres18` judges it on a PostgreSQL 18 server,
+   `TestCastTotality_UserCasts` against user-defined casts, and
+   `TestCastTotality_ShadowedTypeNames` against user types that take a
+   built-in type's name or coerce a string literal to NULL.
 2. **Strict aggregates under GROUP BY**: `sum`/`min`/`max`/`avg` over
    a single bare-column argument are non-null when (a) the statement
    has a GROUP BY in every shape (every output row's group is non-empty) with no
@@ -578,6 +717,50 @@ escape hatches pinned by the adversarial suite:
 `@choose` in ORDER BY (v0.1's only choose slot) cannot affect result
 columns; the per-case nullable-most union becomes real work only with
 the v0.2 projection slot (08).
+
+## 3b. `old` and `new` in RETURNING (PostgreSQL 18)
+
+PostgreSQL 18 reads the row before the change as `old` and the row after
+it as `new` in a RETURNING list, and reports such a column with the target
+table as its source, like a plain `RETURNING col`. The row that the
+statement does not have is all NULL, whatever the catalog declares:
+
+| Statement | `old` | `new` |
+|---|---|---|
+| INSERT, also with `ON CONFLICT … DO UPDATE` | NULL for every inserted row | present |
+| UPDATE | present | present |
+| DELETE | present | NULL |
+
+The facade reports, per RETURNING item, whether it reads `old` or `new`
+anywhere in its expression (`dialect.ReturningRows`), quoted or not: as a
+qualifier (`old.c`, `old.*`) or as a name that stands alone, which can be
+the whole row. A whole row hands its columns on in many forms (`(old).c`,
+`c(old)`, `(old::t).c`, `row_to_json(old)`), and the server reports some
+of them with the table's column as their source, so the facade exempts no
+form of expression. It has no catalog: a column of the target table that
+is named `old` or `new` and is returned without a qualifier is reported
+too, which costs an `Option`. PostgreSQL gives the two names their meaning
+only when no relation of the statement has that name, so a target or a
+USING/FROM relation named `old` or `new` is that relation and is not
+reported; a relation inside an aliased join group is not visible under its
+name and does not count.
+
+The analyzer (`absentRows`) decides before rule 2 of §3:
+
+- An item that reads the absent row of its statement kind is nullable. The
+  items match the described columns by position.
+- When the list has a star, or its length differs from the described
+  columns, the positions are unknown: one such item switches source-based
+  narrowing off for the whole statement.
+- A statement kind other than INSERT, UPDATE and DELETE is not known to
+  have either row.
+
+A plain column, and `old`/`new` in an UPDATE, keep the verdict of §3. A
+data-modifying CTE needs no rule here: its target table is poisoned (§2b).
+`RETURNING WITH (OLD AS o, NEW AS n)`, which renames the two rows, is
+rejected by the bundled parser. The server's side is
+`TestPostgres18ReturningOldNew` (`internal/e2e`), which starts a
+PostgreSQL 18 server of its own.
 
 ## 4. Output usage
 

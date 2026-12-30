@@ -81,7 +81,8 @@ statement and the executed statement differ.
   - joined with an `ON` whose end is not certain: its last column is
     unqualified and spelled like an operator before another join
     (`ON o.x = match JOIN b ON …`), or the expression goes on after an
-    `@if-present` join (`ON p @if-present(f) JOIN … @endif OR q`).
+    `@if-present` join (`ON p @if-present(f) JOIN … @endif OR q`; the
+    scanner refuses that layout in every query, `SQLETCH008`).
 
   Qualify such a column (`a.match`), and write the whole `ON` before the
   conditional join. For the first three, give every join its own `ON`: write `JOIN b ON
@@ -289,6 +290,27 @@ WHERE/HAVING subquery, its own WHERE clause — **in every reachable shape**
 (`SQLETCH124` otherwise). It runs in the same pass the LSP uses, so a
 violation appears live in your editor.
 
+### Names the schema does not have
+
+Every name in a policy's `tables:` must be a table or a view of the
+schema, or a relation that a query names (a PostgreSQL foreign table
+and a MySQL table of another database are not part of the schema
+snapshot, so add such a name together with the first query that reads
+it). A name that matches none (`order` for `orders`) is an error at
+`sqletch.yaml` (`SQLETCH136`), and the run generates nothing: the
+policy would scope no query through that name, and the table it was
+meant for would be read unscoped with no other diagnostic. The hint
+lists similar names of the schema that `tables:` accepts. The check
+does not connect to the server, so it does not necessarily compare
+names the way the connected server does: a name is accepted when some
+server configuration matches it to a table. On SQLite a table that
+differs from the designated name only in case matches, as in the
+engine. On MySQL it matches too, although a server running with
+`lower_case_table_names=0` distinguishes `Orders` from `orders`;
+a policy on `orders` is then accepted with only `Orders` in the
+schema, and it scopes the queries that name either spelling. The editor reports the
+error once the committed cache holds the schema snapshot.
+
 ### Views
 
 A policy names tables, and a query names whatever it reads. A view over
@@ -338,9 +360,10 @@ or opt out.
 
 The schema snapshot records which tables inherit from which. A
 committed catalog written before sqletch took that record is refused
-for every table the policy does not designate, by an offline `sqletch
-check` and in the editor. Run `sqletch generate` once against the dev database: it
-takes the snapshot again.
+for every table the policy does not designate in the editor, and an
+offline `sqletch check` reports the catalog itself (SQLETCH207). Run
+`sqletch generate` once against the dev database: it takes the snapshot
+again.
 
 `sqletch explain` reports per-query coverage — which policies apply,
 whether each is woven or opted out (with the reason) — and carries the
@@ -433,6 +456,17 @@ scope — whose type is a struct, so `nil` does not compile — a policy
 parameter's underlying type is an ordinary `int64` or `string`, and
 its zero is an ordinary value of that type. There is no type-level way
 to exclude it.
+
+A query may use the policy parameter's name itself only as a plain
+value parameter (`WHERE o.owner_id = :tenant_id`). The policy then
+binds that parameter of the query: it stays a field of the params
+struct, and it is never `Option[T]`, even when the query also writes
+it to a nullable column. Every other use of the name in a query the
+policy applies to is rejected (`SQLETCH125`), because it gives the
+name another Go type or makes the value optional: an `@in(:tenant_id)`
+list, an `@if-present` guard, a `@when` value, the control parameter
+of a `@choose`, `@order-by` or `@filter-tree`, or a `@predicate`
+argument. Rename the query's own parameter.
 
 Adding a policy therefore breaks every call site of every query it
 touches, on purpose: a security control that could be adopted without

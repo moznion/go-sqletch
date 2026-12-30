@@ -23,6 +23,7 @@ workflows:
         - 'actions/upload-artifact@v7.0.2'
     '.github/workflows/tagpr.yml':
         - 'actions/checkout@v7.0.1'
+        - 'actions/setup-go@v7.1.0'
         - 'songmu/tagpr@v1.22.1'
     '.github/workflows/tidb-parser-update.yml':
         - 'actions/checkout@v7.0.1'

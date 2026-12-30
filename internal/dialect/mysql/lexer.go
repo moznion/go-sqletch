@@ -78,6 +78,15 @@ func dashDashDisputed(c byte) bool {
 	return (c < 0x20 && !dashDashOpens(c)) || c == 0x7F || c == 0x85 || c == 0xA0
 }
 
+// dashDashAt reports whether the two dashes at src[i] are read as a
+// comment opener by the server or by TiDB: followed by end of input, an
+// agreed byte (a comment) or a disputed one (refused). It is the one
+// test of that, at a token's start and inside an operator run alike.
+func dashDashAt(src []byte, i int) bool {
+	return i+1 < len(src) && src[i] == '-' && src[i+1] == '-' &&
+		(i+2 >= len(src) || dashDashOpens(src[i+2]) || dashDashDisputed(src[i+2]))
+}
+
 // lineCommentEnd returns the end of a line comment whose body starts at
 // i: the next '\n' (excluded) or end of input.
 func lineCommentEnd(src []byte, i int) int {
@@ -138,8 +147,7 @@ func (Profile) NextToken(src []byte, pos int) (dialect.Token, error) {
 	// unicode.IsSpace on the byte ('\t' '\n' '\v' '\f' '\r' ' ' 0x85
 	// 0xA0). Where they agree the profile follows them; where they
 	// disagree no reading can match both, so it refuses (fail closed).
-	case c == '-' && pos+1 < len(src) && src[pos+1] == '-' &&
-		(pos+2 >= len(src) || dashDashOpens(src[pos+2]) || dashDashDisputed(src[pos+2])):
+	case dashDashAt(src, pos):
 		if pos+2 < len(src) && dashDashDisputed(src[pos+2]) {
 			return dialect.Token{}, &dialect.LexError{Pos: pos,
 				Msg: fmt.Sprintf("`--` followed by byte 0x%02X: the MySQL server and the TiDB frontend disagree on whether this starts a comment, so sqletch cannot read the query the way the engine will; put a space after `--` for a comment, or a space between the two `-` for double negation", src[pos+2])}
@@ -235,7 +243,10 @@ func (Profile) NextToken(src []byte, pos int) (dialect.Token, error) {
 			if i+1 < len(src) && src[i] == '/' && src[i+1] == '*' {
 				break
 			}
-			if i+2 < len(src) && src[i] == '-' && src[i+1] == '-' && isSpace(src[i+2]) {
+			// The server lexes each '-' on its own, so the dashes open a
+			// comment after any operator. Stopping here hands them to the
+			// case above, which also refuses the disputed bytes.
+			if dashDashAt(src, i) {
 				break
 			}
 			i++
