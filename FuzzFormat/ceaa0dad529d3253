@@ -1,0 +1,2 @@
+go test fuzz v1
+string("--name:A :many\n0X\x7f0X\x7f0Xa")

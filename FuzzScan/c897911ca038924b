@@ -1,0 +1,2 @@
+go test fuzz v1
+string("--name:A :many\n`FROM @if-present(A)@endifWHERE@if-present(A)@endif@choose(A)@default")

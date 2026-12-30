@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("Aa71 A X101Y1aX.z0#!299")

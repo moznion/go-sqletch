@@ -1,0 +1,2 @@
+go test fuzz v1
+string("--name:A :many\nyBO7@when(a=fAlse)@endH+CiCG@if-present(a)byD@enY2#")

@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("paira\xaeZ\xc8\x1bB10Z70\xdbS*d2$$A$*J>\xc85u\x06\x92\xdc YTS")
