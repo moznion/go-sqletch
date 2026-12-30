@@ -202,6 +202,25 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   intentionally ignores guarded joins/predicates (review
   counterexamples F1a/F1b are permanent must-stay-nullable tests).
   "Guarded INNER join implies non-null FK" is per-shape UNSOUND.
+- **A foreign table's NOT NULL is never trusted** (design 05 §2a):
+  PostgreSQL does not check it, so a relation with a foreign table among
+  its inheritance descendants or partitions never narrows (FROM ONLY and
+  a skeleton IS NOT NULL excepted). `Catalog.ForeignDescendants` reads
+  it from `Catalog.Inherits` (a child that `Catalog.Tables` does not
+  hold); `nameKeys.unenforced` is the one place the analyzer asks, for
+  this and for `HasChildren`. A PostgreSQL catalog
+  without the inheritance record (`Catalog.Inheritance` 0) is unenforced
+  for EVERY table: never read an absent `Inherits` as "no descendants".
+  Hand-built PostgreSQL test catalogs set `Inheritance`.
+  `cli.catalogPredatesNullabilityRecord` is true for such a catalog
+  whatever nullability version it states: `generate` replaces it,
+  policies or not, and `check` reports SQLETCH207 (never per-file
+  SQLETCH323, and before any SQLETCH134 the missing record would cause).
+  The snapshot NAMES the foreign tables (`Catalog.ForeignTables`,
+  `cache.NullabilityVersion` 3): `nameKeys.tables` returns no certain
+  table for a name a foreign table may carry (unqualified: any schema),
+  because `Catalog.Lookup` would take it for a same-named table of
+  another schema.
 - **An aggregate without GROUP BY nulls every bare column** (design 05
   §2c): on SQLite and MySQL it returns a row even for no input, so it
   switches narrowing off (statement) or poisons (body exposing a column).

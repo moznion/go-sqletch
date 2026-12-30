@@ -326,7 +326,7 @@ func analyzeShape(profile dialect.LexerProfile, maxTree dialect.Tree, maxR ast.R
 			case groupedAggs && strictAggs[ti.FuncName] && ti.AggArg != nil:
 				if inst, c, ok := res.resolve(ti.AggArg); ok &&
 					!inst.NullableSide && c.NotNull &&
-					(!inst.table.HasChildren || inst.Only) {
+					(!res.names.unenforced(inst.table) || inst.Only) {
 					out[i] = Verdict{Nullable: false,
 						Reason: ti.FuncName + "(" + inst.table.Name + "." + c.Name +
 							") over a non-null column with GROUP BY"}
@@ -404,18 +404,45 @@ type nameKeys struct {
 	col, relMay, relMust func(string) string
 	// refScope: a CTE's body is resolved in the scope of each reference.
 	refScope bool
+	// foreign: the relations a foreign table inherits from, at any depth
+	// (cache.Catalog.ForeignDescendants).
+	foreign map[cache.RelName]bool
+	// unrecorded: the dialect's tables inherit and the catalog does not
+	// say which do (cache.Catalog.Inheritance): any of its tables may
+	// have a foreign descendant.
+	unrecorded bool
 }
 
 func newNameKeys(profile dialect.LexerProfile, cat *cache.Catalog) nameKeys {
 	may, must := dialect.RelationFolds(profile)
-	return nameKeys{cat: cat, col: dialect.ColumnFold(profile), relMay: may, relMust: must,
+	k := nameKeys{cat: cat, col: dialect.ColumnFold(profile), relMay: may, relMust: must,
 		refScope: dialect.CTEBodiesUseReferenceScope(profile)}
+	if cat != nil {
+		k.foreign = cat.ForeignDescendants()
+		k.unrecorded = dialect.TablesInherit(profile) && cat.Inheritance < cache.InheritanceVersion
+	}
+	return k
+}
+
+// unenforced reports a table whose scan can return NULL in a NOT NULL
+// column: a plain-inheritance parent (a child may drop the constraint),
+// or a table with a foreign table among its inheritance descendants or
+// partitions (the engine never checks a foreign table's constraints).
+// FROM ONLY reads neither kind of descendant. A catalog that lacks the
+// inheritance record of its dialect cannot rule a foreign descendant
+// out for any table, so every table is one: the analyzer never narrows
+// from the absence of a record, whatever handed it the catalog.
+func (k nameKeys) unenforced(t *cache.Table) bool {
+	return k.unrecorded || t.HasChildren || k.foreign[cache.RelName{Schema: t.Schema, Name: t.Name}]
 }
 
 // tables resolves a written relation name: every catalog table it may
 // denote, and the one among them it must denote (nil when that depends on
 // server configuration). An unqualified name follows Catalog.Lookup's
-// schema preference per spelling.
+// schema preference per spelling. A name that may denote a foreign table
+// (cache.Catalog.ForeignTables, which Tables does not hold) must denote
+// nothing: the search path decides between it and a catalog table of the
+// same name in another schema, and a foreign table enforces no NOT NULL.
 func (k nameKeys) tables(schema, name string) (certain *cache.Table, may []*cache.Table) {
 	key, schemaKey := k.relMay(name), k.relMay(schema)
 	for i := range k.cat.Tables {
@@ -434,6 +461,11 @@ func (k nameKeys) tables(schema, name string) (certain *cache.Table, may []*cach
 		if k.relMust(t.Name) == k.relMust(name) &&
 			(schema == "" || k.relMust(t.Schema) == k.relMust(schema)) {
 			certain = t
+		}
+	}
+	for _, f := range k.cat.ForeignTables {
+		if k.relMay(f.Name) == key && (schema == "" || k.relMay(f.Schema) == schemaKey) {
+			return nil, may
 		}
 	}
 	return certain, may
@@ -626,8 +658,13 @@ func srcVerdict(col dialect.ColumnDesc, cat *cache.Catalog,
 			Reason: qual + " is exposed through a hazardous subquery (set operation, grouping sets, an aggregate without GROUP BY, a recursive or data-modifying CTE, a CTE read before its definition or redefined where it is read, a null-extended LATERAL body that returns it, or on SQLite a selected scalar subquery)"}
 	}
 	if p.inherited {
-		return Verdict{Nullable: true,
-			Reason: qual + "'s table has inheritance children, which may drop NOT NULL"}
+		reason := qual + "'s table has inheritance children, which may drop NOT NULL, or a foreign-table partition, which does not enforce it"
+		if cat.Inheritance < cache.InheritanceVersion {
+			// Only a dialect whose tables inherit sets inherited at all.
+			reason = "the committed catalog has no inheritance record, so " + qual +
+				"'s table may have descendants that do not enforce NOT NULL: run sqletch generate"
+		}
+		return Verdict{Nullable: true, Reason: reason}
 	}
 	if p.nullExtended {
 		return Verdict{Nullable: true,
@@ -970,10 +1007,11 @@ func collectPresence(t dialect.Tree, env cteEnv,
 				p.nullExtended = true
 			}
 			// A plain-inheritance parent's NOT NULL is not enforced on
-			// its children (PG 16, proven by the adversarial suite) —
-			// unless the reference is FROM ONLY, its scan can return NULL
-			// where the catalog says otherwise.
-			if tbl.HasChildren && !rel.Only {
+			// its children (PG 16, proven by the adversarial suite), and
+			// nothing enforces a foreign partition's — unless the
+			// reference is FROM ONLY, its scan can return NULL where the
+			// catalog says otherwise.
+			if names.unenforced(tbl) && !rel.Only {
 				p.inherited = true
 			}
 		}

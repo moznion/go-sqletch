@@ -87,7 +87,8 @@ hand edit or a merge conflict resolved by hand.
 On PostgreSQL, `generate` also connects once when the committed
 `catalog.json` was written by a sqletch release that read the schema
 snapshot under older nullability rules (its `nullability` version is
-lower than the current one, or absent). The schema did not change, but
+lower than the current one, or absent, or the catalog has no
+`inheritance` record). The schema did not change, but
 a column the old snapshot calls `NOT NULL` may be nullable under the
 current rules, so the run takes the snapshot again and rewrites the
 cache and the generated code. Commit the result; the next run is

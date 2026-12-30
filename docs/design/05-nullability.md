@@ -141,6 +141,39 @@ narrow such a table's columns unless the reference is `FROM ONLY`
 parents are exempt: partitions cannot drop an inherited NOT NULL
 (42P16, pinned by the probe).
 
+**Foreign descendants**: PostgreSQL never checks a foreign table's
+NOT NULL, and a read of a partitioned table or an inheritance parent
+returns the rows of its foreign partitions and children. The snapshot
+keeps no table for a foreign table, but `Catalog.Inherits` lists its
+inheritance edge, so a descendant that `Catalog.Tables` does not hold
+is one (`Catalog.ForeignDescendants`; no catalog field of its own).
+The analyzer treats every relation above such a descendant, at any
+depth, like a table with `has_children`: no narrowing unless the
+reference is `FROM ONLY` or a skeleton IS NOT NULL filter applies
+(`nameKeys.unenforced` is the one place both hazards are read).
+
+A PostgreSQL catalog without the inheritance record
+(`Catalog.Inheritance` below `cache.InheritanceVersion`) does not say
+which tables have descendants, so `nameKeys.unenforced` holds for every
+table of it: nothing narrows except under `FROM ONLY` or a skeleton
+IS NOT NULL filter, whichever caller hands the analyzer the catalog.
+`generate` does not keep such a catalog, with or without policies, and
+`check` reports it as `SQLETCH207` instead of comparing generated
+files (design 04 §3). The foreign-descendant rule reads
+`Catalog.Inherits` as every snapshot with a nullability record already
+wrote it, so it needs no new version of that record.
+
+**Foreign table names**: the catalog holds no table for a foreign
+table, so a name written in a query could be taken for the catalog table
+of the same name in another schema, although the search path finds the
+foreign table first: with `aux.ft` and a foreign `public.ft`,
+`max(f.id) … FROM ft AS f GROUP BY f.k` reads the foreign table. The
+snapshot names the foreign tables (`Catalog.ForeignTables`, nullability
+record version 3), and `nameKeys.tables` gives a name that may denote
+one (unqualified: in any schema) no certain table: no grant follows
+from it. The schema-qualified name of the catalog table still narrows.
+`TestNullabilitySoundness_ForeignPartition` executes both.
+
 ## 2b. Recursive provenance (2026-08)
 
 Derived tables and CTEs originally triggered a wholesale kill-switch.

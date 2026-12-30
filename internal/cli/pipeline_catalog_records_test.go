@@ -62,9 +62,12 @@ func TestCatalogPredatesNullabilityRecord(t *testing.T) {
 		want bool
 	}{
 		{"postgres without the record", postgres.Profile{}, cache.Catalog{Inheritance: cache.InheritanceVersion, Tables: plain}, true},
+		{"postgres from before the inheritance record", postgres.Profile{}, cache.Catalog{Tables: plain}, true},
 		{"postgres with an older record", postgres.Profile{}, cache.Catalog{Nullability: cache.NullabilityVersion - 1, Tables: plain}, true},
 		{"postgres with the record from before shadowed builtins", postgres.Profile{}, cache.Catalog{Nullability: 1, Tables: plain}, true},
-		{"postgres with the current record", postgres.Profile{}, cache.Catalog{Nullability: cache.NullabilityVersion, Tables: plain}, false},
+		{"postgres with the current records", postgres.Profile{}, cache.Catalog{Nullability: cache.NullabilityVersion, Inheritance: cache.InheritanceVersion, Tables: plain}, false},
+		{"postgres with the current nullability record and no inheritance record", postgres.Profile{}, cache.Catalog{Nullability: cache.NullabilityVersion, Tables: plain}, true},
+		{"postgres with the record from before foreign tables", postgres.Profile{}, cache.Catalog{Nullability: 2, Inheritance: cache.InheritanceVersion, Tables: plain}, true},
 		{"mysql has no record", mysql.Profile{}, cache.Catalog{Tables: plain}, false},
 		{"sqlite has no record", sqlite.Profile{}, cache.Catalog{Tables: plain}, false},
 	} {
@@ -161,6 +164,33 @@ func TestRun_CatalogWithoutNullabilityRecord(t *testing.T) {
 		t.Fatalf("check connected on a catalog of record version 1: %v", err)
 	}
 	staleCatalogOnly(t, "check, version 1", res.Diags, catPath, 1)
+	if err := os.WriteFile(catPath, stripped, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// A catalog that states the current nullability record and no
+	// inheritance record: the analyzer narrows nothing from it, so the
+	// bytes check computes differ from the committed files although
+	// generate writes the same files after its refresh. One SQLETCH207,
+	// no SQLETCH323, and generate does not stay offline on it.
+	noInherit := regexp.MustCompile(`\s*"inheritance": ?\d+,`).ReplaceAll(cat, nil)
+	if string(noInherit) == string(cat) {
+		t.Fatalf("the committed catalog has no inheritance record:\n%.300s", cat)
+	}
+	if err := os.WriteFile(catPath, noInherit, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err = run(ModeCheck)
+	if err != nil {
+		t.Fatalf("check connected on a catalog without the inheritance record: %v", err)
+	}
+	if len(res.Diags) != 1 || res.Diags[0].Code != diagnostics.CodeCatalogStale || res.Diags[0].Span.File != catPath ||
+		!strings.Contains(res.Diags[0].Message, "inheritance record") {
+		t.Fatalf("check on a catalog without the inheritance record: want one SQLETCH207 naming it, got %+v", res.Diags)
+	}
+	if res, err := run(ModeGenerate); err == nil && (res.Offline || !diagnostics.HasErrors(res.Diags)) {
+		t.Fatalf("generate stayed offline on a catalog without the inheritance record: %+v", res)
+	}
 	if err := os.WriteFile(catPath, stripped, 0o644); err != nil {
 		t.Fatal(err)
 	}
