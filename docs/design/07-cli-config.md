@@ -206,7 +206,9 @@ severity error. Designed for `//go:generate sqletch generate`.
 in-memory to catch `SQLETCH3xx`, and its result is compared with the
 files on disk, §2.1). Offline iff all cache lookups hit;
 prints `offline: yes|no (n misses)` in verbose mode so CI logs show
-when a container was needed. `--exhaustive`: after normal checks,
+when a container was needed. `--exhaustive`: compare the committed
+cache with the database (`SQLETCH205`, design 04 §4.1), then, after
+normal checks,
 enumerate every query's shapes (config `verification.max_shapes`,
 default 4096; exceeding it is `SQLETCH304` and leaves that query
 unverified, with the key named in the hint), Describe+EXPLAIN each

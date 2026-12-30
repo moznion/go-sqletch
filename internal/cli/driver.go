@@ -48,6 +48,14 @@ type driver struct {
 	// re-described like a miss (design 26 D4). Every cache read goes
 	// through loadOracleEntry, which applies it.
 	staleEntry func(*cache.OracleEntry) bool
+	// epochNeutral, when set, says a reset of the dev database gives
+	// its objects new identities (PostgreSQL OIDs): it returns a copy of
+	// a catalog, and a function copying an entry described against that
+	// catalog, with those identities replaced by values two epochs
+	// share. The committed-cache verification of check --exhaustive
+	// compares through it (design 04 §4.1); nothing else may, since the
+	// rewritten values resolve in no catalog.
+	epochNeutral func(*cache.Catalog) (*cache.Catalog, func(*cache.OracleEntry) *cache.OracleEntry)
 	// acquire constructs the oracle backend. Schema inputs arrive as
 	// files (path + content): server backends execute the contents,
 	// the native backend parses them and needs the paths for
@@ -195,6 +203,7 @@ func driverFor(cfg config.Config) driver {
 		style:        runtime.StyleDollar,
 		explain:      runtime.ExplainPostgres,
 		staleEntry:   postgres.StaleEntry,
+		epochNeutral: postgres.EpochNeutral,
 		acquire: func(ctx context.Context, cfg config.Config, schema []cache.SchemaFile, allowDestructive bool, det *devdb.Detected) (dialect.Oracle, func(), error) {
 			conn, cleanup, err := devdb.Acquire(ctx, devdb.Config{
 				DSN:              cfg.Database.DSN,

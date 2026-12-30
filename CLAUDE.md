@@ -839,6 +839,26 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   config key): warning + adopt. Absent record = adopt silently, so
   pre-existing committed caches keep working.
 
+## Known decisions: committed-cache re-verification (SQLETCH205, design 04 §4.1)
+
+- `check --exhaustive` is the ONE command that compares the committed
+  cache's content with the database: catalog vs a live snapshot, every
+  hit vs a fresh Describe, as store bytes (`cli.verifyCommittedCache`).
+  It runs before the epoch flow can adopt a snapshot or fill a miss and
+  writes nothing: a mismatch must leave the committed tree as it was,
+  a missing `env.json` included (`acquireOracle` adopts the server
+  record only after the verification passed; SQLETCH203 stays on connect).
+  Plain `check`, the LSP and `generate` do not verify.
+- PostgreSQL compares through `postgres.EpochNeutral` (the driver's
+  `epochNeutral` hook): relation and user-defined type OIDs differ in
+  every reset database. The rewritten values resolve in no catalog —
+  never feed them to anything but this comparison, and never "fix" a
+  false mismatch by dropping a field from the comparison.
+- The hint says "delete the named file, run `sqletch generate`": a
+  present, rightly keyed file is a hit a warm generate never rewrites.
+  An entry whose source RELATION differs on PostgreSQL names
+  `catalog.json` too: the neutral form hides an edited `tables[].oid`.
+
 ## Known decisions: multi-target output (doc 19)
 
 - `sqletch.yaml` carries `targets:` — a LIST of (queries, output)
