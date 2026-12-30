@@ -74,7 +74,7 @@ t.tenant_id = :scope_tenant_id
 		t.Fatalf("generate: %+v", diags)
 	}
 	src := string(files["pick.sql.gen.go"])
-	if !strings.Contains(src, "runtimeArg runtime.Tree") {
+	if !strings.Contains(src, "runtimeArg PickRuntime") {
 		t.Errorf("required tree arg not renamed away from the runtime import\n----\n%s", src)
 	}
 	if regexp.MustCompile(`\bruntime runtime\.Tree\b`).MatchString(src) {
@@ -285,8 +285,7 @@ t.tenant_id = :scope_tenant_id
 // a scratch module that requires this repository and runs `go build`.
 func buildGenerated(t *testing.T, pkgs map[string]map[string][]byte) {
 	t.Helper()
-	dir := scratchModule(t, pkgs)
-	if out, err := goInModule(dir, "build", "./..."); err != nil {
+	if out, err := goBuildGenerated(t, pkgs); err != nil {
 		t.Fatalf("generated module failed to build: %v\n%s", err, out)
 	}
 }
@@ -344,8 +343,30 @@ func scratchModule(t *testing.T, pkgs map[string]map[string][]byte) string {
 	if err := os.WriteFile(filepath.Join(dir, "go.sum"), parentSum, 0o644); err != nil {
 		t.Fatal(err)
 	}
-
 	return dir
+}
+
+// goBuildGenerated is buildGenerated returning the compiler's verdict
+// instead of failing, for tests that expect some files not to compile.
+// gcflags are passed to the compiler.
+func goBuildGenerated(t *testing.T, pkgs map[string]map[string][]byte, gcflags ...string) ([]byte, error) {
+	t.Helper()
+	dir := scratchModule(t, pkgs)
+
+	// Read-only build (the default): the require graph above is complete, so no
+	// module resolution is attempted and GOPROXY=off keeps it hermetic/offline.
+	args := []string{"build"}
+	if len(gcflags) > 0 {
+		args = append(args, "-gcflags="+strings.Join(gcflags, " "))
+	}
+	return goInModule(dir, append(args, "./...")...)
+}
+
+// buildGeneratedOutput is goBuildGenerated with the output as a string.
+func buildGeneratedOutput(t *testing.T, pkgs map[string]map[string][]byte) (string, error) {
+	t.Helper()
+	out, err := goBuildGenerated(t, pkgs)
+	return string(out), err
 }
 
 // goInModule runs the go command in a scratchModule directory. The

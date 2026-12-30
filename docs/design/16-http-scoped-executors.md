@@ -13,7 +13,8 @@ uses `net/http` (directly or through any router built on
 ## 1. What this buys — the benefit case
 
 `@filter-tree!` (spec §"Use Case 5") already makes scoping *required*:
-`Params.Scope == nil` is a runtime error and the opt-out
+the scope is an argument that `nil` cannot fill, its zero value is a
+runtime error, and the opt-out
 (`XxxUnscoped()`) is explicit and greppable. What it does not do is
 say anything about *who* builds the tree. In an HTTP service the
 scoping value (a tenant id, an organization id) is an attribute of the
@@ -75,11 +76,11 @@ scan → weave(14) → render → rules → oracle → codegen ─→ gen/      
   same shape keys, the same bind plans. `TestComposeConformance` is
   untouched and must need no modification — that is the evidence this
   layer adds no soundness surface.
-- The forced composition is `runtime.And(scopeLeaf, extra)`. Any tree
+- The forced composition is `gen.And(scopeLeaf, extra)`. Any tree
   a scoped executor can build is a tree the handler could already have
   passed by hand, so the reachable-shape space is a *subset* of what
-  is already verified. (`runtime.And` drops `nil` children and
-  collapses a single child, `runtime/tree.go:34`, so "no extra
+  is already verified. (`gen.And` drops zero-value operands and
+  collapses a single operand, so "no extra
   filter" composes to exactly the bare leaf.)
 - The generator consumes information sqletch already owns — each
   query's predicate vocabulary, predicate argument Go types, and
@@ -177,14 +178,14 @@ func MustTenantFrom(ctx context.Context) TenantScope
 // extra tree composed UNDER the forced leaf (D4).
 type ListOrdersArgs struct {
 	Limit  int64
-	Filter *runtime.Tree // optional; nil means no extra filtering
+	Filter gen.ListOrdersScope // optional; the zero value means no extra filtering
 }
 
 func (s TenantScope) ListOrders(ctx context.Context, arg ListOrdersArgs) ([]gen.ListOrdersRow, error) {
-	return s.q.ListOrders(ctx, gen.ListOrdersParams{
-		Limit: arg.Limit,
-		Scope: runtime.And(gen.ListOrdersTenant(s.id), arg.Filter),
-	})
+	return s.q.ListOrders(ctx,
+		gen.And(gen.ListOrdersTenant(s.id), arg.Filter),
+		gen.ListOrdersParams{Limit: arg.Limit},
+	)
 }
 
 // WithTx preserves the capability across transactions: the result is
@@ -244,8 +245,8 @@ than by convention:
    failure mode of a forgotten middleware is a 500 on first exercise,
    never a silently unscoped query.
 4. **Reaching a query without the leaf** — impossible through this
-   surface: every generated method sets `Scope:` itself; `Args`
-   structs have no `Scope` field; `runtime.And` semantics guarantee
+   surface: every generated method passes the scope itself; `Args`
+   structs have no `Scope` field; `gen.And` semantics guarantee
    the extra `Filter` narrows and never replaces.
 5. **Reaching the raw `Queries`** — possible in principle for any
    code that holds the `DBTX` (§1 limits), which is exactly the
@@ -302,14 +303,14 @@ one-line rule.
 ### D4 — Extra caller filters: allowed, composed under the leaf
 
 - (a) Scoped methods take no tree; the scope is the whole filter.
-- (b) **Optional `Filter *runtime.Tree` ANDed under the forced
+- (b) **Optional `Filter` of the query's tree type ANDed under the forced
   leaf.**
 
 **Recommendation: (b).** `@filter-tree!` exists because callers
 legitimately compose filters; (a) would push consumers back to the
 raw surface for every faceted-search endpoint, eroding the §5
-discipline. (b) costs nothing: `runtime.And` already has the right
-nil/collapse semantics, and the leaf is not displaceable.
+discipline. (b) costs nothing: `gen.And` already has the right
+zero-value/collapse semantics, and the leaf is not displaceable.
 
 ### D5 — Extraction failure handling
 
@@ -441,9 +442,9 @@ rejected inputs asserted to their code:
   happy path; extractor error → 403 and next *not* invoked; custom
   `onDeny`; `TenantFrom` without middleware → `ok == false`;
   `MustTenantFrom` panic; `WithTx` preserves the bound value.
-- **Composition semantics**: `Filter == nil` composes to exactly the
+- **Composition semantics**: a zero-value `Filter` composes to exactly the
   bare leaf (byte-identical SQL to a hand-built
-  `gen.ListOrdersTenant(v)` call); non-nil `Filter` produces
+  `gen.ListOrdersTenant(v)` call); any other `Filter` produces
   `And(leaf, filter)` with the leaf's binds first; a `Filter`
   exceeding caps fails with `runtime.ErrTreeTooLarge`.
   `TestComposeConformance` passes unmodified — asserted, because §2

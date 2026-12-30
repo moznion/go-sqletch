@@ -50,12 +50,13 @@ jobs:
       - name: Oracle ground-truth corpus (server re-derivation, -tags devdb)
         run: go test -tags devdb -v ./internal/corpus/
       # The server-dialect fuzz harnesses (policy-weave leak on
-      # PostgreSQL/MySQL, nullability verdicts and shape soundness on PostgreSQL): their
+      # PostgreSQL/MySQL, nullability verdicts and shape soundness on PostgreSQL,
+      # plus the comparison of SQLETCH135's reading with the server's): their
       # liveness guards, historic counterexamples and committed seed
       # inputs (fuzzing itself is nightly). Together they need more than
       # go test's default timeout of 10 minutes.
       - name: Policy-weave leak, nullability and shape harnesses on the server dialects (-tags devdb)
-        run: go test -tags devdb -timeout 20m -run 'PolicyWeaveNoLeak|NullabilitySound|ShapesSound' -v ./internal/cli/
+        run: go test -tags devdb -timeout 20m -run 'PolicyWeaveNoLeak|NullabilitySound|ShapesSound|UntypedOutputRef' -v ./internal/cli/
       # The schema model of the policy rules for views and inheritance,
       # judged by PostgreSQL: rows, snapshot and refusals (testing.md §7.5).
       - name: Policy relation coverage against PostgreSQL (-tags devdb)
@@ -112,6 +113,8 @@ jobs:
         run: go test ./internal/cli -run '^$' -fuzz=FuzzPolicyWeaveNoLeak_SQLite -fuzztime=30s
       - name: Filter-tree bind fuzz, SQLite engine (30s)
         run: go test ./internal/cli -run '^$' -fuzz='^FuzzPolicyWeaveTreeBinds_SQLite$' -fuzztime=30s
+      - name: Policy-set order fuzz, SQLite engine (30s)
+        run: go test ./internal/cli -run '^$' -fuzz='^FuzzPolicySetOrder_SQLite$' -fuzztime=30s
       - name: Nullability verdict soundness fuzz, SQLite engine (30s)
         run: go test ./internal/cli -run '^$' -fuzz=FuzzNullabilitySound_SQLite -fuzztime=30s
       # A crasher is written to testdata/fuzz/<target>/ inside the runner.

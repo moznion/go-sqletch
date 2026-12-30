@@ -20,6 +20,7 @@ import (
 	"github.com/moznion/go-sqletch/internal/diagnostics"
 	"github.com/moznion/go-sqletch/internal/dialect"
 	"github.com/moznion/go-sqletch/internal/dialect/postgres"
+	"github.com/moznion/go-sqletch/internal/policy"
 	"github.com/moznion/go-sqletch/internal/shape"
 	"github.com/moznion/go-sqletch/internal/template"
 )
@@ -52,7 +53,7 @@ func newShapeEngine(tb testing.TB) *shapeEngine {
 	tb.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	tb.Cleanup(cancel)
-	conn, cleanup, err := devdb.Acquire(ctx, devdb.Config{DSN: os.Getenv("SQLETCH_TEST_DSN"), ServerVersion: "16"})
+	conn, cleanup, err := devdb.Acquire(ctx, devdb.Config{DSN: os.Getenv("SQLETCH_TEST_DSN"), AllowDestructive: true, ServerVersion: "16"})
 	if err != nil {
 		tb.Fatalf("acquire PostgreSQL: %v", err)
 	}
@@ -248,7 +249,7 @@ func (e *shapeEngine) accepted(src string, keep func(ast.Rendering) bool) (*temp
 			return nil, nil, false
 		}
 	}
-	_, diags, err = resolvedChecks(e.drv, "postgres", nil, wres.Query, rs, descs, e.cat, false)
+	_, diags, err = resolvedChecks(e.drv, "postgres", nil, wres.Query, rs, descs, policy.NewCatalogRelations(e.drv.profile, e.cat), false)
 	return wres.Query, rs, err == nil && !diagnostics.HasErrors(diags)
 }
 

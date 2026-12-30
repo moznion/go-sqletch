@@ -13,11 +13,9 @@
 // Two audiences share this package:
 //
 //   - The USER API — what application code is expected to touch:
-//     [Tree] and its constructors ([And], [Or], [Unscoped]; the typed
-//     per-predicate constructors are generated into your package),
-//     [TreeCaps], and the sentinel errors [ErrFilterRequired],
+//     [TreeCaps] and the sentinel errors [ErrFilterRequired],
 //     [ErrChooseRequired], [ErrOrderKey], [ErrTreeTooLarge],
-//     [ErrTreePredicate], [ErrTreeArity]. These follow Go API
+//     [ErrTreePredicate], [ErrTreeArity], [ErrTreeEmptyOr]. These follow Go API
 //     compatibility for all v1 releases.
 //
 //     The observability surface — [Observer], [CacheStats],
@@ -25,11 +23,16 @@
 //     [ComposedCache] methods (design doc 18) — is USER API too, as
 //     is the EXPLAIN surface (design doc 22): [ExplainOptions],
 //     [ExplainFormat], [Plan], [SQLitePlanRow],
-//     [ErrExplainUnsupported], [ErrExplainNoTx].
+//     [ErrExplainUnsupported], [ErrExplainNoTx], [ErrExplainRollback],
+//     [ErrExplainRollbackAbandoned],
+//     [ExplainRollbackTimeout]. So is the MySQL sql_mode check:
+//     [ErrMySQLSQLMode], [MySQLParseModes], [MySQLParseModesIn].
 //
 //   - The GENERATED-CODE CONTRACT — [Frag], [ShapeKey], [Bind],
 //     [Compose] and friends, [ComposedCache], [Expanded],
-//     [ExplainDialect], [ExplainStatement], [SQLitePlan]. These are
+//     [ExplainDialect], [ExplainStatement], [ExplainSavepoint],
+//     [ExplainRollback], [ExplainDetachedRollback], [SQLitePlan],
+//     [CheckMySQLSQLMode], [MySQLSQLModeQuery]. These are
 //     public only because generated code lives outside this module.
 //     They also follow Go API compatibility within v1, but their
 //     semantics are pinned to the sqletch compiler: after upgrading

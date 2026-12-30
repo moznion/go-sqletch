@@ -48,6 +48,58 @@ sqletch-generated code (spec: Generated API Conventions). The
 composed-SQL cache is on `Queries` (shared via `WithTx` copies; hits are
 lock-free, misses take a mutex — see §4).
 
+### 2.1 MySQL: `CheckSQLMode`
+
+sqletch reads a MySQL statement the way a session under the default
+`sql_mode` parses it (lexer profile, TiDB parser, policy weaver). The
+session that finally runs a query is not visible at generation time, so
+the generated package lets the application test it:
+
+```go
+func (q *Queries) CheckSQLMode(ctx context.Context) error // MySQL packages only
+```
+
+It sends `runtime.MySQLSQLModeQuery` (`SELECT @@SESSION.sql_mode`)
+through `q.db` and hands the row to `runtime.CheckMySQLSQLMode`, which
+returns an error wrapping `runtime.ErrMySQLSQLMode` naming every listed
+mode the session has. The list is closed (`runtime.MySQLParseModes`):
+the modes under which the server tokenizes or parses the same bytes
+differently.
+
+| Mode | Changed reading | What sqletch relies on |
+|---|---|---|
+| `ANSI_QUOTES` | `"…"` is an identifier | string boundaries (lexer profile) |
+| `NO_BACKSLASH_ESCAPES` | a backslash is an ordinary character | string boundaries (lexer profile) |
+| `PIPES_AS_CONCAT` | `\|\|` is concatenation | `\|\|` is OR-class (`dialect.PipesOr`), the oracle's result type |
+| `HIGH_NOT_PRECEDENCE` | `NOT` binds like `!` | the parse tree of the TiDB parser |
+| `IGNORE_SPACE` | `name (` is the built-in function, and built-in names are reserved | which function a call resolves to (a stored function of a built-in's name), so its type and whether it aggregates |
+| `REAL_AS_FLOAT` | the type name `REAL` is `FLOAT`, not `DOUBLE` | the oracle's column type for `CAST(… AS REAL)`, the catalog type of a `REAL` column |
+
+The criterion is the server's reading of the statement text: a mode is
+listed when the server's lexer or parser gives the same bytes another
+token, tree, function or type, and an executed statement shows another
+result. Modes that act after the parse are not listed, whatever they do
+to values or errors (strict modes, zero dates, `ONLY_FULL_GROUP_BY`,
+`NO_UNSIGNED_SUBTRACTION`, `PAD_CHAR_TO_FULL_LENGTH`,
+`TIME_TRUNCATE_FRACTIONAL`). The server reports a combination mode
+(`ANSI`) together with its members, so matching whole comma-separated
+names covers it. `TestMySQLSQLModeChangesMeaning` (devdb) holds one
+executed statement per listed mode whose result differs with the mode,
+and classifies every mode of MySQL 8.4.
+
+Rules:
+
+- The check is explicit. `New`, `WithTx` and the query methods send no
+  extra statement, and nothing generated calls `CheckSQLMode`.
+- It proves one fact: the session the row came from had none of the
+  listed modes when the row was read. A `*sql.DB` is a pool, so the
+  manual tells the caller to fix `sql_mode` in the DSN and check once
+  at startup, or to check on a `*sql.Conn`.
+- It is not in `Querier` (mock compatibility), and `CheckSQLMode` is in
+  `queriesMethodNames` for every dialect: a query of that name is
+  SQLETCH307.
+- PostgreSQL and SQLite packages carry nothing.
+
 ## 3. Per-query emission
 
 For Use Case 1 the emitted shape (abridged; golden tests pin the full
@@ -119,6 +171,18 @@ so would otherwise surface only as an opaque "generated code does not
 gofmt" failure, or — for hostile input — splice arbitrary text into the
 generated struct. The fix is an `AS` alias / `-- @column` name that is a
 valid identifier.
+
+Text that is written into generated code without becoming an identifier
+stays inside what it is written into. A string literal is emitted with
+`%q` (SQL fragments, query names, enum labels). A `//` comment takes
+database-, template- or config-derived text only through
+`codegen.commentText`: text made of printable characters is written as
+it is, and anything else (a line break, another control character,
+U+2028/U+2029, a byte order mark, invalid UTF-8) is written as a Go
+string literal, which is one line. An enum's schema and type name are
+the unconstrained case: a quoted PostgreSQL identifier may contain a
+line break, which would end the comment and turn the rest of the name
+into code of the generated package.
 
 Required arguments (policy parameters, `@filter-tree!`) share the query
 method's outermost scope with every local the body emits, so `argIdent`

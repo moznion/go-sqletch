@@ -68,7 +68,9 @@ touching different shapes of one query conflict.
 **D3 — pruning runs on `generate` only**, mirroring the `*.gen.go`
 sweep in `cli.removeStaleGenerated`. `check` keeps its current
 behavior (it fills misses, it deletes nothing): a CI `check` must not
-start mutating the tree it is checking.
+start mutating the tree it is checking. `check --exhaustive` compares
+the committed catalog and entries with the database before it fills
+anything, and that comparison writes nothing (design 04 §4.1).
 
 **D4 — migration is a format bump, not a migration tool.**
 `cache.FormatVersion` goes to 2, so every v1 file is a miss (the

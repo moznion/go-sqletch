@@ -248,7 +248,11 @@ and template DoS is a known limitation).
    exactly when it reads a designated table's rows under another name).
 6. What the runtime composes from a caller's value, against the rows the
    logical parameters ask for (§7.6; `FuzzPolicyWeaveTreeBinds_SQLite`).
-7. Robustness/determinism of offline oracles (`FuzzNativeDescribe`).
+   The same expectation judges a set of policies in every order of its
+   declarations (§7.7; `FuzzPolicySetOrder_SQLite`).
+7. That a run is a function of the project's files: an edited project
+   against a fresh one (§7.8; `FuzzWarmCold_SQLite`).
+8. Robustness/determinism of offline oracles (`FuzzNativeDescribe`).
 
 Inputs crossing the trust boundary (LSP inbound frames, committed cache
 files) SHOULD have robustness targets.
@@ -313,8 +317,8 @@ files) SHOULD have robustness targets.
 
 | Lane | Targets | Budget | Corpus |
 |---|---|---|---|
-| PR smoke (`ci.yml`) | the eleven plain targets | 30 s each | empty every run |
-| Nightly (`fuzz-nightly.yml`) | all sixteen, server dialects included | 10 min each (dispatchable) | committed to the `fuzz-corpus` branch, compounding |
+| PR smoke (`ci.yml`) | the plain targets except `FuzzWarmCold_SQLite` (twelve) | 30 s each | empty every run |
+| Nightly (`fuzz-nightly.yml`) | all eighteen, server dialects included | 10 min each (dispatchable) | committed to the `fuzz-corpus` branch, compounding |
 | Seeds in `go test` | every target | — | `f.Add` + `testdata/fuzz/` |
 
 The SMT check of §7.4 is a separate nightly workflow
@@ -385,6 +389,10 @@ Rules for such a target:
   catalog does not hold, with a catalog that lacks the inheritance
   record), the model states that case instead of loosening the
   comparison.
+- **The weaver's record is read too**: the enforcement pass skips an
+  opted-out policy, so its reports cannot show a conjunct woven for one.
+  An opted-out policy must record no conjunct, and every other policy
+  that applies by name must record one.
 - **Every edge points to an earlier relation**, so each byte string
   decodes to a legal schema and a shrunk input stays one. Edges
   PostgreSQL would refuse (a partition with two parents, an ordinary
@@ -426,13 +434,26 @@ and MySQL) checks the result of that statement, not its text.
   to another placeholder returns other rows. Templates put parameters
   before the tree, inside a join's ON and after the tree, use one
   parameter twice, and declare predicates with two parameters, with one
-  parameter in two places and with none.
+  parameter in two places and with none. A parameter that occurs twice
+  is drawn from two ranges, each of which excludes a row through one
+  occurrence only, so each occurrence's bind is observed. The draw
+  favors a key the query can return (the tenant's own rows, the join's
+  preserved side), and the corpus check counts, per occurrence, the
+  cases whose expected rows differ from those of the same case with a
+  value that matches no key: a value in range that the tenant or the
+  tree hides anyway shows nothing.
 - **The statement is composed the way generated code composes it**:
   `codegen.BuildFrags` on the woven template, one shared
   `runtime.ComposedCache` for all cases (a plan cached for one tree is
   served to the next tree of the same structure), `runtime.ResolveArgs`
   with nil in the slots the tree owns. The cached composition is
   compared with a fresh one.
+- **One fuzz input reproduces what it finds**: the fuzz target starts
+  every input from an empty cache, fills it with the input's tree
+  repaired to the arguments its predicates take, then asks for the tree
+  itself, twice. A plan cached for a valid tree and served to a tree of
+  the same structure that must be refused fails from that input alone.
+  The cache shared across cases stays in the deterministic corpus.
 - **Trees the runtime must refuse are part of the space**: the zero tree
   where one is required, trees past the caps (the generator goes to
   depth 10 and 40 nodes), an undeclared predicate, a wrong number of
@@ -440,6 +461,83 @@ and MySQL) checks the result of that statement, not its text.
   wrote it.
 - **Placeholder styles are both run**: numbered on PostgreSQL, one `?`
   per occurrence on SQLite and MySQL.
+
+### 7.7 A set of policies, in every order
+
+`sqletch.yaml` declares a list of policies, and the weaver and `Enforce`
+walk that list. `FuzzPolicySetOrder_SQLite` (`internal/cli`, with
+`TestPolicyWeaveNoLeak_PolicySet_*` on PostgreSQL and MySQL) checks that
+each policy is judged on its own and that the list's order decides
+nothing.
+
+- **Generated**: one to three policies out of five with independent
+  predicates (three on `orders`, two on `acc`; one without a parameter),
+  each with its own kinds and `require_annotation`; a statement (SELECT
+  on one table, inner and outer join, subquery, UPDATE, DELETE, INSERT);
+  up to two `@policy-optout` / `@policy-apply` annotations naming a
+  declared policy, an undeclared one, or no policy at all.
+- **The expectation is computed in Go**, per policy: it governs the
+  statement when it names a table the statement uses in a kind it
+  lists, and then its predicate, a Go function over the mirrored rows,
+  filters them unless the query opts out. For a statement that changes
+  rows the expectation is both tables afterwards; the statement runs in
+  a transaction that is rolled back. The expected reports are
+  (code, position, policy) triples: SQLETCH126 at an annotation that
+  names an unknown or inapplicable policy or contradicts another,
+  SQLETCH127 at the query's header for each policy that asks for an
+  annotation and has none.
+- **Every permutation of the declarations is run** and compared with
+  that one expectation: rows or resulting state, the reports as a
+  multiset of those triples, and what the weaver records per policy.
+  The woven text and the placeholder numbers may differ between orders.
+- **A refusal instead of rows** (SQLETCH125/124) is accepted only where
+  a restricting policy's table is read in a subquery, and it must then
+  be the outcome in every order. The refusal hides nothing: without
+  the SQLETCH125/124 reports themselves, the reports beside it are the
+  expected annotation reports.
+- **An opted-out policy records no conjunct**, in every order, refused
+  or not; a restricting policy records at least one.
+
+### 7.8 An edited project against a fresh one
+
+The committed cache and the generated files outlive the run that wrote
+them, so a run can be wrong only because of what an earlier run left.
+`FuzzWarmCold_SQLite` (`internal/cli`; SQLite, so no container) walks a
+project through edits and compares every state with a fresh project.
+
+- **Generated**: a starting state (one of four schemas, one of four
+  policy sets, nine queries each absent or in one of two texts) and up
+  to three edits, each changing exactly one element: the schema, the
+  policy set, or one query (added, removed, rewritten). States that are
+  refused are part of the space: a missing column, a view no policy
+  designates, an opt-out naming no policy, a subquery no policy can
+  scope.
+- **The expectation is a fresh project with the same files**, generated
+  cold. The edited project, which still holds the cache and the output
+  of every earlier state, must report the same diagnostics in the same
+  order and hold the same generated files and the same cache tree, byte
+  for byte. Only the project directory's path is taken out of the
+  diagnostics.
+- **A repeated run** (`check`, `generate`, `check`) on an accepted state
+  is offline, has no miss, reports the same diagnostics in the same
+  order and changes no file.
+- **A refused run keeps what it found**: the generated files of the
+  last accepted state are read before every `generate`, and after a
+  refused one they must be the same, byte for byte. The cache is not
+  part of this: a run may save entries before it reports an error.
+- **The fixed trajectories state every step**: the project after the
+  start and after each edit, and which of these states a run refuses
+  (`TestWarmCold_FixedTrajectories`), so a seed cannot come to mean
+  another trajectory.
+- **Not compared**: the generated files of an accepted state without
+  any query. A target that matches no file is not tracked (design 19
+  §5), so its earlier package stays until a query returns.
+
+One run of a trajectory is about ten `generate` runs, so the target runs
+nightly only; `TestWarmCold_FixedTrajectories` and
+`TestWarmCold_GeneratorIsLive` (60 trajectories) run in `go test`.
+PostgreSQL's catalog epoch, which needs a database whose OIDs change, is
+`TestCatalogEpoch_ResetDevDBKeepsNullability`.
 
 ## 8. Gates before a change is "done"
 
@@ -455,6 +553,14 @@ goimports -l .                             # prints nothing
 plus, when the change touches a fuzzed package, its target for at least
 the CI duration locally. A task is never reported complete with a
 failing, skipped or missing test.
+
+CI also runs `govulncheck` over both modules (`vulncheck.yml`) on
+every change and once a day, with the latest stable Go toolchain. The
+scan includes test files (`-test`) and the `devdb` build tag, so the
+real-database suites and test-only dependencies are covered. It
+fails when the code can reach a known vulnerability of a dependency or
+of the standard library; the fix is the dependency update, never an
+exclusion.
 
 ## 9. Reviewer checklist
 

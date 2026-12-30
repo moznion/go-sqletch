@@ -86,7 +86,14 @@ installs it before any repo SQL runs and applies schema inputs through
 its prepare as SQLETCH202. Loadable extensions and fileio functions do
 not exist in the engine build (pinned by `TestRestrict_NoFileFunctions`).
 
-### 2.1 Destructive-reset guard (`SQLETCH204`)
+A `file:` DSN's `_pragma` parameters are repo SQL too, and the driver
+runs them inside `Open`. `AcquireSQLite` therefore takes them out of
+the URI before it opens the database (`splitDSNPragmas`, reading the
+query as the driver does) and runs each as exactly one `PRAGMA`
+statement on the restricted connection, after the user-supplied
+database guard (§2.1).
+
+### 2.1 User-supplied database guard (`SQLETCH204`)
 
 Applying the schema first **resets** it — `DROP SCHEMA public CASCADE`
 on PostgreSQL, drop every table and view on MySQL and on
@@ -94,28 +101,105 @@ SQLite — so runs are idempotent. That is safe only for a *disposable*
 database, but `database.dsn` comes from `sqletch.yaml`, which is
 repo-controlled: a cloned project could aim it at a database the
 developer cares about, and a cold `generate`/`check`/`explain --analyze`
-would wipe it before printing anything.
+would wipe it before printing anything. With schema files that hold no
+statement nothing is reset, but the run describes queries against
+whatever the database holds and writes its tables into the committed
+`catalog.json`.
 
-So the reset is gated:
+So the use of the database is gated, independent of the schema:
 
 - **A database sqletch provisioned itself** (empty `dsn` → a fresh
   container, temp file, or `:memory:`) is disposable by construction and
-  always resets. This is the common path and is unchanged.
-- **A user-supplied `dsn`** does NOT reset by default: `devdb`'s
+  is never gated. This is the common path.
+- **A user-supplied `dsn`** is NOT used by default: `devdb`'s
   `Acquire*` returns `*DestructiveResetError` (mapped to `SQLETCH204`
   against `config.Path` by `cli.destructiveResetDiag`, in both
-  `pipeline.Run` and `explain --analyze`). Nothing is dropped.
+  `pipeline.Run` and `explain --analyze`), whether or not the schema
+  inputs hold a statement. Nothing is dropped and nothing is described.
 - The escape hatch is **`--allow-destructive`** — a flag, deliberately
   not a config key (same reasoning as `--allow-server-drift` in §3.1: a
   repo-controlled key could disarm the guard invisibly). It threads
   through `RunOptions`/`ExplainOptions` → `devdb.Config.AllowDestructive`
-  and confirms the operator accepts the reset.
+  and states that the database is a disposable dev database: the
+  operator accepts the reset and the recording of its tables.
 
-The guard sits immediately before the reset, after connecting and the
-version check (both of which write nothing), so a refusal leaves the
-target untouched. `SQLETCH204` reaches `--json`/editors like any coded
+`Config.guardReset` is the one expression all three `Acquire*` judge.
+PostgreSQL and MySQL judge it before the DSN is parsed or dialed, so a
+refused DSN receives no connection and no credentials. SQLite judges it
+after opening the file and the version check, before any statement
+runs; `:memory:` holds nothing persistent and is exempt. A refusal
+leaves the target's data untouched. `SQLETCH204` reaches `--json`/editors like any coded
 diagnostic. The error carries only the engine name, never the DSN
 (which may embed credentials).
+
+### 2.2 Container exposure
+
+A container sqletch starts (empty `dsn`, PostgreSQL and MySQL) holds
+the project's schema for as long as the run lasts, and Docker publishes
+a container port on every interface of its host unless told otherwise.
+Two rules keep the database off the network; `devdb/container.go` is
+the one place both live.
+
+- **Loopback-only ports.** `devdb.LoopbackPublish` binds every
+  published port (PostgreSQL 5432; MySQL 3306 and 33060) to
+  `127.0.0.1`, with a host port Docker picks. It does so only when the
+  host at which testcontainers reaches published ports
+  (`DockerProvider.DaemonHost`, the value `Container.Host` returns) is
+  this machine: `localhost` (ASCII case-insensitive) or a loopback
+  address. Any other host — `DOCKER_HOST=tcp://…`, a process that runs
+  in a container itself (docker-in-docker, where the host is the bridge
+  gateway), `TESTCONTAINERS_HOST_OVERRIDE` — means the daemon publishes
+  on another machine's interfaces, where a loopback binding cannot be
+  reached from the sqletch process. There the ports stay on all
+  interfaces of the daemon's host and the password is the only
+  protection.
+- **Random password.** Each container gets its own password: 128 bits
+  from `crypto/rand`, written as 32 lower-case hex characters, which
+  need no escaping in a PostgreSQL URL, a go-sql-driver DSN or the
+  image's environment. On MySQL the image gives `root` the same
+  password. The password exists only in the connection config, in the
+  container's environment (visible to whoever may ask the Docker
+  daemon), and in the DSN that `AcquireDSN`/`AcquireMySQLDSN` return
+  for tests that hand the database to a subprocess. No error,
+  diagnostic, cache file or generated file carries it.
+
+Test helpers that start their own container may keep a fixed password
+when they pass the `LoopbackPublish` customizer.
+
+Limit: testcontainers also starts its reaper container (Ryuk), which
+removes containers a crashed run left behind. Its port is published by
+testcontainers on all interfaces and is outside sqletch's control. It
+speaks only the reaper's own protocol (which containers to remove at the
+end of the session) and holds no project data; `TESTCONTAINERS_RYUK_DISABLED=true`
+turns it off.
+
+Pinned by `TestDevContainer_*` (e2e, devdb), which ask Docker for the
+bindings of the running container, try the former fixed password, and
+search the output, the cache tree and the generated files of real runs
+for the password.
+
+### 2.3 MySQL session `sql_mode` (`SQLETCH206`)
+
+The oracle's answers are about the statement the server parsed. sqletch
+reads every MySQL statement under the default `sql_mode` (design 06
+§2.1 lists the modes that change the parse), so a dev database session
+with one of those modes would describe and plan other statements than
+the templates', and apply the schema files under another reading.
+
+`AcquireMySQL` therefore reads `@@SESSION.sql_mode` twice: directly
+after connecting — before the version check, the reset and the schema —
+and again after the last schema statement, because the schema files run
+on the session the oracle then describes on and can `SET` the mode.
+Either read returns `*devdb.SQLModeError` when
+`runtime.MySQLParseModesIn` finds a listed mode. After that the session
+mode cannot change: the oracle only prepares a rendering or executes
+`EXPLAIN` of it, neither of which executes a `SET`, and the server
+restores `sql_mode` when a stored routine returns. `cli.sqlModeDiag` maps it to `SQLETCH206` against
+`config.Path`, in `pipeline.Run` and `explain --analyze`. The
+connection (go-mysql) applies no session variables from the DSN, so the
+session mode is the server's global one; the container sqletch starts
+runs the default mode and always passes. The native oracle contacts no
+server and models the default mode.
 
 ## 3. `internal/cache` — committed cache
 
@@ -251,6 +335,15 @@ Snapshot query: single SELECT over `pg_class` ⋈ `pg_attribute` ⋈
 `pg_namespace` (user schemas only, `attnum > 0`, not dropped), plus a
 `pg_type` name map. Serialized to `catalog.json`.
 
+`Column.NotNull` states that no row holds a NULL in the column.
+PostgreSQL 18 sets `pg_attribute.attnotnull` also for a not-null
+constraint added with `NOT VALID`, which leaves the NULLs of the rows that
+were there. The snapshot therefore reads such a column as nullable until
+the constraint is validated (`pg_constraint`, `contype = 'n'`,
+`convalidated`). PostgreSQL 16 and 17 have no such constraint rows, and
+`attnotnull` decides alone. `TestPostgres18NotValidNotNull`
+(`internal/e2e`) starts a PostgreSQL 18 server of its own for this.
+
 A relation that is a view is marked (`Table.IsView`), and the snapshot
 records the relations it reads, directly or through other views
 (`Table.Reads`; `Catalog.ViewReads` states that the record was made).
@@ -259,16 +352,61 @@ a view (design 14 §16). These fields exist only in the catalog of a
 schema that has a view.
 
 On PostgreSQL the catalog lists every inheritance child and partition
-with its direct parents (`Catalog.Inherits`, from `pg_inherits`,
-relations of every kind), and `Catalog.Inheritance` states the version
+with its direct parents (`Catalog.Inherits`, from `pg_inherits`:
+ordinary, partitioned and foreign tables, not indexes), and `Catalog.Inheritance` states the version
 of that record, also when no table inherits. The policy pass uses both
 to refuse a read of a designated table's rows under another relation's
-name (design 14 §17). MySQL and SQLite catalogs carry neither field.
+name (design 14 §17), and the nullability analysis reads the edges to
+find the tables with a foreign descendant (design 05 §2a). MySQL and
+SQLite catalogs carry neither field.
 
-For `generate`, a committed catalog that lacks a record the declared
-policies read (`ViewReads` with views present, `Inheritance` on
-PostgreSQL) counts as missing in the flow below: the run connects and
-takes the snapshot again (design 14 §17.3).
+The PostgreSQL catalog also lists the builtin function names of the
+nullability analyzer that a user-defined function carries
+(`Catalog.ShadowedBuiltins`, from `pg_proc`; design 05 §2b). The field
+exists only in the catalog of a schema that has such a function. That
+the snapshot looked for them is stated by the version below (2 and
+later): a catalog of a lower version without the field says nothing
+about such functions.
+
+The PostgreSQL catalog states under which rules the snapshot read the
+facts the nullability analyzer narrows from (`Catalog.Nullability`, a
+version; `cache.NullabilityVersion` is the current one). A change of
+such a rule changes what a correct snapshot of the same schema holds
+and leaves the schema fingerprint as it is, so the version is the only
+thing that tells a catalog taken under the older rule from a current
+one. Version 1 is the rule for `Column.NotNull` above, version 2 adds
+`ShadowedBuiltins`, version 3 adds `ForeignTables`: the names of the
+foreign tables (`pg_class.relkind = 'f'`), for which the catalog holds
+no table (design 05 §2a). The field exists only in the catalog of a
+schema that has one. The version
+rises whenever the snapshot reads such a fact differently or records a
+new one. MySQL and SQLite catalogs do not carry the field
+(`dialect.NullabilityRecord`).
+
+For `generate`, two kinds of committed catalog count as missing in the
+flow below, so that the run connects and takes the snapshot again:
+
+- one that lacks a record the declared policies read (`ViewReads` with
+  views present, `Inheritance` on PostgreSQL; design 14 §17.3);
+- a PostgreSQL catalog whose `Nullability` is below the current version,
+  or that has no inheritance record, which the nullability analysis
+  reads too (`cli.catalogPredatesNullabilityRecord`).
+  The byte comparison of the flow then finds another catalog, every
+  rendering is described again, and the generated code is written from
+  the new snapshot. The next run finds the current version and stays
+  offline.
+
+`check` and the language server never connect because of such a
+catalog. For a missing policy record they keep running on the committed
+catalog and report the refusal it causes. For a catalog of a lower
+`Nullability` version, or one without the inheritance record on
+PostgreSQL, they report `SQLETCH207`, one error at
+`catalog.json` with the hint to run `generate`
+(`cli.staleCatalogDiag`), and plain `check` stops there: the generated
+files on disk were written from that catalog, so the comparison of
+design 07 §2.1 would find them current although a field can be narrowed
+under the older rule. `check --exhaustive` connects and reports the
+version difference as `SQLETCH205` (§4.1).
 
 ## 4. Pipeline flow (cache-aware)
 
@@ -308,6 +446,81 @@ every connected run — the price of correctness, accepted (owner
 decision 2026-10-16) over translating identities across epochs inside
 the provenance check. Pinned by `TestCatalogEpoch_*` (cli, devdb).
 
+### 4.1 Re-verification of the committed cache (`check --exhaustive`)
+
+The flow above trusts a committed file whose keys match: an entry is a
+hit on `(schema_fp, rendered_sql)`, the catalog on `schema_fp`. The
+rest of the file — a column's type, its provenance, a catalog column's
+`not_null`, a view's reads — decides the generated types and the
+policy checks, and no key covers it. An edit of those bytes (a hand
+change, a badly resolved merge conflict) therefore passes every offline
+run. `check --exhaustive` is the command that asks the database:
+
+```
+if mode == exhaustive && catalog loaded {
+    conn := devdb.Acquire(...)
+    live := oracle.Snapshot()
+    if form(cat) != form(live)            -> SQLETCH205 at the config
+    for each hit h {
+        desc := oracle.Describe(h.rendering.SQL)
+        if form(h.entry) != form(entry(desc))  -> SQLETCH205 at the query
+    }
+}
+```
+
+- **What is compared**: the committed catalog with a live snapshot, and
+  every committed entry the run uses (every hit, interaction renderings
+  included) with a fresh `Describe` of its rendering. Both sides are
+  compared as the bytes the store writes (`cache.EncodeCatalog`,
+  `cache.EncodeOracle`), so every recorded field takes part.
+- **It writes nothing and runs first**: before the flow above adopts a
+  snapshot or fills a miss. A mismatch stops the run with the committed
+  tree as it was. The server record of §3.1, which a connected run adopts
+  when the tree has none, is written only after the verification has
+  passed; the drift check (SQLETCH203) still runs on connecting. With no
+  committed catalog there is nothing to verify,
+  and the flow above describes every rendering itself.
+- **Entries are not compared under a catalog that differs**: their
+  provenance only means something against the catalog, so the catalog
+  mismatch is the one diagnostic.
+- **Attribution**: the catalog belongs to no query, so its mismatch is
+  reported at the config path; an entry's mismatch at the query's
+  header. The message names the cache file and the first difference.
+- **A source relation that differs names two files** (PostgreSQL): the
+  epoch-neutral form below hides a relation id in the catalog itself,
+  so an id edited in `catalog.json` shows only in the entries that name
+  the relation by it. The message says that the source relation differs
+  and that it is read through `catalog.json`; the hint has both files
+  deleted.
+- **The fix the hint gives is "delete the named file, run `sqletch
+  generate`"**: `generate` reads a missing file from the database, but
+  a file that is present and keyed right is a hit that a warm
+  `generate` never rewrites.
+- `check` without the flag, the LSP and `generate` do not verify:
+  the first two never connect, and `generate` follows the flow above.
+
+**Epoch-neutral form (PostgreSQL).** A reset database gives relations
+and user-defined types new OIDs, so on PostgreSQL the committed bytes
+and the live ones differ although nobody edited anything. Both sides
+are therefore rewritten the same way before the comparison
+(`postgres.EpochNeutral`, the driver's `epochNeutral` hook):
+
+| field | rewritten to |
+| --- | --- |
+| `Table.OID`; an entry column's `SrcRel` naming a snapshot relation | the relation's position in its own snapshot (ordered by schema, name), offset into the user OID range |
+| `SrcRel` in the user OID range that the snapshot does not list | one fixed value |
+| a user-defined type OID (catalog column, entry parameter, entry column) | one fixed value; the type's name, schema, kind and labels stay and are compared |
+| built-in type OIDs, system relation OIDs, everything else | unchanged |
+
+Each side resolves `SrcRel` through its own catalog, so a committed
+entry is read against the committed catalog and a live one against the
+live snapshot. The rewritten values resolve in no catalog; nothing but
+this comparison uses them. MySQL and SQLite assign identical identities
+for identical DDL and are compared without a rewrite.
+
+Pinned by `TestCacheVerify_*` (cli on SQLite; e2e devdb on a reset
+PostgreSQL database) and `TestEpochNeutral_*`.
+
 Describe errors are mapped through the rendering's source map; the
 postgres driver pattern-matches "could not determine data type of
 parameter $n" and attaches the `:param::type` hint (`SQLETCH201`).
@@ -345,6 +558,76 @@ After all `Desc`s are in hand (from cache or live):
   there. The fix is an explicit cast at every occurrence. An interaction
   that the server rejects outright is `SQLETCH201`/`SQLETCH202`, and
   only the first one per query is reported.
+- **`@when` literals** (`rules.CheckWhenLiterals`, in
+  `cli.resolvedChecks`): a parameter that is compared in `@when` and
+  also has a resolved SQL type — the pinned type on Tier 1, the
+  `-- @param` annotation on Tier 2 — is generated with the Go type the
+  dialect's TypeMap gives that SQL type, and the guard compares that
+  field with the literal. The literal must therefore agree with the Go
+  type → `SQLETCH211` at the parameter's first occurrence:
+
+  | Literal | Go type of the parameter |
+  |---------|--------------------------|
+  | string  | `string` |
+  | boolean | `bool` |
+  | integer | an integer type that can hold the value, or a float type |
+
+  Every other Go type (`[]byte`, `time.Time`, a slice, a generated
+  enum type) and a SQL type without a TypeMap entry agree with no
+  literal. On the dialects that expand `@in` lists the list parameter
+  is a slice of its annotated element type. The rule reads the TypeMap
+  result and no per-dialect type list, so it cannot disagree with the
+  field type code generation emits; `TestWhenLiteralAgreement_MatchesGoBuild`
+  compares it with the Go compiler for every parameter type of the
+  three dialects. A `-- @param` annotation types a parameter that
+  never binds in SQL too; the diagnostic is then at the annotation, and
+  removing it is the other fix. A parameter without a resolved SQL type
+  (not bound, not annotated) is typed by its literal. A parameter bound
+  only inside `@predicate` bodies has no params-struct field, so a guard
+  on it is refused before this check (`SQLETCH112`, 03).
+- **Items that decide a type without binding the parameter**
+  (`SQLETCH135`, PostgreSQL). The shapes above follow the parts that
+  bind a parameter. An `ORDER BY` or `GROUP BY` item that reads a
+  result column which is nothing but a parameter (`SELECT $1 AS v …
+  ORDER BY v`, also by position) binds nothing and still makes the
+  server type the parameter as text, before it analyzes `LIMIT` and
+  `OFFSET`. In an `@order-by` or `@choose` block the item is not in
+  every shape, so it is rejected. The check needs no catalog and runs
+  with R1 over every rendering (`rules.checkUntypedOutputRefs`): the
+  facade reports the items (`dialect.UntypedOutputReader`, PostgreSQL
+  only, the query of an `INSERT … SELECT` included), and the rule keeps
+  those that lie in such a block's emission. Skeleton items are in
+  every shape and stay legal. The facade reports an item whenever the
+  tree does not settle what it reads: a `GROUP BY` name that is also a
+  column of the `FROM` clause, and a position behind a star. The rule
+  does not ask whether the parameter occurs again: the cast in the
+  select list is always a fix.
+
+  What counts as reading the column follows the server: an item that is
+  one unqualified name or an integer constant, parenthesized or not. A
+  parameter without an alias has the name `"?column?"`; a cast alone
+  gives the column another name, so for an item that reads this name
+  the hint shows the cast with that name as the alias
+  (`:q::text AS "?column?"`), never a name made from the parameter,
+  which can be a reserved word. The facade supplies the alias
+  (`OutputRef.ImplicitName`): an item can spell the name as a
+  Unicode-escaped identifier, which is more than one token. For the
+  same reason the facade also reports where the item ends
+  (`OutputRef.End`, from the server's scanner), so the diagnostic
+  covers the item as the template spells it. `GROUP BY`
+  also takes its items out of grouping sets and out of rows written
+  without `ROW`, at any depth (`GROUP BY (v, u.id)`); a row in
+  `ORDER BY` and an explicit `ROW(…)` are expressions over the `FROM`
+  clause. The server is the judge of this reading:
+  `TestUntypedOutputRefs_AgreeWithServer` (devdb) builds every item of
+  a small grammar up to two levels deep, in both clauses and under
+  several select lists, and prepares each with a `LIMIT $1::bigint`
+  behind it. The statement prepares only if the item typed the
+  parameter, so each one tells whether the facade must report it. An
+  unreported item that types the parameter fails the test, and so does
+  a reported one that does not, outside the two over-reports above. A
+  form the server accepts in these clauses is added to that grammar
+  before the facade handles it.
 
 ## 6. Property test (soundness harness)
 

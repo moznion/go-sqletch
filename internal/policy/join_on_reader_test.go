@@ -76,7 +76,7 @@ func TestWeave_PlaceholderlessPredicateNeedsReadableWhereForOuterJoinSide(t *tes
 	pol := Policy{Name: "live", Tables: []string{"orders"}, Predicate: "current_setting('app.on') = '1'"}
 	src := "-- name: Q :many\nSELECT a.id FROM acc a LEFT JOIN orders o ON o.acc_id = a.id WHERE CASE WHEN a.g THEN a.h\n" +
 		"@if-present(x)\nAND a.x = :x\n@endif\nELSE a.c END\n"
-	res := weaveOne(t, src, pol)
+	res := Weave(postgres.Profile{}, postgres.Frontend{}, []Policy{pol}, scanTailRefused(t, postgres.Profile{}, src))
 	if len(res.Diags) != 1 || res.Diags[0].Code != diagnostics.CodePolicyUnweavable {
 		t.Fatalf("want exactly one SQLETCH125, got %+v", res.Diags)
 	}

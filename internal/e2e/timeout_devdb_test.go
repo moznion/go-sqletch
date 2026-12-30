@@ -126,6 +126,7 @@ func TestQueryTimeoutMySQL(t *testing.T) {
 		requires:       []string{"github.com/go-sql-driver/mysql"},
 		imports:        []string{`"database/sql"`, `_ "github.com/go-sql-driver/mysql"`},
 		open:           sqlOpen("mysql", "dsn"),
+		extra:          mysqlRollbackLostCheck,
 		explainAnalyze: true,
 		amountType:     "float64", unit: "0.1", huge: "30",
 	})
@@ -194,6 +195,61 @@ func extra(ctx context.Context, dsn string) {
 	rows, err := q.Fast(ctx, gen.FastParams{})
 	die(err)
 	expect(len(rows) == 3, "cancel-request handler: next call on the surviving conn got %d rows", len(rows))
+
+	// Design 22 §6.2. The connection survives the expiry, so the
+	// rollback after an ANALYZE succeeds and nothing but the server's
+	// error is reported.
+	analyze := sqletchruntime.ExplainOptions{Analyze: true}
+	_, err = q.ExplainSlow(ctx, gen.SlowParams{Amount: 30}, analyze)
+	var pgErr *pgconn.PgError
+	expect(errors.As(err, &pgErr) && pgErr.Code == "57014" && !errors.Is(err, sqletchruntime.ErrExplainRollback),
+		"cancel-request handler, ANALYZE: want only *PgError 57014, got %T %v", err, err)
+	expect(!conn.IsClosed(), "cancel-request handler: connection closed after an expired ANALYZE")
+
+	// pgx's default handler closes the connection on expiry: the
+	// rollback cannot be sent. That is reported beside the expiry, for
+	// a transaction of sqletch's own and for a savepoint in a caller's.
+	own, err := pgx.Connect(ctx, dsn)
+	die(err)
+	defer own.Close(ctx)
+	_, err = gen.New(own).ExplainSlow(ctx, gen.SlowParams{Amount: 30}, analyze)
+	expect(deadline(err) && errors.Is(err, sqletchruntime.ErrExplainRollback),
+		"default handler, ANALYZE: want the expiry and ErrExplainRollback, got %T %v", err, err)
+	callers, err := pgx.Connect(ctx, dsn)
+	die(err)
+	defer callers.Close(ctx)
+	tx, err := callers.Begin(ctx)
+	die(err)
+	took, err := timed(func() error {
+		_, err := gen.New(tx).ExplainSlow(ctx, gen.SlowParams{Amount: 30}, analyze)
+		return err
+	})
+	expect(deadline(err) && errors.Is(err, sqletchruntime.ErrExplainRollback),
+		"default handler, ANALYZE in a caller's tx: want the expiry and ErrExplainRollback, got %T %v", err, err)
+	expect(took < 5*time.Second, "ANALYZE in a caller's tx: took %v under a 200ms deadline", took)
+	expect(tx.Commit(ctx) != nil, "the caller's transaction is gone with its connection")
+}
+`
+
+// mysqlRollbackLostCheck pins design 22 §6.2 on go-sql-driver/mysql,
+// which closes the connection when the context expires: the ROLLBACK TO
+// SAVEPOINT in a caller's transaction cannot be sent, and the caller
+// learns that beside the expiry.
+const mysqlRollbackLostCheck = `
+func extra(ctx context.Context, dsn string) {
+	db, err := sql.Open("mysql", dsn)
+	die(err)
+	defer db.Close()
+	tx, err := db.BeginTx(ctx, nil)
+	die(err)
+	took, err := timed(func() error {
+		_, err := gen.New(tx).ExplainSlow(ctx, gen.SlowParams{Amount: 30}, sqletchruntime.ExplainOptions{Analyze: true})
+		return err
+	})
+	expect(deadline(err) && errors.Is(err, sqletchruntime.ErrExplainRollback),
+		"ANALYZE in a caller's tx: want the expiry and ErrExplainRollback, got %T %v", err, err)
+	expect(took < 5*time.Second, "ANALYZE in a caller's tx: took %v under a 200ms deadline", took)
+	expect(tx.Commit() != nil, "the caller's transaction is gone with its connection")
 }
 `
 

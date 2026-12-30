@@ -492,7 +492,7 @@ LIMIT :limit;
 			},
 			{
 				name:    "zero_tree_rejected",
-				call:    `q.FilterUsers(ctx, sqletchruntime.Tree{}, gen.FilterUsersParams{TenantID: 1, Limit: 10})`,
+				call:    `q.FilterUsers(ctx, gen.FilterUsersScope{}, gen.FilterUsersParams{TenantID: 1, Limit: 10})`,
 				wantErr: "required @filter-tree",
 			},
 		},

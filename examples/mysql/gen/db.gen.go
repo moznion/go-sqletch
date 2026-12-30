@@ -5,7 +5,6 @@ package gen
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -33,6 +32,12 @@ func New(db DBTX) *Queries {
 	return &Queries{db: db, cache: runtime.NewComposedCache(256)}
 }
 
+// WithTx returns a Queries that runs on tx. Where the database has
+// EXPLAIN ANALYZE, an Explain method called with opts.Analyze on it
+// executes its statement between a savepoint and the rollback to that
+// savepoint, and the rollback undoes everything the transaction did in
+// between. Wait for such a call to return before you run another query
+// or Explain, or Commit or Rollback, on the same transaction.
 func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 	nq := &Queries{db: tx, cache: q.cache}
 	if p := q.onQuery.Load(); p != nil {
@@ -139,15 +144,13 @@ func (q *Queries) explain(ctx context.Context, query, shapeKey string, opts runt
 	}
 	db := q.db
 	if opts.Analyze {
-		var done func() error
+		var done func(context.Context) error
 		if db, done, err = q.explainTx(ctx); err != nil {
 			return runtime.Plan{}, fmt.Errorf("%s: %w", query, err)
 		}
 		defer func() {
-			// ErrTxDone: database/sql already rolled back (ctx ended);
-			// sqletch never commits, so the effects are gone either way.
-			if rerr := done(); rerr != nil && !errors.Is(rerr, sql.ErrTxDone) && err == nil {
-				plan, err = runtime.Plan{}, rerr
+			if err = runtime.ExplainRollback(ctx, err, done); err != nil {
+				plan = runtime.Plan{}
 			}
 		}()
 	}
@@ -173,31 +176,53 @@ func (q *Queries) explain(ctx context.Context, query, shapeKey string, opts runt
 
 // explainTx opens the rolled-back scope an ANALYZE runs in: a
 // transaction on a *sql.DB or *sql.Conn, a savepoint inside a caller's
-// *sql.Tx. done rolls it back.
-func (q *Queries) explainTx(ctx context.Context) (DBTX, func() error, error) {
+// *sql.Tx. done rolls it back. The savepoint's name is new on every
+// call, so it never replaces a savepoint the caller holds.
+func (q *Queries) explainTx(ctx context.Context) (DBTX, func(context.Context) error, error) {
 	switch db := q.db.(type) {
 	case *sql.Tx:
-		if _, err := db.ExecContext(ctx, "SAVEPOINT sqletch_explain"); err != nil {
+		sp := runtime.ExplainSavepoint()
+		if _, err := db.ExecContext(ctx, sp.Savepoint); err != nil {
 			return nil, nil, err
 		}
-		return db, func() error {
-			c := context.WithoutCancel(ctx)
-			if _, err := db.ExecContext(c, "ROLLBACK TO SAVEPOINT sqletch_explain"); err != nil {
+		return db, func(c context.Context) error {
+			// sql.ErrTxDone is reported like any other error: it does
+			// not say whether the caller's transaction was rolled
+			// back or committed.
+			if _, err := db.ExecContext(c, sp.Rollback); err != nil {
 				return err
 			}
-			_, err := db.ExecContext(c, "RELEASE SAVEPOINT sqletch_explain")
+			_, err := db.ExecContext(c, sp.Release)
 			return err
 		}, nil
 	case interface {
 		BeginTx(context.Context, *sql.TxOptions) (*sql.Tx, error)
 	}:
-		tx, err := db.BeginTx(ctx, nil)
+		// runtime.ExplainOwnTx begins the transaction under a context
+		// that the call's cancellation does not end, so database/sql
+		// never rolls it back behind this code, and bounds
+		// Tx.Rollback, which takes no context. Only this transaction,
+		// which nothing else holds, is ever left to a rollback that
+		// is still running.
+		tx, done, err := runtime.ExplainOwnTx(ctx, func(c context.Context) (*sql.Tx, error) { return db.BeginTx(c, nil) })
 		if err != nil {
 			return nil, nil, err
 		}
-		return tx, tx.Rollback, nil
+		return tx, done, nil
 	}
 	return nil, nil, runtime.ErrExplainNoTx
+}
+
+// CheckSQLMode reads @@SESSION.sql_mode on the connection this call
+// runs on and returns an error wrapping runtime.ErrMySQLSQLMode when
+// that session has a mode under which the server parses a statement
+// differently from the way sqletch verified it
+// (runtime.MySQLParseModes). It answers for that one session only: a
+// *sql.DB is a pool, so set sql_mode in the DSN, where every pooled
+// connection gets it, and call this once at startup, or call it on
+// each *sql.Conn you hand to New.
+func (q *Queries) CheckSQLMode(ctx context.Context) error {
+	return runtime.CheckMySQLSQLMode(q.db.QueryRowContext(ctx, runtime.MySQLSQLModeQuery))
 }
 
 // ShapeSpace describes each query's reachable shape space, computed
@@ -214,9 +239,31 @@ var ShapeSpace = map[string]runtime.ShapeSpaceInfo{
 	"UsersInStatuses":   {Enumerable: 1, Exact: true, Unbounded: true},
 }
 
+// filterTreeOf is a query's own @filter-tree type.
+type filterTreeOf[T any] interface {
+	filterTree() runtime.Tree
+	ofFilterTree(runtime.Tree) T
+}
+
 // And / Or combine @filter-tree predicates built with the generated
-// per-query constructors.
-var (
-	And = runtime.And
-	Or  = runtime.Or
-)
+// per-query constructors. Every operand is of one query's tree type,
+// which is also the result's type: predicates of two queries do not
+// combine, and a call without operands does not compile.
+func And[T filterTreeOf[T]](ts ...T) T {
+	var zero T
+	return zero.ofFilterTree(runtime.And(filterTrees(ts)...))
+}
+
+// Or is And's disjunctive counterpart.
+func Or[T filterTreeOf[T]](ts ...T) T {
+	var zero T
+	return zero.ofFilterTree(runtime.Or(filterTrees(ts)...))
+}
+
+func filterTrees[T filterTreeOf[T]](ts []T) []runtime.Tree {
+	out := make([]runtime.Tree, len(ts))
+	for i, t := range ts {
+		out[i] = t.filterTree()
+	}
+	return out
+}

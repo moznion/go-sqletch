@@ -11,6 +11,9 @@ templates:
 - **Language server**: starts `sqletch lsp` for `SQLETCHnnn`
   diagnostics as you type and go-to-definition on parameters. Point
   `sqletch.path` at the binary if it is not on PATH; disable with
-  `sqletch.lsp.enabled: false`.
+  `sqletch.lsp.enabled: false`. `sqletch.path` is read from your user
+  (or remote) settings only: a value in a workspace's
+  `.vscode/settings.json` is ignored, so a cloned repository cannot
+  choose the program that runs when you open a SQL file.
 
 Grammar tests: `npm run test` (vscode-tmgrammar-test).

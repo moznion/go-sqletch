@@ -294,7 +294,7 @@ func TestClauseScan_UnbalancedCaseFailsClosed(t *testing.T) {
 // arm ends: the weaver refuses (SQLETCH125) instead of weaving blind.
 func TestWeave_ConstructInsideCase_Refused(t *testing.T) {
 	src := "-- name: Q :many\nSELECT o.id FROM orders o WHERE CASE WHEN o.a THEN o.b\n@if-present(x)\nAND o.x = :x\n@endif\nELSE o.c END\n"
-	res := weaveOne(t, src, tenantPolicy())
+	res := Weave(postgres.Profile{}, postgres.Frontend{}, []Policy{tenantPolicy()}, scanTailRefused(t, postgres.Profile{}, src))
 	if len(res.Diags) != 1 || res.Diags[0].Code != diagnostics.CodePolicyUnweavable {
 		t.Fatalf("want exactly one SQLETCH125, got %+v", res.Diags)
 	}
@@ -304,7 +304,7 @@ func TestWeave_ConstructInsideCase_Refused(t *testing.T) {
 // CASE in the null-extended join's ON ends the ON scan mid-CASE.
 func TestWeaveON_ConstructInsideCase_Refused(t *testing.T) {
 	src := "-- name: Q :many\nSELECT u.id FROM users u LEFT JOIN orders o ON o.user_id = u.id AND CASE WHEN o.a THEN o.b\n@if-present(x)\nAND o.x = :x\n@endif\nELSE o.c END WHERE u.ok\n"
-	res := weaveOne(t, src, tenantPolicy())
+	res := Weave(postgres.Profile{}, postgres.Frontend{}, []Policy{tenantPolicy()}, scanTailRefused(t, postgres.Profile{}, src))
 	if len(res.Diags) != 1 || res.Diags[0].Code != diagnostics.CodePolicyUnweavable ||
 		!strings.Contains(res.Diags[0].Message, "CASE") {
 		t.Fatalf("want exactly one SQLETCH125 naming the CASE, got %+v", res.Diags)

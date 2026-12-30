@@ -316,6 +316,36 @@ func TestLoad_SQLiteDSNPathEscape(t *testing.T) {
 		}
 	})
 
+	// The engine ends a file name at a percent-encoded NUL, so it would
+	// open a shorter path than the one the check reads: not provable.
+	t.Run("file: URI with an encoded NUL is an error", func(t *testing.T) {
+		for _, dsn := range []string{
+			`"file:dev%00/x.db"`,
+			`"file:sub/..%00x.db"`,
+			`"file:///tmp/dev%00.db"`,
+		} {
+			dir := t.TempDir()
+			_, diags := Load(write(t, dir, "sqletch.yaml", sqliteYAML(dsn)))
+			if !hasEscapeError(diags) {
+				t.Fatalf("want SQLETCH306 error for sqlite dsn %s, got %+v", dsn, diags)
+			}
+		}
+	})
+
+	// A first path segment named "localhost" is a relative path, not an
+	// authority: it is checked (and later opened) under the project.
+	t.Run("file: URI relative path starting with localhost is in-project", func(t *testing.T) {
+		dir := t.TempDir()
+		u := ParseSQLiteFileURI("file:localhost/abs/x.db")
+		if !u.Safe || u.Abs || u.InMemory || u.Path != "localhost/abs/x.db" {
+			t.Fatalf("classified as %+v, want the relative path localhost/abs/x.db", u)
+		}
+		_, diags := Load(write(t, dir, "sqletch.yaml", sqliteYAML(`"file:localhost/abs/x.db"`)))
+		if hasEscapeError(diags) {
+			t.Fatalf("an in-project relative path must not flag: %+v", diags)
+		}
+	})
+
 	// In-tree relative, absolute, and in-memory `file:` spellings stay
 	// clean — the fix must not start flagging legitimate dev databases.
 	t.Run("safe file: URIs are clean", func(t *testing.T) {

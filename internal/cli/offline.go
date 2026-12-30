@@ -3,6 +3,7 @@ package cli
 import (
 	"crypto/sha256"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -151,9 +152,13 @@ type catalogMemo struct {
 	catPath string
 	catSig  statSig
 	cat     *cache.Catalog
-	store   *cache.Store
-	fp      string
-	ok      bool
+	// rel is what the policy check reads of cat. It lives exactly as
+	// long as cat does, so a Check of an unchanged snapshot computes
+	// nothing again and a replaced snapshot never meets the old value.
+	rel   *policy.CatalogRelations
+	store *cache.Store
+	fp    string
+	ok    bool
 }
 
 func statSchema(paths []string) []schemaStat {
@@ -187,6 +192,11 @@ type fileMemo struct {
 	// wovenq maps query name -> woven template; the catalog-dependent
 	// pass must consume it, never the scanned original.
 	wovenq map[string]*template.QueryTemplate
+	// queried holds the "may" keys of the relations the file's
+	// renderings name (queriedRelations), computed when the SQLETCH136
+	// judgement first asks; nil while it has not, or when a query of
+	// the file has no renderings.
+	queried map[string]bool
 }
 
 // WorkspaceCheck is one consistent snapshot of the workspace's
@@ -355,7 +365,32 @@ func (c *OfflineChecker) Check(overlay map[string][]byte) (WorkspaceCheck, error
 	// with any rendering missing from the cache is skipped entirely —
 	// partial oracle data must not produce half-true agreement
 	// diagnostics.
-	if cat, store, fp, ok := c.loadCatalog(); ok {
+	if rel, store, fp, ok := c.loadCatalog(); ok {
+		// The policy set against the snapshot and every query of the
+		// workspace (SQLETCH136): like the other config findings,
+		// republished at the config file on every Check. The queries are
+		// read only when the snapshot lacks a designated name, and each
+		// file's names are kept with its memo.
+		queried := func() map[string]bool {
+			keys := map[string]bool{}
+			for _, p := range paths {
+				fk := c.fileQueried(c.memo[p])
+				if fk == nil {
+					return nil
+				}
+				maps.Copy(keys, fk)
+			}
+			return keys
+		}
+		if d := policy.UnknownDesignations(c.pols, rel, queried, c.cfg.Path); len(d) > 0 {
+			cfgKey := absClean(c.cfg.Path)
+			res.Diags[cfgKey] = append(res.Diags[cfgKey], d...)
+		}
+		// A catalog written under older nullability rules is reported
+		// once, at the catalog file; the editor never connects.
+		if d, old := staleCatalogDiag(c.cfg, c.drv.profile, c.catMemo.cat); old {
+			res.Diags[d.Span.File] = append(res.Diags[d.Span.File], d)
+		}
 		for _, p := range paths {
 			m := c.memo[p]
 			if m.rends == nil || diagnostics.HasErrors(res.Diags[p]) {
@@ -377,7 +412,7 @@ func (c *OfflineChecker) Check(overlay map[string][]byte) (WorkspaceCheck, error
 				if !hit {
 					continue
 				}
-				_, d, err := resolvedChecks(c.drv, c.cfg.Dialect, c.pols, wq, rs, descs, cat, c.cfg.Lint)
+				_, d, err := resolvedChecks(c.drv, c.cfg.Dialect, c.pols, wq, rs, descs, rel, c.cfg.Lint)
 				if err != nil {
 					continue // internal re-parse failure; the CLI will surface it
 				}
@@ -390,6 +425,44 @@ func (c *OfflineChecker) Check(overlay map[string][]byte) (WorkspaceCheck, error
 		diagnostics.Sort(res.Diags[p])
 	}
 	return res, nil
+}
+
+// fileQueried returns the "may" keys of the relations the file's
+// queries name, or nil when they cannot all be seen: the file has scan
+// errors, or one of its queries has no renderings.
+func (c *OfflineChecker) fileQueried(m *fileMemo) map[string]bool {
+	if m == nil || m.rends == nil {
+		return nil
+	}
+	if m.queried != nil {
+		return m.queried
+	}
+	keys := map[string]bool{}
+	for _, q := range m.file.Queries {
+		rs := m.rends[q.Name]
+		if rs == nil || !queriedRelations(c.drv, rs, keys) {
+			return nil
+		}
+	}
+	m.queried = keys
+	return keys
+}
+
+// queriedRelations adds to keys the "may" key of every relation the
+// renderings of one query name (policy.AddQueriedRelations), for the
+// SQLETCH136 judgement of pipeline.Run and the OfflineChecker. The
+// verification renderings hold every fragment of the template, so no
+// shape names a relation they do not. It reports false when a rendering
+// does not parse: the query's relations are then not known.
+func queriedRelations(drv driver, rs []ast.Rendering, keys map[string]bool) bool {
+	for _, r := range rs {
+		tree, err := drv.frontend.Parse(r.SQL)
+		if err != nil {
+			return false
+		}
+		policy.AddQueriedRelations(keys, drv.profile, tree)
+	}
+	return true
 }
 
 // maxMemoEntries caps the per-file memo. It is keyed by path and never
@@ -443,7 +516,7 @@ func (c *OfflineChecker) analyzeFile(path string, src []byte) *fileMemo {
 // loadCatalog recomputes the schema fingerprint from disk and loads
 // the committed catalog; any gap (unreadable schema, cold cache)
 // reports !ok and the caller degrades to the offline-only checks.
-func (c *OfflineChecker) loadCatalog() (*cache.Catalog, *cache.Store, string, bool) {
+func (c *OfflineChecker) loadCatalog() (*policy.CatalogRelations, *cache.Store, string, bool) {
 	schemaPaths, err := c.cfg.ExpandGlobs(c.cfg.Schema.Files)
 	if err != nil {
 		return nil, nil, "", false
@@ -457,7 +530,7 @@ func (c *OfflineChecker) loadCatalog() (*cache.Catalog, *cache.Store, string, bo
 		if !m.ok {
 			return nil, nil, "", false
 		}
-		return m.cat, m.store, m.fp, true
+		return m.rel, m.store, m.fp, true
 	}
 
 	c.schemaReads += len(schemaPaths)
@@ -482,6 +555,7 @@ func (c *OfflineChecker) loadCatalog() (*cache.Catalog, *cache.Store, string, bo
 		catPath: catPath,
 		catSig:  statOf(catPath),
 		cat:     cat,
+		rel:     policy.NewCatalogRelations(c.drv.profile, cat),
 		store:   store,
 		fp:      fp,
 		ok:      ok,
@@ -489,7 +563,7 @@ func (c *OfflineChecker) loadCatalog() (*cache.Catalog, *cache.Store, string, bo
 	if !ok {
 		return nil, nil, "", false
 	}
-	return cat, store, fp, true
+	return c.catMemo.rel, store, fp, true
 }
 
 // loadDescs resolves every rendering through the committed oracle
@@ -512,17 +586,20 @@ func loadDescs(drv driver, store *cache.Store, fp, slug, query string, rs []ast.
 // the editor), Tier 1 type agreement and parameter resolution,
 // `-- @param` hint validation, and Tier 2 missing-annotation
 // enforcement. Offline once the descs are in hand. q must be the
-// WOVEN template.
+// WOVEN template. rel carries the catalog: a caller builds it once per
+// snapshot (policy.NewCatalogRelations) and passes it for every query,
+// so no query is judged with another snapshot's relations.
 func resolvedChecks(drv driver, dialectName string, pols []policy.Policy, q *template.QueryTemplate, rs []ast.Rendering,
-	descs []dialect.Desc, cat *cache.Catalog, lintOn bool) (map[string]dialect.TypeRef, []diagnostics.Diagnostic, error) {
+	descs []dialect.Desc, rel *policy.CatalogRelations, lintOn bool) (map[string]dialect.TypeRef, []diagnostics.Diagnostic, error) {
 
+	cat := rel.Catalog()
 	tree, err := drv.frontend.Parse(rs[0].SQL)
 	if err != nil {
 		return nil, nil, fmt.Errorf("internal: maximal rendering re-parse: %w", err)
 	}
 	var diags []diagnostics.Diagnostic
 	diags = append(diags, rules.CheckResolved(drv.profile, q, rs[0], tree, cat)...)
-	diags = append(diags, policy.EnforceWithCatalog(drv.profile, drv.frontend, pols, q, tree, rs[0], cat)...)
+	diags = append(diags, policy.EnforceWithRelations(drv.profile, drv.frontend, pols, q, tree, rs[0], rel)...)
 	diags = append(diags, directiveHygieneDiags(q, descs[0])...)
 	paramTypes := map[string]dialect.TypeRef{}
 	if !drv.annotationsRequired {
@@ -592,6 +669,10 @@ func resolvedChecks(drv driver, dialectName string, pols []policy.Policy, q *tem
 				name, name, dialectName))
 		}
 	}
+	// @when literal agreement, on the FINAL parameter types (oracle or
+	// annotation): the one rule of every dialect, decided from the Go
+	// type code generation gives the parameter.
+	diags = append(diags, rules.CheckWhenLiterals(q, drv.typemap, paramTypes, drv.expandIn)...)
 	if drv.columnHintsRequired {
 		// SQLite: expression columns have no declared type; fill them
 		// from `-- @column` annotations, in every rendering's Desc

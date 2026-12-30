@@ -1,5 +1,32 @@
 # Changelog
 
+## [v0.0.14](https://github.com/moznion/go-sqletch/compare/v0.0.13...v0.0.14) - 2026-12-28
+
+- test(policy): enumerate name collisions and statement positions, check bind order by @moznion in https://github.com/moznion/go-sqletch/pull/270
+- fix(devdb): drop views when resetting a MySQL dev database by @moznion in https://github.com/moznion/go-sqletch/pull/271
+- feat(policy): refuse a view over a policy-designated table (SQLETCH134) by @moznion in https://github.com/moznion/go-sqletch/pull/272
+- test(policy): judge the weaver's conjunct placement with an SMT solver, nightly by @moznion in https://github.com/moznion/go-sqletch/pull/273
+- test(policy): judge woven statements against PostgreSQL row-level security by @moznion in https://github.com/moznion/go-sqletch/pull/274
+- feat(policy): refuse inheritance children and partitions of a designated table by @moznion in https://github.com/moznion/go-sqletch/pull/276
+- test(policy): judge every policy and every annotation, whatever the one before it decided by @moznion in https://github.com/moznion/go-sqletch/pull/277
+- test(policy): run caller-built @filter-tree values against the woven template by @moznion in https://github.com/moznion/go-sqletch/pull/278
+- docs: state the MySQL sql_mode the verification assumes by @moznion in https://github.com/moznion/go-sqletch/pull/279
+- test(policy): pin the clause readers' rules that mutation testing left open by @moznion in https://github.com/moznion/go-sqletch/pull/280
+- test(template): a TRUE after a construct is not the next conjunct's anchor by @moznion in https://github.com/moznion/go-sqletch/pull/281
+- test(policy): judge view and inheritance coverage against a generated schema model by @moznion in https://github.com/moznion/go-sqletch/pull/284
+- test(policy): check the rows a composed filter tree returns against its logical parameters by @moznion in https://github.com/moznion/go-sqletch/pull/285
+- test(policy): judge a set of policies in every order of its declarations by @moznion in https://github.com/moznion/go-sqletch/pull/286
+- test(cli): compare an edited project with a fresh one after every edit by @moznion in https://github.com/moznion/go-sqletch/pull/287
+- fix(postgres): leave index edges out of the inheritance snapshot by @moznion in https://github.com/moznion/go-sqletch/pull/300
+- perf(policy): read a snapshot's relations once for all policy checks by @moznion in https://github.com/moznion/go-sqletch/pull/302
+- test(policy): pin the clause's end and run keyword-named operands on the engines by @moznion in https://github.com/moznion/go-sqletch/pull/303
+- test(policy): read the weaver's record for opt-outs in the relation coverage check by @moznion in https://github.com/moznion/go-sqletch/pull/304
+- test(cli): observe the second :skip bind and probe the cache from one fuzz input by @moznion in https://github.com/moznion/go-sqletch/pull/305
+- test(cli): compare annotation reports beside a refusal and the record of opted-out policies by @moznion in https://github.com/moznion/go-sqletch/pull/306
+- test(cli): pin every state of the fixed warm/cold trajectories and the files a refused run keeps by @moznion in https://github.com/moznion/go-sqletch/pull/307
+- test(cli): count the tree-bind cases whose rows a :skip occurrence changes by @moznion in https://github.com/moznion/go-sqletch/pull/311
+- perf(cli): keep a snapshot's policy relations across offline checks by @moznion in https://github.com/moznion/go-sqletch/pull/312
+
 ## [v0.0.13](https://github.com/moznion/go-sqletch/compare/v0.0.12...v0.0.13) - 2026-12-27
 
 - build(deps): bump Songmu/tagpr from 1.22.0 to 1.22.1 by @dependabot[bot] in https://github.com/moznion/go-sqletch/pull/229

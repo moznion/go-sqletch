@@ -36,7 +36,36 @@ type Catalog struct {
 	// partition): the rows of a child are returned by a read of each
 	// relation it inherits from, whatever the child is.
 	Inherits []Inherit `json:"inherits,omitempty"`
-	Tables   []Table   `json:"tables"`
+	// Nullability is the version of the nullability record this snapshot
+	// carries (NullabilityVersion): which rules the engine was asked
+	// under for the facts the nullability analyzer narrows from. Only a
+	// dialect that versions this record (dialect.NullabilityRecord) sets
+	// it. On such a dialect a catalog with a lower version was taken
+	// under older rules, and its facts can grant a non-null verdict the
+	// current rules withhold; the schema fingerprint does not tell the
+	// two apart (design 04 §3).
+	Nullability int `json:"nullability,omitempty"`
+	// ShadowedBuiltins lists, sorted, the builtin function names the
+	// nullability analyzer grants under (dialect.NullabilityBuiltins)
+	// that a user-defined function of this schema carries too. On
+	// PostgreSQL such a function can win overload resolution for an
+	// unqualified call (count(bigint) beats count("any")) and return
+	// NULL, so the analyzer grants nothing under a listed name (design
+	// 05 §2b). omitempty, and set only when such a function exists,
+	// keeps every other catalog byte-identical; that the engine was
+	// asked is stated by Nullability (version 2 and later), so a
+	// PostgreSQL catalog without the field and below that version says
+	// nothing about such functions.
+	ShadowedBuiltins []string `json:"shadowed_builtins,omitempty"`
+	// ForeignTables names, sorted by (schema, name), the foreign tables
+	// of the schema. Tables holds none of them, and the engine checks
+	// none of their constraints: a name written in a query that may
+	// denote one must not be taken for the table of that name in
+	// another schema (design 05 §2a). omitempty, and set only when one
+	// exists, keeps every other catalog byte-identical; that the engine
+	// was asked is stated by Nullability (version 3 and later).
+	ForeignTables []RelName `json:"foreign_tables,omitempty"`
+	Tables        []Table   `json:"tables"`
 }
 
 // Inherit is one relation and the relations it inherits from directly,
@@ -48,6 +77,20 @@ type Inherit struct {
 
 // InheritanceVersion is the current version of the inheritance record.
 const InheritanceVersion = 1
+
+// NullabilityVersion is the current version of the nullability record:
+//
+//	1: Column.NotNull is false for a column whose not-null constraint is
+//	   not validated (PostgreSQL 18 NOT VALID).
+//	2: ShadowedBuiltins lists the user functions that carry a builtin
+//	   name the analyzer grants under; an empty list says there is none.
+//
+//	3: ForeignTables names the foreign tables; an empty list says there
+//	   is none.
+//
+// Raise it whenever a snapshot starts to record a fact differently, or
+// a new fact, that the nullability analyzer narrows from.
+const NullabilityVersion = 3
 
 // RelName names a relation the way the engine's catalog reports it.
 type RelName struct {
@@ -65,8 +108,9 @@ type Table struct {
 	// where attnotnull says otherwise — the analyzer must not narrow
 	// such tables unless the reference is `FROM ONLY`. Partitioned
 	// parents ('p') are exempt: partitions cannot drop inherited NOT
-	// NULL (42P16). omitempty keeps every inheritance-free catalog
-	// byte-identical.
+	// NULL (42P16); one with a foreign partition is found through
+	// Catalog.ForeignDescendants instead. omitempty keeps every
+	// inheritance-free catalog byte-identical.
 	HasChildren bool `json:"has_children,omitempty"`
 	// IsView marks a relation that is a VIEW rather than a base table.
 	// SQLite's column-origin attribution (sqlite3_column_origin_name)
@@ -187,6 +231,35 @@ func (c *Catalog) SetInherits(direct map[RelName][]RelName) {
 	slices.SortFunc(c.Inherits, func(a, b Inherit) int { return relNameCmp(a.Child, b.Child) })
 }
 
+// SetForeignTables records the foreign tables' names (ForeignTables).
+func (c *Catalog) SetForeignTables(names []RelName) {
+	c.ForeignTables = nil
+	if len(names) == 0 {
+		return
+	}
+	ns := slices.Clone(names)
+	slices.SortFunc(ns, relNameCmp)
+	c.ForeignTables = slices.Compact(ns)
+}
+
+// SetShadowedBuiltins records the builtin function names that a
+// user-defined function carries (ShadowedBuiltins).
+func (c *Catalog) SetShadowedBuiltins(names []string) {
+	c.ShadowedBuiltins = nil
+	if len(names) == 0 {
+		return
+	}
+	ns := slices.Clone(names)
+	slices.Sort(ns)
+	c.ShadowedBuiltins = slices.Compact(ns)
+}
+
+// ShadowsBuiltin reports whether a user-defined function carries the
+// builtin function name (compared exactly, as the engine reports it).
+func (c *Catalog) ShadowsBuiltin(name string) bool {
+	return slices.Contains(c.ShadowedBuiltins, name)
+}
+
 // InheritedFrom returns, for every relation that inherits, all the
 // relations it inherits from, directly or through other children,
 // sorted by (schema, name).
@@ -214,6 +287,47 @@ func (c *Catalog) InheritedFrom() map[RelName][]RelName {
 		}
 		slices.SortFunc(all, relNameCmp)
 		out[child] = all
+	}
+	return out
+}
+
+// ForeignDescendants returns the relations that have, among the
+// relations inheriting from them directly or through other children, one
+// the catalog holds no table for. Tables keeps every ordinary and
+// partitioned table, so such a descendant is a foreign table (or a
+// relation the snapshot could not read): the engine does not enforce its
+// constraints, and a read of each relation returned here includes its
+// rows. Nil when there is none.
+func (c *Catalog) ForeignDescendants() map[RelName]bool {
+	if len(c.Inherits) == 0 {
+		return nil
+	}
+	known := make(map[RelName]bool, len(c.Tables))
+	for i := range c.Tables {
+		known[RelName{c.Tables[i].Schema, c.Tables[i].Name}] = true
+	}
+	var out map[RelName]bool
+	var direct map[RelName][]RelName
+	for _, in := range c.Inherits {
+		if known[in.Child] {
+			continue
+		}
+		if direct == nil {
+			out, direct = map[RelName]bool{}, make(map[RelName][]RelName, len(c.Inherits))
+			for _, e := range c.Inherits {
+				direct[e.Child] = e.Parents
+			}
+		}
+		stack := slices.Clone(in.Parents)
+		for len(stack) > 0 {
+			n := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if out[n] {
+				continue
+			}
+			out[n] = true
+			stack = append(stack, direct[n]...)
+		}
 	}
 	return out
 }

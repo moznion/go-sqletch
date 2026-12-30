@@ -77,11 +77,11 @@ func main() {
 	// and neither does the shape a forgotten scope usually takes:
 	//
 	//	q.FilterUsers(ctx, nil, gen.FilterUsersParams{Limit: 20})
-	//	→ cannot use nil as runtime.Tree value in argument to q.FilterUsers
+	//	→ cannot use nil as gen.FilterUsersScope value in argument to q.FilterUsers
 	//
 	// What is left is the zero Tree, which nobody writes by accident. It
 	// fails before any SQL is sent…
-	if _, err := q.FilterUsers(ctx, runtime.Tree{}, gen.FilterUsersParams{Limit: 20}); !errors.Is(err, runtime.ErrFilterRequired) {
+	if _, err := q.FilterUsers(ctx, gen.FilterUsersScope{}, gen.FilterUsersParams{Limit: 20}); !errors.Is(err, runtime.ErrFilterRequired) {
 		log.Fatalf("expected ErrFilterRequired, got %v", err)
 	}
 	// …and deliberately unfiltered access is one greppable call.
