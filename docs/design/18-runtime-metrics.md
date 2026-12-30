@@ -294,7 +294,9 @@ used-vs-reachable coverage without parsing anything.
 A separate Go module (working name
 `github.com/moznion/go-sqletch/contrib/otel`, package `otelsqletch`),
 so the OTel dependency graph never touches `runtime/` or consumers
-who skip it. Surface:
+who skip it. It is released with the root module: the release
+workflow tags the commit it tags `vX.Y.Z` as `contrib/otel/vX.Y.Z`
+too. Surface:
 
 ```go
 // Metrics owns the instrument set; Bind wires one generated Queries

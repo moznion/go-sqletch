@@ -20,6 +20,26 @@ jobs:
           # credentials checkout would otherwise persist in .git/config
           # are unnecessary.
           persist-credentials: false
-      - uses: Songmu/tagpr@v1.22.1
+      - id: tagpr
+        uses: Songmu/tagpr@v1.22.1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # contrib/otel is a Go module of its own, and Go reads a nested
+      # module's versions from tags prefixed with its directory. When
+      # tagpr has tagged this commit as vX.Y.Z, tag it as
+      # contrib/otel/vX.Y.Z too, so both modules have the same versions.
+      # It is done here because a tag pushed with GITHUB_TOKEN starts no
+      # other workflow.
+      - name: tag contrib/otel
+        if: steps.tagpr.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.tagpr.outputs.tag }}
+        run: |
+          case "$TAG" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "unexpected tag: $TAG" >&2; exit 1 ;;
+          esac
+          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+            -f "ref=refs/tags/contrib/otel/$TAG" \
+            -f "sha=$GITHUB_SHA"
