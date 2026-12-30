@@ -162,6 +162,8 @@ func (o *Oracle) Snapshot(ctx context.Context) (*cache.Catalog, error) {
 	if err := o.inherits(ctx, cat); err != nil {
 		return nil, err
 	}
+	// Everything above read the facts of the current nullability record.
+	cat.Nullability = cache.NullabilityVersion
 	return cat, nil
 }
 

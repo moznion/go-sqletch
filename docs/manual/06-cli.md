@@ -46,3 +46,13 @@ sqletch: 6 queries ok (oracle cache: 10 hits, 0 misses; offline: yes)
 committed cache covers every rendering and the schema fingerprint
 matches. `check --exhaustive` and `explain --analyze` always need the
 database.
+
+On PostgreSQL, `generate` also connects once when the committed
+`catalog.json` was written by a sqletch release that read the schema
+snapshot under older nullability rules (its `nullability` version is
+lower than the current one, or absent). The schema did not change, but
+a column the old snapshot calls `NOT NULL` may be nullable under the
+current rules, so the run takes the snapshot again and rewrites the
+cache and the generated code. Commit the result; the next run is
+offline. `check` keeps running offline on such a cache and does not
+report it, so run `generate` after upgrading sqletch.
