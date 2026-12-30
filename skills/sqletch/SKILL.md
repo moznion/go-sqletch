@@ -249,6 +249,13 @@ LIMIT :limit;
 
 One per query, directly after an unconditional `AND`.
 
+Callers combine the generated predicate constructors with `And` / `Or`.
+Only the generated `<Query>Unscoped()` removes the filter. `And()`
+without operands is the zero `Tree` (`ErrFilterRequired` on
+`@filter-tree!`), and `Or()` without operands returns
+`ErrTreeEmptyOr`: when the operands come from a list, return early for
+the empty list instead of running the query.
+
 ### List membership
 
 ```sql
@@ -298,6 +305,10 @@ filtered, err := q.FilterUsers(ctx,
 )
 ```
 
+- A `@filter-tree` value has the query's own type, `gen.<Query><Param>`
+  (`gen.FilterUsersScope`). Build it with that query's predicate constructors,
+  `gen.And` / `gen.Or` and `gen.<Query>Unscoped()`. A tree of another query does
+  not compile, and neither does `gen.And()` without operands.
 - `sqletch.Omittable[T]` (`github.com/moznion/go-sqletch`) means "leave the
   fragment out". `optional.Option[T]` (`github.com/moznion/go-optional`) means
   SQL NULL. An omitted parameter never means `IS NULL`.
