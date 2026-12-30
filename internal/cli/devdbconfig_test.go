@@ -286,7 +286,9 @@ func TestRun_VersionPinMismatchIsDiagnostic(t *testing.T) {
 	if diagnostics.HasErrors(diags) {
 		t.Fatalf("config: %v", diags)
 	}
-	res, err := Run(context.Background(), cfg, ModeCheck, RunOptions{})
+	// AllowDestructive: the reset guard refuses a named database file
+	// before the engine is opened, and with it before the version is read.
+	res, err := Run(context.Background(), cfg, ModeCheck, RunOptions{AllowDestructive: true})
 	if err != nil {
 		t.Fatalf("a version pin mismatch must not be an environment error: %v", err)
 	}
