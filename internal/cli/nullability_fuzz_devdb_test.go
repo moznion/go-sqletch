@@ -43,7 +43,7 @@ func newPostgresNullEngine(tb testing.TB) nullEngine {
 	tb.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	tb.Cleanup(cancel)
-	conn, cleanup, err := devdb.Acquire(ctx, devdb.Config{DSN: os.Getenv("SQLETCH_TEST_DSN")})
+	conn, cleanup, err := devdb.Acquire(ctx, devdb.Config{DSN: os.Getenv("SQLETCH_TEST_DSN"), AllowDestructive: true})
 	if err != nil {
 		tb.Fatalf("acquire PostgreSQL: %v", err)
 	}
@@ -98,8 +98,9 @@ func newMySQLNullEngine(tb testing.TB) nullEngine {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	tb.Cleanup(cancel)
 	conn, cleanup, err := devdb.AcquireMySQL(ctx, devdb.Config{
-		DSN:           os.Getenv("SQLETCH_TEST_MYSQL_DSN"),
-		ServerVersion: "8.4",
+		DSN:              os.Getenv("SQLETCH_TEST_MYSQL_DSN"),
+		AllowDestructive: true,
+		ServerVersion:    "8.4",
 	})
 	if err != nil {
 		tb.Fatalf("acquire MySQL: %v", err)

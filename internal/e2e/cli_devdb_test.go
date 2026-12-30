@@ -25,9 +25,10 @@ func TestCLIColdWarmRoundTrip(t *testing.T) {
 	defer cancel()
 
 	dsn, cleanup, err := devdb.AcquireDSN(ctx, devdb.Config{
-		DSN:           os.Getenv("SQLETCH_TEST_DSN"),
-		ServerVersion: "16",
-		SchemaSQL:     nil, // schema applied by the CLI from config
+		DSN:              os.Getenv("SQLETCH_TEST_DSN"),
+		AllowDestructive: true,
+		ServerVersion:    "16",
+		SchemaSQL:        nil, // schema applied by the CLI from config
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -139,8 +140,22 @@ static_expansion:
 		t.Fatalf("changed query with dead DSN: exit %d, want %d", code, cli.ExitEnvironment)
 	}
 
-	// 5. With the real DSN the new query compiles and re-fills the cache.
+	// 5. With the real DSN the new query compiles and re-fills the
+	// cache, but gen/ still predates it: check says so (SQLETCH323, at
+	// the file generate would write) until generate has run.
 	writeConfig(dsn)
+	code, out, errOut = runCLI("check", false)
+	if code != cli.ExitDiagnostics || !strings.Contains(errOut, string(diagnostics.CodeGeneratedStale)) ||
+		!strings.Contains(errOut, "extra.sql.gen.go") || !strings.Contains(errOut, "run `sqletch generate`") {
+		t.Fatalf("check over stale generated code: exit %d, want %d with %s\n%s%s",
+			code, cli.ExitDiagnostics, diagnostics.CodeGeneratedStale, out, errOut)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "gen/extra.sql.gen.go")); !os.IsNotExist(err) {
+		t.Fatalf("check must not write generated code (err=%v)", err)
+	}
+	if code, out, errOut = runCLI("generate", false); code != cli.ExitOK {
+		t.Fatalf("regenerate: exit %d\n%s%s", code, out, errOut)
+	}
 	code, out, errOut = runCLI("check", false)
 	if code != cli.ExitOK {
 		t.Fatalf("recheck: exit %d\n%s%s", code, out, errOut)

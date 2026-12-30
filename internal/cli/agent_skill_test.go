@@ -122,6 +122,9 @@ lint: true
 	if len(diags) != 0 {
 		t.Fatalf("config: %v", diags)
 	}
+	// check compares the generated files too (SQLETCH323), so the
+	// project is generated first, as the skill's workflow says.
+	mustGenerate(t, cfg)
 	res, err := Run(context.Background(), cfg, ModeCheckExhaustive, RunOptions{})
 	if err != nil {
 		t.Fatal(err)

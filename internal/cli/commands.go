@@ -85,9 +85,9 @@ type ExplainOptions struct {
 	// MaxShapes caps shape enumeration for Enumerate/Analyze; 0 takes
 	// the mode's default (enumerateCap / analyzeCap).
 	MaxShapes int
-	// AllowDestructive confirms a user-supplied database.dsn is
-	// disposable so --analyze may reset its schema (H1); ignored by the
-	// offline modes, which never connect.
+	// AllowDestructive states that a user-supplied database.dsn is a
+	// disposable dev database so --analyze may connect to it and reset
+	// its schema (H1); ignored by the offline modes, which never connect.
 	AllowDestructive bool
 }
 
