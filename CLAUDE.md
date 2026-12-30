@@ -267,6 +267,21 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   go-mysql result strings are zero-copy over pooled buffers: anything
   retained past res.Close() must strings.Clone (a corrupted catalog
   silently un-marks null-extended tables).
+- **A not-null constraint that is not validated is nullable** (design 04,
+  catalog model; PostgreSQL 18 `NOT NULL … NOT VALID`): `attnotnull` is true while the
+  old rows keep their NULLs, so `postgres.snapshotQuery` also requires that
+  no `pg_constraint` row (`contype = 'n'`) of the column is unvalidated.
+  Never read `attnotnull` alone. The suites run on PostgreSQL 16:
+  `TestPostgres18NotValidNotNull` starts its own 18 server.
+- **PostgreSQL 18 `old`/`new` in RETURNING** (design 05 §3b): the server
+  reports `old.c`/`new.c` with the target table as source, but `old` is all
+  NULL for an INSERT (upserts included) and `new` for a DELETE.
+  `dialect.ReturningRows` reports the items, `nullability.absentRows`
+  makes them nullable (a star in the list: the whole statement). Every
+  reference counts, a name that stands alone included: a whole row hands
+  its columns on as `c(old)`, `(old::t).c`, a function argument. A relation
+  of the statement named `old`/`new` is that relation. The suites run on
+  PostgreSQL 16: `TestPostgres18ReturningOldNew` starts its own 18 server.
 - **Determinism everywhere**: byte-identical outputs for identical
   inputs (renderings, cache JSON, generated Go, composed SQL). Never
   range over a map into output without sorting.
@@ -471,6 +486,18 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   need a database) treat a catalog without a record the declared
   policies read (view reads, inheritance) as missing, so it connects.
   Extend it with every new catalog record a policy check reads.
+- **A PostgreSQL snapshot rule that feeds nullability is versioned**
+  (design 04 §3): `cache.Catalog.Nullability` = `cache.NullabilityVersion`
+  (profile `dialect.NullabilityRecord`; MySQL/SQLite catalogs keep their
+  bytes). The fingerprint does not move when such a rule changes, so
+  `cli.catalogPredatesNullabilityRecord` makes `generate` (only generate,
+  with or without policies) treat a catalog of a lower version as missing:
+  it connects once and rewrites catalog, entries and code. Raise the
+  version with every change of what the snapshot reads for the analyzer
+  (a column's NOT NULL, a new record), regenerate
+  examples/postgres, and add an old-warm-cache case with
+  `runStaleNullabilityRecord` (internal/e2e). Never bump
+  `cache.FormatVersion` for this.
 - `FuzzPolicyRelationCoverage` (testing.md §7.5) judges these rules
   against a model that hands rows to direct parents. Never compute its
   expectation with `SetInherits`/`InheritedFrom`/`SetViewReads` or a
@@ -798,6 +825,26 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   config key): warning + adopt. Absent record = adopt silently, so
   pre-existing committed caches keep working.
 
+## Known decisions: committed-cache re-verification (SQLETCH205, design 04 §4.1)
+
+- `check --exhaustive` is the ONE command that compares the committed
+  cache's content with the database: catalog vs a live snapshot, every
+  hit vs a fresh Describe, as store bytes (`cli.verifyCommittedCache`).
+  It runs before the epoch flow can adopt a snapshot or fill a miss and
+  writes nothing: a mismatch must leave the committed tree as it was,
+  a missing `env.json` included (`acquireOracle` adopts the server
+  record only after the verification passed; SQLETCH203 stays on connect).
+  Plain `check`, the LSP and `generate` do not verify.
+- PostgreSQL compares through `postgres.EpochNeutral` (the driver's
+  `epochNeutral` hook): relation and user-defined type OIDs differ in
+  every reset database. The rewritten values resolve in no catalog —
+  never feed them to anything but this comparison, and never "fix" a
+  false mismatch by dropping a field from the comparison.
+- The hint says "delete the named file, run `sqletch generate`": a
+  present, rightly keyed file is a hit a warm generate never rewrites.
+  An entry whose source RELATION differs on PostgreSQL names
+  `catalog.json` too: the neutral form hides an edited `tables[].oid`.
+
 ## Known decisions: multi-target output (doc 19)
 
 - `sqletch.yaml` carries `targets:` — a LIST of (queries, output)
@@ -918,6 +965,23 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
 - MySQL 8.4 server behaviors are passed through, not second-guessed:
   TREE prints `<not executable by iterator executor>` for single-table
   UPDATE/DELETE; `EXPLAIN ANALYZE FORMAT=JSON` is ERROR 1235 by default.
+
+## Known decisions: generated-code currency (design 07 §2.1)
+
+- Owner decision 2026-12-29: `check` (and `--exhaustive`) compares the
+  files `generate` would write with the files on disk: SQLETCH323, an
+  ERROR, once per out-of-date, missing or leftover `*.gen.go` file, at
+  that file. A policy added to sqletch.yaml without a re-run of
+  `generate` used to leave unscoped code under a green check. A project
+  that never generated fails; tests that only want "the pipeline, no
+  writes" generate first.
+- `cli.staleGenerated` reads the SAME `codegen.Generate` result the
+  write loop in `pipeline.Run` uses: never produce the compared bytes
+  another way, and keep it in step with `removeStaleGenerated`
+  (leftovers are reported exactly where generate sweeps). Byte equality
+  of whole files, no normalization.
+- Read-only, no database: a warm check stays offline. Reported only
+  when no target has an error. The LSP does not run it.
 
 ## Known decisions: server_version_file (design 07 §1.1)
 

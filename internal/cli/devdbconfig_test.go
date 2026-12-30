@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -121,7 +122,7 @@ func TestRun_SQLiteRelativeDSNIsConfigRelative(t *testing.T) {
 		t.Fatalf("config: %v", diags)
 	}
 	// A user-supplied dsn resets the schema, so the run must opt in.
-	res, err := Run(context.Background(), cfg, ModeCheck, RunOptions{AllowDestructive: true})
+	res, err := Run(context.Background(), cfg, ModeGenerate, RunOptions{AllowDestructive: true})
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -171,7 +172,43 @@ func TestRun_UserDSNRefusedWithoutAllowDestructive(t *testing.T) {
 	}
 }
 
-// The same run with AllowDestructive proceeds: no SQLETCH204.
+// A `_pragma` in the DSN is repository-controlled SQL: without
+// --allow-destructive it must not run on the user's database either.
+// The driver would run it while opening, before the guard.
+func TestRun_UserDSNPragmaRefusedWithoutAllowDestructive(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := writeSQLiteProject(t, dir, "3", `"file:dev.sqlite3?_pragma=user_version(1337)"`)
+	dbPath := filepath.Join(dir, "dev.sqlite3")
+	seedSQLiteFile(t, dbPath)
+
+	cfg, diags := config.Load(cfgPath)
+	if diagnostics.HasErrors(diags) {
+		t.Fatalf("config: %v", diags)
+	}
+	res, err := Run(context.Background(), cfg, ModeCheck, RunOptions{})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if findCode(res.Diags, diagnostics.CodeDestructiveReset) == nil {
+		t.Fatalf("want %s, got %v", diagnostics.CodeDestructiveReset, res.Diags)
+	}
+	conn, err := sqlite3.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	stmt, _, err := conn.Prepare("PRAGMA user_version")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stmt.Close() }()
+	if !stmt.Step() || stmt.ColumnInt(0) != 0 {
+		t.Errorf("the refused run wrote to the database: user_version = %d", stmt.ColumnInt(0))
+	}
+}
+
+// The same run with AllowDestructive proceeds: no SQLETCH204. (generate,
+// because a check of a project without generated files is SQLETCH323.)
 func TestRun_UserDSNAllowedWithAllowDestructive(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := writeSQLiteProject(t, dir, "3", "dev.sqlite3")
@@ -180,7 +217,7 @@ func TestRun_UserDSNAllowedWithAllowDestructive(t *testing.T) {
 	if diagnostics.HasErrors(diags) {
 		t.Fatalf("config: %v", diags)
 	}
-	res, err := Run(context.Background(), cfg, ModeCheck, RunOptions{AllowDestructive: true})
+	res, err := Run(context.Background(), cfg, ModeGenerate, RunOptions{AllowDestructive: true})
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -288,5 +325,87 @@ func TestRun_PostgresDSNPolicyIsDiagnostic(t *testing.T) {
 				t.Errorf("%s: SQLETCH321 must carry the compliant rewrite as a hint", dsn)
 			}
 		}
+	}
+}
+
+// Schema files that hold no statement reset nothing, yet the run would
+// describe queries against whatever the database at database.dsn
+// contains and write its tables into the committed catalog. A
+// user-supplied dsn is therefore refused with SQLETCH204 without
+// --allow-destructive whether or not the schema holds a statement, on
+// every path that acquires the database.
+func TestRun_UserDSNRefusedWithEmptySchema(t *testing.T) {
+	for _, schema := range []string{"", " \n\t\n"} {
+		for _, mode := range []Mode{ModeGenerate, ModeCheck, ModeCheckExhaustive} {
+			dir := t.TempDir()
+			cfgPath := writeSQLiteProject(t, dir, "3", "dev.sqlite3")
+			if err := os.WriteFile(filepath.Join(dir, "db", "schema.sql"), []byte(schema), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			// The query reads a table only the pre-existing database has.
+			if err := os.WriteFile(filepath.Join(dir, "queries", "q.sql"),
+				[]byte("-- name: ListKeep :many\nSELECT k.id FROM keep AS k LIMIT 10;\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			dbPath := filepath.Join(dir, "dev.sqlite3")
+			seedSQLiteFile(t, dbPath)
+
+			cfg, diags := config.Load(cfgPath)
+			if diagnostics.HasErrors(diags) {
+				t.Fatalf("config: %v", diags)
+			}
+			res, err := Run(context.Background(), cfg, mode, RunOptions{})
+			if err != nil {
+				t.Fatalf("mode %v: the refusal must be a diagnostic, not an environment error: %v", mode, err)
+			}
+			d := findCode(res.Diags, diagnostics.CodeDestructiveReset)
+			if d == nil {
+				t.Fatalf("mode %v, schema %q: want %s, got %v", mode, schema, diagnostics.CodeDestructiveReset, res.Diags)
+			}
+			if d.Span.File != cfgPath {
+				t.Errorf("span file = %q, want the config file %q", d.Span.File, cfgPath)
+			}
+			if !strings.Contains(d.Hint, "--allow-destructive") {
+				t.Errorf("hint must point at the opt-in flag: %q", d.Hint)
+			}
+			if _, err := os.Stat(filepath.Join(dir, ".sqletch", "cache", "catalog.json")); err == nil {
+				t.Errorf("mode %v: the database's schema was written to the committed catalog despite the refusal", mode)
+			}
+			if !sqliteFileHasTable(t, dbPath, "keep") {
+				t.Error("pre-existing data was destroyed despite the refusal")
+			}
+		}
+	}
+}
+
+// explain --analyze acquires the database too: same refusal, same code.
+func TestExplainAnalyze_UserDSNRefusedWithEmptySchema(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := writeSQLiteProject(t, dir, "3", "dev.sqlite3")
+	if err := os.WriteFile(filepath.Join(dir, "db", "schema.sql"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "queries", "q.sql"),
+		[]byte("-- name: ListKeep :many\nSELECT k.id FROM keep AS k LIMIT 10;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	seedSQLiteFile(t, filepath.Join(dir, "dev.sqlite3"))
+
+	var out, errW bytes.Buffer
+	code := Explain(context.Background(), cfgPath, nil, ExplainOptions{Analyze: true}, &out, &errW)
+	if code != ExitDiagnostics || !strings.Contains(errW.String(), string(diagnostics.CodeDestructiveReset)) {
+		t.Fatalf("exit %d, want %d with %s\nstdout: %s\nstderr: %s",
+			code, ExitDiagnostics, diagnostics.CodeDestructiveReset, out.String(), errW.String())
+	}
+	if strings.Contains(out.String(), "keep") {
+		t.Errorf("a plan over the database's own table was printed despite the refusal:\n%s", out.String())
+	}
+
+	// With the opt-in the database is used as it is.
+	out.Reset()
+	errW.Reset()
+	code = Explain(context.Background(), cfgPath, nil, ExplainOptions{Analyze: true, AllowDestructive: true}, &out, &errW)
+	if code != ExitOK {
+		t.Fatalf("explain --analyze --allow-destructive: exit %d\n%s%s", code, out.String(), errW.String())
 	}
 }

@@ -35,6 +35,10 @@ func (Profile) PlaceholderStyle() dialect.PlaceholderStyle { return dialect.Plac
 // partitions (dialect.TableInheritance).
 func (Profile) TableInheritance() bool { return true }
 
+// NullabilityRecord reports that a PostgreSQL snapshot states the version
+// of its nullability record (dialect.NullabilityRecord).
+func (Profile) NullabilityRecord() bool { return true }
+
 // RowReference reports that PostgreSQL reads a bare name that is no
 // column as the row of the FROM item of that name (dialect.RowReferences).
 // The system column names are columns of every table.
