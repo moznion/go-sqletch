@@ -103,6 +103,16 @@ policies:                      # cross-query policies (see the policies chapter)
   or template the file before sqletch reads it. Empty means
   auto-managed: a disposable container (PostgreSQL/MySQL) or a temp
   file (SQLite) — never "use the environment".
+  The container is reachable from your machine only: its ports are
+  published on `127.0.0.1`, and its password is random per container
+  and never printed. When the Docker daemon is not on your machine
+  (`DOCKER_HOST=tcp://…`, sqletch itself running in a container,
+  `TESTCONTAINERS_HOST_OVERRIDE`), the ports are published on all
+  interfaces of the daemon's host, because a loopback port there could
+  not be reached; the random password still applies. The cleanup
+  container that testcontainers starts beside it (Ryuk) publishes its
+  own port on all interfaces; it holds no project data, and
+  `TESTCONTAINERS_RYUK_DISABLED=true` turns it off.
   Because the DSN is committed with the repository while the driver
   would complete it from *your* environment, a PostgreSQL DSN is held
   to a policy (SQLETCH321): only the keys `host`, `port`, `dbname`,
