@@ -93,17 +93,31 @@ func main() {
 	}
 	fmt.Printf("unscoped: %d users\n", len(unscoped))
 
-	// v0.3: caller-chosen multi-key sort over a closed key set.
+	// v0.3: caller-chosen multi-key sort over a closed key set. A
+	// selection fixed in the source is a key chain: adding a key twice
+	// does not compile.
 	sorted, err := q.ListUsersSorted(ctx, gen.ListUsersSortedParams{
 		IncludeBanned: false,
-		Sort: []gen.ListUsersSortedSortKey{
-			gen.ListUsersSortedSortEmailDesc,
-			gen.ListUsersSortedSortCreatedAtAsc,
-		},
+		Sort: gen.ListUsersSortedSortByCreatedAt(
+			gen.ListUsersSortedSortByEmail(gen.NewListUsersSortedSortOrder(), runtime.Desc),
+			runtime.Asc,
+		).Keys(),
 		Limit: 20,
 	})
 	if err != nil {
 		log.Fatal(err)
 	}
 	fmt.Printf("sorted: %d users\n", len(sorted))
+
+	// A selection computed at run time (a data grid's sort state) is a
+	// slice of key constants; a repeated key is runtime.ErrOrderKey.
+	fromUI := []gen.ListUsersSortedSortKey{
+		gen.ListUsersSortedSortEmailDesc,
+		gen.ListUsersSortedSortCreatedAtAsc,
+	}
+	sorted, err = q.ListUsersSorted(ctx, gen.ListUsersSortedParams{Sort: fromUI, Limit: 20})
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("sorted (slice): %d users\n", len(sorted))
 }

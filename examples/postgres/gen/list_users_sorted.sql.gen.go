@@ -19,6 +19,41 @@ const (
 	ListUsersSortedSortEmailDesc     ListUsersSortedSortKey = 3
 )
 
+// ListUsersSortedSortOrder is a Sort key selection under construction. Each
+// ListUsersSortedSortBy<Key> function adds one key, in priority order, and can be
+// applied once per selection: adding a key twice does not compile,
+// whatever the direction. Keys returns the selection for the params
+// struct. A selection computed at run time is written as a
+// []ListUsersSortedSortKey instead.
+type ListUsersSortedSortOrder[K0, K1 runtime.OrderKeyState] struct {
+	_ [0]struct {
+		_ K0
+		_ K1
+	}
+	keys []ListUsersSortedSortKey
+}
+
+// NewListUsersSortedSortOrder starts an empty selection.
+func NewListUsersSortedSortOrder() ListUsersSortedSortOrder[runtime.OrderKeyFree, runtime.OrderKeyFree] {
+	return ListUsersSortedSortOrder[runtime.OrderKeyFree, runtime.OrderKeyFree]{}
+}
+
+// Keys returns the selected keys, first priority first; nil when none
+// is selected.
+func (o ListUsersSortedSortOrder[K0, K1]) Keys() []ListUsersSortedSortKey {
+	return append([]ListUsersSortedSortKey(nil), o.keys...)
+}
+
+// ListUsersSortedSortByCreatedAt adds the created_at key to a selection that does not hold it yet.
+func ListUsersSortedSortByCreatedAt[K1 runtime.OrderKeyState](o ListUsersSortedSortOrder[runtime.OrderKeyFree, K1], d runtime.OrderDirection) ListUsersSortedSortOrder[runtime.OrderKeyUsed, K1] {
+	return ListUsersSortedSortOrder[runtime.OrderKeyUsed, K1]{keys: runtime.OrderChainAppend(o.keys, ListUsersSortedSortCreatedAtAsc, d)}
+}
+
+// ListUsersSortedSortByEmail adds the email key to a selection that does not hold it yet.
+func ListUsersSortedSortByEmail[K0 runtime.OrderKeyState](o ListUsersSortedSortOrder[K0, runtime.OrderKeyFree], d runtime.OrderDirection) ListUsersSortedSortOrder[K0, runtime.OrderKeyUsed] {
+	return ListUsersSortedSortOrder[K0, runtime.OrderKeyUsed]{keys: runtime.OrderChainAppend(o.keys, ListUsersSortedSortEmailAsc, d)}
+}
+
 type ListUsersSortedParams struct {
 	Limit         int64
 	IncludeBanned bool                     // @when control parameter

@@ -1,12 +1,14 @@
 package codegen
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/moznion/go-sqletch/internal/diagnostics"
 	"github.com/moznion/go-sqletch/internal/dialect"
@@ -288,10 +290,10 @@ func buildGenerated(t *testing.T, pkgs map[string]map[string][]byte) {
 	}
 }
 
-// writeGeneratedModule writes pkgs (directory -> file -> content) into a
-// temporary module `sqletchgen` that resolves this repository through a
-// replace directive, and returns its directory.
-func writeGeneratedModule(t *testing.T, pkgs map[string]map[string][]byte) string {
+// scratchModule materializes each package (directory name -> files) in
+// a scratch module named sqletchgen that requires this repository, and
+// returns its directory. It skips the test where no build can run.
+func scratchModule(t *testing.T, pkgs map[string]map[string][]byte) string {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("compile test skipped in -short")
@@ -349,7 +351,7 @@ func writeGeneratedModule(t *testing.T, pkgs map[string]map[string][]byte) strin
 // gcflags are passed to the compiler.
 func goBuildGenerated(t *testing.T, pkgs map[string]map[string][]byte, gcflags ...string) ([]byte, error) {
 	t.Helper()
-	dir := writeGeneratedModule(t, pkgs)
+	dir := scratchModule(t, pkgs)
 
 	// Read-only build (the default): the require graph above is complete, so no
 	// module resolution is attempted and GOPROXY=off keeps it hermetic/offline.
@@ -357,10 +359,7 @@ func goBuildGenerated(t *testing.T, pkgs map[string]map[string][]byte, gcflags .
 	if len(gcflags) > 0 {
 		args = append(args, "-gcflags="+strings.Join(gcflags, " "))
 	}
-	cmd := exec.Command("go", append(args, "./...")...)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOFLAGS=-mod=readonly", "GOPROXY=off")
-	return cmd.CombinedOutput()
+	return goInModule(dir, append(args, "./...")...)
 }
 
 // buildGeneratedOutput is goBuildGenerated with the output as a string.
@@ -368,4 +367,51 @@ func buildGeneratedOutput(t *testing.T, pkgs map[string]map[string][]byte) (stri
 	t.Helper()
 	out, err := goBuildGenerated(t, pkgs)
 	return string(out), err
+}
+
+// goInModule runs the go command in a scratchModule directory. The
+// command stays in the test's process group, so an interrupt sent to
+// that group (Ctrl-C) reaches it and the processes it started.
+func goInModule(dir string, args ...string) ([]byte, error) {
+	return runAttached(dir, "go", args...)
+}
+
+// goInModuleContext is goInModule under a context. When ctx ends, or
+// the test process is interrupted, the go command AND the processes it
+// started (the compiler, the program `go run` launched) are killed, and
+// the call returns only after they are gone, so nothing outlives the
+// test or holds the scratch module while t.TempDir removes it.
+func goInModuleContext(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	return runCancellable(ctx, dir, "go", args...)
+}
+
+// runAttached runs a command in dir, in the process group of the test.
+func runAttached(dir, name string, args ...string) ([]byte, error) {
+	return moduleCommand(exec.Command(name, args...), dir).CombinedOutput()
+}
+
+// runCancellable runs a command in dir in a process group of its own
+// (where the platform has them), which is what lets a cancellation kill
+// its children too. A group of its own no longer receives the
+// interrupt of the test's group, so cancelOnInterrupt passes it on.
+func runCancellable(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
+	ctx, release := cancelOnInterrupt(ctx)
+	defer release()
+	cmd := moduleCommand(exec.CommandContext(ctx, name, args...), dir)
+	killWithChildren(cmd)
+	// A child that survives the kill (no process groups on this
+	// platform) may still hold the output pipe; do not wait for it
+	// forever.
+	cmd.WaitDelay = 10 * time.Second
+	return cmd.CombinedOutput()
+}
+
+// moduleCommand points cmd at a scratch module.
+//
+// Read-only (the default): the module's require graph is complete, so no
+// module resolution is attempted and GOPROXY=off keeps it hermetic/offline.
+func moduleCommand(cmd *exec.Cmd, dir string) *exec.Cmd {
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GOFLAGS=-mod=readonly", "GOPROXY=off")
+	return cmd
 }

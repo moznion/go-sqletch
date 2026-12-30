@@ -395,6 +395,16 @@ func main() {
 	})
 	die(err)
 	expect(len(ord) == 4 && ord[0].Email > ord[len(ord)-1].Email, "email DESC")
+	// The same selection as a typed key chain (design 27).
+	chained, err := q.OrderedUsers(ctx, gen.OrderedUsersParams{
+		Sort:  gen.OrderedUsersSortByEmail(gen.NewOrderedUsersSortOrder(), sqletchruntime.Desc).Keys(),
+		Limit: 100,
+	})
+	die(err)
+	expect(len(chained) == len(ord), "key chain returns the same rows as the slice")
+	for i := range chained {
+		expect(chained[i].ID == ord[i].ID, "key chain orders rows like the slice")
+	}
 	ord, err = q.OrderedUsers(ctx, gen.OrderedUsersParams{Limit: 100})
 	die(err)
 	expect(ord[0].ID < ord[1].ID, "default sort by id")

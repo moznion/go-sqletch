@@ -49,7 +49,7 @@ func TestGenerate_ExplainRollbackFaults(t *testing.T) {
 		"my":         one(Options{Package: "gen", Style: runtime.StyleQuestion, Explain: runtime.ExplainMySQL}, mysql.TypeMap{}, mysql.Profile{}, big),
 		"cmd/faults": {"main.go": []byte(explainFaultMain)},
 	}
-	dir := writeGeneratedModule(t, pkgs)
+	dir := scratchModule(t, pkgs)
 	cmd := exec.Command("go", "run", "./cmd/faults")
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GOFLAGS=-mod=readonly", "GOPROXY=off")

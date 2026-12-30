@@ -421,6 +421,19 @@ func main() {
 	die(err)
 	expect(len(ord) >= 5, "ordered users returned")
 	expect(ord[0].Email > ord[len(ord)-1].Email, "email DESC is the primary key sequence")
+	// The same selection as a typed key chain (design 27) sends the same
+	// statement: the rows come back in the same order.
+	chained, err := q.OrderedUsers(ctx, gen.OrderedUsersParams{
+		Sort: gen.OrderedUsersSortByCreatedAt(
+			gen.OrderedUsersSortByEmail(gen.NewOrderedUsersSortOrder(), sqletchruntime.Desc),
+			sqletchruntime.Asc).Keys(),
+		Limit: 100,
+	})
+	die(err)
+	expect(len(chained) == len(ord), "key chain returns the same rows as the slice")
+	for i := range chained {
+		expect(chained[i].ID == ord[i].ID, "key chain orders rows like the slice")
+	}
 	// Empty selection falls back to @default (ORDER BY u.id ASC).
 	ord, err = q.OrderedUsers(ctx, gen.OrderedUsersParams{Limit: 100})
 	die(err)

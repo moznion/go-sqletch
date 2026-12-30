@@ -633,6 +633,23 @@ Sort: []gen.ListUsersSortKey{
 },
 ```
 
+A selection that is fixed in the source can instead be written as a
+key chain: one generated function per key, applied in priority order
+(first priority innermost). A key's function accepts only a chain
+that does not hold the key yet, so selecting a key twice, in either
+direction, is a compile error.
+
+``` go
+Sort: gen.ListUsersSortByCreatedAt(
+    gen.ListUsersSortByEmail(gen.NewListUsersSortOrder(), runtime.Asc),
+    runtime.Desc,
+).Keys(),
+```
+
+Both spellings produce the same key sequence. A sequence that names a
+key twice — possible only with a slice built at run time — is refused
+with `runtime.ErrOrderKey` before any SQL is sent.
+
 Each key expression is verified once; subsets and permutations are
 sound by the same list-clause argument. An empty list omits the
 clause, or emits the `@default` body if declared — **the `@default`
