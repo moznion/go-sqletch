@@ -1420,7 +1420,9 @@ func (g *queryGen) writeExplainFunc(w *strings.Builder, paramsName string, choos
 	params := append(methodParams(requiredArgs, paramsName), "opts runtime.ExplainOptions")
 	fmt.Fprintf(w, "\n// Explain%s EXPLAINs the statement %s would send for these\n", q.Name, q.Name)
 	fmt.Fprint(w, "// arguments instead of executing it (design doc 22); with\n")
-	fmt.Fprint(w, "// opts.Analyze it runs inside a transaction that is rolled back.\n")
+	fmt.Fprint(w, "// opts.Analyze it runs inside a transaction that is rolled back. On a\n")
+	fmt.Fprint(w, "// Queries bound by WithTx that is a savepoint of your transaction: use\n")
+	fmt.Fprint(w, "// the transaction for nothing else until the call returns.\n")
 	fmt.Fprintf(w, "func (q *Queries) Explain%s(%s) (runtime.Plan, error) {\n", q.Name, strings.Join(params, ", "))
 	g.writePreamble(w, chooses, orders, filter, ins, requiredArgs, func(_, returned string) string {
 		return fmt.Sprintf("\t\treturn runtime.Plan{}, %s\n", returned)
@@ -1607,12 +1609,15 @@ func (q *Queries) observeExecTree(ctx context.Context, query string, key runtime
 
 // explainHelperPostgres is db.gen.go's Explain<Query> back end for pgx
 // (design 22). The rollback defer is registered before rows.Close's, so
-// the rows are closed first (LIFO).
+// the rows are closed first (LIFO). A caller's pgx.Tx gets the
+// statements of runtime.ExplainSavepoint instead of Tx.Begin: pgx names
+// its savepoint sp_<n> and leaves it set after the rollback, which
+// hides a savepoint of that name the caller holds.
 const explainHelperPostgres = `
 // explain sends the EXPLAIN form of a composed statement (design doc
-// 22). Analyze always runs inside a transaction — a savepoint when the
-// DBTX is itself a pgx.Tx — that is rolled back, whatever the
-// statement; a DBTX that cannot begin one is refused.
+// 22). Analyze always runs inside a transaction (a savepoint inside a
+// caller's pgx.Tx) that is rolled back, whatever the statement; a DBTX
+// that can open neither is refused.
 func (q *Queries) explain(ctx context.Context, query, shapeKey string, opts runtime.ExplainOptions, sqlText string, args []any) (plan runtime.Plan, err error) {
 	stmt, err := runtime.ExplainStatement(runtime.ExplainPostgres, opts, sqlText)
 	if err != nil {
@@ -1620,22 +1625,18 @@ func (q *Queries) explain(ctx context.Context, query, shapeKey string, opts runt
 	}
 	db := q.db
 	if opts.Analyze {
-		b, ok := q.db.(interface {
-			Begin(context.Context) (pgx.Tx, error)
-		})
-		if !ok {
-			return runtime.Plan{}, fmt.Errorf("%s: %w", query, runtime.ErrExplainNoTx)
-		}
-		var tx pgx.Tx
-		if tx, err = b.Begin(ctx); err != nil {
+		var done func(context.Context) error
+		if db, done, err = q.explainTx(ctx); err != nil {
 			return runtime.Plan{}, err
 		}
+		if done == nil {
+			return runtime.Plan{}, fmt.Errorf("%s: %w", query, runtime.ErrExplainNoTx)
+		}
 		defer func() {
-			if rerr := tx.Rollback(context.WithoutCancel(ctx)); rerr != nil && err == nil {
+			if rerr := done(context.WithoutCancel(ctx)); rerr != nil && err == nil {
 				plan, err = runtime.Plan{}, rerr
 			}
 		}()
-		db = tx
 	}
 	rows, err := db.Query(ctx, stmt, args...)
 	if err != nil {
@@ -1656,11 +1657,45 @@ func (q *Queries) explain(ctx context.Context, query, shapeKey string, opts runt
 	return runtime.Plan{Query: query, ShapeKey: shapeKey, SQL: sqlText, Statement: stmt,
 		Format: opts.Format, Analyzed: opts.Analyze, Output: strings.Join(lines, "\n")}, nil
 }
+
+// explainTx opens the rolled-back scope an ANALYZE runs in: a
+// transaction on a connection or pool, a savepoint inside a caller's
+// pgx.Tx. done rolls it back; a nil done means the DBTX can open
+// neither. The savepoint's name is new on every call, so it never hides
+// a savepoint the caller holds, and it is released after the rollback.
+func (q *Queries) explainTx(ctx context.Context) (DBTX, func(context.Context) error, error) {
+	switch db := q.db.(type) {
+	case pgx.Tx:
+		sp := runtime.ExplainSavepoint()
+		if _, err := db.Exec(ctx, sp.Savepoint); err != nil {
+			return nil, nil, err
+		}
+		return db, func(c context.Context) error {
+			if _, err := db.Exec(c, sp.Rollback); err != nil {
+				return err
+			}
+			_, err := db.Exec(c, sp.Release)
+			return err
+		}, nil
+	case interface {
+		Begin(context.Context) (pgx.Tx, error)
+	}:
+		tx, err := db.Begin(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		return tx, tx.Rollback, nil
+	}
+	return nil, nil, nil
+}
 `
 
 // explainHelperMySQL is the database/sql back end for MySQL. A caller's
 // *sql.Tx gets a savepoint rather than a nested transaction (which
-// database/sql cannot open), so that transaction stays usable.
+// database/sql cannot open), so that transaction stays usable. The
+// savepoint's statements come from runtime.ExplainSavepoint, which
+// names it anew on every call: MySQL replaces a savepoint whose name is
+// set again, so a fixed name would take a caller's savepoint away.
 const explainHelperMySQL = `
 // explain sends the EXPLAIN form of a composed statement (design doc
 // 22). Analyze always runs inside a transaction (a savepoint inside a
@@ -1707,19 +1742,21 @@ func (q *Queries) explain(ctx context.Context, query, shapeKey string, opts runt
 
 // explainTx opens the rolled-back scope an ANALYZE runs in: a
 // transaction on a *sql.DB or *sql.Conn, a savepoint inside a caller's
-// *sql.Tx. done rolls it back.
+// *sql.Tx. done rolls it back. The savepoint's name is new on every
+// call, so it never replaces a savepoint the caller holds.
 func (q *Queries) explainTx(ctx context.Context) (DBTX, func() error, error) {
 	switch db := q.db.(type) {
 	case *sql.Tx:
-		if _, err := db.ExecContext(ctx, "SAVEPOINT sqletch_explain"); err != nil {
+		sp := runtime.ExplainSavepoint()
+		if _, err := db.ExecContext(ctx, sp.Savepoint); err != nil {
 			return nil, nil, err
 		}
 		return db, func() error {
 			c := context.WithoutCancel(ctx)
-			if _, err := db.ExecContext(c, "ROLLBACK TO SAVEPOINT sqletch_explain"); err != nil {
+			if _, err := db.ExecContext(c, sp.Rollback); err != nil {
 				return err
 			}
-			_, err := db.ExecContext(c, "RELEASE SAVEPOINT sqletch_explain")
+			_, err := db.ExecContext(c, sp.Release)
 			return err
 		}, nil
 	case interface {
@@ -1868,6 +1905,12 @@ func New(db DBTX) *Queries {
 	return &Queries{db: db, cache: runtime.NewComposedCache(256)}
 }
 
+// WithTx returns a Queries that runs on tx. Where the database has
+// EXPLAIN ANALYZE, an Explain method called with opts.Analyze on it
+// executes its statement between a savepoint and the rollback to that
+// savepoint, and the rollback undoes everything the transaction did in
+// between. Wait for such a call to return before you run another query
+// or Explain, or Commit or Rollback, on the same transaction.
 func (q *Queries) WithTx(tx pgx.Tx) *Queries {
 	nq := &Queries{db: tx, cache: q.cache}
 	if p := q.onQuery.Load(); p != nil {
@@ -1996,6 +2039,12 @@ func New(db DBTX) *Queries {
 	return &Queries{db: db, cache: runtime.NewComposedCache(256)}
 }
 
+// WithTx returns a Queries that runs on tx. Where the database has
+// EXPLAIN ANALYZE, an Explain method called with opts.Analyze on it
+// executes its statement between a savepoint and the rollback to that
+// savepoint, and the rollback undoes everything the transaction did in
+// between. Wait for such a call to return before you run another query
+// or Explain, or Commit or Rollback, on the same transaction.
 func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 	nq := &Queries{db: tx, cache: q.cache}
 	if p := q.onQuery.Load(); p != nil {

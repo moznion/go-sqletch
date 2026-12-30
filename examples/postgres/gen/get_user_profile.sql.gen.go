@@ -58,7 +58,9 @@ func (q *Queries) GetUserProfile(ctx context.Context, arg GetUserProfileParams) 
 
 // ExplainGetUserProfile EXPLAINs the statement GetUserProfile would send for these
 // arguments instead of executing it (design doc 22); with
-// opts.Analyze it runs inside a transaction that is rolled back.
+// opts.Analyze it runs inside a transaction that is rolled back. On a
+// Queries bound by WithTx that is a savepoint of your transaction: use
+// the transaction for nothing else until the call returns.
 func (q *Queries) ExplainGetUserProfile(ctx context.Context, arg GetUserProfileParams, opts runtime.ExplainOptions) (runtime.Plan, error) {
 	var key runtime.ShapeKey
 	if arg.Status.IsPresent() {

@@ -33,6 +33,12 @@ func New(db DBTX) *Queries {
 	return &Queries{db: db, cache: runtime.NewComposedCache(256)}
 }
 
+// WithTx returns a Queries that runs on tx. Where the database has
+// EXPLAIN ANALYZE, an Explain method called with opts.Analyze on it
+// executes its statement between a savepoint and the rollback to that
+// savepoint, and the rollback undoes everything the transaction did in
+// between. Wait for such a call to return before you run another query
+// or Explain, or Commit or Rollback, on the same transaction.
 func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 	nq := &Queries{db: tx, cache: q.cache}
 	if p := q.onQuery.Load(); p != nil {
@@ -173,19 +179,21 @@ func (q *Queries) explain(ctx context.Context, query, shapeKey string, opts runt
 
 // explainTx opens the rolled-back scope an ANALYZE runs in: a
 // transaction on a *sql.DB or *sql.Conn, a savepoint inside a caller's
-// *sql.Tx. done rolls it back.
+// *sql.Tx. done rolls it back. The savepoint's name is new on every
+// call, so it never replaces a savepoint the caller holds.
 func (q *Queries) explainTx(ctx context.Context) (DBTX, func() error, error) {
 	switch db := q.db.(type) {
 	case *sql.Tx:
-		if _, err := db.ExecContext(ctx, "SAVEPOINT sqletch_explain"); err != nil {
+		sp := runtime.ExplainSavepoint()
+		if _, err := db.ExecContext(ctx, sp.Savepoint); err != nil {
 			return nil, nil, err
 		}
 		return db, func() error {
 			c := context.WithoutCancel(ctx)
-			if _, err := db.ExecContext(c, "ROLLBACK TO SAVEPOINT sqletch_explain"); err != nil {
+			if _, err := db.ExecContext(c, sp.Rollback); err != nil {
 				return err
 			}
-			_, err := db.ExecContext(c, "RELEASE SAVEPOINT sqletch_explain")
+			_, err := db.ExecContext(c, sp.Release)
 			return err
 		}, nil
 	case interface {

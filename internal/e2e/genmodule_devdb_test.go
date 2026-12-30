@@ -623,6 +623,38 @@ func main() {
 	expect(inTx.Nickname.TakeOr("") == "in-tx", "savepoint undid only the explained write")
 	die(tx.Rollback(ctx))
 
+	// A savepoint the caller holds survives the ANALYZE, whatever its
+	// name. sp_1 is the name pgx's Tx.Begin would set and leave behind,
+	// hiding the caller's savepoint of that name.
+	tx, err = conn.Begin(ctx)
+	die(err)
+	qtx = q.WithTx(tx)
+	nicknameIn := func() string {
+		p, err := qtx.GetUserProfile(ctx, gen.GetUserProfileParams{ID: 2})
+		die(err)
+		return p.Nickname.TakeOr("<null>")
+	}
+	_, err = qtx.UpdateUserProfile(ctx, gen.UpdateUserProfileParams{ID: 2, Nickname: sqletch.Present(optional.Some("kept"))})
+	die(err)
+	for _, name := range []string{"sp_1", "sqletch_explain"} {
+		_, err = tx.Exec(ctx, "SAVEPOINT "+name)
+		die(err)
+		_, err = qtx.UpdateUserProfile(ctx, gen.UpdateUserProfileParams{ID: 2, Nickname: sqletch.Present(optional.Some("after-savepoint"))})
+		die(err)
+		_, err = qtx.ExplainUpdateUserProfile(ctx,
+			gen.UpdateUserProfileParams{ID: 2, Nickname: sqletch.Present(optional.Some("explained"))},
+			sqletchruntime.ExplainOptions{Analyze: true})
+		die(err)
+		expect(nicknameIn() == "after-savepoint", name+": the explained write is gone, the caller's write stays")
+		_, err = tx.Exec(ctx, "ROLLBACK TO SAVEPOINT "+name)
+		expect(err == nil, fmt.Sprintf("%s: the caller's savepoint still exists after ANALYZE: %v", name, err))
+		expect(nicknameIn() == "kept", name+": rolling back to the caller's savepoint undoes exactly the caller's later write, got "+nicknameIn())
+	}
+	_, err = qtx.UpdateUserProfile(ctx, gen.UpdateUserProfileParams{ID: 2, Nickname: sqletch.Present(optional.Some("usable"))})
+	die(err)
+	expect(nicknameIn() == "usable", "the caller's transaction stays usable")
+	die(tx.Rollback(ctx))
+
 	// A DBTX that cannot begin a transaction never runs ANALYZE.
 	_, err = gen.New(noBegin{conn}).ExplainSearchUsers(ctx, searchArg, sqletchruntime.ExplainOptions{Analyze: true})
 	expect(errors.Is(err, sqletchruntime.ErrExplainNoTx), "ANALYZE without a transaction is refused")

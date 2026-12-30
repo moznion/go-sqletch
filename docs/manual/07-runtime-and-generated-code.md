@@ -131,6 +131,18 @@ plan, err = q.ExplainSearchUsers(ctx, arg, runtime.ExplainOptions{
 - **`Analyze` never commits.** The statement runs inside a transaction
   that is rolled back — a savepoint when the `Queries` value is already
   bound to a transaction (`WithTx`), so your transaction stays usable.
+  That savepoint gets a new name on every call (`sqletch_explain_`
+  plus 32 random hexadecimal digits) and is released after the
+  rollback, so it never replaces or hides a savepoint of yours; do not
+  name your own savepoints with the `sqletch_explain_` prefix.
+  The rollback to the savepoint undoes everything your transaction did
+  after the savepoint was set, not only the analyzed statement. While
+  an `Analyze` call runs on a `WithTx` value, use that transaction for
+  nothing else: wait for the call to return before you run another
+  query or `Explain`, or `Commit` or `Rollback`. A write another
+  goroutine sends on the same transaction in between is rolled back
+  with the analyzed statement, and a `Commit` in between makes the
+  statement's effects permanent.
   A `DBTX` that can begin neither (a custom wrapper without
   `Begin`/`BeginTx`) gets `runtime.ErrExplainNoTx`. Rollback cannot
   undo non-transactional effects: sequence advances, MyISAM tables,
