@@ -804,7 +804,9 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   cache's content with the database: catalog vs a live snapshot, every
   hit vs a fresh Describe, as store bytes (`cli.verifyCommittedCache`).
   It runs before the epoch flow can adopt a snapshot or fill a miss and
-  writes nothing: a mismatch must leave the committed tree as it was.
+  writes nothing: a mismatch must leave the committed tree as it was,
+  a missing `env.json` included (`acquireOracle` adopts the server
+  record only after the verification passed; SQLETCH203 stays on connect).
   Plain `check`, the LSP and `generate` do not verify.
 - PostgreSQL compares through `postgres.EpochNeutral` (the driver's
   `epochNeutral` hook): relation and user-defined type OIDs differ in
@@ -813,6 +815,8 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   false mismatch by dropping a field from the comparison.
 - The hint says "delete the named file, run `sqletch generate`": a
   present, rightly keyed file is a hit a warm generate never rewrites.
+  An entry whose source RELATION differs on PostgreSQL names
+  `catalog.json` too: the neutral form hides an edited `tables[].oid`.
 
 ## Known decisions: multi-target output (doc 19)
 

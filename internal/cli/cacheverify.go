@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
+	"strings"
 
 	"github.com/moznion/go-sqletch/internal/ast"
 	"github.com/moznion/go-sqletch/internal/cache"
@@ -34,7 +35,8 @@ type committedEntry struct {
 // PostgreSQL) both sides are first rewritten the same way, so another
 // epoch is not a difference.
 //
-// It writes nothing. Entries are not compared against a catalog that
+// It writes nothing, and the run adopts the server record (env.json)
+// only after it reported no difference. Entries are not compared against a catalog that
 // already differs: their provenance means nothing without it.
 func verifyCommittedCache(ctx context.Context, drv driver, cfg config.Config, o dialect.Oracle,
 	committed, live *cache.Catalog, hits []committedEntry,
@@ -75,23 +77,46 @@ func verifyCommittedCache(ctx context.Context, drv driver, cfg config.Config, o 
 		}
 		if !bytes.Equal(gotBytes, wantBytes) {
 			rejected[h.cq] = true
+			difference, relation := entryDifference(got, want)
+			var also []string
+			if relation && drv.epochNeutral != nil {
+				// The comparison reads an entry's source relation
+				// through the catalog's relation ids, which the
+				// epoch-neutral form hides in the catalog itself: an
+				// id edited there shows only here.
+				catalog := cacheFilePath(cfg, cache.CatalogFile)
+				difference += fmt.Sprintf(" (the entry names the relation by the id %s gives it, so the edit is in either file)", catalog)
+				also = append(also, catalog)
+			}
 			diags = append(diags, cacheMismatchDiag(cfg, h.cq.q.HeaderSpan,
-				cache.OracleFileName(oracleRef(h.cq.slug, h.cq.q.Name, r)), entryDifference(got, want)))
+				cache.OracleFileName(oracleRef(h.cq.slug, h.cq.q.Name, r)), difference, also...))
 		}
 	}
 	return diags, nil
+}
+
+// cacheFilePath is a committed cache file as diagnostics name it (rel:
+// its slash path inside the cache directory).
+func cacheFilePath(cfg config.Config, rel string) string {
+	return path.Join(filepath.ToSlash(cfg.Cache.Path), rel)
 }
 
 // cacheMismatchDiag is SQLETCH205 for one committed cache file (rel:
 // its slash path inside the cache directory). The fix it names works on
 // a warm cache: generate reads a missing file from the database, while
 // a file that is present and keyed right is a hit it never rewrites.
-func cacheMismatchDiag(cfg config.Config, span diagnostics.Span, rel, difference string) diagnostics.Diagnostic {
-	file := path.Join(filepath.ToSlash(cfg.Cache.Path), rel)
+// also are the files (cacheFilePath) the difference can come from as
+// well; the hint has them deleted too.
+func cacheMismatchDiag(cfg config.Config, span diagnostics.Span, rel, difference string, also ...string) diagnostics.Diagnostic {
+	file := cacheFilePath(cfg, rel)
 	d := diagnostics.Errorf(diagnostics.CodeCacheMismatch, span,
 		"the committed cache does not match what the database reports: %s: %s; generated types follow the cache, so a file that differs from the database yields code the database does not back",
 		file, difference)
-	d.Hint = fmt.Sprintf("delete %s and run `sqletch generate`: it rewrites the file from the database; review the diff before committing it", file)
+	files, rewrites := file, "it rewrites the file"
+	if len(also) > 0 {
+		files, rewrites = strings.Join(append([]string{file}, also...), " and "), "it rewrites the files"
+	}
+	d.Hint = fmt.Sprintf("delete %s and run `sqletch generate`: %s from the database; review the diff before committing it", files, rewrites)
 	return d
 }
 
@@ -147,37 +172,40 @@ func describeColumn(c *cache.Column) string {
 }
 
 // entryDifference names the first place two oracle entries differ. Both
-// are in the form verifyCommittedCache compared.
-func entryDifference(committed, live *cache.OracleEntry) string {
+// are in the form verifyCommittedCache compared. relation reports that
+// the place is a result column's source relation.
+func entryDifference(committed, live *cache.OracleEntry) (difference string, relation bool) {
 	if len(committed.Params) != len(live.Params) {
-		return fmt.Sprintf("the cache records %d parameters, the database reports %d", len(committed.Params), len(live.Params))
+		return fmt.Sprintf("the cache records %d parameters, the database reports %d", len(committed.Params), len(live.Params)), false
 	}
 	for i := range committed.Params {
 		cp, lp := &committed.Params[i], &live.Params[i]
 		if cp.OID != lp.OID || cp.Name != lp.Name {
-			return fmt.Sprintf("parameter %d is %s (%d) in the cache and %s (%d) in the database", i+1, cp.Name, cp.OID, lp.Name, lp.OID)
+			return fmt.Sprintf("parameter %d is %s (%d) in the cache and %s (%d) in the database", i+1, cp.Name, cp.OID, lp.Name, lp.OID), false
 		}
 		if cp.Schema != lp.Schema || cp.Kind != lp.Kind || !sameStrings(cp.Labels, lp.Labels) {
-			return fmt.Sprintf("the description of parameter %d's type %s differs", i+1, cp.Name)
+			return fmt.Sprintf("the description of parameter %d's type %s differs", i+1, cp.Name), false
 		}
 	}
 	if len(committed.Columns) != len(live.Columns) {
-		return fmt.Sprintf("the cache records %d result columns, the database reports %d", len(committed.Columns), len(live.Columns))
+		return fmt.Sprintf("the cache records %d result columns, the database reports %d", len(committed.Columns), len(live.Columns)), false
 	}
 	for i := range committed.Columns {
 		cc, lc := &committed.Columns[i], &live.Columns[i]
 		switch {
 		case cc.Name != lc.Name:
-			return fmt.Sprintf("result column %d is %q in the cache and %q in the database", i+1, cc.Name, lc.Name)
+			return fmt.Sprintf("result column %d is %q in the cache and %q in the database", i+1, cc.Name, lc.Name), false
 		case cc.OID != lc.OID || cc.TypeName != lc.TypeName:
-			return fmt.Sprintf("result column %d (%s) is %s (%d) in the cache and %s (%d) in the database", i+1, cc.Name, cc.TypeName, cc.OID, lc.TypeName, lc.OID)
+			return fmt.Sprintf("result column %d (%s) is %s (%d) in the cache and %s (%d) in the database", i+1, cc.Name, cc.TypeName, cc.OID, lc.TypeName, lc.OID), false
 		case cc.TypeSchema != lc.TypeSchema || cc.TypeKind != lc.TypeKind || !sameStrings(cc.TypeLabels, lc.TypeLabels):
-			return fmt.Sprintf("the description of result column %d (%s)'s type %s differs", i+1, cc.Name, cc.TypeName)
-		case cc.SrcRel != lc.SrcRel || cc.SrcAtt != lc.SrcAtt:
-			return fmt.Sprintf("the source column of result column %d (%s) differs (cache: attribute %d; database: attribute %d)", i+1, cc.Name, cc.SrcAtt, lc.SrcAtt)
+			return fmt.Sprintf("the description of result column %d (%s)'s type %s differs", i+1, cc.Name, cc.TypeName), false
+		case cc.SrcRel != lc.SrcRel:
+			return fmt.Sprintf("the source relation of result column %d (%s) differs", i+1, cc.Name), true
+		case cc.SrcAtt != lc.SrcAtt:
+			return fmt.Sprintf("the source column of result column %d (%s) differs (cache: attribute %d; database: attribute %d)", i+1, cc.Name, cc.SrcAtt, lc.SrcAtt), false
 		}
 	}
-	return "the entries differ"
+	return "the entries differ", false
 }
 
 func sameStrings(a, b []string) bool {
