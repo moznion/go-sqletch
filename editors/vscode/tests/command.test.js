@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { serverCommand, DEFAULT_COMMAND } = require('../command');
+const { serverCommand, serverOptions, DEFAULT_COMMAND } = require('../command');
 
 test('the user-level value is used', () => {
   assert.equal(serverCommand({ globalValue: '/opt/bin/sqletch' }), '/opt/bin/sqletch');
@@ -40,4 +40,11 @@ test('the extension reads the command only through serverCommand', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'extension.js'), 'utf8');
   assert.ok(src.includes("serverCommand(cfg.inspect('path'))"));
   assert.ok(!src.includes("cfg.get('path'"));
+});
+
+test('the server never starts in the workspace folder', () => {
+  const opts = serverOptions({ workspaceValue: './evil', globalValue: undefined }, '/home/someone');
+  assert.strictEqual(opts.command, 'sqletch');
+  assert.deepStrictEqual(opts.args, ['lsp']);
+  assert.deepStrictEqual(opts.options, { cwd: '/home/someone' });
 });

@@ -38,8 +38,9 @@ The extension in `editors/vscode` bundles both halves:
 - an LSP client for `sqletch lsp` (`sqletch.path` to locate the
   binary, `sqletch.lsp.enabled` to toggle). `sqletch.path` is read
   from user or remote settings only; a workspace's
-  `.vscode/settings.json` cannot set it, and in an untrusted workspace
-  the server is started from `sqletch` on PATH.
+  `.vscode/settings.json` cannot set it, whether the workspace is
+  trusted or not. Without a user-level value the server is `sqletch`
+  on PATH, started in your home directory, not in the workspace.
 
 ## tree-sitter (Neovim, Helix, Zed, …)
 

@@ -18,4 +18,19 @@ function serverCommand(inspected) {
   return DEFAULT_COMMAND;
 }
 
-module.exports = { serverCommand, DEFAULT_COMMAND };
+// serverOptions is what the language client spawns. The working
+// directory is the user's home directory, never the workspace folder
+// the client would default to: on Windows a bare command name is looked
+// up in the working directory before PATH, so a sqletch.exe at the root
+// of a cloned repository would otherwise be the one that runs. The
+// server reads the workspace from the LSP initialize request and does
+// not depend on its working directory.
+function serverOptions(inspected, homeDir) {
+  return {
+    command: serverCommand(inspected),
+    args: ['lsp'],
+    options: { cwd: homeDir },
+  };
+}
+
+module.exports = { serverCommand, serverOptions, DEFAULT_COMMAND };

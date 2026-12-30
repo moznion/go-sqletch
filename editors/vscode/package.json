@@ -23,7 +23,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "In an untrusted workspace the language server is started from the default sqletch on PATH; sqletch.path is ignored.",
+      "description": "A workspace value of sqletch.path is ignored, in an untrusted workspace too; the user-level value, or sqletch on PATH, starts the language server.",
       "restrictedConfigurations": [
         "sqletch.path"
       ]

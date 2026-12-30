@@ -19,8 +19,10 @@ over SQL highlighting instead of re-implementing it**:
   `sqletch lsp` for diagnostics and go-to-definition. The binary it
   starts comes from the user-level `sqletch.path` only (`machine`
   scope, restricted in untrusted workspaces, and read through
-  `command.js`, which ignores workspace values): opening a SQL file
-  of a cloned repository must not run a program the repository names.
+  `command.js`, which ignores workspace values) and is started in the
+  user's home directory, so a bare command name is never looked up in
+  the workspace folder: opening a SQL file of a cloned repository must
+  not run a program the repository names or holds.
 - **tree-sitter** (`editors/tree-sitter-sqletch`): a grammar that
   parses the *template structure* — query headers, construct blocks
   with their bodies, parameter references, directives — and treats SQL

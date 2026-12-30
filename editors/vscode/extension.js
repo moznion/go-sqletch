@@ -6,7 +6,8 @@
 
 const { workspace } = require('vscode');
 const { LanguageClient } = require('vscode-languageclient/node');
-const { serverCommand } = require('./command');
+const os = require('os');
+const { serverOptions } = require('./command');
 
 let client;
 
@@ -18,10 +19,7 @@ exports.activate = function activate() {
   client = new LanguageClient(
     'sqletch',
     'sqletch',
-    {
-      command: serverCommand(cfg.inspect('path')),
-      args: ['lsp'],
-    },
+    serverOptions(cfg.inspect('path'), os.homedir()),
     {
       documentSelector: [{ language: 'sql' }],
     },
