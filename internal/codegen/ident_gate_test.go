@@ -283,6 +283,23 @@ t.tenant_id = :scope_tenant_id
 // a scratch module that requires this repository and runs `go build`.
 func buildGenerated(t *testing.T, pkgs map[string]map[string][]byte) {
 	t.Helper()
+	dir := writeGeneratedModule(t, pkgs)
+
+	// Read-only build (the default): the require graph is complete, so no
+	// module resolution is attempted and GOPROXY=off keeps it hermetic/offline.
+	cmd := exec.Command("go", "build", "./...")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GOFLAGS=-mod=readonly", "GOPROXY=off")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("generated module failed to build: %v\n%s", err, out)
+	}
+}
+
+// writeGeneratedModule writes pkgs (directory -> file -> content) into a
+// temporary module `sqletchgen` that resolves this repository through a
+// replace directive, and returns its directory.
+func writeGeneratedModule(t *testing.T, pkgs map[string]map[string][]byte) string {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("compile test skipped in -short")
 	}
@@ -331,13 +348,5 @@ func buildGenerated(t *testing.T, pkgs map[string]map[string][]byte) {
 	if err := os.WriteFile(filepath.Join(dir, "go.sum"), parentSum, 0o644); err != nil {
 		t.Fatal(err)
 	}
-
-	// Read-only build (the default): the require graph above is complete, so no
-	// module resolution is attempted and GOPROXY=off keeps it hermetic/offline.
-	cmd := exec.Command("go", "build", "./...")
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOFLAGS=-mod=readonly", "GOPROXY=off")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("generated module failed to build: %v\n%s", err, out)
-	}
+	return dir
 }

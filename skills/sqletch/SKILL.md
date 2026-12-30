@@ -324,6 +324,11 @@ filtered, err := q.FilterUsers(ctx,
   scoped table, for its parent, and for a table that has a child in common
   with it: read the table the policy names.
 - `q.WithTx(tx)` runs queries in a transaction.
+- Every query method has an `Explain<Query>` sibling that returns the plan.
+  With `runtime.ExplainOptions{Analyze: true}` the statement really runs and
+  is rolled back. If the error satisfies
+  `errors.Is(err, runtime.ErrExplainRollback)`, that rollback failed or timed
+  out: inside `WithTx`, roll the transaction back and never commit it.
 
 ## Common diagnostics
 

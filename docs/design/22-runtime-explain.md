@@ -64,6 +64,9 @@ type Plan struct {
 
 var ErrExplainUnsupported // option combination the dialect cannot express
 var ErrExplainNoTx        // Analyze, but the DBTX cannot open a tx/savepoint
+var ErrExplainRollback    // the rollback after an Analyze failed (§6.2)
+
+const ExplainRollbackTimeout = 30 * time.Second // deadline of that rollback
 ```
 
 `runtime.ExplainStatement(dialect, opts, sql)` builds `Statement`; it,
@@ -141,9 +144,6 @@ diagnostic call) is irrelevant.
   transaction, never `Tx.Begin`. pgx names the savepoint of
   `Tx.Begin` `sp_<n>` and leaves it set after the rollback, where it
   hides a savepoint of that name the caller holds.
-  Rollback runs under `context.WithoutCancel(ctx)` so a cancelled ctx
-  still rolls back; a rollback failure is reported when the explain
-  itself succeeded.
 - database/sql (`*sql.DB`, `*sql.Conn`): `BeginTx` + `Rollback`.
   `*sql.Tx`: `SAVEPOINT` / `ROLLBACK TO SAVEPOINT` /
   `RELEASE SAVEPOINT`, so the caller's transaction stays usable.
@@ -159,6 +159,7 @@ diagnostic call) is irrelevant.
   from caller text, and generated code holds no savepoint SQL of its
   own. The prefix `sqletch_explain_` is reserved for sqletch.
 - Any other DBTX: `ErrExplainNoTx` — never an un-wrapped ANALYZE.
+- Every scope ends through `runtime.ExplainRollback` (§6.2).
 
 Rollback does not undo non-transactional effects (sequence advances,
 MyISAM tables, external side effects of functions). Documented.
@@ -174,10 +175,58 @@ an ANALYZE must not be the one way to execute a deadline-bound query
 without its deadline. It applies to plain EXPLAIN as well, for one
 rule rather than a mode-dependent one. `@timeout none` (or no
 effective deadline) emits nothing, as for the query method (design 23
-D6). Expiry surfaces exactly as design 23 §5 tabulates per driver; the
-rollback runs under `context.WithoutCancel`, so an expired deadline
-still rolls back, and the expiry error (not a rollback error) is what
-the caller sees.
+D6). Expiry surfaces exactly as design 23 §5 tabulates per driver, and
+the rollback still runs (§6.2). Where the driver keeps the connection
+(pgx with `CancelRequestContextWatcherHandler`), the rollback succeeds
+and the expiry error is all the caller sees. Where the driver closes
+the connection on expiry (pgx by default, go-sql-driver/mysql), the
+rollback cannot be sent: the server discards the transaction with the
+connection, and the caller gets the expiry error joined with
+`ErrExplainRollback`. On database/sql a transaction of sqletch's own
+may instead be finished by database/sql itself (`sql.ErrTxDone`,
+below), in which case only the expiry error is returned.
+
+### 6.2 The rollback is bounded and its failure is always reported
+
+The generated `explain` helper hands the rollback to
+`runtime.ExplainRollback(ctx, err, rollback)`, which decides the
+call's error. Generated code holds no cleanup logic of its own beyond
+the database/sql `sql.ErrTxDone` rule below.
+
+- **The cleanup context.** The rollback runs under
+  `context.WithTimeout(context.WithoutCancel(ctx),
+  runtime.ExplainRollbackTimeout)`: a cancelled or expired call still
+  rolls back, and a connection that hangs does not hold the call
+  forever. The rollback runs on a goroutine of its own, because
+  database/sql's `Tx.Rollback` takes no context: at the deadline the
+  call returns and that rollback ends on its own.
+- **The deadline is 30 seconds** (`runtime.ExplainRollbackTimeout`, a
+  constant, not configurable). A rollback is one round trip on
+  PostgreSQL, while InnoDB undoes the statement's writes row by row, so
+  the deadline must cover the rollback of what a diagnostic ANALYZE
+  wrote. It is not derived from `-- @timeout`: that deadline has
+  usually expired when the cleanup starts.
+- **A failed rollback is always reported.** When the rollback (or, on
+  a savepoint, its `ROLLBACK TO SAVEPOINT` or `RELEASE SAVEPOINT`)
+  returns an error or does not finish by the deadline, the call
+  returns `ErrExplainRollback` wrapping that error, joined with the
+  EXPLAIN's error when the EXPLAIN failed as well. `errors.Is` and
+  `errors.As` reach every one of them; no `Plan` is returned. The
+  sentinel means: the explained statement may not have been rolled
+  back. Inside a caller's transaction the caller must roll that
+  transaction back or discard it, since a commit could keep the
+  statement's effects.
+- **A rollback that succeeds changes nothing**: the EXPLAIN's error is
+  returned as the driver produced it (design 23).
+- **`sql.ErrTxDone` is not a failure** (database/sql). It says the
+  transaction has already ended, so no transaction is left that a
+  later commit could apply. For a transaction of sqletch's own, only
+  database/sql ends it early: it rolls back and discards the
+  connection when the context the transaction was begun under ends,
+  and sqletch never commits. For a caller's `*sql.Tx` the caller's own
+  code (or its context) ended it, and the sentinel's instruction —
+  do not commit this transaction — no longer applies. pgx has no such
+  rule: every error of its rollback is reported.
 
 ## 7. Observability
 
@@ -211,7 +260,13 @@ so a cache observer sees its compose hit/miss like any lookup.
   outputs; PG ANALYZE of an `UPDATE` leaves the row unchanged, from a
   Conn and from inside a caller's Tx (which stays usable); MySQL
   ANALYZE from `*sql.DB` and `*sql.Tx`; SQLite ANALYZE →
-  `ErrExplainUnsupported`. The deadline (§6.1) is pinned in codegen
+  `ErrExplainUnsupported`. The rollback rules (§6.2):
+  `TestExplainRollback_*` (runtime: joined errors, the cleanup
+  context, a blocked rollback returning at the deadline) and
+  `TestGenerate_ExplainRollbackFaults` (generated code run against a
+  fake pgx DBTX and a database/sql driver stub, all four scopes);
+  `TestQueryTimeout{Postgres,MySQL}` pin the lost rollback after an
+  expiry that closed the connection. The deadline (§6.1) is pinned in codegen
   (`TestGenerate_ExplainTimeout`) and against real engines in
   `TestQueryTimeout{Postgres,MySQL}` (an ANALYZE of the slow statement
   expires with the driver's documented error).

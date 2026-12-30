@@ -917,6 +917,17 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   from caller text, and never use pgx `Tx.Begin` on a caller's
   `pgx.Tx` (its `sp_<n>` savepoint stays set after the rollback).
   SQLite: ANALYZE ⇒ `ErrExplainUnsupported` before any DB work.
+- Every ANALYZE scope ends through `runtime.ExplainRollback` (design 22
+  §6.2): the rollback runs under `WithTimeout(WithoutCancel(ctx),
+  runtime.ExplainRollbackTimeout)` (30s, on its own goroutine because
+  `sql.Tx.Rollback` takes no context), and a rollback that fails or
+  times out is ALWAYS reported as `ErrExplainRollback`, joined with
+  the EXPLAIN's error when there is one. Never go back to reporting it
+  only when the EXPLAIN succeeded: inside a caller's transaction the
+  caller would commit the explained statement. A successful rollback
+  leaves the driver's error unchanged. `sql.ErrTxDone` stays exempt (the
+  transaction has ended; nothing is left to commit). The sentinel is
+  not a pre-SQL rejection: no observer event, no otel label.
 - `codegen.Options.Explain` must be set for StyleQuestion (MySQL and
   SQLite share it); zero is only inferred as PostgreSQL for
   StyleDollar. `opts` is reserved in `argIdent`; `explain`/`explainTx`

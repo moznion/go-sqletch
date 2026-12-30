@@ -134,8 +134,8 @@ func (q *Queries) explain(ctx context.Context, query, shapeKey string, opts runt
 			return runtime.Plan{}, fmt.Errorf("%s: %w", query, runtime.ErrExplainNoTx)
 		}
 		defer func() {
-			if rerr := done(context.WithoutCancel(ctx)); rerr != nil && err == nil {
-				plan, err = runtime.Plan{}, rerr
+			if err = runtime.ExplainRollback(ctx, err, done); err != nil {
+				plan = runtime.Plan{}
 			}
 		}()
 	}

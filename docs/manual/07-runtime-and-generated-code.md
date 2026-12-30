@@ -138,6 +138,27 @@ plan, err = q.ExplainSearchUsers(ctx, arg, runtime.ExplainOptions{
   `Begin`/`BeginTx`) gets `runtime.ErrExplainNoTx`. Rollback cannot
   undo non-transactional effects: sequence advances, MyISAM tables,
   side effects of functions the statement calls.
+- **A failed rollback is reported as `runtime.ErrExplainRollback`.**
+  The rollback runs even when the call's context is cancelled or
+  expired, under a deadline of its own
+  (`runtime.ExplainRollbackTimeout`, 30 seconds). When it fails or
+  does not finish in time, the error satisfies
+  `errors.Is(err, runtime.ErrExplainRollback)` and still carries the
+  rollback's error and, if the EXPLAIN failed too, that error. The
+  explained statement may then still be in the transaction: inside a
+  transaction of yours (`WithTx`), roll it back or discard it and do
+  not commit.
+
+  ```go
+  if _, err := q.WithTx(tx).ExplainUpdateUser(ctx, arg, runtime.ExplainOptions{Analyze: true}); errors.Is(err, runtime.ErrExplainRollback) {
+  	_ = tx.Rollback() // never commit: the explained UPDATE may still be in tx
+  }
+  ```
+
+  A deadline that expires during an ANALYZE produces this error too
+  when the driver closes the connection on expiry (pgx by default,
+  go-sql-driver/mysql): the rollback cannot be sent, and the server
+  discards the transaction with the connection.
 - The same pre-SQL errors as the query method apply (zero required
   `@choose`, zero required tree, …).
 - `Plan.ShapeKey` is the key `OnQuery` reports. `Explain<Query>` does
@@ -175,7 +196,7 @@ doc, "API contract (v1)"):
   constructors and `<Query>Unscoped()`, `TreeCaps`, the sentinel
   errors above, and the EXPLAIN types (`ExplainOptions`,
   `ExplainFormat`, `Plan`, `ErrExplainUnsupported`,
-  `ErrExplainNoTx`). Filter trees are values — build them in HTTP
+  `ErrExplainNoTx`, `ErrExplainRollback`). Filter trees are values — build them in HTTP
   handlers or use-case layers and pass them down; the repository stays
   the only place that knows SQL.
 - **For generated code**: fragment tables, composers, caches. Public
