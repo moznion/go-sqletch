@@ -84,6 +84,12 @@ jobs:
         with:
           version: latest
           args: --build-tags devdb
+      # Loops over a map that could decide an output (testing.md §8.1,
+      # tools/maporder/README.md). The analyzer is its own module.
+      - name: Map-order analyzer tests
+        run: go test -C tools/maporder ./...
+      - name: Map-order check
+        run: tools/maporder/run.sh
 
   fuzz-smoke:
     name: fuzz (short)

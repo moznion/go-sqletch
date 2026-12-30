@@ -95,10 +95,10 @@ func (c Config) validateTarget(span diagnostics.Span, i int, t Target) []diagnos
 	}
 
 	need := 0
-	for field, s := range map[string]string{"path": t.Output.Path, "package": t.Output.Package} {
-		n, err := pathpat.MaxRef(s)
+	for _, f := range []struct{ field, s string }{{"path", t.Output.Path}, {"package", t.Output.Package}} {
+		n, err := pathpat.MaxRef(f.s)
 		if err != nil {
-			invalid("%s.output.%s: %v", id, field, err)
+			invalid("%s.output.%s: %v", id, f.field, err)
 			continue
 		}
 		if n > need {

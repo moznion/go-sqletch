@@ -37,7 +37,7 @@ func (e *enumType) commentName() string { return commentText(e.schema) + "." + c
 // in diags (SQLETCH307/310) with ok still true, so the caller does not
 // add a misleading SQLETCH311 on top.
 func (g *queryGen) resolveType(tr dialect.TypeRef) (ref dialect.GoTypeRef, ok bool, diags []diagnostics.Diagnostic) {
-	if ref, ok := g.tm.GoType(tr.OID); ok {
+	if ref, ok := g.tm.GoType(tr.OID); ok { //nolint:forbidigo // resolveType is the one caller
 		return ref, true, nil
 	}
 	if !tr.IsEnum() {

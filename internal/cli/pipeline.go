@@ -695,6 +695,7 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 		if err := os.MkdirAll(outDir, 0o755); err != nil {
 			return nil, err
 		}
+		//maporder:ok one file per element; only which write error is returned depends on the order
 		for name, content := range files {
 			path := filepath.Join(outDir, name)
 			if prev, err := os.ReadFile(path); err == nil && string(prev) == string(content) {

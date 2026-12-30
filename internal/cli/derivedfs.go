@@ -94,6 +94,7 @@ func replaceDerivedDir(cfg config.Config, rel string, files map[string][]byte) (
 	if err := root.MkdirAll(rel, 0o755); err != nil {
 		return nil, err
 	}
+	//maporder:ok one file per element; only which write error is returned depends on the order
 	for name, data := range files {
 		if err := root.WriteFile(filepath.Join(rel, name), data, 0o644); err != nil {
 			return nil, err

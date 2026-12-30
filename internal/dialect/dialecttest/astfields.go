@@ -143,6 +143,7 @@ func Implementers(all map[string]ASTType, iface string) []string {
 // where the parser's grammar fills it with less than its Go type admits.
 func Reachable(t testing.TB, all map[string]ASTType, roots []string, narrow map[string][]string) []string {
 	t.Helper()
+	//maporder:ok test failures, one per key: their order reaches no output
 	for key := range narrow {
 		typ, field, _ := strings.Cut(key, ".")
 		if !slices.ContainsFunc(all[typ].ChildFields, func(f ASTField) bool { return f.Name == field }) {
