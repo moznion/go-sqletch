@@ -265,6 +265,12 @@ of that record, also when no table inherits. The policy pass uses both
 to refuse a read of a designated table's rows under another relation's
 name (design 14 §17). MySQL and SQLite catalogs carry neither field.
 
+The PostgreSQL catalog also lists the builtin function names of the
+nullability analyzer that a user-defined function carries
+(`Catalog.ShadowedBuiltins`, from `pg_proc`; design 05 §2b). The field
+exists only in the catalog of a schema that has such a function, and a
+catalog without it is read as having none.
+
 For `generate`, a committed catalog that lacks a record the declared
 policies read (`ViewReads` with views present, `Inheritance` on
 PostgreSQL) counts as missing in the flow below: the run connects and

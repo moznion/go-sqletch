@@ -221,6 +221,13 @@ What this means in practice:
 - **PostgreSQL inheritance**: a child table can drop an inherited
   `NOT NULL`, so a parent with children narrows only under `FROM ONLY`.
   (Partitioned tables are unaffected; partitions cannot drop it.)
+- **PostgreSQL functions named like a builtin**: when the schema defines
+  a function named `count`, `now`, `sum`, `min`, `max` or `avg` (in
+  any schema, with any arguments), PostgreSQL can resolve an unqualified
+  call to it (`count(bigint)` is a closer match than the builtin
+  `count("any")`). Every call under that name is then nullable, the
+  `pg_catalog.`-qualified one included. Give the function another name
+  to get the builtin's verdict back.
 - **Scalar subqueries in the select list** return NULL when they match
   no row, so they are nullable, whatever column they read.
 - **Views** on PostgreSQL and MySQL are fine: the view itself is

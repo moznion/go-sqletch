@@ -369,6 +369,29 @@ and `mİn` impersonate count/min on PostgreSQL — NULL results narrowed,
 pinned in `nullability_soundness_devdb_test.go`
 (`quoted_uppercase_function_is_not_count`, `non_ascii_function_is_not_min`).
 
+A builtin name proves something only while no user-defined function
+carries it. PostgreSQL resolves an unqualified call through the
+search path to the best argument match, so a user function
+`count(bigint)` beats `pg_catalog.count("any")`, and `max(varchar)`
+beats `max(text)`; both can return NULL. The PostgreSQL snapshot
+therefore records which of the names the analyzer grants under
+(`dialect.NullabilityBuiltins`: the total functions and the strict
+aggregates) a function outside `pg_catalog` and `information_schema`
+carries, whatever its schema, kind or arguments
+(`Catalog.ShadowedBuiltins`, design 04 §3). A target item whose
+`FuncName` is recorded is nullable under every rule that keys on the
+name, the `pg_catalog`-qualified call included. The snapshot cannot
+know the session's search path, so the schema of the user function is
+not considered. `TestNullabilityBuiltinOverload` executes both
+overloads on PostgreSQL.
+
+MySQL and SQLite record nothing. MySQL resolves an unqualified call to
+the builtin even when the default database holds a stored function of
+that name; the stored function needs its schema qualifier, and a
+qualified call has no `FuncName`
+(`TestMySQLStoredFunctionNeverShadowsBuiltin`). SQLite has no SQL
+statement that defines a function.
+
 ## 2c. Aggregates without GROUP BY
 
 A SELECT that aggregates without GROUP BY returns one row even when no input

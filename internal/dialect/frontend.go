@@ -221,6 +221,18 @@ type ColumnOrigin struct {
 	Casts []string
 }
 
+// NullabilityBuiltins returns, sorted, every builtin function name under
+// which the nullability analyzer grants a non-null verdict
+// (TargetItem.FuncName: the total functions and the strict aggregates,
+// design 05 §2b). On an engine whose overload resolution lets a user
+// function of such a name win an unqualified call (PostgreSQL), the
+// snapshot records which of these names a user function carries
+// (cache.Catalog.ShadowedBuiltins), and the analyzer grants nothing
+// under a recorded name.
+func NullabilityBuiltins() []string {
+	return []string{"avg", "count", "max", "min", "now", "sum"}
+}
+
 // TargetItem is one projection entry.
 type TargetItem struct {
 	Name      string // output alias ("" if none)

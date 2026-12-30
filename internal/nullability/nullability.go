@@ -24,6 +24,11 @@ import (
 //   - count: always returns a bigint, 0 on empty input
 //   - now:   always returns the transaction timestamp
 //
+// A name is trusted only while no user-defined function carries it
+// (cache.Catalog.ShadowedBuiltins): every name here and in strictAggs
+// must be listed in dialect.NullabilityBuiltins, which is what the
+// snapshot looks for.
+//
 // Deliberately absent: coalesce (null when ALL args are null —
 // needs argument analysis), sum/min/max (NULL on empty input).
 var funcWhitelist = map[string]bool{
@@ -280,6 +285,13 @@ func analyzeShape(profile dialect.LexerProfile, maxTree dialect.Tree, maxR ast.R
 		// Expression column: nullable unless provably total.
 		if aligned {
 			ti := targets[i]
+			if ti.FuncName != "" && cat != nil && cat.ShadowsBuiltin(ti.FuncName) {
+				// A user function of this name exists and can be the one
+				// the call resolves to: no builtin's guarantee applies.
+				out[i] = Verdict{Nullable: true,
+					Reason: "a user-defined function named " + ti.FuncName + " can be the one this call resolves to"}
+				continue
+			}
 			switch {
 			case setOp, shapes.sets && ti.FuncName != "count":
 				out[i] = Verdict{Nullable: true, Reason: untrusted}

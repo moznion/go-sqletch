@@ -15,7 +15,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	sqlite3 "github.com/ncruces/go-sqlite3"
 
+	"github.com/testcontainers/testcontainers-go"
+	tcmysql "github.com/testcontainers/testcontainers-go/modules/mysql"
+
 	"github.com/moznion/go-sqletch/internal/ast"
+	"github.com/moznion/go-sqletch/internal/cache"
 	"github.com/moznion/go-sqletch/internal/devdb"
 	"github.com/moznion/go-sqletch/internal/dialect"
 	"github.com/moznion/go-sqletch/internal/dialect/mysql"
@@ -111,14 +115,17 @@ INSERT INTO upd_members VALUES (1, 5);
 INSERT INTO shrunk VALUES (7, NULL), (8, 9);
 `
 
-var nullSoundCases = []struct {
+// nullSoundCase is one template of an adversarial PostgreSQL suite.
+type nullSoundCase struct {
 	name string
 	src  string
 	note string
 	null string // a column that must come back NULL, or the case proves nothing
 	// notNull is a column that must be judged non-nullable.
 	notNull string
-}{
+}
+
+var nullSoundCases = []nullSoundCase{
 	{
 		name: "control_plain_left_join",
 		src: `-- name: ControlLeftJoin :many
@@ -716,9 +723,17 @@ SELECT max(email) AS e, max(org_id) AS x FROM members AS m(k) LEFT JOIN orgs AS 
 }
 
 func TestNullabilitySoundnessAdversarial(t *testing.T) {
-	conn, ctx := acquireWithSchema(t, nullSoundSchemaSQL)
+	runNullSoundCases(t, nullSoundSchemaSQL, nullSoundSeedSQL, nullSoundCases)
+}
+
+// runNullSoundCases applies schema and seed to PostgreSQL, takes the
+// snapshot, and judges every case by executing it: a NULL in a column
+// judged non-nullable is a soundness violation. It returns the snapshot.
+func runNullSoundCases(t *testing.T, schema, seed string, cases []nullSoundCase) *cache.Catalog {
+	t.Helper()
+	conn, ctx := acquireWithSchema(t, schema)
 	oracle := postgres.NewOracle(conn)
-	if _, err := conn.Exec(ctx, nullSoundSeedSQL); err != nil {
+	if _, err := conn.Exec(ctx, seed); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 	cat, err := oracle.Snapshot(ctx)
@@ -726,7 +741,7 @@ func TestNullabilitySoundnessAdversarial(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, tc := range nullSoundCases {
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			q := compile(t, tc.src)
 			rs, err := ast.Renderings(postgres.Profile{}, q)
@@ -787,10 +802,62 @@ func TestNullabilitySoundnessAdversarial(t *testing.T) {
 			}
 		})
 	}
+	return cat
 }
 
 // PostgreSQL needs no rule for an aggregate without GROUP BY: it rejects any
 // column beside one (postgres facade, Aggregates).
+
+// TestNullabilityBuiltinOverload: a user function that shares the name of
+// a builtin the analyzer treats as never NULL (count, now) or as a
+// strict aggregate (sum, min, max, avg) can win PostgreSQL's overload
+// resolution for an unqualified call. count(bigint) is a closer match
+// than pg_catalog.count("any"), and max(varchar) than max(text). The
+// snapshot records such names and the analyzer grants nothing under them.
+func TestNullabilityBuiltinOverload(t *testing.T) {
+	const schema = `
+DROP SCHEMA IF EXISTS aux CASCADE;
+CREATE SCHEMA aux;
+CREATE TABLE orgs (
+    id   bigint PRIMARY KEY,
+    code varchar NOT NULL
+);
+CREATE FUNCTION count(bigint) RETURNS bigint LANGUAGE sql AS 'SELECT NULL::bigint';
+CREATE FUNCTION aux.max(varchar) RETURNS varchar LANGUAGE sql AS 'SELECT NULL::varchar';
+CREATE FUNCTION helper(bigint) RETURNS bigint LANGUAGE sql AS 'SELECT 1::bigint';
+SET search_path = public, aux;
+`
+	cat := runNullSoundCases(t, schema, "INSERT INTO orgs VALUES (1, 'a');", []nullSoundCase{
+		{
+			name: "user_count_beats_the_builtin",
+			src: `-- name: UserCount :many
+SELECT count(o.id) AS n FROM orgs AS o GROUP BY o.id;
+`,
+			note: "count(bigint) is an exact match; pg_catalog.count takes \"any\"",
+			null: "n",
+		},
+		{
+			name: "user_max_beats_the_strict_aggregate",
+			src: `-- name: UserMax :many
+SELECT max(o.code) AS m FROM orgs AS o GROUP BY o.id;
+`,
+			note: "max(varchar) is an exact match; pg_catalog.max takes text",
+			null: "m",
+		},
+		{
+			name: "builtin_without_a_namesake_stays_total",
+			src: `-- name: BuiltinMin :many
+SELECT min(o.id) AS lo, now() AS at FROM orgs AS o GROUP BY o.id;
+`,
+			note:    "positive: no user function is named min",
+			notNull: "lo",
+		},
+	})
+	if want := []string{"count", "max"}; !slices.Equal(cat.ShadowedBuiltins, want) {
+		t.Errorf("ShadowedBuiltins = %v, want %v (helper is no builtin's namesake)", cat.ShadowedBuiltins, want)
+	}
+}
+
 func TestPostgresRejectsColumnBesideImplicitAggregate(t *testing.T) {
 	conn, ctx := acquireWithSchema(t, nullSoundSchemaSQL)
 	oracle := postgres.NewOracle(conn)
@@ -1587,6 +1654,104 @@ func TestMySQLNullabilitySoundnessAdversarial(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestMySQLStoredFunctionNeverShadowsBuiltin: MySQL resolves an
+// unqualified call to the builtin even when the default database holds a
+// stored function of the same name (the stored one needs its schema
+// qualifier, and a qualified call has no FuncName). So the count/now/max
+// verdicts need no record of user functions there.
+func TestMySQLStoredFunctionNeverShadowsBuiltin(t *testing.T) {
+	// The dev database user may create a stored function only when the
+	// server trusts function creators, so this test always starts its own
+	// container.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	t.Cleanup(cancel)
+	ctr, err := tcmysql.Run(ctx, "mysql:8.4",
+		tcmysql.WithDatabase("sqletch"), tcmysql.WithUsername("sqletch"), tcmysql.WithPassword("sqletch"),
+		testcontainers.WithCmd("--log-bin-trust-function-creators=1"))
+	testcontainers.CleanupContainer(t, ctr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dsn, err := ctr.ConnectionString(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, cleanup, err := devdb.AcquireMySQL(ctx, devdb.Config{
+		DSN: dsn, AllowDestructive: true, ServerVersion: "8.4", SchemaSQL: []string{
+			"CREATE TABLE orgs (id bigint PRIMARY KEY, name varchar(64) NOT NULL);\n" +
+				"CREATE FUNCTION `count` (x bigint) RETURNS bigint DETERMINISTIC RETURN NULL;\n" +
+				"CREATE FUNCTION `now` () RETURNS datetime DETERMINISTIC RETURN NULL;\n" +
+				"CREATE FUNCTION `max` (x varchar(64)) RETURNS varchar(64) DETERMINISTIC RETURN NULL;\n"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+	oracle := mysql.NewOracle(conn)
+	if _, err := conn.Execute("INSERT INTO orgs VALUES (1, 'acme')"); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	cat, err := oracle.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The stored functions exist and do return NULL when they are the
+	// ones called.
+	res, err := conn.Execute("SELECT DATABASE()")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := strings.Clone(string(res.Values[0][0].AsString()))
+	res.Close()
+	qual := "`" + db + "`."
+	stored, err := conn.Execute("SELECT " + qual + "`count`(1), " + qual + "`now`(), " + qual + "`max`('a')")
+	if err != nil {
+		t.Fatalf("the stored functions must be callable with their schema: %v", err)
+	}
+	for i, v := range stored.Values[0] {
+		if v.Value() != nil {
+			t.Fatalf("stored function %d returned %v, want NULL; the test proves nothing", i, v.Value())
+		}
+	}
+	stored.Close()
+
+	q := compileMySQL(t, `-- name: Builtins :many
+-- @column n: bigint
+-- @column at: datetime
+-- @column m: varchar
+SELECT count(o.id) AS n, now() AS at, max(o.name) AS m FROM orgs AS o GROUP BY o.id;
+`)
+	rs, err := ast.Renderings(mysql.Profile{}, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	desc, err := oracle.Describe(ctx, rs[0].SQL)
+	if err != nil {
+		t.Fatalf("describe: %v", err)
+	}
+	tree, err := mysql.Frontend{}.Parse(rs[0].SQL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verdict := nullability.Analyze(mysql.Profile{}, tree, rs[0], desc, cat, nil)
+	out, err := conn.Execute(rs[0].SQL)
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	defer out.Close()
+	if len(out.Values) != 1 {
+		t.Fatalf("rows = %d, want 1", len(out.Values))
+	}
+	for i, v := range out.Values[0] {
+		if verdict[i] {
+			t.Errorf("column %d %q is judged nullable; the builtin is total here", i, desc.Columns[i].Name)
+		}
+		if v.Value() == nil {
+			t.Errorf("column %d %q returned NULL: a stored function shadowed the builtin", i, desc.Columns[i].Name)
+		}
 	}
 }
 

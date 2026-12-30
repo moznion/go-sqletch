@@ -1022,6 +1022,14 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   `"COUNT"` / unquoted `mİn` are user functions — lowering them narrowed
   NULL results on a real server), MySQL/SQLite `dialect.ASCIILower`
   (MySQL 8.4 matches builtins ASCII-only). Never TiDB's `FnName.L`.
+- A builtin name grants only while no user function carries it (design
+  05 §2b): on PostgreSQL `count(bigint)` beats `count("any")` for an
+  unqualified call. The snapshot records the collisions
+  (`cache.Catalog.ShadowedBuiltins`, omitempty: catalogs without one
+  keep their bytes) for the names in `dialect.NullabilityBuiltins`; a
+  name added to `funcWhitelist`/`strictAggs` must be added there too
+  (`TestNullabilityBuiltinsCoverEveryGrantingName`). MySQL needs no
+  record (`TestMySQLStoredFunctionNeverShadowsBuiltin`).
 - Type names (2026-11-21): `TypeByName` on all three dialects and SQLite
   `AffinityRef` (engine decltypes) fold with `dialect.ASCIILower` /
   `ASCIIUpper` — `İnt4`/`bİgint` are unknown types (SQLETCH311), and

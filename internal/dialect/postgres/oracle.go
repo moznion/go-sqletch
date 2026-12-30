@@ -149,7 +149,45 @@ func (o *Oracle) Snapshot(ctx context.Context) (*cache.Catalog, error) {
 	if err := o.inherits(ctx, cat); err != nil {
 		return nil, err
 	}
+	if err := o.shadowedBuiltins(ctx, cat); err != nil {
+		return nil, err
+	}
 	return cat, nil
+}
+
+// shadowedBuiltinsQuery lists the names in $1 that a function outside
+// the system schemas carries, whatever its kind, arguments or schema: an
+// unqualified call resolves through the session's search_path, which the
+// snapshot cannot know, to the best argument match.
+const shadowedBuiltinsQuery = `
+SELECT DISTINCT p.proname::text
+FROM pg_proc p
+JOIN pg_namespace n ON n.oid = p.pronamespace
+WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+  AND p.proname::text = ANY($1::text[])
+ORDER BY 1`
+
+// shadowedBuiltins records which builtin names of the nullability
+// analyzer a user-defined function carries (cache.Catalog.ShadowedBuiltins).
+func (o *Oracle) shadowedBuiltins(ctx context.Context, cat *cache.Catalog) error {
+	rows, err := o.conn.Query(ctx, shadowedBuiltinsQuery, dialect.NullabilityBuiltins())
+	if err != nil {
+		return mapOracleErr(err)
+	}
+	defer rows.Close()
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return err
+		}
+		names = append(names, name)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	cat.SetShadowedBuiltins(names)
+	return nil
 }
 
 // inheritsQuery lists every inheritance child and every partition with
