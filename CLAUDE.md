@@ -1098,7 +1098,15 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   keep their bytes; `cache.NullabilityVersion` 2 says the snapshot looked) for the names in `dialect.NullabilityBuiltins`; a
   name added to `funcWhitelist`/`strictAggs` must be added there too
   (`TestNullabilityBuiltinsCoverEveryGrantingName`). MySQL needs no
-  record (`TestMySQLStoredFunctionNeverShadowsBuiltin`).
+  record (`TestMySQLStoredFunctionNeverShadowsBuiltin`). The snapshot
+  finds user functions by `pg_proc.oid >= 16384`, never by schema (a
+  superuser can create one in `pg_catalog`) and never by `prokind`.
+- PostgreSQL reads `f(x)` as the field `x.f` when no function `f` takes
+  a row `x` (`now(s)`, `max(b.p)` over a composite column): a
+  `TargetItem.FieldCall` grants under a builtin name only over a catalog
+  column of a built-in type (`instanceResolver.scalarColumn`); `count`
+  takes "any" and is exempt. A name added to the whitelists needs the
+  same question: which argument types does the builtin take?
 - Type names (2026-11-21): `TypeByName` on all three dialects and SQLite
   `AffinityRef` (engine decltypes) fold with `dialect.ASCIILower` /
   `ASCIIUpper` — `İnt4`/`bİgint` are unknown types (SQLETCH311), and

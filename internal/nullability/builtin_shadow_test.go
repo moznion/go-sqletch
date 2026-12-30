@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/moznion/go-sqletch/internal/ast"
+	"github.com/moznion/go-sqletch/internal/cache"
 	"github.com/moznion/go-sqletch/internal/dialect"
 	"github.com/moznion/go-sqletch/internal/dialect/postgres"
 	"github.com/moznion/go-sqletch/internal/template"
@@ -80,5 +81,52 @@ func TestAnalyze_ShadowedBuiltinGrantsNothing(t *testing.T) {
 				t.Errorf("a user function named %s must not cost %s its verdict, got %+v", other, tc.shadowed, v[0])
 			}
 		})
+	}
+}
+
+// TestAnalyze_FieldCallIsNoBuiltin: PostgreSQL reads name(arg) as the
+// field arg.name when no function of that name takes arg and arg is a
+// row. now takes no argument at all; a strict aggregate is the builtin
+// only over a column of a built-in type; count takes anything.
+func TestAnalyze_FieldCallIsNoBuiltin(t *testing.T) {
+	c := cat()
+	c.Tables = append(c.Tables, cache.Table{Schema: "public", Name: "boxes", OID: 400, Cols: []cache.Column{
+		{Name: "id", Att: 1, NotNull: true, TypeOID: 20},
+		{Name: "p", Att: 2, NotNull: true, TypeOID: 16500}, // a user-defined type: maybe a row
+	}})
+	for _, tc := range []struct {
+		body string
+		want bool // nullable
+	}{
+		{"SELECT now() AS c0 FROM users AS u;", false},
+		{"SELECT now(s) AS c0 FROM (SELECT NULL::timestamptz AS now) AS s;", true},
+		{"SELECT now(u) AS c0 FROM users AS u;", true},
+		{"SELECT max(b.id) AS c0 FROM boxes AS b GROUP BY b.id;", false},
+		{"SELECT max(id) AS c0 FROM boxes GROUP BY id;", false},
+		{"SELECT max(b.p) AS c0 FROM boxes AS b GROUP BY b.id;", true},
+		{"SELECT min(b) AS c0 FROM boxes AS b GROUP BY b.id;", true},
+		{"SELECT sum(s) AS c0 FROM (SELECT 1 AS sum) AS s GROUP BY s.sum;", true},
+		{"SELECT count(b.p) AS c0 FROM boxes AS b;", false},
+		{"SELECT count(b) AS c0 FROM boxes AS b;", false},
+		{"SELECT count(s) AS c0 FROM (SELECT NULL::bigint AS count) AS s;", false},
+		{"SELECT count(*) AS c0 FROM boxes AS b;", false},
+	} {
+		src := "-- name: Q :many\n" + tc.body + "\n"
+		f, diags := template.NewScanner(postgres.Profile{}).ScanFile("t.sql", []byte(src))
+		if len(diags) != 0 {
+			t.Fatalf("scan: %+v", diags)
+		}
+		rs, err := ast.Renderings(postgres.Profile{}, f.Queries[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		tree, err := postgres.Frontend{}.Parse(rs[0].SQL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := Analyze(postgres.Profile{}, tree, rs[0], dialect.Desc{Columns: []dialect.ColumnDesc{{Name: "c0"}}}, c, nil)
+		if len(got) != 1 || got[0] != tc.want {
+			t.Errorf("%s: nullable = %v, want %v", tc.body, got, tc.want)
+		}
 	}
 }

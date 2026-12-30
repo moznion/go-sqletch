@@ -729,9 +729,19 @@ func TestNullabilitySoundnessAdversarial(t *testing.T) {
 // runNullSoundCases applies schema and seed to PostgreSQL, takes the
 // snapshot, and judges every case by executing it: a NULL in a column
 // judged non-nullable is a soundness violation. It returns the snapshot.
-func runNullSoundCases(t *testing.T, schema, seed string, cases []nullSoundCase) *cache.Catalog {
+//
+// teardown statements run when the suite ends, also after a failure: for
+// what the schema creates outside the schemas a dev database reset drops.
+func runNullSoundCases(t *testing.T, schema, seed string, cases []nullSoundCase, teardown ...string) *cache.Catalog {
 	t.Helper()
 	conn, ctx := acquireWithSchema(t, schema)
+	defer func() {
+		for _, sql := range teardown {
+			if _, err := conn.Exec(context.Background(), sql); err != nil {
+				t.Errorf("teardown %q: %v", sql, err)
+			}
+		}
+	}()
 	oracle := postgres.NewOracle(conn)
 	if _, err := conn.Exec(ctx, seed); err != nil {
 		t.Fatalf("seed: %v", err)
@@ -823,7 +833,8 @@ CREATE TABLE orgs (
     code varchar NOT NULL
 );
 CREATE FUNCTION count(bigint) RETURNS bigint LANGUAGE sql AS 'SELECT NULL::bigint';
-CREATE FUNCTION aux.max(varchar) RETURNS varchar LANGUAGE sql AS 'SELECT NULL::varchar';
+CREATE FUNCTION aux.null_state(varchar, varchar) RETURNS varchar LANGUAGE sql AS 'SELECT NULL::varchar';
+CREATE AGGREGATE aux.max(varchar) (SFUNC = aux.null_state, STYPE = varchar);
 CREATE FUNCTION helper(bigint) RETURNS bigint LANGUAGE sql AS 'SELECT 1::bigint';
 SET search_path = public, aux;
 `
@@ -841,7 +852,7 @@ SELECT count(o.id) AS n FROM orgs AS o GROUP BY o.id;
 			src: `-- name: UserMax :many
 SELECT max(o.code) AS m FROM orgs AS o GROUP BY o.id;
 `,
-			note: "max(varchar) is an exact match; pg_catalog.max takes text",
+			note: "the user AGGREGATE max(varchar) is an exact match; pg_catalog.max takes text",
 			null: "m",
 		},
 		{
@@ -856,6 +867,76 @@ SELECT min(o.id) AS lo, now() AS at FROM orgs AS o GROUP BY o.id;
 	if want := []string{"count", "max"}; !slices.Equal(cat.ShadowedBuiltins, want) {
 		t.Errorf("ShadowedBuiltins = %v, want %v (helper is no builtin's namesake)", cat.ShadowedBuiltins, want)
 	}
+}
+
+// TestNullabilityBuiltinOverload_SystemSchema: a superuser's schema file
+// can define the function in pg_catalog itself, where the schema says
+// nothing about who wrote it. min(boolean) is no builtin (PostgreSQL has
+// bool_and), so the function is the one the call resolves to. What the
+// snapshot goes by is the function's own identity, not its schema.
+func TestNullabilityBuiltinOverload_SystemSchema(t *testing.T) {
+	const drop = "DROP FUNCTION IF EXISTS pg_catalog.min(boolean)"
+	const schema = drop + `;
+CREATE TABLE flags (
+    id   bigint PRIMARY KEY,
+    flag boolean NOT NULL
+);
+CREATE FUNCTION pg_catalog.min(boolean) RETURNS boolean LANGUAGE sql AS 'SELECT NULL::boolean';
+`
+	cat := runNullSoundCases(t, schema, "INSERT INTO flags VALUES (1, true);", []nullSoundCase{
+		{
+			name: "user_function_in_pg_catalog",
+			src: `-- name: SystemMin :many
+SELECT min(f.flag) AS m FROM flags AS f GROUP BY f.id, f.flag;
+`,
+			note: "pg_catalog.min(boolean) is user-defined: its oid is not a system one",
+			null: "m",
+		},
+	}, drop)
+	if want := []string{"min"}; !slices.Equal(cat.ShadowedBuiltins, want) {
+		t.Errorf("ShadowedBuiltins = %v, want %v", cat.ShadowedBuiltins, want)
+	}
+}
+
+// TestNullabilityFieldCall: PostgreSQL reads f(x) as the field x.f when
+// no function f takes x and x is a row with a field f. now takes no
+// argument, and no builtin max/min/sum/avg takes a row (PostgreSQL 16),
+// so the call returns the field, NULLs included. count takes "any" and
+// stays the aggregate.
+func TestNullabilityFieldCall(t *testing.T) {
+	const schema = `
+CREATE TYPE pair AS (max int, other int);
+CREATE TABLE boxes (
+    id bigint PRIMARY KEY,
+    p  pair NOT NULL
+);
+`
+	runNullSoundCases(t, schema, "INSERT INTO boxes VALUES (1, ROW(NULL, 1));", []nullSoundCase{
+		{
+			name: "now_of_a_row_is_its_field",
+			src: `-- name: NowField :many
+SELECT now(s) AS at FROM (SELECT NULL::timestamptz AS now) AS s;
+`,
+			note: "now(s) is s.now: no function now takes an argument",
+			null: "at",
+		},
+		{
+			name: "max_of_a_composite_column_is_its_field",
+			src: `-- name: MaxField :many
+SELECT max(b.p) AS m FROM boxes AS b GROUP BY b.id, b.p;
+`,
+			note: "max(pair) does not exist, so max(b.p) is (b.p).max",
+			null: "m",
+		},
+		{
+			name: "count_of_a_row_stays_the_aggregate",
+			src: `-- name: CountRow :many
+SELECT count(b.p) AS n, count(b) AS k, max(b.id) AS hi FROM boxes AS b GROUP BY b.id;
+`,
+			note:    "positive: count(\"any\") matches a row, and max(bigint) is the builtin",
+			notNull: "n",
+		},
+	})
 }
 
 func TestPostgresRejectsColumnBesideImplicitAggregate(t *testing.T) {

@@ -231,9 +231,16 @@ What this means in practice:
 - **PostgreSQL inheritance**: a child table can drop an inherited
   `NOT NULL`, so a parent with children narrows only under `FROM ONLY`.
   (Partitioned tables are unaffected; partitions cannot drop it.)
+- **PostgreSQL calls with one argument of a user-defined type**:
+  PostgreSQL reads `max(b.p)` as the field `(b.p).max` when `p` is a
+  composite value with a field `max`, and `now(s)` as the column
+  `s.now`. So `sum`, `min`, `max` and `avg` are non-null only over a
+  column of a built-in type (a column of an enum, domain or composite
+  type is nullable under them), and `now` only without an argument.
+  `count` is unaffected.
 - **PostgreSQL functions named like a builtin**: when the schema defines
   a function named `count`, `now`, `sum`, `min`, `max` or `avg` (in
-  any schema, with any arguments), PostgreSQL can resolve an unqualified
+  any schema, `pg_catalog` included, with any arguments), PostgreSQL can resolve an unqualified
   call to it (`count(bigint)` is a closer match than the builtin
   `count("any")`). Every call under that name is then nullable, the
   `pg_catalog.`-qualified one included. Give the function another name
