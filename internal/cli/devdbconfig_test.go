@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -90,6 +91,14 @@ func TestSQLiteDSNPath_RelativeConfigDir(t *testing.T) {
 		{".", "file:db/dev.db?mode=rwc", "file://" + filepath.ToSlash(filepath.Join(wd, "db", "dev.db")) + "?mode=rwc"},
 		{"sub", "file:dev.db", "file://" + filepath.ToSlash(filepath.Join(wd, "sub", "dev.db"))},
 		{".", "file:localhost/abs/x.db", "file://" + filepath.ToSlash(filepath.Join(wd, "localhost", "abs", "x.db"))},
+		// A plain path stays a plain path: joined to "." it would lose its
+		// "./" and start with `file:`, which the engine reads as a URI.
+		{".", "dev.sqlite3", filepath.Join(wd, "dev.sqlite3")},
+		{".", "./file:..%2Fvictim.db", filepath.Join(wd, "file:..%2Fvictim.db")},
+		{".", "./file:/abs/x.db", filepath.Join(wd, "file:", "abs", "x.db")},
+		{".", "x/../file:dev.db", filepath.Join(wd, "file:dev.db")},
+		{".", "./:memory:", filepath.Join(wd, ":memory:")},
+		{"sub", "dev.sqlite3", filepath.Join(wd, "sub", "dev.sqlite3")},
 	} {
 		cfg := config.Config{Dir: tc.cfgDir}
 		cfg.Database.DSN = tc.dsn
@@ -398,6 +407,75 @@ func TestRun_SQLiteFileURIWithRelativeConfigPath(t *testing.T) {
 				t.Errorf("the dev database was not created at %s next to sqletch.yaml", tc.created)
 			}
 		})
+	}
+}
+
+// A plain path is no URI, but joined to the relative config directory "."
+// it loses a leading "./": `./file:..%2Fvictim.db` would reach the engine
+// as `file:..%2Fvictim.db`, which it reads as a URI, percent-decodes and
+// opens in the parent of the project. config.Load checks the path as the
+// in-project file named `file:..%2Fvictim.db`; the engine must open that
+// one. The engine is the judge: the test looks at which file it created.
+func TestRun_SQLitePlainPathNeverBecomesFileURI(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a file name cannot hold a colon on Windows")
+	}
+	t.Run("percent-encoded parent", func(t *testing.T) {
+		parent := t.TempDir()
+		dir := filepath.Join(parent, "proj")
+		writeSQLiteProject(t, dir, "3", `"./file:..%2Fvictim.db"`)
+		t.Chdir(dir)
+		runSQLiteGenerateRelative(t)
+		if _, err := os.Stat(filepath.Join(parent, "victim.db")); err == nil {
+			t.Fatalf("the engine created %s, outside the project", filepath.Join(parent, "victim.db"))
+		}
+		if !sqliteFileHasTable(t, filepath.Join(dir, "file:..%2Fvictim.db"), "users") {
+			t.Error("the dev database was not created at the in-project path config.Load checked")
+		}
+	})
+	t.Run("absolute path", func(t *testing.T) {
+		dir, victim := t.TempDir(), t.TempDir()
+		writeSQLiteProject(t, dir, "3", `"./file:`+filepath.ToSlash(victim)+`/esc.db"`)
+		inProject := filepath.Join(dir, "file:"+victim)
+		if err := os.MkdirAll(inProject, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(dir)
+		runSQLiteGenerateRelative(t)
+		if _, err := os.Stat(filepath.Join(victim, "esc.db")); err == nil {
+			t.Fatalf("the engine created %s, outside the project", filepath.Join(victim, "esc.db"))
+		}
+		if !sqliteFileHasTable(t, filepath.Join(inProject, "esc.db"), "users") {
+			t.Error("the dev database was not created at the in-project path config.Load checked")
+		}
+	})
+	// Not an escape, but the same loss: a file named `:memory:` is a file.
+	t.Run("a file named :memory:", func(t *testing.T) {
+		dir := t.TempDir()
+		writeSQLiteProject(t, dir, "3", `"./:memory:"`)
+		t.Chdir(dir)
+		runSQLiteGenerateRelative(t)
+		if !sqliteFileHasTable(t, filepath.Join(dir, ":memory:"), "users") {
+			t.Error("the dev database was not created at the in-project path config.Load checked")
+		}
+	})
+}
+
+// runSQLiteGenerateRelative loads sqletch.yaml of the working directory by
+// its relative path, as the default `--config sqletch.yaml` does, and runs
+// generate. It fails the test only after the run, so that the caller can
+// still report which file the engine created.
+func runSQLiteGenerateRelative(t *testing.T) {
+	t.Helper()
+	cfg, diags := config.Load("sqletch.yaml")
+	if diagnostics.HasErrors(diags) {
+		t.Fatalf("config: %v", diags)
+	}
+	res, err := Run(context.Background(), cfg, ModeGenerate, RunOptions{AllowDestructive: true})
+	if err != nil {
+		t.Errorf("Run: %v", err)
+	} else if diagnostics.HasErrors(res.Diags) {
+		t.Errorf("unexpected diagnostics: %v", res.Diags)
 	}
 }
 

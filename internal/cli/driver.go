@@ -112,7 +112,15 @@ func sqliteDSNPath(cfg config.Config) (string, error) {
 		}
 		return config.SQLiteFileURIString(abs, u.Query), nil
 	}
-	return cfg.Abs(dsn), nil
+	// A plain path is handed over absolute for the same reason: joined to a
+	// relative cfg.Dir, `./file:..%2Fx.db` loses its "./" and starts with
+	// `file:`, which the engine reads as a URI (and `./:memory:` becomes
+	// the in-memory database). An absolute path starts with neither.
+	abs, err := filepath.Abs(cfg.Abs(dsn))
+	if err != nil {
+		return "", fmt.Errorf("resolve database.dsn against the config directory: %w", err)
+	}
+	return abs, nil
 }
 
 // planTexter is the optional oracle capability behind explain

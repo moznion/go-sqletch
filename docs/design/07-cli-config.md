@@ -160,7 +160,11 @@ surface for an untrusted cloned repository.
 
 A SQLite `database.dsn` names a file the engine creates and opens, so
 its relative forms are held to the same check (an absolute path is
-accepted without a warning; `:memory:` is not a path). A `file:` URI is
+accepted without a warning; `:memory:` is not a path). A plain path is
+checked as `<config dir>/<path>` and handed to the engine as an absolute
+path: the engine reads a path that starts with `file:` as a URI, and
+`./file:..%2Fx.db` joined to a relative config directory would start so.
+A `file:` URI is
 classified by `config.ParseSQLiteFileURI`, which both `Load` (the
 check) and `cli.sqliteDSNPath` (the path handed to the engine) use: a
 relative path component is checked as `<config dir>/<path>` and opened

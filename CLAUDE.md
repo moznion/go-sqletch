@@ -605,6 +605,8 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   `strings.ToLower`. devdb DSN
   is a file path resolved config-relative via `cli.sqliteDSNPath`
   (`:memory:`, absolute and in-memory `file:` URIs pass through; a
+  plain path is handed over ABSOLUTE — joined to a relative `cfg.Dir`,
+  `./file:..%2Fx.db` would start with `file:` and be read as a URI; a
   relative `file:` URI is rebuilt as `file:///<absolute path>` — never
   from a relative `cfg.Dir`, which SQLite reads as an authority and opens
   at the filesystem root; `config.ParseSQLiteFileURI` is the one
