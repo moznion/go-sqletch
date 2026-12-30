@@ -117,7 +117,64 @@ SELECT m.x FROM m JOIN t AS z ON true;
 `,
 		null: []string{"x"},
 	},
+	// ---- the absent row as a whole: every carrier of one of its columns ----
+	{
+		name: "insert_old_field_call",
+		src: `-- name: InsertOldFieldCall :one
+INSERT INTO t (id, v) VALUES (10, 'n') RETURNING v(old) AS old_v, v(new) AS new_v;
+`,
+		null: []string{"old_v"},
+	},
+	{
+		name: "delete_new_field_call",
+		src: `-- name: DeleteNewFieldCall :many
+DELETE FROM t WHERE id = 1 RETURNING v(new) AS new_v;
+`,
+		null: []string{"new_v"},
+	},
+	{
+		name: "insert_old_cast_field",
+		src: `-- name: InsertOldCastField :one
+INSERT INTO t (id, v) VALUES (10, 'n') RETURNING (old::t).v AS old_v;
+`,
+		null: []string{"old_v"},
+	},
+	{
+		name: "insert_old_whole_row",
+		src: `-- name: InsertOldWholeRow :one
+INSERT INTO t (id, v) VALUES (10, 'n') RETURNING old AS old_row, row_to_json(old) AS old_json, old IS NULL AS no_old;
+`,
+		null: []string{"old_row", "old_json"},
+	},
+	{
+		name: "insert_old_row_star",
+		src: `-- name: InsertOldRowStar :one
+INSERT INTO t (id, v) VALUES (10, 'n') RETURNING (old).*;
+`,
+		null: []string{"id", "v", "b"},
+	},
+	{
+		name: "delete_new_whole_row",
+		src: `-- name: DeleteNewWholeRow :many
+DELETE FROM t WHERE id = 1 RETURNING to_jsonb(new) ->> 'v' AS new_v, (SELECT x.v FROM (SELECT new.*) AS x) AS sub_v, (new::t).b AS new_b;
+`,
+		null: []string{"new_v", "sub_v", "new_b"},
+	},
 	// ---- positive: both rows exist, or the name is a relation ----
+	{
+		name: "update_whole_rows",
+		src: `-- name: UpdateWholeRows :many
+UPDATE t SET v = 'z' RETURNING v(old) AS old_v, (new::t).v AS new_v;
+`,
+		notNull: []string{"old_v", "new_v"},
+	},
+	{
+		name: "insert_target_named_old_whole_row",
+		src: `-- name: InsertTargetNamedOldWholeRow :one
+INSERT INTO t AS old (id, v) VALUES (10, 'n') RETURNING v(old) AS v, (old::t).b AS b;
+`,
+		notNull: []string{"v", "b"},
+	},
 	{
 		name: "update_old_and_new",
 		src: `-- name: UpdateOldNew :many
