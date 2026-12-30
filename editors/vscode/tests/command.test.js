@@ -38,14 +38,27 @@ test('the manifest keeps sqletch.path out of workspace settings', () => {
 
 test('the extension builds what it spawns only through serverOptions', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'extension.js'), 'utf8');
-  assert.ok(src.includes("serverOptions(cfg.inspect('path'), os.homedir())"));
+  assert.ok(src.includes("serverOptions(cfg.inspect('path'), os.homedir(), workspaceDir())"));
   assert.ok(!src.includes("cfg.get('path'"));
   assert.ok(!src.includes('command:'));
 });
 
 test('the server never starts in the workspace folder', () => {
-  const opts = serverOptions({ workspaceValue: './evil', globalValue: undefined }, '/home/someone');
+  const opts = serverOptions({ workspaceValue: './evil', globalValue: undefined }, '/home/someone', '/work/repo');
   assert.strictEqual(opts.command, 'sqletch');
-  assert.deepStrictEqual(opts.args, ['lsp']);
   assert.deepStrictEqual(opts.options, { cwd: '/home/someone' });
+});
+
+// The server finds sqletch.yaml through --config (default: relative to
+// its working directory). Away from the workspace folder it must be
+// told where the workspace's config is, or it serves no diagnostics.
+test('the server is given the config of the workspace folder', () => {
+  const opts = serverOptions({}, '/home/someone', '/work/repo');
+  assert.deepStrictEqual(opts.args, ['lsp', '--config', path.join('/work/repo', 'sqletch.yaml')]);
+});
+
+test('without a workspace folder the server gets no config path', () => {
+  for (const dir of [undefined, '']) {
+    assert.deepStrictEqual(serverOptions({}, '/home/someone', dir).args, ['lsp']);
+  }
 });

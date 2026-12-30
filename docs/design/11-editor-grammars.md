@@ -22,7 +22,9 @@ over SQL highlighting instead of re-implementing it**:
   `command.js`, which ignores workspace values) and is started in the
   user's home directory, so a bare command name is never looked up in
   the workspace folder: opening a SQL file of a cloned repository must
-  not run a program the repository names or holds.
+  not run a program the repository names or holds. The server finds
+  its project through `--config` alone, so the extension passes the
+  absolute path of the first workspace folder's `sqletch.yaml`.
 - **tree-sitter** (`editors/tree-sitter-sqletch`): a grammar that
   parses the *template structure* — query headers, construct blocks
   with their bodies, parameter references, directives — and treats SQL

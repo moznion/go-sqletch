@@ -1,6 +1,8 @@
 // Which binary the extension starts as the language server.
 'use strict';
 
+const path = require('node:path');
+
 const DEFAULT_COMMAND = 'sqletch';
 
 // serverCommand picks the command from what inspect('path') reports for
@@ -22,13 +24,23 @@ function serverCommand(inspected) {
 // directory is the user's home directory, never the workspace folder
 // the client would default to: on Windows a bare command name is looked
 // up in the working directory before PATH, so a sqletch.exe at the root
-// of a cloned repository would otherwise be the one that runs. The
-// server reads the workspace from the LSP initialize request and does
-// not depend on its working directory.
-function serverOptions(inspected, homeDir) {
+// of a cloned repository would otherwise be the one that runs.
+//
+// The server finds sqletch.yaml through --config, by default relative
+// to its working directory, and takes nothing about the workspace from
+// the LSP initialize request. Started elsewhere, it is therefore given
+// the absolute path of the workspace folder's config; the project's
+// own paths are resolved against that file's directory. Without a
+// workspace folder (a single file opened) there is no project to
+// analyze and the argument is left out.
+function serverOptions(inspected, homeDir, workspaceDir) {
+  const args = ['lsp'];
+  if (typeof workspaceDir === 'string' && workspaceDir !== '') {
+    args.push('--config', path.join(workspaceDir, 'sqletch.yaml'));
+  }
   return {
     command: serverCommand(inspected),
-    args: ['lsp'],
+    args,
     options: { cwd: homeDir },
   };
 }
