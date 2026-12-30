@@ -18,7 +18,12 @@ func TestReturningItems(t *testing.T) {
 		{"INSERT INTO t (id) VALUES (1) RETURNING old.*, *, new.*",
 			[]item{{Star: true, Old: true}, {Star: true}, {Star: true, New: true}}},
 		{"INSERT INTO t (id) VALUES (1) RETURNING (old).v, (new).*, (old.v), old",
-			[]item{{Old: true}, {Star: true, New: true}, {Old: true}, {}}},
+			[]item{{Old: true}, {Star: true, New: true}, {Old: true}, {Old: true}}},
+		// A whole row, whatever reads it.
+		{"INSERT INTO t (id) VALUES (1) RETURNING v(old), (old::t).v, row_to_json(old), old IS NULL, new",
+			[]item{{Old: true}, {Old: true}, {Old: true}, {Old: true}, {New: true}}},
+		{"DELETE FROM t RETURNING v(new), to_jsonb(new) ->> 'v', (SELECT x.v FROM (SELECT new.*) AS x), f(1, g(new))",
+			[]item{{New: true}, {New: true}, {New: true}, {New: true}}},
 		{`INSERT INTO t (id) VALUES (1) RETURNING "old".v, "OLD".v, public.old.v`,
 			[]item{{Old: true}, {}, {}}},
 		{"DELETE FROM t RETURNING coalesce(new.v, old.v), (SELECT new.v), new.v::text",
@@ -26,9 +31,17 @@ func TestReturningItems(t *testing.T) {
 		{"UPDATE t SET v = 1 RETURNING old.v AS new, new.v AS old",
 			[]item{{Old: true}, {New: true}}},
 
+		// A column of that name is reported unless it is qualified.
+		{"INSERT INTO t (id) VALUES (1) RETURNING old, t.old, t.new",
+			[]item{{Old: true}, {}, {}}},
+
 		// A relation of the statement takes the name.
 		{"INSERT INTO t AS old (id) VALUES (1) RETURNING old.v, new.v",
 			[]item{{}, {New: true}}},
+		{"INSERT INTO t AS old (id) VALUES (1) RETURNING v(old), (old::t).v, old",
+			[]item{{}, {}, {}}},
+		{"DELETE FROM t USING s AS new RETURNING v(new), new",
+			[]item{{}, {}}},
 		{"DELETE FROM t AS new RETURNING old.v, new.v",
 			[]item{{Old: true}, {}}},
 		{"DELETE FROM t USING new RETURNING new.v",

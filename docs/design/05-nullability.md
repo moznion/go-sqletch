@@ -638,8 +638,14 @@ statement does not have is all NULL, whatever the catalog declares:
 | DELETE | present | NULL |
 
 The facade reports, per RETURNING item, whether it reads `old` or `new`
-anywhere in its expression (`dialect.ReturningRows`; `old.c`, `old.*`,
-`(old).c`, quoted or not). PostgreSQL gives the two names their meaning
+anywhere in its expression (`dialect.ReturningRows`), quoted or not: as a
+qualifier (`old.c`, `old.*`) or as a name that stands alone, which can be
+the whole row. A whole row hands its columns on in many forms (`(old).c`,
+`c(old)`, `(old::t).c`, `row_to_json(old)`), and the server reports some
+of them with the table's column as their source, so the facade exempts no
+form of expression. It has no catalog: a column of the target table that
+is named `old` or `new` and is returned without a qualifier is reported
+too, which costs an `Option`. PostgreSQL gives the two names their meaning
 only when no relation of the statement has that name, so a target or a
 USING/FROM relation named `old` or `new` is that relation and is not
 reported; a relation inside an aliased join group is not visible under its
