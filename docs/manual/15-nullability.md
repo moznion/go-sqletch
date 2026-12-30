@@ -69,8 +69,12 @@ For each result column, in order:
    and `RETURNING new.col` of a `DELETE` are always nullable: the row
    before an insert and the row after a delete do not exist, and the
    server returns NULL for each of their columns. `old.*` or `new.*`
-   there makes every column of the statement nullable. In an `UPDATE`
-   both rows exist and the columns keep their verdict.
+   there makes every column of the statement nullable. The same holds
+   for every expression that reads the row as a whole, such as
+   `(old).col`, `col(old)` or `row_to_json(old)`, and for a column that
+   is itself named `old` or `new` and is returned without a qualifier
+   (write `tbl.old` to keep its verdict). In an `UPDATE` both rows exist
+   and the columns keep their verdict.
 3. **An unconditional `col IS NOT NULL` conjunct** in the WHERE clause
    makes that column non-null even when it would otherwise be nullable,
    because WHERE runs after the joins. "Unconditional" means skeleton

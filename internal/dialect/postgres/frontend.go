@@ -369,24 +369,21 @@ func isStarItem(val *pgquery.Node) bool {
 }
 
 // collectRowQualifiers appends the first name of every column reference
-// under m that can name a row: a qualifier (`old.c`, `old.*`), or a whole
-// reference that an indirection reads a field of (`(old).c`). A reference
-// of one name that stands alone is a column, or a row that has no source.
-// Subqueries are walked too: an extra name only costs an Option.
+// under m: a qualifier (`old.c`, `old.*`) or a name that stands alone,
+// which can be the whole row. A whole row hands its columns on in many
+// ways (`(old).c`, `c(old)`, `(old::t).c`, a function that takes the
+// row), and the server reports some of them with the table's column as
+// their source, so no form of expression is exempt. A column that has the
+// name of a row is appended too, and subqueries are walked: an extra name
+// only costs an Option.
 func collectRowQualifiers(m protoreflect.Message, out *[]string) {
-	first := func(cr *pgquery.ColumnRef, min int) {
-		if len(cr.GetFields()) >= min {
+	if cr, ok := m.Interface().(*pgquery.ColumnRef); ok {
+		if len(cr.GetFields()) > 0 {
 			if s := cr.Fields[0].GetString_(); s != nil {
 				*out = append(*out, s.Sval)
 			}
 		}
-	}
-	switch v := m.Interface().(type) {
-	case *pgquery.ColumnRef:
-		first(v, 2)
 		return
-	case *pgquery.A_Indirection:
-		first(v.Arg.GetColumnRef(), 1)
 	}
 	m.Range(func(fd protoreflect.FieldDescriptor, val protoreflect.Value) bool {
 		switch {

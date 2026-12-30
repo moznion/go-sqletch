@@ -271,7 +271,9 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   reports `old.c`/`new.c` with the target table as source, but `old` is all
   NULL for an INSERT (upserts included) and `new` for a DELETE.
   `dialect.ReturningRows` reports the items, `nullability.absentRows`
-  makes them nullable (a star in the list: the whole statement). A relation
+  makes them nullable (a star in the list: the whole statement). Every
+  reference counts, a name that stands alone included: a whole row hands
+  its columns on as `c(old)`, `(old::t).c`, a function argument. A relation
   of the statement named `old`/`new` is that relation. The suites run on
   PostgreSQL 16: `TestPostgres18ReturningOldNew` starts its own 18 server.
 - **Determinism everywhere**: byte-identical outputs for identical
