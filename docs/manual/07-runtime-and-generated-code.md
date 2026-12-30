@@ -229,6 +229,48 @@ plan, err = q.ExplainSearchUsers(ctx, arg, runtime.ExplainOptions{
 - The `Explain` methods are not in `Querier`, so existing mocks keep
   compiling. A query named `Explain<another query>` is SQLETCH310.
 
+## Checking the MySQL sql_mode
+
+sqletch verifies MySQL statements under the default `sql_mode`
+([Dialects — MySQL](04-dialects.md#mysql) lists the six modes that
+make the server parse a statement differently). A MySQL package has a
+method that tests the premise on a live session:
+
+```go
+db, err := sql.Open("mysql", dsn) // dsn sets sql_mode, see below
+q := gen.New(db)
+if err := q.CheckSQLMode(ctx); err != nil {
+	// errors.Is(err, runtime.ErrMySQLSQLMode): the message names the modes
+	log.Fatal(err)
+}
+```
+
+`CheckSQLMode` sends `SELECT @@SESSION.sql_mode` through the `Queries`
+value's `DBTX` and returns an error wrapping `runtime.ErrMySQLSQLMode`
+when the session has `ANSI_QUOTES`, `NO_BACKSLASH_ESCAPES`,
+`PIPES_AS_CONCAT`, `HIGH_NOT_PRECEDENCE`, `IGNORE_SPACE` or
+`REAL_AS_FLOAT`. Nothing
+calls it for you: `New` and the query methods send no extra statement.
+
+- **It answers for one session, at the time of the call.** A `*sql.DB`
+  is a pool; the call tests whichever connection the pool hands out,
+  and says nothing about the others or about a later
+  `SET SESSION sql_mode`.
+- To make the answer hold for the pool, give every connection the same
+  mode: put `sql_mode` in the DSN (go-sql-driver:
+  `?sql_mode=%27STRICT_TRANS_TABLES%2C…%27`, sent on every new
+  connection), then call `CheckSQLMode` once at startup. Without a
+  `sql_mode` in the DSN every connection starts from the server's
+  global value, which can change while the process runs.
+- To test a specific connection, call it on that connection:
+  `gen.New(conn).CheckSQLMode(ctx)` with a `*sql.Conn`, or
+  `q.WithTx(tx).CheckSQLMode(ctx)` inside a transaction.
+- Other errors (a closed pool, a canceled context) are returned
+  unchanged and do not wrap `runtime.ErrMySQLSQLMode`.
+- The method is not in `Querier`, so existing mocks keep compiling. A
+  query named `CheckSQLMode` is SQLETCH307 on every dialect.
+  PostgreSQL and SQLite packages have no such method.
+
 ## Nullability
 
 A row field is an `optional.Option[T]` when the column can be NULL in
@@ -253,7 +295,8 @@ doc, "API contract (v1)"):
   errors above, and the EXPLAIN types (`ExplainOptions`,
   `ExplainFormat`, `Plan`, `ErrExplainUnsupported`,
   `ErrExplainNoTx`, `ErrExplainRollback`,
-  `ErrExplainRollbackAbandoned`). Filter trees are values — build them in HTTP
+  `ErrExplainRollbackAbandoned`), and the MySQL sql_mode check
+  (`ErrMySQLSQLMode`, `MySQLParseModes`). Filter trees are values — build them in HTTP
   handlers or use-case layers and pass them down; the repository stays
   the only place that knows SQL.
 - **For generated code**: fragment tables, composers, caches. Public

@@ -25,12 +25,14 @@
 //     [ExplainFormat], [Plan], [SQLitePlanRow],
 //     [ErrExplainUnsupported], [ErrExplainNoTx], [ErrExplainRollback],
 //     [ErrExplainRollbackAbandoned],
-//     [ExplainRollbackTimeout].
+//     [ExplainRollbackTimeout]. So is the MySQL sql_mode check:
+//     [ErrMySQLSQLMode], [MySQLParseModes], [MySQLParseModesIn].
 //
 //   - The GENERATED-CODE CONTRACT — [Frag], [ShapeKey], [Bind],
 //     [Compose] and friends, [ComposedCache], [Expanded],
 //     [ExplainDialect], [ExplainStatement], [ExplainSavepoint],
-//     [ExplainRollback], [ExplainDetachedRollback], [SQLitePlan]. These are
+//     [ExplainRollback], [ExplainDetachedRollback], [SQLitePlan],
+//     [CheckMySQLSQLMode], [MySQLSQLModeQuery]. These are
 //     public only because generated code lives outside this module.
 //     They also follow Go API compatibility within v1, but their
 //     semantics are pinned to the sqletch compiler: after upgrading

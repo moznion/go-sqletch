@@ -1148,6 +1148,29 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
 - Read-only, no database: a warm check stays offline. Reported only
   when no target has an error. The LSP does not run it.
 
+## Known decisions: MySQL sql_mode check (design 06 §2.1, 04 §2.3)
+
+- sqletch reads MySQL statements under the default `sql_mode`.
+  `runtime.MySQLParseModes` is the CLOSED list of modes that change the
+  parse: ANSI_QUOTES, NO_BACKSLASH_ESCAPES, PIPES_AS_CONCAT,
+  HIGH_NOT_PRECEDENCE, IGNORE_SPACE, REAL_AS_FLOAT. A mode joins it
+  when the server's lexer or parser reads the same bytes as another
+  token, tree, function or type (REAL_AS_FLOAT: the type name REAL),
+  shown by an executed statement whose result differs
+  (`TestMySQLSQLModeChangesMeaning`, devdb, which also classifies every
+  8.4 mode); modes that act after the parse (values, errors) stay
+  out. Whole comma-separated names are matched, never substrings.
+- Generated MySQL packages carry `(*Queries).CheckSQLMode(ctx)`
+  (wraps `runtime.ErrMySQLSQLMode`). It is opt-in: never call it from
+  `New` or a query method, never add it to `Querier`. It proves one
+  session at one moment; the docs must not claim more (the pool rule is
+  "sql_mode in the DSN + check at startup"). `CheckSQLMode` is in
+  `queriesMethodNames` (SQLETCH307) for every dialect.
+- The dev database is held to the same list: `devdb.acquireMySQL`
+  refuses such a session before the reset AND after the schema
+  statements, which run on the oracle's session
+  (`*devdb.SQLModeError` → SQLETCH206 via `cli.sqlModeDiag`).
+
 ## Known decisions: server_version_file (design 07 §1.1)
 
 - Owner decision 2026-12-11: `server_version_file` reads the version

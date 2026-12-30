@@ -178,6 +178,29 @@ bindings of the running container, try the former fixed password, and
 search the output, the cache tree and the generated files of real runs
 for the password.
 
+### 2.3 MySQL session `sql_mode` (`SQLETCH206`)
+
+The oracle's answers are about the statement the server parsed. sqletch
+reads every MySQL statement under the default `sql_mode` (design 06
+§2.1 lists the modes that change the parse), so a dev database session
+with one of those modes would describe and plan other statements than
+the templates', and apply the schema files under another reading.
+
+`AcquireMySQL` therefore reads `@@SESSION.sql_mode` twice: directly
+after connecting — before the version check, the reset and the schema —
+and again after the last schema statement, because the schema files run
+on the session the oracle then describes on and can `SET` the mode.
+Either read returns `*devdb.SQLModeError` when
+`runtime.MySQLParseModesIn` finds a listed mode. After that the session
+mode cannot change: the oracle only prepares a rendering or executes
+`EXPLAIN` of it, neither of which executes a `SET`, and the server
+restores `sql_mode` when a stored routine returns. `cli.sqlModeDiag` maps it to `SQLETCH206` against
+`config.Path`, in `pipeline.Run` and `explain --analyze`. The
+connection (go-mysql) applies no session variables from the DSN, so the
+session mode is the server's global one; the container sqletch starts
+runs the default mode and always passes. The native oracle contacts no
+server and models the default mode.
+
 ## 3. `internal/cache` — committed cache
 
 Layout (path from config, default `.sqletch/cache/`, committed to VCS).

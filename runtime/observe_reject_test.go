@@ -29,8 +29,9 @@ var rejectSentinels = map[string]error{
 }
 
 // notRejections are the exported sentinels no composition returns: the
-// Explain methods return them and report nothing to the observer.
-var notRejections = []string{"ErrExplainNoTx", "ErrExplainRollback", "ErrExplainRollbackAbandoned", "ErrExplainUnsupported"}
+// Explain methods and CheckSQLMode return them and report nothing to the
+// observer.
+var notRejections = []string{"ErrExplainNoTx", "ErrExplainRollback", "ErrExplainRollbackAbandoned", "ErrExplainUnsupported", "ErrMySQLSQLMode"}
 
 // exportedErrSentinels lists the exported package-level Err variables
 // declared in the package's non-test sources.

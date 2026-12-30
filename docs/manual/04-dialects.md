@@ -52,16 +52,33 @@ compiler for free, and the generated driver flavor.
 - Generated code uses `database/sql`; bring any MySQL driver
   (`go-sql-driver/mysql` is the tested one; add `parseTime=true` for
   `time.Time` scans).
-- Templates are read under the default `sql_mode`: a backslash escapes
-  the next character inside a string, and `"` delimits a string. The
-  effective session `sql_mode` of every connection that executes
-  generated queries must exclude both `NO_BACKSLASH_ESCAPES` and
-  `ANSI_QUOTES`. Under either mode a string can end at another
-  character than the one sqletch read, so the server executes a
-  statement sqletch did not verify. The session value is what counts:
-  a connection pool's initializer or the DSN can override the server
-  default. Check it with `SELECT @@SESSION.sql_mode` on the connection
-  that runs the query.
+- Templates are read under the default `sql_mode`. The effective
+  session `sql_mode` of every connection that executes generated
+  queries must exclude the six modes that change how the server parses
+  a statement; with one of them the server executes a statement sqletch
+  did not verify:
+
+  | Mode | What the server reads differently |
+  |---|---|
+  | `ANSI_QUOTES` | `"…"` is an identifier, not a string |
+  | `NO_BACKSLASH_ESCAPES` | a backslash does not escape the next character, so a string ends at another quote |
+  | `PIPES_AS_CONCAT` | `\|\|` is string concatenation, not `OR` |
+  | `HIGH_NOT_PRECEDENCE` | `NOT a BETWEEN b AND c` is `(NOT a) BETWEEN b AND c` |
+  | `IGNORE_SPACE` | `count (x)`, with a space, is the built-in function even when a stored function of that name exists |
+  | `REAL_AS_FLOAT` | the type name `REAL` (`CAST(x AS REAL)`, a column type) is `FLOAT`, not `DOUBLE` |
+
+  The combination mode `ANSI` contains four of them. The session value
+  is what counts: a connection pool's initializer or the DSN can
+  override the server default. The generated `CheckSQLMode` method
+  refuses a session that has one
+  ([Checking the MySQL sql_mode](07-runtime-and-generated-code.md#checking-the-mysql-sql_mode)).
+- The dev database is held to the same rule. Its connection takes the
+  session `sql_mode` from the server's global value (session variables
+  in `database.dsn` are not applied); when that value has one of the
+  six modes, or a schema file sets one, nothing is described and the
+  run fails with SQLETCH206.
+  The container sqletch starts for an empty `dsn` runs the default
+  mode.
 
 ### The native oracle backend (`database.oracle: native`)
 

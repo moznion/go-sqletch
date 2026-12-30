@@ -34,9 +34,9 @@ var rejectSentinels = map[string]error{
 	"ErrShapeNotExpanded": runtime.ErrShapeNotExpanded,
 }
 
-// notRejections are returned by the Explain methods only, which report
-// nothing to the observer.
-var notRejections = []string{"ErrExplainNoTx", "ErrExplainRollback", "ErrExplainRollbackAbandoned", "ErrExplainUnsupported"}
+// notRejections are returned by the Explain methods and CheckSQLMode
+// only, which report nothing to the observer.
+var notRejections = []string{"ErrExplainNoTx", "ErrExplainRollback", "ErrExplainRollbackAbandoned", "ErrExplainUnsupported", "ErrMySQLSQLMode"}
 
 // runtimeDir is the runtime package this module builds against (the
 // replace directive in go.mod).
