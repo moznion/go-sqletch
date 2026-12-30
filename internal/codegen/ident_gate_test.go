@@ -72,7 +72,7 @@ t.tenant_id = :scope_tenant_id
 		t.Fatalf("generate: %+v", diags)
 	}
 	src := string(files["pick.sql.gen.go"])
-	if !strings.Contains(src, "runtimeArg runtime.Tree") {
+	if !strings.Contains(src, "runtimeArg PickRuntime") {
 		t.Errorf("required tree arg not renamed away from the runtime import\n----\n%s", src)
 	}
 	if regexp.MustCompile(`\bruntime runtime\.Tree\b`).MatchString(src) {
@@ -352,4 +352,11 @@ func goBuildGenerated(t *testing.T, pkgs map[string]map[string][]byte, gcflags .
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GOFLAGS=-mod=readonly", "GOPROXY=off")
 	return cmd.CombinedOutput()
+}
+
+// buildGeneratedOutput is goBuildGenerated with the output as a string.
+func buildGeneratedOutput(t *testing.T, pkgs map[string]map[string][]byte) (string, error) {
+	t.Helper()
+	out, err := goBuildGenerated(t, pkgs)
+	return string(out), err
 }

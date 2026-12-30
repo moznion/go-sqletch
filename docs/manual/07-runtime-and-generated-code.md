@@ -28,7 +28,7 @@ rows, err := q.SearchUsers(ctx, gen.SearchUsersParams{...})
   [go-optional](https://github.com/moznion/go-optional) `Option[T]`
   (`None` binds NULL; guarded ones nest as `Omittable[Option[T]]`);
   `@choose` is an enum; `@order-by` a key-constant slice; `@in` a
-  slice; `@filter-tree` a `*runtime.Tree`.
+  slice; `@filter-tree` the query's own tree type, `<Query><Param>`.
 - Row structs: one field per result column; nullable columns are
   `optional.Option[T]` fields (see nullability below). The scan path
   still hands the driver plain `*T` destinations and converts with
@@ -167,8 +167,7 @@ nullable, and the rewrites that avoid an override are in
 `github.com/moznion/go-sqletch/runtime` has two faces (see its package
 doc, "API contract (v1)"):
 
-- **For you**: `Tree`, `And`/`Or`, the generated predicate
-  constructors and `<Query>Unscoped()`, `TreeCaps`, the sentinel
+- **For you**: `TreeCaps`, the sentinel
   errors above, and the EXPLAIN types (`ExplainOptions`,
   `ExplainFormat`, `Plan`, `ErrExplainUnsupported`,
   `ErrExplainNoTx`). Filter trees are values — build them in HTTP
