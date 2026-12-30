@@ -107,6 +107,26 @@ func TestLexer_TokenBoundaries(t *testing.T) {
 			},
 		},
 		{
+			// Every spelling the engine reads as a bind variable
+			// (tokenize.c CC_DOLLAR / CC_VARALPHA): the scanner refuses
+			// the token kind, so none can reach the engine unbound.
+			name: "engine variables other than a sqletch :name",
+			src:  "$1 $a$b @x @1 :1 :1a a$b a@b $ @",
+			want: []wantTok{
+				{dialect.KindPositionalParam, "$1"},
+				{dialect.KindPositionalParam, "$a$b"},
+				{dialect.KindPositionalParam, "@x"},
+				{dialect.KindPositionalParam, "@1"},
+				{dialect.KindPositionalParam, ":1"},
+				{dialect.KindPositionalParam, ":1a"},
+				{dialect.KindIdent, "a$b"},
+				{dialect.KindIdent, "a"},
+				{dialect.KindPositionalParam, "@b"},
+				{dialect.KindOther, "$"},
+				{dialect.KindOperator, "@"},
+			},
+		},
+		{
 			name: "dash-dash comments need no whitespace",
 			src:  "1--2\n3",
 			want: []wantTok{
@@ -155,16 +175,6 @@ func TestLexer_TokenBoundaries(t *testing.T) {
 				{dialect.KindRParen, ")"},
 				{dialect.KindComma, ","},
 				{dialect.KindSemicolon, ";"},
-			},
-		},
-		{
-			name: "native at and dollar params lex as boundaries",
-			src:  "@x $y",
-			want: []wantTok{
-				{dialect.KindOperator, "@"},
-				{dialect.KindIdent, "x"},
-				{dialect.KindOther, "$"},
-				{dialect.KindIdent, "y"},
 			},
 		},
 	}
@@ -259,7 +269,8 @@ func TestLexer_NumericLiteralsMatchSQLite(t *testing.T) {
 // SQLite's IdChar admits `$` after the first character (tokenize.c;
 // the engine runs `SELECT a$b FROM t`, `AS x$$y`, `AS x$1`), so an
 // unquoted identifier continues through it. A leading `$` is still not
-// an identifier (it opens an engine variable), and a sqletch `:name`
+// an identifier: it opens an engine variable, which shares the token
+// kind the scanner refuses. A sqletch `:name`
 // parameter still ends before `$` — the template parameter grammar is
 // sqletch's own, the same on every dialect.
 func TestLexer_DollarInIdentifierMatchesSQLite(t *testing.T) {
@@ -270,8 +281,8 @@ func TestLexer_DollarInIdentifierMatchesSQLite(t *testing.T) {
 		{"a$b x$$y x$1 é$", []wantTok{{dialect.KindIdent, "a$b"}, {dialect.KindIdent, "x$$y"}, {dialect.KindIdent, "x$1"}, {dialect.KindIdent, "é$"}}},
 		{"t.a$b", []wantTok{{dialect.KindIdent, "t"}, {dialect.KindOther, "."}, {dialect.KindIdent, "a$b"}}},
 		{"x$'ab'", []wantTok{{dialect.KindIdent, "x$"}, {dialect.KindString, "'ab'"}}},
-		{"$a", []wantTok{{dialect.KindOther, "$"}, {dialect.KindIdent, "a"}}},
-		{":p$x", []wantTok{{dialect.KindParamRef, ":p"}, {dialect.KindOther, "$"}, {dialect.KindIdent, "x"}}},
+		{"$a", []wantTok{{dialect.KindPositionalParam, "$a"}}},
+		{":p$x", []wantTok{{dialect.KindParamRef, ":p"}, {dialect.KindPositionalParam, "$x"}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.src, func(t *testing.T) {

@@ -41,8 +41,9 @@ func TestAgentSkillOnPostgres(t *testing.T) {
 	}
 
 	dsn, cleanup, err := devdb.AcquireDSN(ctx, devdb.Config{
-		DSN:           os.Getenv("SQLETCH_TEST_DSN"),
-		ServerVersion: "16",
+		DSN:              os.Getenv("SQLETCH_TEST_DSN"),
+		AllowDestructive: true,
+		ServerVersion:    "16",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -110,6 +111,7 @@ import (
 
 	"github.com/moznion/go-optional"
 	"github.com/moznion/go-sqletch"
+	"github.com/moznion/go-sqletch/runtime"
 
 	"sqletchgen/gen"
 )

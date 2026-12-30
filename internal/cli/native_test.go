@@ -156,6 +156,7 @@ func TestRun_NativeDDLRefusalIsSQLETCH215(t *testing.T) {
 func TestRun_NativeExhaustiveSaysWhatItProves(t *testing.T) {
 	dir := t.TempDir()
 	cfg := writeNativeMySQLProject(t, dir, nativeCLISchema, nativeCLIQuery)
+	mustGenerate(t, cfg)
 	res, err := Run(context.Background(), cfg, ModeCheckExhaustive, RunOptions{})
 	if err != nil {
 		t.Fatal(err)

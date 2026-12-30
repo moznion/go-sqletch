@@ -87,6 +87,12 @@ type RelRef struct {
 	// relation is; 0 for any other relation. An alias cannot identify it: two
 	// items can have the same one, or none. Only the PostgreSQL facade sets it.
 	Derived int
+	// ArgRefs holds the byte locations of the column references inside the
+	// arguments of this table function (`jsonb_each(to_jsonb(o)) AS e`).
+	// The function's own output columns are not visible there, so it
+	// cannot be what such a reference reads. Only the PostgreSQL facade
+	// sets it.
+	ArgRefs []int
 }
 
 // TableRef is one base-table name referenced anywhere in the
@@ -142,6 +148,27 @@ type StrayAggregator interface {
 	HasStrayAggregate() bool
 }
 
+// ReturningRows is an optional Tree capability, for an engine whose RETURNING
+// list can read the row before and the row after the change (PostgreSQL 18
+// `old` and `new`). The row a statement does not have is all NULL, and the
+// engine reports its columns with the target table as their source like any
+// other column (design 05 §3b). A Tree without it has no such references.
+type ReturningRows interface {
+	// ReturningItems returns one entry per item of the statement's own
+	// RETURNING list, in order; nil without one.
+	ReturningItems() []ReturningItem
+}
+
+// ReturningItem is one item of a RETURNING list (ReturningRows).
+type ReturningItem struct {
+	// Star: the item is a star and returns any number of columns.
+	Star bool
+	// Old and New report that the item reads the row before or after the
+	// change, anywhere in its expression. A qualifier that names a relation
+	// of the statement is that relation and is not reported.
+	Old, New bool
+}
+
 // UnsettledQualifiers is an optional Tree capability: the qualifiers whose
 // meaning Relations does not settle. Only the SQLite facade has it: SQLite
 // accepts several FROM items of one name. On PostgreSQL
@@ -151,6 +178,48 @@ type UnsettledQualifiers interface {
 	// alias of every aliased join group, the names of the relations that the
 	// alias hides, and the name of every table function without an alias.
 	UnsettledQualifiers() []string
+}
+
+// OutputRef is one ORDER BY or GROUP BY item that reads a result column
+// which is a parameter without a cast (see UntypedOutputReader).
+type OutputRef struct {
+	Loc int // byte offset of the item in the parsed SQL
+	// End is the offset just past the item as it is written, by the
+	// engine's own token boundaries: one name, however it is spelled
+	// (`U&"\003Fcolumn\003F"` is one identifier, its UESCAPE clause
+	// included), or one integer with the signs and parentheses the engine
+	// folds into it (`-(-1)`). 0 when the facade cannot tell.
+	End int
+	// Param is the number of the placeholder that the result column is
+	// (1 for $1).
+	Param int
+	// ImplicitName is set when the item names the column by the name the
+	// engine gives a parameter without an alias: that name, spelled so
+	// that it can follow AS (PostgreSQL `"?column?"`). A cast changes the
+	// column's name, so the fix needs this alias as well. It is the
+	// facade's spelling, not the item's: an item can spell the name in a
+	// form that is several tokens (`U&"\003Fcolumn\003F"`).
+	ImplicitName string
+}
+
+// UntypedOutputReader is an optional Tree capability, for an engine that
+// infers parameter types and lets ORDER BY and GROUP BY read a result
+// column by its name or position. PostgreSQL gives a result column that
+// is nothing but a parameter (`SELECT $1 AS v`) the type text as soon as
+// such an item reads it, and otherwise leaves the type to the clauses
+// analyzed later (LIMIT, OFFSET). An item that is not in every shape
+// therefore makes the parameter's type depend on the shape. Only the
+// PostgreSQL facade has it: the other dialects take parameter types from
+// annotations.
+type UntypedOutputReader interface {
+	// UntypedOutputRefs returns the items of the statement's own ORDER BY
+	// and GROUP BY, grouping sets included, that are a bare name or an
+	// integer and may read such a result column. It over-reports where the
+	// tree does not settle the reading: a GROUP BY name that is also a
+	// column of the FROM clause, and a position behind a star. The query
+	// of an INSERT … SELECT counts as the statement's own. nil for a set
+	// operation, which types its columns before the ORDER BY.
+	UntypedOutputRefs() []OutputRef
 }
 
 // CTEDef is one WITH-list definition.
@@ -188,12 +257,20 @@ const (
 	StmtDelete
 )
 
-// ColRef is one column reference anywhere in the statement.
+// ColRef is one reference to a column or to a relation anywhere in the
+// statement: a column reference, `alias.*`, or an entry of the
+// statement's own locking clause (Relation).
 type ColRef struct {
 	Fields     []string // qualified parts, e.g. ["u", "id"] or ["id"]
-	Star       bool     // reference ends in * (e.g. u.*)
-	Loc        int      // byte offset in the parsed SQL
+	Star       bool     // reference ends in * (e.g. u.*); Fields is the part before it
+	Loc        int      // byte offset in the parsed SQL (-1 when the facade cannot tell)
 	InSubquery bool     // inside a sublink/derived table/CTE scope
+	// Relation marks an entry of the table list of the statement's own
+	// locking clause (`FOR UPDATE OF o`): Fields names a relation of the
+	// statement's FROM clause (the alias when it has one), never a
+	// column. A locking clause inside a subquery names only that
+	// subquery's relations and is not reported.
+	Relation bool
 	// ScopeAliases is the set of effective relation names (alias if
 	// present, else table name) introduced by the subquery scope(s)
 	// ENCLOSING this reference — the union across every enclosing
@@ -221,12 +298,32 @@ type ColumnOrigin struct {
 	Casts []string
 }
 
+// NullabilityBuiltins returns, sorted, every builtin function name under
+// which the nullability analyzer grants a non-null verdict
+// (TargetItem.FuncName: the total functions and the strict aggregates,
+// design 05 §2b). On an engine whose overload resolution lets a user
+// function of such a name win an unqualified call (PostgreSQL), the
+// snapshot records which of these names a user function carries
+// (cache.Catalog.ShadowedBuiltins), and the analyzer grants nothing
+// under a recorded name.
+func NullabilityBuiltins() []string {
+	return []string{"avg", "count", "max", "min", "now", "sum"}
+}
+
 // TargetItem is one projection entry.
 type TargetItem struct {
 	Name      string // output alias ("" if none)
 	Star      bool   // item is * or qualifier.*
 	Qualifier string // "u" for u.*; "" for bare *
 	FuncName  string // builtin-lookup key when the item is a bare call: the name as the engine matches builtins (PG exact post-parse, MySQL/SQLite ASCII-lowered) — never a Go Unicode fold
+	// FieldCall marks a call the engine reads as a field selection when no
+	// function of that name takes the argument: PostgreSQL resolves f(x)
+	// to x.f for a row-valued x with a field f. Set for an unqualified
+	// call with exactly one argument and nothing else (no DISTINCT, ORDER
+	// BY, FILTER, OVER, VARIADIC, argument name or star). A builtin's
+	// guarantee then holds only when the builtin takes the argument
+	// (design 05 §2b). MySQL and SQLite have no such reading.
+	FieldCall bool
 	// Total marks an expression that can never evaluate to NULL
 	// regardless of data: a non-NULL literal, EXISTS, an IS [NOT]
 	// NULL / boolean test, a non-null value function, a cast of a
@@ -306,6 +403,14 @@ type Tree interface {
 	// OrderByLocs returns byte locations of statement-level ORDER BY
 	// item expressions.
 	OrderByLocs() []int
+	// OrderByNameLocs and GroupByNameLocs return the byte locations of
+	// the statement-level ORDER BY / GROUP BY items that are one
+	// unqualified name and nothing else (parentheses around it apart):
+	// the positions where an engine can read a bare name as an output
+	// column. An item inside an expression, a grouping set or a window
+	// definition is not reported.
+	OrderByNameLocs() []int
+	GroupByNameLocs() []int
 	HasDistinctOn() bool
 	HasLockingClause() bool
 	// HasFetchWithTies reports FETCH FIRST … WITH TIES, which makes

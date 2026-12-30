@@ -13,11 +13,9 @@
 // Two audiences share this package:
 //
 //   - The USER API — what application code is expected to touch:
-//     [Tree] and its constructors ([And], [Or], [Unscoped]; the typed
-//     per-predicate constructors are generated into your package),
-//     [TreeCaps], and the sentinel errors [ErrFilterRequired],
+//     [TreeCaps] and the sentinel errors [ErrFilterRequired],
 //     [ErrChooseRequired], [ErrOrderKey], [ErrTreeTooLarge],
-//     [ErrTreePredicate], [ErrTreeArity]. These follow Go API
+//     [ErrTreePredicate], [ErrTreeArity], [ErrTreeEmptyOr]. These follow Go API
 //     compatibility for all v1 releases.
 //
 //     The observability surface — [Observer], [CacheStats],
@@ -25,11 +23,16 @@
 //     [ComposedCache] methods (design doc 18) — is USER API too, as
 //     is the EXPLAIN surface (design doc 22): [ExplainOptions],
 //     [ExplainFormat], [Plan], [SQLitePlanRow],
-//     [ErrExplainUnsupported], [ErrExplainNoTx].
+//     [ErrExplainUnsupported], [ErrExplainNoTx], [ErrExplainRollback],
+//     [ErrExplainRollbackAbandoned],
+//     [ExplainRollbackTimeout]. So is the MySQL sql_mode check:
+//     [ErrMySQLSQLMode], [MySQLParseModes], [MySQLParseModesIn].
 //
 //   - The GENERATED-CODE CONTRACT — [Frag], [ShapeKey], [Bind],
 //     [Compose] and friends, [ComposedCache], [Expanded],
-//     [ExplainDialect], [ExplainStatement], [SQLitePlan]. These are
+//     [ExplainDialect], [ExplainStatement], [ExplainSavepoint],
+//     [ExplainRollback], [ExplainDetachedRollback], [SQLitePlan],
+//     [CheckMySQLSQLMode], [MySQLSQLModeQuery]. These are
 //     public only because generated code lives outside this module.
 //     They also follow Go API compatibility within v1, but their
 //     semantics are pinned to the sqletch compiler: after upgrading
@@ -634,6 +637,45 @@ func OrderSeq[T ~int](vals []T, numKeys int) ([]uint8, error) {
 		seq = append(seq, uint8(e))
 	}
 	return seq, nil
+}
+
+// OrderDirection is the direction argument of a generated @order-by
+// key-chain function (design 27): Asc or Desc.
+type OrderDirection bool
+
+const (
+	Asc  OrderDirection = false
+	Desc OrderDirection = true
+)
+
+// OrderKeyFree and OrderKeyUsed are the two states of one key in the
+// type of a generated @order-by key chain: one type argument per key
+// says whether that key can still be selected. They carry no data.
+type (
+	OrderKeyFree struct{}
+	OrderKeyUsed struct{}
+)
+
+// OrderKeyState constrains a key chain's type parameters to the two
+// states.
+type OrderKeyState interface {
+	OrderKeyFree | OrderKeyUsed
+}
+
+// OrderChainAppend is the body of a generated @order-by key-chain
+// function: it returns keys followed by the selected key's element —
+// asc, or asc+1 (the generated Desc constant) when d is Desc. The
+// result never shares memory with keys, so two chains continued from
+// one prefix stay independent.
+func OrderChainAppend[K ~int](keys []K, asc K, d OrderDirection) []K {
+	e := asc
+	if d == Desc {
+		e = asc + 1
+	}
+	out := make([]K, len(keys)+1)
+	copy(out, keys)
+	out[len(keys)] = e
+	return out
 }
 
 // BuildArgs selects the bind values for a shape from the flattened

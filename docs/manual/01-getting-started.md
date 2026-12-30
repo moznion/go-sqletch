@@ -90,7 +90,7 @@ parameters.
 
 ```console
 $ sqletch generate     # verify everything, emit gen/
-$ sqletch check        # verify only (CI)
+$ sqletch check        # verify only, and that gen/ is current (CI)
 $ sqletch fmt          # canonicalize construct layout, insert anchors
 $ sqletch explain      # per-query guards, shapes, types
 ```
@@ -107,6 +107,12 @@ database for unchanged queries:
 $ sqletch check
 sqletch: 6 queries ok (oracle cache: 10 hits, 0 misses; offline: yes)
 ```
+
+**Commit the generated package too.** `check` compares it with what
+`generate` would write and fails (SQLETCH323) when a file is out of
+date, missing or left over, so code generated before the last template,
+schema or config change cannot pass CI. Run `generate` before the
+first `check`.
 
 The tree is meant to be read in review, so every file is named after
 what it is — one entry per verified rendering of a query, under the

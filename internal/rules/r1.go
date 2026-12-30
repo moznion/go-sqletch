@@ -125,11 +125,13 @@ func CheckR1(profile dialect.LexerProfile, fe dialect.Frontend,
 			}
 		}
 	}
+	untypedSeen := map[int]bool{}
 	for i, r := range rs {
 		if trees[i] == nil {
 			continue
 		}
 		diags = append(diags, checkOrderByContainment(trees[i], r)...)
+		diags = append(diags, checkUntypedOutputRefs(profile, trees[i], r, untypedSeen)...)
 	}
 
 	// @filter-tree conjunct membership runs on the empty-tree rendering
@@ -207,6 +209,16 @@ func probeOrderKeys(profile dialect.LexerProfile, fe dialect.Frontend,
 		if err := fe.ProbeOrderByKey(rewriteParams(profile, k.Body)); err != nil {
 			diags = append(diags, diagnostics.Errorf(diagnostics.CodeNodeIncomplete, k.Span,
 				"@key body must be exactly one sort key (R1): %s", probeMsg(err)))
+			continue
+		}
+		// The descending form is what the runtime composes for a key
+		// the caller marks Desc (ast.Render and runtime.Compose append
+		// the same text). Only the ascending form is in a verified
+		// rendering, so it is probed here.
+		if err := fe.ProbeOrderByKey(rewriteParams(profile, k.Body) + " DESC"); err != nil {
+			diags = append(diags, diagnostics.Errorf(diagnostics.CodeNodeIncomplete, k.Span,
+				"@key body must be a sort expression without a direction (R1): the caller chooses the direction, and for a descending key sqletch appends DESC, which this body does not accept").
+				WithHint("remove ASC / DESC / NULLS FIRST / NULLS LAST / USING from the @key body; for a fixed direction or NULLS placement use @choose with whole ORDER BY clauses"))
 		}
 	}
 	if o.Default != nil && o.Default.Body != "" {

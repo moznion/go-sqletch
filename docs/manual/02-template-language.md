@@ -127,7 +127,9 @@ You never declare this — it follows from where the parameter binds:
 | only inside fragments guarded by *itself* | **optional**, Omittable (`Status sqletch.Omittable[string]`) — the zero value omits the fragment |
 | only inside fragments guarded by *other* parameters | required; the value is simply unused when those fragments are off |
 | only inside `@choose` cases / `@order-by` keys | required; unused when that case/key is not selected |
-| only in a `@when` condition (never in SQL) | required, typed by the literal |
+| only in a `@when` condition (never in SQL), no `-- @param` annotation | required, typed by the literal |
+| in a `@when` condition, and in SQL or with a `-- @param` annotation | required, typed by the SQL type; the literal must agree with it ([§5](#5-when--value-conditioned-fragments)) |
+| only inside `@predicate` bodies | no field: an argument of the predicate's constructor. It cannot be a guard parameter (`SQLETCH112`) |
 
 Two consequences worth internalising:
 
@@ -258,6 +260,25 @@ joins, PATCH-style updates, cursor pagination.
   <one complete node>
 @endif
 ```
+
+The node ends at `@endif`. The statement continues there with the
+next item of the same list or with the next clause, never with text
+that extends the fragment (`SQLETCH008`): after `@endif IS NOT TRUE`
+the operator would apply to the fragment when the parameter is present
+and to the conjunct before it when it is absent.
+
+| Fragment | What may follow `@endif` |
+|---|---|
+| `WHERE`/`HAVING` conjunct | `AND`, the next clause (`GROUP BY`, `ORDER BY`, `LIMIT`, `UNION`, `RETURNING`, …), `;` |
+| Join | the next join, `,` and the next table, `WHERE` or a later clause, `;` |
+| `SET` item | `,`, `WHERE`, `FROM`, `RETURNING`, `ORDER BY`, `LIMIT`, `;` |
+| `INSERT` column or value | `)` |
+
+Another construct may follow directly, except an inline `@in`. After
+an optional join that has no `ON`/`USING` (`CROSS JOIN v`), a keyword
+the dialect does not reserve (such as `OFFSET` on MySQL and SQLite)
+is refused too, because the engine would read it as an alias. The same
+holds for `@when` … `@end`.
 
 ### 4a. Optional WHERE conjunct
 
@@ -401,6 +422,19 @@ JOIN organization_users AS ou ON ou.user_id = u.id
 WHERE TRUE
   AND organization_id = :organization_id   -- SQLETCH115: resolves to ou.organization_id
 ```
+
+A reference to the relation itself counts as well: its row on
+PostgreSQL (`ou IS NOT NULL`, `count(ou)`, `to_jsonb(ou)`,
+`(ou).user_id`, `row_to_json(ou.*)`) and its name in a locking clause
+(`FOR UPDATE OF ou`).
+
+Two forms of the row reference are not detected: a bare `ou` inside a
+subquery (`EXISTS (SELECT 1 FROM t WHERE t.id = (ou).user_id)`), and a
+bare `ou` in a query that also joins, unconditionally, a relation whose
+column names sqletch does not know (a CTE, a table function, a derived
+table with `*` or an unnamed expression, a relation with a column alias
+list). The shape without the join then fails to prepare at run time;
+`sqletch check --exhaustive` prepares every shape and reports it.
 
 ### 4c. Optional `SET` item (PATCH semantics)
 
@@ -547,8 +581,34 @@ against a compile-time literal, evaluated in Go before any SQL is sent.
 ```
 
 Literals are strings (`'…'`, with `''` escapes), integers, or booleans.
-The literal fixes the parameter's Go type; the parameter does not need
-to bind in SQL at all — this is the sanctioned *pure control parameter*.
+The parameter does not need to bind in SQL at all — this is the
+sanctioned *pure control parameter*. A parameter that neither binds in
+SQL nor has a `-- @param` annotation takes its Go type from the
+literal.
+A parameter has one Go type, so every `@when` literal compared with it
+in a query must be of one kind: `@when(mode = 'a')` beside
+`@when(mode = 1)` is `SQLETCH025`. Use one kind, or a separate
+parameter.
+
+A `@when` parameter that also binds in SQL (`:param`) takes the Go type
+of its SQL type instead (inferred on PostgreSQL, from `-- @param` on
+MySQL and SQLite). So does a parameter that never binds but has a
+`-- @param` annotation: the annotation gives the type. The generated
+code compares that value with the
+literal. The literal must agree with it, otherwise `sqletch check`
+reports SQLETCH211:
+
+| Go type of the parameter | Literal that agrees |
+|--------------------------|---------------------|
+| `string` (text types, PostgreSQL `uuid`) | string |
+| `bool` | boolean |
+| integer types | integer that fits the type (`smallint`: at most 32767) |
+| `float32`, `float64` (also PostgreSQL `numeric`, MySQL `decimal`) | integer |
+| anything else (`[]byte`, `time.Time`, enums, `@in` lists) | none |
+
+MySQL `BOOLEAN` is `TINYINT(1)`, an `int8`: compare it with `0` or `1`.
+When no literal agrees, compare a separate control parameter in `@when`
+and keep the bound parameter for the SQL.
 
 **Template**
 
@@ -780,7 +840,7 @@ past any hand-written query.
 ```
 @order-by(param)
 @key(name)
-  <sort expression>       -- no ORDER BY keyword, no ASC/DESC
+  <sort expression>       -- no ORDER BY keyword, no ASC/DESC/NULLS (SQLETCH102)
 @key(other)
   <sort expression>
 @default
@@ -858,6 +918,35 @@ The caller's key order is honoured — the one sanctioned reordering in
 the whole composition model. A key selected twice (in either direction)
 returns `runtime.ErrOrderKey` before any SQL is sent.
 
+### Key chains: selections fixed in the source
+
+When the selection is written in the source rather than computed, use
+the block's key chain. It generates one function per key; each adds
+its key to the selection and can be applied once, so selecting a key
+twice is a compile error instead of `runtime.ErrOrderKey`.
+
+```go
+rows, err := q.ListUsersSorted(ctx, gen.ListUsersSortedParams{
+    Sort: gen.ListUsersSortedSortByCreatedAt(
+        gen.ListUsersSortedSortByEmail(gen.NewListUsersSortedSortOrder(), runtime.Asc),
+        runtime.Desc,
+    ).Keys(), // ORDER BY u.email, u.created_at DESC
+    Limit: 20,
+})
+```
+
+| Generated | Name |
+|-----------|------|
+| start an empty selection | `New<Query><Param>Order()` |
+| add a key (first priority innermost) | `<Query><Param>By<Key>(chain, runtime.Asc \| runtime.Desc)` |
+| the slice for the params struct | `chain.Keys()` — nil when no key is selected, which selects `@default` |
+
+The chain's type records which keys it holds
+(`ListUsersSortedSortOrder[runtime.OrderKeyFree, runtime.OrderKeyUsed]`
+after `email`), so it changes with every key and cannot be built in a
+loop. A selection that depends on run-time input — a data grid's sort
+state — stays a `[]<Query><Param>Key` slice.
+
 ### Constraints
 
 - Statement-level `ORDER BY` only.
@@ -869,6 +958,19 @@ returns `runtime.ErrOrderKey` before any SQL is sent.
   verified whole.
 - `FETCH FIRST … WITH TIES` makes `ORDER BY` mandatory, so a `@default`
   is required (`SQLETCH123`).
+- On PostgreSQL a key (or a `@default` item) may not read a result
+  column that is a parameter without a cast, by name or by position
+  (`SQLETCH135`). With `SELECT :q AS v`, the key `v` makes the server
+  type `:q` as text; without the key, a later `LIMIT :q` makes it
+  `bigint`, and that shape fails. Write `:q::text AS v`; the parameter
+  is then text in every shape, so the `LIMIT` takes a cast of its own,
+  `LIMIT :q::bigint`. The same holds
+  for the `ORDER BY` and `GROUP BY` cases of a `@choose`, for a
+  parameter without an alias that is sorted by as `"?column?"`, and for
+  a `GROUP BY` item inside a row or a grouping set
+  (`GROUP BY (v, u.id)`, `ROLLUP (v)`). A cast alone renames a column
+  without an alias, so there keep the name the key reads:
+  `:q::text AS "?column?"`.
 
 ---
 
@@ -907,33 +1009,80 @@ o.created_at >= :from AND o.created_at < :to
 ORDER BY o.id DESC;
 ```
 
-**Go** — one constructor per predicate, plus `And` / `Or` / `Unscoped`
+**Go** — the query's tree type, one constructor per predicate, plus `And` / `Or` / `Unscoped`
 
 ```go
-func ListOrdersTenant(tenantID int64) runtime.Tree
-func ListOrdersStatusEq(status string) runtime.Tree
-func ListOrdersCreatedIn(from, to time.Time) runtime.Tree
-func ListOrdersUnscoped() runtime.Tree   // renders TRUE — the explicit opt-out
+type ListOrdersScope struct{ /* opaque */ }   // <Query><Param>
+
+func ListOrdersTenant(tenantID int64) ListOrdersScope
+func ListOrdersStatusEq(status string) ListOrdersScope
+func ListOrdersCreatedIn(from, to time.Time) ListOrdersScope
+func ListOrdersUnscoped() ListOrdersScope   // renders TRUE — the explicit opt-out
 
 // The tree is an argument of a value type, so both ways of forgetting
 // it are refused by the compiler: omitting it is "not enough arguments",
-// and `nil` is not a runtime.Tree.
+// and `nil` is not a ListOrdersScope.
 func (q *Queries) ListOrders(
     ctx context.Context,
-    scope runtime.Tree,           // @filter-tree!; ListOrdersUnscoped() opts out
+    scope ListOrdersScope,        // @filter-tree!; ListOrdersUnscoped() opts out
     arg ListOrdersParams,
 ) ([]ListOrdersRow, error)
 ```
 
-The one zero that still compiles is `runtime.Tree{}`, written out in
-full — not something a caller produces by accident. It is refused at
-runtime with `ErrFilterRequired`. `Unscoped()` remains how you say "no
-scope" deliberately, and the two are distinguishable: `Tree{}` means
-the caller did not decide.
+The one zero that still compiles is `gen.ListOrdersScope{}`, written
+out in full — not something a caller produces by accident. It is
+refused at runtime with `ErrFilterRequired`. `Unscoped()` remains how
+you say "no scope" deliberately, and the two are distinguishable
+(`IsZero()`): the zero value means the caller did not decide.
+
+Every query has its own tree type, and `gen.And` / `gen.Or` take and
+return one query's type. A predicate is identified inside the tree by
+its position in the query's `@predicate` list, so a tree of another
+query would select other predicates; the compiler refuses to pass one,
+to combine two, and to convert one into the other.
+
+`And` / `Or` take the query's type from their operands. A call written
+without operands, `gen.And()` or `gen.Or()`, does not compile: nothing
+says which query's tree it builds. A combination can still have no
+operands in two ways:
+
+```go
+var leaves []gen.ListOrdersScope        // empty at run time
+gen.Or(leaves...)                       // a slice of the tree type, spread
+gen.Or[gen.ListOrdersScope]()           // an explicit type argument
+```
+
+Neither removes the filter:
+
+| Combination without operands | On `@filter-tree!` | On `@filter-tree` |
+|---|---|---|
+| `And` | the zero value: `runtime.ErrFilterRequired` | the zero value: renders `TRUE` |
+| `Or` | `runtime.ErrTreeEmptyOr` | `runtime.ErrTreeEmptyOr` |
+
+An `Or` without operands is refused at any depth of the tree
+(`gen.And(gen.ListOrdersTenant(id), gen.Or(leaves...))` included), and
+every error in the table is returned before any SQL is sent. Zero
+values among the operands drop out, so `gen.Or(gen.ListOrdersScope{})`
+is an `Or` without operands too.
+
+An `Or` over nothing matches no row, and sqletch composes no SQL for
+that. When the operands come from a list (the tenants a user may read),
+check for the empty list first and skip the query:
+
+```go
+if len(tenantIDs) == 0 {
+    return nil, nil // nothing is visible
+}
+leaves := make([]gen.ListOrdersScope, len(tenantIDs))
+for i, id := range tenantIDs {
+    leaves[i] = gen.ListOrdersTenant(id)
+}
+rows, err := q.ListOrders(ctx, gen.Or(leaves...), gen.ListOrdersParams{})
+```
 
 ```go
 // A repository that does not hard-code its filtering:
-func (r *OrderRepo) List(ctx context.Context, scope *runtime.Tree) ([]gen.ListOrdersRow, error) {
+func (r *OrderRepo) List(ctx context.Context, scope gen.ListOrdersScope) ([]gen.ListOrdersRow, error) {
     return r.q.ListOrders(ctx, scope, gen.ListOrdersParams{})
 }
 
@@ -979,12 +1128,17 @@ bind *plans*.
 
 ### Required mode: `@filter-tree!`
 
-With the `!`, a `nil` tree returns `runtime.ErrFilterRequired` before
-any SQL is sent, and deliberately unfiltered access must be spelled
-with the generated `…Unscoped()` constructor. This exists for
+With the `!`, the tree is an argument of the query method. `nil` does
+not compile; the zero value (`gen.ListOrdersScope{}`) returns
+`runtime.ErrFilterRequired` before any SQL is sent, and deliberately
+unfiltered access must be spelled with the generated `…Unscoped()`
+constructor. This exists for
 multi-tenant robustness: *forgetting* the filter is an error, and
 *opting out* is one greppable, reviewable line at the call site.
-Without the `!`, an empty or nil tree simply renders `TRUE`.
+Without the `!`, the tree is a field of the params struct. Leaving the
+field unset (its zero value) renders `TRUE`; assigning `nil` does not
+compile, and an `Or` without operands is `runtime.ErrTreeEmptyOr` here
+too.
 
 Every example project carries a runnable `FilterUsers` query in this
 mode — see [`examples/sqlite/`](../../examples/sqlite/) for the

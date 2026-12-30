@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -214,6 +215,34 @@ func TestShapeKeyEncodingLimits(t *testing.T) {
 		if _, err := OrderSeq([]int{e, e}, MaxOrderKeys); !errors.Is(err, ErrOrderKey) {
 			t.Errorf("key %d selected twice must be ErrOrderKey, got %v", k, err)
 		}
+	}
+}
+
+// OrderChainAppend is what every generated @order-by key-chain function
+// calls: the element must be the key's Asc constant or the Desc one
+// right after it, and the returned slice must not alias the input —
+// two chains continued from one prefix would otherwise overwrite each
+// other's last element.
+func TestOrderChainAppend(t *testing.T) {
+	type key int
+	const emailAsc key = 2
+
+	if got := OrderChainAppend([]key(nil), emailAsc, Asc); !slices.Equal(got, []key{2}) {
+		t.Errorf("Asc on an empty chain = %v, want [2]", got)
+	}
+	if got := OrderChainAppend([]key{0}, emailAsc, Desc); !slices.Equal(got, []key{0, 3}) {
+		t.Errorf("Desc after one key = %v, want [0 3]", got)
+	}
+	// An untyped boolean is a direction too: true is Desc.
+	if got := OrderChainAppend([]key(nil), emailAsc, true); !slices.Equal(got, []key{3}) {
+		t.Errorf("true = %v, want [3]", got)
+	}
+
+	prefix := make([]key, 1, 8) // spare capacity: append would alias
+	a := OrderChainAppend(prefix, emailAsc, Asc)
+	b := OrderChainAppend(prefix, emailAsc, Desc)
+	if !slices.Equal(a, []key{0, 2}) || !slices.Equal(b, []key{0, 3}) {
+		t.Errorf("chains from one prefix interfere: %v and %v", a, b)
 	}
 }
 

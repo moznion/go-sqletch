@@ -19,8 +19,9 @@ database:
                              # passwords only for loopback (DSN policy below)
                              # empty = auto-managed disposable container.
                              # SQLite: a FILE PATH, resolved against the
-                             # config dir like every other path (":memory:"
-                             # and "file:…" URIs pass through)
+                             # config dir like every other path; a
+                             # relative "file:…" URI too (":memory:" and
+                             # absolute or in-memory URIs pass through)
   container: true            # default when dsn empty
 schema:
   files:                     # exactly one of files / setup_cmd
@@ -157,6 +158,22 @@ only **warns**; in-tree relative paths are unaffected. Combined with the
 symlink-safe writes in design 04 §3, this closes the arbitrary-overwrite
 surface for an untrusted cloned repository.
 
+A SQLite `database.dsn` names a file the engine creates and opens, so
+its relative forms are held to the same check (an absolute path is
+accepted without a warning; `:memory:` is not a path). A plain path is
+checked as `<config dir>/<path>` and handed to the engine as an absolute
+path: the engine reads a path that starts with `file:` as a URI, and
+`./file:..%2Fx.db` joined to a relative config directory would start so.
+A `file:` URI is
+classified by `config.ParseSQLiteFileURI`, which both `Load` (the
+check) and `cli.sqliteDSNPath` (the path handed to the engine) use: a
+relative path component is checked as `<config dir>/<path>` and opened
+as `file:///<absolute path>`, rebuilt from the absolute form of the
+config directory so the URI never carries an authority. A URI that
+cannot be proven to name that path — an authority other than
+`localhost`, an undecodable percent-escape, an encoded NUL (the engine
+ends the file name there) — is `SQLETCH306` and is never opened.
+
 The derived `explain/<target-slug>/<query>.json` tree (next to the
 cache) is written through an `os.Root` anchored at the project
 directory (or at the cache's parent for an absolute, out-of-project
@@ -186,14 +203,66 @@ sqletch version
 severity error. Designed for `//go:generate sqletch generate`.
 
 **check** — pipeline minus codegen writes (codegen still runs
-in-memory to catch `SQLETCH3xx`). Offline iff all cache lookups hit;
+in-memory to catch `SQLETCH3xx`, and its result is compared with the
+files on disk, §2.1). Offline iff all cache lookups hit;
 prints `offline: yes|no (n misses)` in verbose mode so CI logs show
-when a container was needed. `--exhaustive`: after normal checks,
+when a container was needed. `--exhaustive`: compare the committed
+cache with the database (`SQLETCH205`, design 04 §4.1), then, after
+normal checks,
 enumerate every query's shapes (config `verification.max_shapes`,
 default 4096; exceeding it is `SQLETCH304` and leaves that query
 unverified, with the key named in the hint), Describe+EXPLAIN each
 against the dev DB and compare its types with the verification
 renderings' (design 04 §6) — always requires the DB by definition.
+
+### 2.1 Generated-code currency (`SQLETCH323`)
+
+A passing `check` states that the generated code on disk is the code
+that was verified. Without that, a template, schema or config change
+that nobody followed with `generate` — a policy added to
+`sqletch.yaml` — leaves the old, unscoped code in place while CI is
+green.
+
+`check` and `check --exhaustive` therefore compare, per target, the
+files `codegen.Generate` returns with the target's output directory
+and report one `SQLETCH323` error per file, at the file's path, with
+the hint ``run `sqletch generate` ``:
+
+| On disk | In the run's output | Result |
+| --- | --- | --- |
+| same bytes | present | nothing |
+| different bytes | present | `SQLETCH323` (out of date) |
+| absent | present | `SQLETCH323` (missing) |
+| a `*.gen.go` file | absent | `SQLETCH323` (left over) |
+| any other file, any directory | absent | nothing |
+
+Rules:
+
+- **A catalog of an older nullability record is not a basis.** Plain
+  `check` reports `SQLETCH207` for it and does not compare (design 04
+  §3): bytes computed from that catalog equal the files written from it.
+- **One producer.** The compared bytes are the map `generate` writes
+  in the same place of `pipeline.Run`; the mode only decides between
+  writing and comparing (`cli.staleGenerated` is the read-only
+  counterpart of the write loop and `removeStaleGenerated`). Generated
+  output is deterministic, so the comparison is byte equality of whole
+  files.
+- **Every file of a target**: query files, `db.gen.go`,
+  `querier.gen.go`, `enums.gen.go`, `policy.gen.go` and whatever else
+  codegen emits. The derived trees under `.sqletch/explain` and
+  `.sqletch/expanded` are not compared: they are not committed.
+- **Leftovers follow the sweep.** A `*.gen.go` file is left over
+  exactly where `generate` would remove it; an output directory
+  outside the project is never swept, so only the files `generate`
+  writes there are compared.
+- **Missing counts.** A project that has never run `generate` has
+  every file missing and fails.
+- **After everything else.** The comparison is reported only when the
+  run has no error in any target: a run that cannot produce the bytes
+  reports why, and nothing more.
+- **Read-only and offline.** It reads files and nothing else; a run
+  whose cache lookups all hit still opens no database.
+- The language server does not run it.
 
 The **verification rendering set** every check builds up front (the
 maximal rendering plus one per additional `@choose` ordinal, per
@@ -314,8 +383,12 @@ documentation, the e2e CI fixture, and the sqlc-coexistence smoke
   `jsondiag_test.go`, including the exit-code mapping for SQLETCH200
   (a bad `server_version` pin is exit 1, not exit 2).
 - Renderer: golden text output incl. the multibyte-column caret case.
+- Generated-code currency: `generated_stale_test.go` (each row of
+  the §2.1 table, a config-only change, a policy added after
+  `generate`, the skipped comparison after an error).
 - E2E (`-tags devdb`): cold `generate` → commit cache → warm `check`
-  offline → mutate a query → `check` fails with the right code →
+  offline → add a query → `check` is `SQLETCH323` until `generate`
+  runs → mutate a query → `check` fails with the right code →
   `--exhaustive` over examples passes.
 - Acceptance: a new user can clone `examples/`, run
   `go generate ./... && go test ./...` with only Docker present, and

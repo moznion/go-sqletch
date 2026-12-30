@@ -76,3 +76,28 @@ func copyExample(t *testing.T, src string) string {
 	}
 	return dst
 }
+
+// The SQLite example's committed cache must have been written by the
+// engine this module bundles: a connected run compares env.json with
+// the engine (SQLETCH203), and a dependency update that brings a newer
+// SQLite leaves the example refusing its own cold `generate`. No server
+// is needed, so the plain suite can run the connected check.
+func TestSQLiteExampleCacheMatchesBundledEngine(t *testing.T) {
+	dir := copyExample(t, filepath.Join("..", "..", "examples", "sqlite"))
+	cfg, diags := config.Load(filepath.Join(dir, "sqletch.yaml"))
+	if diagnostics.HasErrors(diags) {
+		t.Fatalf("config: %v", diags)
+	}
+	res, err := Run(context.Background(), cfg, ModeCheckExhaustive, RunOptions{AllowDestructive: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Offline {
+		t.Fatal("check --exhaustive must connect")
+	}
+	for _, d := range res.Diags {
+		if d.Severity == diagnostics.Error {
+			t.Errorf("%s: %s (regenerate examples/sqlite from an empty cache)", d.Code, d.Message)
+		}
+	}
+}

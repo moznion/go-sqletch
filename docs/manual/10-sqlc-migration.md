@@ -74,7 +74,8 @@ sees the `OR IS NULL` de-optimization.
 2. Move one painful query family; run `sqletch generate`.
 3. Swap call sites (`sqlcgen.New(db)` → `gen.New(db)` for those
    calls); shared transactions keep working.
-4. Commit `.sqletch/cache/`; add `sqletch check` to CI (exit 1 =
-   template mistake, exit 2 = environment).
+4. Commit `.sqletch/cache/` and the generated package; add
+   `sqletch check` to CI (exit 1 = template mistake or generated code
+   that is not current, exit 2 = environment).
 5. Repeat per query family; sqlc keeps whatever never needed to be
    dynamic.

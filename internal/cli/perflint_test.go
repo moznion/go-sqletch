@@ -154,6 +154,7 @@ func TestRun_LintSwitch(t *testing.T) {
 			if diagnostics.HasErrors(diags) {
 				t.Fatalf("config: %v", diags)
 			}
+			generateFirst(t, cfg, RunOptions{AllowDestructive: true, Lint: c.flag})
 			res, err := Run(context.Background(), cfg, ModeCheck, RunOptions{AllowDestructive: true, Lint: c.flag})
 			if err != nil {
 				t.Fatal(err)

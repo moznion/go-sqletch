@@ -346,7 +346,7 @@ When the owner of the located `ON` is not certain, the weaver refuses
 | SQLite: the occurrence is the right operand of an outer join without an `ON`: `a LEFT JOIN o JOIN b ON p` | SQLite's join chain is left-associative and every qualification is optional (`dialect.TrailingJoinQual`), so `p` belongs to the `JOIN` |
 | the text and the frontend report different outer joins for the occurrence | the location is not this occurrence's: TiDB rewrites `x JOIN (o RIGHT JOIN o2 ON p) JOIN …` to a `LEFT JOIN` with swapped operands |
 | the end of the `ON` text cannot be read: `ON o.x = match LEFT JOIN …` | a bare column spelled like an operator hides the next join keyword |
-| the `ON` text goes on after a construct: `ON p @if-present(f) JOIN … @endif OR q` | with the guard off, `q` belongs to the same `ON`, and the `OR` would escape the conjunct |
+| the `ON` text goes on after a construct: `ON p @if-present(f) JOIN … @endif OR q` | with the guard off, `q` belongs to the same `ON`, and the `OR` would escape the conjunct. The scanner refuses the layout as well (01 §5, `SQLETCH008`); the weaver does not rely on that |
 
 `NATURAL` is read from the text (`introducingJoin`), because the
 frontends report a `NATURAL` join by its inner or outer kind; `OUTER`,
@@ -434,15 +434,17 @@ only `ErrFilterRequired` at runtime stood between that and an unscoped
 read. It is now an argument too.
 
 For the tree the guarantee goes one step further than it can for a
-policy parameter. `Tree` became a value type, so `nil` is not a Tree:
+policy parameter. The tree is a value of the query's own struct type,
+so `nil` is not a tree:
 
     q.FilterUsers(ctx, nil, gen.FilterUsersParams{Limit: 20})
-    → cannot use nil as runtime.Tree value in argument to q.FilterUsers
+    → cannot use nil as gen.FilterUsersScope value in argument to q.FilterUsers
 
 Both shapes a forgotten scope takes — omitting the argument and passing
-`nil` — are now compile errors. The one zero left is `runtime.Tree{}`,
-written out in full, which is not something a caller produces by
-accident; `ErrFilterRequired` refuses it, and `Tree.IsZero` keeps it
+`nil` — are now compile errors. The one zero left is the type's zero
+value (`gen.FilterUsersScope{}`), written out in full, which is not
+something a caller produces by accident; `ErrFilterRequired` refuses
+it, and `IsZero` keeps it
 distinct from `Unscoped()` so that "did not decide" and "decided not to
 scope" cannot collapse into each other.
 
@@ -747,8 +749,9 @@ otherwise.
 | Code | Meaning |
 | --- | --- |
 | `SQLETCH124` | A query touches a policy-designated table without the scoping conjunct in every shape, and has no opt-out. |
-| `SQLETCH125` | A policy applies to this query but cannot be woven: the designated table is in a position sqletch cannot scope (subquery/CTE per D6, nullable outer-join side whose own `ON` is missing or not certain per D2, guarded-join relation per D5, a set-operation operand with no WHERE slot or a branch split the parser and the weaver do not agree on per §13), its bound name is not a bare identifier (§11.3), its columns are renamed by a column alias list (§11.12), or the query already declares the policy's parameter name with a conflicting *type* (§11.4) or a conflicting *kind* — an optional `@if-present`/`@when` control parameter or a `@filter-tree` `@predicate` argument (§11.4). Opt out explicitly or restructure. |
+| `SQLETCH125` | A policy applies to this query but cannot be woven: the designated table is in a position sqletch cannot scope (subquery/CTE per D6, nullable outer-join side whose own `ON` is missing or not certain per D2, guarded-join relation per D5, a set-operation operand with no WHERE slot or a branch split the parser and the weaver do not agree on per §13), its bound name is not a bare identifier (§11.3), its columns are renamed by a column alias list (§11.12), or the query already declares the policy's parameter name with a conflicting *type* (§11.4) or uses that name in a conflicting *role* — an `@in` list, an `@if-present` guard, a `@when` value, the control parameter of a `@choose`/`@order-by`/`@filter-tree`, or a `@filter-tree` `@predicate` argument (§11.4). Opt out explicitly or restructure. |
 | `SQLETCH126` | `-- @policy-optout` names an unknown policy, or one that does not apply to this query. |
+| `SQLETCH136` | A policy designates a table that the schema snapshot does not have and no query names (§19). Reported at the config path. |
 | `SQLETCH303` | A policy declaration in `sqletch.yaml` is malformed, or its predicate does not parse as one complete boolean node. |
 
 ## 7. Cache impact — none
@@ -953,29 +956,46 @@ about one parameter — loud, per-query, opt-out-able). Tier 2 dialects
 get their mandatory annotation this way; Tier 1 gets the normal
 assert-against-oracle behavior (`SQLETCH213`).
 
-The parameter's *kind* must agree too. D3(a) makes the woven parameter
-a **required** argument precisely so a caller cannot omit it and
-silently send the zero value; that guarantee is lost if the query
-already declares the same name as a parameter of an incompatible kind,
-because the weaver reuses the author's declaration rather than
-overwriting it. So the weaver rejects (`SQLETCH125`) when the name is
-already:
+The parameter's *role* must agree too. A policy binds one plain scalar
+value, unconditionally, and D3(a) makes it a **required** argument
+precisely so a caller cannot omit it and silently send the zero value.
+When the query already uses the name, the weaver reuses the author's
+declaration rather than overwriting it, and R9 is checked on the
+unwoven template (§4.2), so nothing after weaving sees the added bind.
+The weaver therefore rejects (`SQLETCH125`) a query in which the name
+is already:
 
-- an **optional** `@if-present` parameter — the woven conjunct is
-  unconditional, so a `None` caller would bind `NULL` in every shape
-  (`tenant_id = NULL`) and silently empty the result set: the exact
-  "401 that reads like a wrong password" failure D3 exists to prevent;
-- a **control** parameter (`@when` value, presence guard, or a
-  `@filter-tree` `@predicate` argument) — binding it as an
-  unconditional SQL value is what R9 forbids, and the enforcement pass
-  (`SQLETCH124`) would wrongly accept the woven unconditional copy.
+- an **optional** `@if-present` parameter or a presence guard — the
+  woven conjunct is unconditional, so a `None` caller would bind `NULL`
+  in every shape (`tenant_id = NULL`) and silently empty the result
+  set: the exact "401 that reads like a wrong password" failure D3
+  exists to prevent;
+- a `@when` value — a control parameter typed by its literal;
+- the **control** parameter of a `@choose`, `@order-by` or
+  `@filter-tree` — an enum or a tree, never a SQL value;
+- a `@filter-tree` `@predicate` argument — a constructor argument, not
+  a value of the call;
+- an `@in` list — a slice; the woven scalar placeholder would receive
+  the whole list (the mix R9 rejects with `SQLETCH120` when the author
+  writes it).
 
-Only a plain, always-**required** value parameter of the same name is
-sound to share (the D3(a) case): the policy binds the same required
-value the caller already had to supply. The check keys on
-scanner-populated fields (`Param.GuardBit`, per-occurrence
-`InFilterTree`), so it does not depend on the R9 `Optional`
-classification having run.
+Only a plain value parameter of the same name is sound to share (the
+D3(a) case): the policy binds the value the caller already had to
+supply. The woven template marks such a parameter (`Param.PolicyBound`)
+because the woven conjunct adds no occurrence to it: the nullable
+derivation of design 20 judges a parameter by its occurrences, and a
+policy-bound parameter stays `T` even when every author-written
+occurrence writes a nullable column (`None` would compare the scoping
+column to `NULL`).
+
+One helper, `policy.policyParamRoleConflict`, serves both passes: the
+weaver refuses on it, and enforcement never credits the conjuncts of
+such a query (`SQLETCH124`), hand-written ones included. It keys on
+scanner-populated fields (the construct items, `Param.GuardBit`,
+`GuardAtoms`, per-occurrence `InFilterTree`/`InIn`), which weaving
+does not change, so it does not depend on the R9 `Optional`
+classification having run and answers the same for the unwoven and the
+woven template.
 
 ### 11.5 Wiring: one shared weave point, not two
 
@@ -1236,6 +1256,33 @@ group.
 Pinned by `weave_columnalias_test.go`, `TestFrontend_ColumnAliases`,
 `TestPolicyWeave_ColumnAlias_*` on a real server, and the
 `columnListSeeds` of `FuzzPolicyWeaveNoLeak_Postgres`.
+
+### 11.13 Square brackets and braces nest like parentheses
+
+"Depth 0" in every clause scanner (`whereClause`, `joinOn`, the
+set-operation scan) counts three kinds of brackets, through the one
+function `nesting`:
+
+| Brackets | Where they occur |
+|---|---|
+| `(` `)` | every dialect |
+| `[` `]` | PostgreSQL: `ARRAY[…]`, subscripts and slices |
+| `{` `}` | MySQL: the ODBC escape `{name expr}` |
+
+A comma, AND, OR or clause keyword between such brackets belongs to the
+bracketed expression. It neither ends a join's ON, nor splits the
+clause's conjuncts, nor asks for the OR wrap. The woven conjunct is
+therefore placed outside the brackets, and policy text written inside
+them is not credited: Weave weaves the query and Enforce reports
+SQLETCH124.
+
+A closing bracket without an opening one inside an ON makes the ON
+unreadable (SQLETCH125/124). SQLite's `[name]` is a quoted identifier
+to its lexer and is never a bracket here.
+
+Pinned by `bracket_nesting_test.go` and, on real servers,
+`TestPolicyWeaveNoLeak_Brackets_Postgres` and
+`TestPolicyWeaveNoLeak_Braces_MySQL`.
 
 ## 12. Mandatory acknowledgment (`require_annotation`)
 
@@ -2164,3 +2211,80 @@ expression) can read a designated table. PostgreSQL records no
 dependency for a function whose body is a string, so no snapshot states
 what a function reads, and the policy pass does not look at function
 calls. A read through a function is outside what policies cover.
+
+## 19. Designated names the schema does not have
+
+A policy designates tables by name, and the weaver has no catalog. A
+name in `tables:` that no relation of the schema carries (a
+misspelling, a table that was renamed or dropped) scopes nothing, and
+no query-level check notices: the queries that read the intended table
+touch no designated name.
+
+### 19.1 The rule
+
+A designated name that matches no relation of the schema snapshot and
+that no query of the run names is `SQLETCH136`, an error. The finding is about the declaration, not
+about a query, so it is attributed to the config path like
+`SQLETCH303`: one diagnostic per (policy, name), in declaration order,
+naming the policy and the name. The hint lists up to three relation
+names within two edits of the designated one, each in a spelling that
+`tables:` accepts and that designates the relation: lower case where
+the dialect matches the name that way, and no suggestion for a name
+that has no such spelling (a PostgreSQL quoted mixed-case table, a name
+that needs quoting).
+
+A name matches when a relation of the snapshot shares its "may" key
+(`dialect.RelationFolds`), in any schema. This is the comparison
+`Policy.designates` applies to the names a query writes, so a name is
+reported only when no query can designate anything through it: on
+MySQL a table whose name differs in case matches (it is the same table
+under `lower_case_table_names=1`), on PostgreSQL a quoted mixed-case
+table does not match the lowercase name a policy can spell. The
+relations are the snapshot's tables and views (a policy may designate a
+view, §16) and the relations only the inheritance record names (§17).
+
+The snapshot does not hold every relation a query can read: a
+PostgreSQL foreign table that is no inheritance child, a MySQL table of
+another database. A name the snapshot lacks is therefore still known
+when a query of the run reads or writes it, anywhere in the statement:
+the "may" keys of `Tree.DeepTables()` over every verification
+rendering of every query, whatever the schema qualifier. A misspelled
+name stays refused, because no query names it. A designated relation
+of that kind that no query names yet is reported; the entry is added
+together with the first query that reads it.
+
+### 19.2 Where the check runs
+
+`policy.UnknownDesignations` reads the same `CatalogRelations` value
+as the view and inheritance rules. It judges the policy set against a
+snapshot and all queries, not one query, so it runs once beside the
+`cli.resolvedChecks` loop of both callers: `pipeline.Run` once per run
+after the catalog is settled, and the `OfflineChecker` on every Check
+that has the catalog, publishing the result at the config file.
+Without a catalog (a cold cache in the editor) nothing is judged. A run
+that reports it generates nothing.
+
+The queries are read only when the snapshot lacks a designated name.
+`cli.queriedRelations` is the one function both callers collect a
+query's names with (`policy.AddQueriedRelations` over its renderings);
+the `OfflineChecker` keeps the names of each file with the file's
+memo. The judgement needs every query: when the editor cannot see all
+of them (a file with scan errors, a query without renderings) it
+reports nothing, as the pipeline does, which stops at those errors
+before the check.
+
+### 19.3 Tests
+
+- `internal/policy/designation_test.go`: the refusal and its hint,
+  tables, views and inheritance-only relations accepted, the name
+  comparison per dialect, no catalog and no policies, determinism; a
+  name a query reads or writes is known on each dialect, and nothing
+  is judged without all queries.
+- `internal/cli/policy_unknown_table_test.go`: `generate` and `check`
+  refuse at the config path and generate nothing; a designated table
+  and view pass; the editor reports it with a committed catalog only,
+  and not while a query names the table or a file does not scan.
+- `internal/e2e/policy_unknown_table_devdb_test.go`: a policy on a
+  standalone PostgreSQL foreign table is woven, in `generate` and in
+  the editor; a misspelled name beside it and a foreign table no query
+  reads are refused.

@@ -62,11 +62,14 @@ transactions.
 Go API compatibility for all of v1. The package has two faces, and the
 distinction matters for upgrades:
 
-- **The user-facing API** — `Tree`, `And`/`Or`, `TreeCaps`, the
-  sentinel errors — is stable in the ordinary sense. Write against it
-  freely.
+- **The user-facing API** — `TreeCaps`, the sentinel errors, the
+  observer and cache-statistics types, and the EXPLAIN types — is
+  stable in the ordinary sense. Write against it freely. Filter trees
+  are not part of it: application code builds them with the generated
+  package's per-query tree type, predicate constructors and
+  `gen.And` / `gen.Or`, which the previous section covers.
 - **The generated-code contract** — fragment tables, shape keys,
-  composers — is public only because your generated package lives
+  composers, `Tree` and its combinators — is public only because your generated package lives
   outside sqletch's module. It is not an API for you to call, and
   conformance is guaranteed **per version pair**.
 
