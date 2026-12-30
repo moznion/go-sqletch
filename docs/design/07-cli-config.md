@@ -19,8 +19,9 @@ database:
                              # passwords only for loopback (DSN policy below)
                              # empty = auto-managed disposable container.
                              # SQLite: a FILE PATH, resolved against the
-                             # config dir like every other path (":memory:"
-                             # and "file:…" URIs pass through)
+                             # config dir like every other path; a
+                             # relative "file:…" URI too (":memory:" and
+                             # absolute or in-memory URIs pass through)
   container: true            # default when dsn empty
 schema:
   files:                     # exactly one of files / setup_cmd
@@ -156,6 +157,22 @@ vector), while an **absolute** path is a deliberate operator choice and
 only **warns**; in-tree relative paths are unaffected. Combined with the
 symlink-safe writes in design 04 §3, this closes the arbitrary-overwrite
 surface for an untrusted cloned repository.
+
+A SQLite `database.dsn` names a file the engine creates and opens, so
+its relative forms are held to the same check (an absolute path is
+accepted without a warning; `:memory:` is not a path). A plain path is
+checked as `<config dir>/<path>` and handed to the engine as an absolute
+path: the engine reads a path that starts with `file:` as a URI, and
+`./file:..%2Fx.db` joined to a relative config directory would start so.
+A `file:` URI is
+classified by `config.ParseSQLiteFileURI`, which both `Load` (the
+check) and `cli.sqliteDSNPath` (the path handed to the engine) use: a
+relative path component is checked as `<config dir>/<path>` and opened
+as `file:///<absolute path>`, rebuilt from the absolute form of the
+config directory so the URI never carries an authority. A URI that
+cannot be proven to name that path — an authority other than
+`localhost`, an undecodable percent-escape, an encoded NUL (the engine
+ends the file name there) — is `SQLETCH306` and is never opened.
 
 The derived `explain/<target-slug>/<query>.json` tree (next to the
 cache) is written through an `os.Root` anchored at the project

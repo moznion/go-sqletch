@@ -620,7 +620,13 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   identifier-comparison section) — never fold its names with
   `strings.ToLower`. devdb DSN
   is a file path resolved config-relative via `cli.sqliteDSNPath`
-  (`:memory:` and `file:` URIs pass through), reset = drop all
+  (`:memory:`, absolute and in-memory `file:` URIs pass through; a
+  plain path is handed over ABSOLUTE — joined to a relative `cfg.Dir`,
+  `./file:..%2Fx.db` would start with `file:` and be read as a URI; a
+  relative `file:` URI is rebuilt as `file:///<absolute path>` — never
+  from a relative `cfg.Dir`, which SQLite reads as an authority and opens
+  at the filesystem root; `config.ParseSQLiteFileURI` is the one
+  classifier Load's SQLETCH306 check and the resolver share), reset = drop all
   tables/views, version pin compares dotted prefix ("3.50" vs
   "3.50.x").
   In-process ⇒ host filesystem: `sqlite.Restrict` (LIMIT_ATTACHED=0 +
