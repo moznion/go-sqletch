@@ -421,7 +421,10 @@ if mode == exhaustive && catalog loaded {
   `cache.EncodeOracle`), so every recorded field takes part.
 - **It writes nothing and runs first**: before the flow above adopts a
   snapshot or fills a miss. A mismatch stops the run with the committed
-  tree as it was. With no committed catalog there is nothing to verify,
+  tree as it was. The server record of §3.1, which a connected run adopts
+  when the tree has none, is written only after the verification has
+  passed; the drift check (SQLETCH203) still runs on connecting. With no
+  committed catalog there is nothing to verify,
   and the flow above describes every rendering itself.
 - **Entries are not compared under a catalog that differs**: their
   provenance only means something against the catalog, so the catalog
@@ -429,6 +432,12 @@ if mode == exhaustive && catalog loaded {
 - **Attribution**: the catalog belongs to no query, so its mismatch is
   reported at the config path; an entry's mismatch at the query's
   header. The message names the cache file and the first difference.
+- **A source relation that differs names two files** (PostgreSQL): the
+  epoch-neutral form below hides a relation id in the catalog itself,
+  so an id edited in `catalog.json` shows only in the entries that name
+  the relation by it. The message says that the source relation differs
+  and that it is read through `catalog.json`; the hint has both files
+  deleted.
 - **The fix the hint gives is "delete the named file, run `sqletch
   generate`"**: `generate` reads a missing file from the database, but
   a file that is present and keyed right is a hit that a warm

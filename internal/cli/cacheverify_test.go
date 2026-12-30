@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/moznion/go-sqletch/internal/cache"
 	"github.com/moznion/go-sqletch/internal/config"
 	"github.com/moznion/go-sqletch/internal/diagnostics"
 )
@@ -215,6 +216,81 @@ func TestCacheVerify_TamperedCatalogIsSQLETCH205(t *testing.T) {
 	}
 	if res := runMode(t, cfg, ModeCheckExhaustive); len(res.Diags) != 0 {
 		t.Errorf("the repaired cache must verify: %+v", res.Diags)
+	}
+}
+
+// A connected run adopts the server's record (env.json) when the tree has
+// none. check --exhaustive does so only after the verification passed: a
+// mismatch leaves the committed tree as it was, the missing sidecar
+// included.
+func TestCacheVerify_MismatchWritesNoEnvRecord(t *testing.T) {
+	for _, tc := range []struct{ name, rel, old, repl string }{
+		{"catalog", "catalog.json", `"not_null": false`, `"not_null": true`},
+		{"entry", cacheVerifyEntry, `"src_att": 3`, `"src_att": 2`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := writeCacheVerifyProject(t)
+			mustGenerate(t, cfg)
+			fresh := readCacheFiles(t, cfg)
+			env := filepath.Join(cfg.Abs(cfg.Cache.Path), "env.json")
+			if fresh["env.json"] == "" {
+				t.Fatalf("generate wrote no env.json: %v", fresh)
+			}
+			if err := os.Remove(env); err != nil {
+				t.Fatal(err)
+			}
+			tamperCacheFile(t, cfg, tc.rel, tc.old, tc.repl)
+			tampered := readCacheFiles(t, cfg)
+
+			if got := cacheMismatches(runMode(t, cfg, ModeCheckExhaustive)); len(got) != 1 {
+				t.Fatalf("want one SQLETCH205, got %+v", got)
+			}
+			after := readCacheFiles(t, cfg)
+			if _, ok := after["env.json"]; ok {
+				t.Error("check --exhaustive wrote env.json although the verification reported a difference")
+			}
+			for rel, b := range tampered {
+				if after[rel] != b {
+					t.Errorf("%s was rewritten by check --exhaustive", rel)
+				}
+			}
+
+			// Once the tree verifies, the record is adopted as before.
+			writeCacheFile(t, cfg, tc.rel, fresh[tc.rel])
+			if res := runMode(t, cfg, ModeCheckExhaustive); len(res.Diags) != 0 {
+				t.Fatalf("the restored cache must verify: %+v", res.Diags)
+			}
+			if got := readCacheFiles(t, cfg)["env.json"]; got != fresh["env.json"] {
+				t.Errorf("env.json after a passing check --exhaustive:\n%s\nwant:\n%s", got, fresh["env.json"])
+			}
+		})
+	}
+}
+
+// A source relation and a source attribute are two differences: a
+// message that prints equal attribute numbers explains nothing.
+func TestEntryDifference_SourceRelation(t *testing.T) {
+	entry := func(rel uint32, att int16) *cache.OracleEntry {
+		return &cache.OracleEntry{Columns: []cache.EntryColumn{{Name: "id", SrcRel: rel, SrcAtt: att}}}
+	}
+	got, relation := entryDifference(entry(16384, 1), entry(16385, 1))
+	if !relation || !strings.Contains(got, "source relation of result column 1 (id)") || strings.Contains(got, "attribute") {
+		t.Errorf("relation = %v, difference = %q", relation, got)
+	}
+	got, relation = entryDifference(entry(16384, 2), entry(16384, 3))
+	if relation || !strings.Contains(got, "cache: attribute 2; database: attribute 3") {
+		t.Errorf("relation = %v, difference = %q", relation, got)
+	}
+
+	cfg := config.Config{}
+	cfg.Cache.Path = ".sqletch/cache"
+	d := cacheMismatchDiag(cfg, diagnostics.Span{}, "oracle/gen/A/maximal.json", "x")
+	if want := "delete .sqletch/cache/oracle/gen/A/maximal.json and run `sqletch generate`: it rewrites the file from the database; review the diff before committing it"; d.Hint != want {
+		t.Errorf("hint = %q, want %q", d.Hint, want)
+	}
+	d = cacheMismatchDiag(cfg, diagnostics.Span{}, "oracle/gen/A/maximal.json", "x", cacheFilePath(cfg, "catalog.json"))
+	if want := "delete .sqletch/cache/oracle/gen/A/maximal.json and .sqletch/cache/catalog.json and run `sqletch generate`: it rewrites the files from the database; review the diff before committing it"; d.Hint != want {
+		t.Errorf("hint = %q, want %q", d.Hint, want)
 	}
 }
 

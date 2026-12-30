@@ -330,8 +330,10 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 	}
 	res.Offline = haveCat && len(misses) == 0 && mode != ModeCheckExhaustive
 
+	verifyCommitted := mode == ModeCheckExhaustive && haveCat
 	var oracle dialect.Oracle
 	var oracleCleanup func()
+	var adoptEnv func() error // writes env.json; set by acquireOracle
 	acquireOracle := func() (dialect.Oracle, error) {
 		if oracle != nil {
 			return oracle, nil
@@ -366,8 +368,15 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 		if err := store.CheckWritable(refs); err != nil {
 			return nil, err
 		}
-		if err := store.SaveEnv(envRecord(cfg, fp, det.ServerVersion)); err != nil {
-			return nil, err
+		// check --exhaustive first re-verifies the committed tree and
+		// must leave it as it was on a mismatch, a missing env.json
+		// included: there the record is adopted once the verification
+		// has passed.
+		adoptEnv = func() error { return store.SaveEnv(envRecord(cfg, fp, det.ServerVersion)) }
+		if !verifyCommitted {
+			if err := adoptEnv(); err != nil {
+				return nil, err
+			}
 		}
 		oracle = o
 		return oracle, nil
@@ -412,7 +421,7 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 	// below can adopt a snapshot or fill a miss, so a mismatch
 	// (SQLETCH205) leaves the tree as it was committed.
 	var liveCat *cache.Catalog
-	if mode == ModeCheckExhaustive && haveCat {
+	if verifyCommitted {
 		o, ok, err := connect()
 		if err != nil {
 			return nil, err
@@ -431,6 +440,13 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 		res.Diags = append(res.Diags, d...)
 		if diagnostics.HasErrors(res.Diags) {
 			return res, nil
+		}
+		if err := adoptEnv(); err != nil {
+			if d, ok := cacheSymlinkDiag(cfg, err); ok {
+				res.Diags = append(res.Diags, d)
+				return res, nil
+			}
+			return nil, err
 		}
 	}
 

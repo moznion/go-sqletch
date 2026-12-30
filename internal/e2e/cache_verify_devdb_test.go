@@ -7,6 +7,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -143,6 +144,41 @@ cache:
 		t.Errorf("a forged enum label must be SQLETCH205: exit %d\n%s", code, output)
 	}
 	untouched(forged)
+
+	// A relation id edited in the catalog alone. The epoch-neutral form
+	// hides the id itself, so the catalog compares equal and the entry,
+	// which names its source relations by those ids, is where the edit
+	// shows: the diagnostic must say that the relation differs and name
+	// both files, and the fix its hint gives must work.
+	m := regexp.MustCompile(`"oid": (\d+)`).FindStringSubmatch(committed[catalog])
+	if m == nil {
+		t.Fatalf("the catalog records no relation id:\n%s", committed[catalog])
+	}
+	forged = tamper(catalog, m[0], `"oid": 4`+m[1])
+	code, output = check()
+	if code != cli.ExitDiagnostics || !strings.Contains(output, "SQLETCH205") {
+		t.Fatalf("a forged relation id must be SQLETCH205: exit %d\n%s", code, output)
+	}
+	if !strings.Contains(output, "source relation") || strings.Contains(output, "attribute") {
+		t.Errorf("the difference is the source relation, not an attribute:\n%s", output)
+	}
+	if hint := output[strings.Index(output, "delete "):]; !strings.Contains(hint, catalog) || !strings.Contains(hint, entry) {
+		t.Errorf("the hint must name the entry and the catalog:\n%s", output)
+	}
+	untouched(forged)
+	for _, rel := range []string{catalog, entry} {
+		if err := os.Remove(filepath.Join(dir, filepath.FromSlash(rel))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out.Reset()
+	errW.Reset()
+	if code := cli.Generate(ctx, configPath, false, opts, &out, &errW); code != cli.ExitOK {
+		t.Fatalf("generate after the hint's fix: exit %d\n%s%s", code, out.String(), errW.String())
+	}
+	if code, output = check(); code != cli.ExitOK {
+		t.Errorf("the cache must verify after the hint's fix: exit %d\n%s", code, output)
+	}
 
 	// Restored, it verifies again.
 	tamper(catalog, `"not_null": false`, `"not_null": false`)
