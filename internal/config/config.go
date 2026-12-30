@@ -870,7 +870,9 @@ type SQLiteFileURI struct {
 	Abs bool
 	// Safe is false when the URI cannot be proven to stay inside the project
 	// — a non-local authority (`file://host/…` with host other than
-	// localhost) or an undecodable percent-escape. A trusted config never
+	// localhost), an undecodable percent-escape, or a NUL byte in the
+	// decoded path (the engine ends the file name there, so it would open
+	// a shorter path than the one checked). A trusted config never
 	// produces one; callers refuse it (SQLETCH306) rather than guess.
 	Safe bool
 	// Path is the DECODED path component: relative to the config dir when
@@ -902,7 +904,7 @@ func ParseSQLiteFileURI(dsn string) SQLiteFileURI {
 		// Relative path component (net/url leaves Opaque undecoded, so a
 		// `%2e%2e%2f` escape must be decoded before the lexical `..` check).
 		p, derr := url.PathUnescape(u.Opaque)
-		if derr != nil {
+		if derr != nil || strings.ContainsRune(p, 0) {
 			return SQLiteFileURI{Safe: false}
 		}
 		switch {
@@ -916,6 +918,9 @@ func ParseSQLiteFileURI(dsn string) SQLiteFileURI {
 		}
 	case u.Path != "":
 		// Absolute path component (net/url already decoded it).
+		if strings.ContainsRune(u.Path, 0) {
+			return SQLiteFileURI{Safe: false}
+		}
 		res.Abs = true
 		res.Path = u.Path
 	default:
@@ -929,8 +934,15 @@ func ParseSQLiteFileURI(dsn string) SQLiteFileURI {
 // a raw query string verbatim. It is how cli.sqliteDSNPath re-roots a
 // relative `file:` DSN against the config directory. url.URL escapes the path
 // (spaces, `#`, …) so the emitted URI round-trips through SQLite's decoder.
+// absPath MUST be absolute: the URI is always written in the empty-authority
+// form `file:///…`, because a path without a leading slash would be read as
+// an authority followed by a path at the filesystem root.
 func SQLiteFileURIString(absPath, rawQuery string) string {
-	u := url.URL{Scheme: "file", Path: absPath, RawQuery: rawQuery}
+	p := filepath.ToSlash(absPath)
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p // a drive-letter path: file:///C:/…
+	}
+	u := url.URL{Scheme: "file", Path: p, RawQuery: rawQuery}
 	return u.String()
 }
 

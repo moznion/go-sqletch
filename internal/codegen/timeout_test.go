@@ -200,7 +200,7 @@ t.tenant_id = :scope_tenant_id
 @end;
 `,
 			params:   map[string]dialect.TypeRef{"scope_tenant_id": {OID: 20}},
-			wantArg:  "cancelArg runtime.Tree",
+			wantArg:  "cancelArg PickCancel",
 			wantWrap: timeoutWrap + "3*time.Second)\n",
 		},
 		{

@@ -28,7 +28,7 @@ rows, err := q.SearchUsers(ctx, gen.SearchUsersParams{...})
   [go-optional](https://github.com/moznion/go-optional) `Option[T]`
   (`None` binds NULL; guarded ones nest as `Omittable[Option[T]]`);
   `@choose` is an enum; `@order-by` a key-constant slice; `@in` a
-  slice; `@filter-tree` a `*runtime.Tree`.
+  slice; `@filter-tree` the query's own tree type, `<Query><Param>`.
 - Row structs: one field per result column; nullable columns are
   `optional.Option[T]` fields (see nullability below). The scan path
   still hands the driver plain `*T` destinations and converts with
@@ -38,8 +38,9 @@ rows, err := q.SearchUsers(ctx, gen.SearchUsersParams{...})
   error.
 - Errors before any SQL is sent: zero value of a required `@choose`
   (`runtime.ErrChooseRequired`), invalid `@order-by` selection
-  (`runtime.ErrOrderKey`), `nil` required tree
-  (`runtime.ErrFilterRequired`), oversized tree or one past
+  (`runtime.ErrOrderKey`), zero-value required tree
+  (`runtime.ErrFilterRequired`), a tree holding an `Or` without
+  operands (`runtime.ErrTreeEmptyOr`), oversized tree or one past
   `runtime.MaxTreeArgs` predicate arguments (`runtime.ErrTreeTooLarge`),
   and an `@in` list longer than `runtime.MaxInArity` on the expanding
   dialects (`runtime.ErrShapeKeyLimit`). The last two bound values the
@@ -167,8 +168,7 @@ nullable, and the rewrites that avoid an override are in
 `github.com/moznion/go-sqletch/runtime` has two faces (see its package
 doc, "API contract (v1)"):
 
-- **For you**: `Tree`, `And`/`Or`, the generated predicate
-  constructors and `<Query>Unscoped()`, `TreeCaps`, the sentinel
+- **For you**: `TreeCaps`, the sentinel
   errors above, and the EXPLAIN types (`ExplainOptions`,
   `ExplainFormat`, `Plan`, `ErrExplainUnsupported`,
   `ErrExplainNoTx`). Filter trees are values — build them in HTTP

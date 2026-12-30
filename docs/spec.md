@@ -145,8 +145,10 @@ here because the implementation must uphold them:
     readability); the remaining fragment body is the complete AST node
     R1 demands, and verification renderings and runtime composition
     wrap it in the same parentheses — **what is verified is byte-wise
-    what is composed**. Fragments are joined with single newlines, so
-    a trailing line comment can never swallow a neighboring fragment.
+    what is composed**. Fragments are joined with single newlines, and
+    a fragment body that ends in a line comment keeps the newline that
+    ends the comment, so a trailing line comment can never swallow a
+    neighboring fragment or synthesized text.
 
 ------------------------------------------------------------------------
 
@@ -536,6 +538,12 @@ constructors, so injection remains impossible.
 
 Specification details:
 
+-   Each query has **its own tree type**, and the combinators take and
+    return one query's type. Inside a tree a predicate is identified by
+    its position in the query's predicate list, which means nothing in
+    another query, so a tree built from another query's constructors is
+    refused at compile time: as an argument, as an operand, and through
+    a type conversion.
 -   The composer wraps **every predicate and every subtree in
     parentheses** — a predicate containing a top-level `OR` can never
     change the meaning of its neighbors (P2).
@@ -555,6 +563,17 @@ Specification details:
     `TRUE`), so the fallback is parsed, described, and planned like
     any other rendering, and the runtime's nil/`Unscoped` composition
     is conformance-pinned to it byte-for-byte.
+-   A combination without operands is never the opt-out. Written
+    without operands, `gen.And()` and `gen.Or()` do not compile: the
+    combinators take the query's type from their operands. A
+    combination has no operands at run time when it is given an empty
+    list of the query's tree type, or an explicit type argument and
+    nothing else. Then an `And` is the zero value (an error on a
+    required tree, `TRUE` on an optional one). An `Or` matches nothing,
+    and no rendering exists for that: on required and optional trees
+    alike the generated function returns an error before touching the
+    database. A caller that builds `Or(…)` from a list handles the
+    empty list itself; only `<Query>Unscoped()` removes the filter.
 -   The runtime enforces configurable tree caps (default: 32 nodes,
     depth 8; `filter_tree_caps` in sqletch.yaml, baked into generated
     code) to bound adversarially large inputs.
@@ -786,7 +805,8 @@ name is a compile diagnostic.
 -   SQL comments are legal anywhere the dialect allows them; `-- @param`
     comments are compiler directives. Fragment bytes, including
     comments, are preserved verbatim in composed SQL (P2's newline
-    joining keeps trailing line comments safe).
+    joining, and the newline kept after a body's trailing line comment,
+    keep such comments from reaching the text that follows).
 -   Whitespace is preserved inside fragments and normalized to single
     newlines between them — this is what makes "byte-identical composed
     SQL per shape key" well-defined.

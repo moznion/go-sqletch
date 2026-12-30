@@ -346,7 +346,7 @@ When the owner of the located `ON` is not certain, the weaver refuses
 | SQLite: the occurrence is the right operand of an outer join without an `ON`: `a LEFT JOIN o JOIN b ON p` | SQLite's join chain is left-associative and every qualification is optional (`dialect.TrailingJoinQual`), so `p` belongs to the `JOIN` |
 | the text and the frontend report different outer joins for the occurrence | the location is not this occurrence's: TiDB rewrites `x JOIN (o RIGHT JOIN o2 ON p) JOIN …` to a `LEFT JOIN` with swapped operands |
 | the end of the `ON` text cannot be read: `ON o.x = match LEFT JOIN …` | a bare column spelled like an operator hides the next join keyword |
-| the `ON` text goes on after a construct: `ON p @if-present(f) JOIN … @endif OR q` | with the guard off, `q` belongs to the same `ON`, and the `OR` would escape the conjunct |
+| the `ON` text goes on after a construct: `ON p @if-present(f) JOIN … @endif OR q` | with the guard off, `q` belongs to the same `ON`, and the `OR` would escape the conjunct. The scanner refuses the layout as well (01 §5, `SQLETCH008`); the weaver does not rely on that |
 
 `NATURAL` is read from the text (`introducingJoin`), because the
 frontends report a `NATURAL` join by its inner or outer kind; `OUTER`,
@@ -434,15 +434,17 @@ only `ErrFilterRequired` at runtime stood between that and an unscoped
 read. It is now an argument too.
 
 For the tree the guarantee goes one step further than it can for a
-policy parameter. `Tree` became a value type, so `nil` is not a Tree:
+policy parameter. The tree is a value of the query's own struct type,
+so `nil` is not a tree:
 
     q.FilterUsers(ctx, nil, gen.FilterUsersParams{Limit: 20})
-    → cannot use nil as runtime.Tree value in argument to q.FilterUsers
+    → cannot use nil as gen.FilterUsersScope value in argument to q.FilterUsers
 
 Both shapes a forgotten scope takes — omitting the argument and passing
-`nil` — are now compile errors. The one zero left is `runtime.Tree{}`,
-written out in full, which is not something a caller produces by
-accident; `ErrFilterRequired` refuses it, and `Tree.IsZero` keeps it
+`nil` — are now compile errors. The one zero left is the type's zero
+value (`gen.FilterUsersScope{}`), written out in full, which is not
+something a caller produces by accident; `ErrFilterRequired` refuses
+it, and `IsZero` keeps it
 distinct from `Unscoped()` so that "did not decide" and "decided not to
 scope" cannot collapse into each other.
 
@@ -1236,6 +1238,33 @@ group.
 Pinned by `weave_columnalias_test.go`, `TestFrontend_ColumnAliases`,
 `TestPolicyWeave_ColumnAlias_*` on a real server, and the
 `columnListSeeds` of `FuzzPolicyWeaveNoLeak_Postgres`.
+
+### 11.13 Square brackets and braces nest like parentheses
+
+"Depth 0" in every clause scanner (`whereClause`, `joinOn`, the
+set-operation scan) counts three kinds of brackets, through the one
+function `nesting`:
+
+| Brackets | Where they occur |
+|---|---|
+| `(` `)` | every dialect |
+| `[` `]` | PostgreSQL: `ARRAY[…]`, subscripts and slices |
+| `{` `}` | MySQL: the ODBC escape `{name expr}` |
+
+A comma, AND, OR or clause keyword between such brackets belongs to the
+bracketed expression. It neither ends a join's ON, nor splits the
+clause's conjuncts, nor asks for the OR wrap. The woven conjunct is
+therefore placed outside the brackets, and policy text written inside
+them is not credited: Weave weaves the query and Enforce reports
+SQLETCH124.
+
+A closing bracket without an opening one inside an ON makes the ON
+unreadable (SQLETCH125/124). SQLite's `[name]` is a quoted identifier
+to its lexer and is never a bracket here.
+
+Pinned by `bracket_nesting_test.go` and, on real servers,
+`TestPolicyWeaveNoLeak_Brackets_Postgres` and
+`TestPolicyWeaveNoLeak_Braces_MySQL`.
 
 ## 12. Mandatory acknowledgment (`require_annotation`)
 

@@ -120,7 +120,24 @@ runtime's nil/`Unscoped` composition. One block per query remains.
 - rules: predicates have empty guard sets (03 §2 path); probe each
   predicate body as an expression (02 machinery).
 - oracle: maximal rendering conjoins all predicates (existing).
-- codegen: per-predicate typed constructors + `gen.And/Or`.
+- codegen: one tree type per query (`<Query><Param>`, a struct that
+  wraps `runtime.Tree`), per-predicate typed constructors that return
+  it, and generic `gen.And/Or` over one query's type. A leaf holds a
+  predicate INDEX, so the type is what keeps a leaf of another query
+  from composing as another predicate here. The struct's first field
+  is a zero-length array of pointers to the type itself: it gives each
+  query's type its own underlying type, so two of them do not convert
+  into each other. Every package-level name a query generates
+  goes through one registry: the tree type, the predicate
+  constructors, `<Query>Unscoped`, the params and row structs, the
+  `@choose` / `@order-by` types and their constants, and the query's
+  fragment or shape table (`<query>Frags` / `<query>Shapes`). A
+  constructor argument that would hide a name its body uses (the tree
+  type of an unexported query, an imported package, a Go keyword or
+  predeclared identifier) gets the suffix `Arg`, like a required
+  argument of the query method. A name claimed
+  twice is `SQLETCH310`, within one query or across two, whichever
+  is declared first.
 
 ### `@order-by`
 
@@ -131,6 +148,11 @@ runtime's nil/`Unscoped` composition. One block per query remains.
   `@default` when skeleton has `FETCH FIRST … WITH TIES`
   (`SQLETCH123`) — both detectable from the tree facade
   (`HasDistinctOn`, add `HasFetchWithTies`).
+- rules: a `@key` body must be one sort key both as written and with
+  ` DESC` appended (`SQLETCH102`). The verified renderings hold the
+  ascending form only, and the descending form is the body plus
+  ` DESC`, so a body with its own direction or NULLS placement is
+  refused by the second probe.
 - runtime: key-sequence composition (the one sanctioned reordering,
   P2); shape key gains the key sequence.
 

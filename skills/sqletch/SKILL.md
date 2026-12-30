@@ -1,6 +1,6 @@
 ---
 name: sqletch
-description: Write, change, and debug sqletch templates - conditional SQL compiled to typed Go by github.com/moznion/go-sqletch. Use when a project has a sqletch.yaml or .sqletch/ directory, when a .sql file or a //sqletch:query const contains @if-present, @when, @choose, @order-by, @filter-tree or @in, when a SQLETCHnnn or SQLETCHLnnn diagnostic appears, when calling code that sqletch generated (sqletch.Present, Omittable, runtime.Tree), or when adding sqletch to a Go project.
+description: Write, change, and debug sqletch templates - conditional SQL compiled to typed Go by github.com/moznion/go-sqletch. Use when a project has a sqletch.yaml or .sqletch/ directory, when a .sql file or a //sqletch:query const contains @if-present, @when, @choose, @order-by, @filter-tree or @in, when a SQLETCHnnn or SQLETCHLnnn diagnostic appears, when calling code that sqletch generated (sqletch.Present, Omittable, gen.And / gen.Or filter trees), or when adding sqletch to a Go project.
 ---
 
 # sqletch
@@ -152,6 +152,9 @@ LIMIT :limit;
 
 - Each fragment is exactly one conjunct, join, or list item, and a conjunct
   starts with its own `AND`. Two conjuncts need two blocks.
+- A fragment ends at `@endif`/`@end`. Continue there with `AND`, a comma, the
+  next join or the next clause. Text that extends the fragment, such as
+  `@endif IS NOT TRUE` or `@endif + 10`, is SQLETCH008.
 - If every conjunct is optional, write `WHERE TRUE`.
 - Blocks do not nest. Use `@if-present(a, b)` to require both.
 - An optional join is `INNER` or `LEFT` and only filters. Its columns may be
@@ -253,6 +256,15 @@ LIMIT :limit;
 
 One per query, directly after an unconditional `AND`.
 
+Callers combine the generated predicate constructors with `And` / `Or`.
+Only the generated `<Query>Unscoped()` removes the filter. A combination
+over an empty list (`gen.And(leaves...)`, `gen.Or(leaves...)` with
+`leaves` a `[]gen.<Query><Param>`) does not: the `And` is the zero value
+(`runtime.ErrFilterRequired` on `@filter-tree!`, `TRUE` on `@filter-tree`),
+and the `Or` returns `runtime.ErrTreeEmptyOr` on both. When the operands
+come from a list, return early for the empty list instead of running the
+query.
+
 ### List membership
 
 ```sql
@@ -302,6 +314,12 @@ filtered, err := q.FilterUsers(ctx,
 )
 ```
 
+- A `@filter-tree` value has the query's own type, `gen.<Query><Param>`
+  (`gen.FilterUsersScope`). Build it with that query's predicate constructors,
+  `gen.And` / `gen.Or` and `gen.<Query>Unscoped()`. A tree of another query does
+  not compile. Neither do `nil` and a bare `gen.And()` / `gen.Or()`: with no
+  operand to take the type from, write `gen.Or[gen.FilterUsersScope]()` or
+  spread a `[]gen.FilterUsersScope`.
 - `sqletch.Omittable[T]` (`github.com/moznion/go-sqletch`) means "leave the
   fragment out". `optional.Option[T]` (`github.com/moznion/go-optional`) means
   SQL NULL. An omitted parameter never means `IS NULL`.
@@ -334,7 +352,7 @@ filtered, err := q.FilterUsers(ctx,
 | Code | Fix |
 |---|---|
 | SQLETCH006, SQLETCH007 | The construct is in a position that does not allow it. Move it to the top level of the statement. |
-| SQLETCH008 | Start the optional conjunct with `AND`, or the optional list item with a comma. |
+| SQLETCH008 | Start the optional conjunct with `AND`, or the optional list item with a comma. If the message says "is followed by": after `@endif`/`@end` continue with `AND`, a comma, the next join or the next clause; move any other text into the item it belongs to. |
 | SQLETCH011 | Replace `$1` or `?` with `:name`. |
 | SQLETCH012 | Replace nested blocks with `@if-present(a, b)`. |
 | SQLETCH102 | Split the block so that each holds one conjunct or item. |
