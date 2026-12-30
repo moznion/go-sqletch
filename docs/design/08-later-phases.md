@@ -128,9 +128,12 @@ runtime's nil/`Unscoped` composition. One block per query remains.
   from composing as another predicate here. The struct's first field
   is a zero-length array of pointers to the type itself: it gives each
   query's type its own underlying type, so two of them do not convert
-  into each other. The name is claimed like every generated name
-  (`SQLETCH310` on a collision with the params struct, the row struct
-  or a predicate constructor).
+  into each other. Every package-level name a query generates
+  goes through one registry: the tree type, the predicate
+  constructors, `<Query>Unscoped`, the params and row structs, the
+  `@choose` / `@order-by` types and their constants. A name claimed
+  twice is `SQLETCH310`, within one query or across two, whichever
+  is declared first.
 
 ### `@order-by`
 
