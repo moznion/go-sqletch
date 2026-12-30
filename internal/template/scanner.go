@@ -178,6 +178,9 @@ type queryBuilder struct {
 	// their clause (after every unconditional item).
 	colGuardSeen bool
 	rowGuardSeen bool
+	// whenKinds is the literal kind of the first @when condition on each
+	// parameter: a parameter has one Go type, so later ones must match.
+	whenKinds map[string]ValueKind
 	// prevKw is the previous top-level keyword seen by transition, used
 	// to recognize the two-token `ON CONFLICT` sequence. afterOnConflict
 	// records that the INSERT conflict clause has begun: a WHERE inside
@@ -1207,7 +1210,44 @@ func (fs *fileScan) parseWhen(pos, nameEnd int) int {
 	if rp.Kind != dialect.KindRParen {
 		return bad(fs.span(rp.Start, rp.End), "@when: expected ')'")
 	}
+	fs.checkWhenKind(atom, fs.span(pos, rp.End))
 	return fs.finishGuardBlock(pos, rp.End, []GuardAtom{atom}, "when", "end")
+}
+
+// checkWhenKind reports a @when condition whose literal is of another
+// kind than the first condition on the same parameter in this query. The
+// generated struct field has one Go type, taken from the literal, and a
+// comparison with a literal of another kind does not compile.
+func (fs *fileScan) checkWhenKind(atom GuardAtom, cond diagnostics.Span) {
+	qb := fs.qb
+	first, seen := qb.whenKinds[atom.Param]
+	if !seen {
+		if qb.whenKinds == nil {
+			qb.whenKinds = map[string]ValueKind{}
+		}
+		qb.whenKinds[atom.Param] = atom.Kind
+		return
+	}
+	if first == atom.Kind {
+		return
+	}
+	fs.emit(diagnostics.Errorf(diagnostics.CodeWhenLiteralKinds, cond,
+		"@when compares %q with %s literal here and with %s literal earlier in this query; all @when literals compared with one parameter must be of one kind (string, integer, or boolean), because the parameter has one Go type, taken from the literal",
+		atom.Param, whenKindName(atom.Kind), whenKindName(first)).
+		WithHint("write every @when literal for %q as %s literal, or compare a separate parameter with the %s literal",
+			atom.Param, whenKindName(first), strings.TrimPrefix(strings.TrimPrefix(whenKindName(atom.Kind), "an "), "a ")))
+}
+
+// whenKindName names a @when literal kind with its article.
+func whenKindName(k ValueKind) string {
+	switch k {
+	case ValueString:
+		return "a string"
+	case ValueInt:
+		return "an integer"
+	default:
+		return "a boolean"
+	}
 }
 
 // whenIntError validates a lexed `@when` integer literal, returning a
