@@ -36,10 +36,11 @@ test('the manifest keeps sqletch.path out of workspace settings', () => {
   assert.deepEqual(untrusted.restrictedConfigurations, ['sqletch.path']);
 });
 
-test('the extension reads the command only through serverCommand', () => {
+test('the extension builds what it spawns only through serverOptions', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'extension.js'), 'utf8');
-  assert.ok(src.includes("serverCommand(cfg.inspect('path'))"));
+  assert.ok(src.includes("serverOptions(cfg.inspect('path'), os.homedir())"));
   assert.ok(!src.includes("cfg.get('path'"));
+  assert.ok(!src.includes('command:'));
 });
 
 test('the server never starts in the workspace folder', () => {
