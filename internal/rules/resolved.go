@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/moznion/go-sqletch/internal/ast"
@@ -58,9 +59,8 @@ func CheckResolved(profile dialect.LexerProfile, q *template.QueryTemplate, maxR
 			if res.starItems[cr.Loc] {
 				continue
 			}
-			// Innermost-first, like a qualified column below: only an
-			// unqualified relation name can be a nearer scope's.
-			if len(cr.Fields) == 1 && res.scopeContains(cr.ScopeAliases, field) {
+			// Innermost-first, like a qualified column below.
+			if res.starInScope(cr) {
 				continue
 			}
 			cands = res.byMay[res.relMay(field)]
@@ -123,7 +123,7 @@ func CheckResolved(profile dialect.LexerProfile, q *template.QueryTemplate, maxR
 				// Anywhere else the engine may read the row of the
 				// relation of that name, whatever the select list calls
 				// its columns.
-				cands = res.rowCandidates(name, refGuards)
+				cands = res.rowCandidates(name, cr.Loc, refGuards)
 			}
 		}
 		for _, rel := range cands {
@@ -215,6 +215,10 @@ type relInfo struct {
 	table     *cache.Table
 	mayTables []*cache.Table
 	frag      *template.IfPresent
+	// outNames is the column-folded set of a derived table's output
+	// column names when its select list states every one of them; nil
+	// when the names are not known.
+	outNames map[string]bool
 }
 
 func (r *relInfo) name() string {
@@ -259,6 +263,9 @@ type resolver struct {
 	// starItems holds the parsed-SQL byte offset of every top-level
 	// `qualifier.*` select item: R2 judges those, so R3 leaves them.
 	starItems map[int]bool
+	// deepTables is every base-table reference of the statement, at any
+	// depth (Tree.DeepTables).
+	deepTables []dialect.TableRef
 	// readsRow reports whether the engine can read an unqualified name
 	// that is no column as a relation's row (dialect.RowReferences).
 	readsRow func(string) bool
@@ -282,8 +289,14 @@ func newResolver(profile dialect.LexerProfile, q *template.QueryTemplate, maxR a
 		readsRow:      func(name string) bool { return dialect.NameReadsRow(profile, name) },
 	}
 	res.relMay, res.relMust = dialect.RelationFolds(profile)
+	res.deepTables = maxTree.DeepTables()
+	derived := maxTree.DerivedRels()
 	for _, rr := range maxTree.Relations() {
 		ri := &relInfo{RelRef: rr}
+		if rr.Derived > 0 && rr.Derived <= len(derived) &&
+			!rr.Renamed && len(rr.ColumnAliases) == 0 && !rr.JoinColumnsRenamed {
+			ri.outNames = res.outputNames(derived[rr.Derived-1].Tree)
+		}
 		if frag := res.fragAt(rr.Loc); frag != nil {
 			ri.guards = frag.Guards
 			ri.frag = frag
@@ -336,6 +349,83 @@ func (res *resolver) scopeContains(scope []string, qualifier string) bool {
 		}
 	}
 	return false
+}
+
+// starInScope reports whether a `name.*` reference inside a subquery
+// certainly reads a relation of an enclosing subquery scope, not one of
+// the statement's own FROM clause.
+//
+// An unqualified name binds to the nearest relation of that name. A
+// schema-qualified one (`public.orgs.*`) binds only to a table that has
+// no alias, so a scope name of that spelling is not enough: it may be an
+// alias of another table (`FROM audits AS orgs`), which the star passes
+// by. It is taken as the scope's only when the statement also references
+// a table of that name beyond its own FROM clause.
+func (res *resolver) starInScope(cr dialect.ColRef) bool {
+	name := cr.Fields[len(cr.Fields)-1]
+	if !res.scopeContains(cr.ScopeAliases, name) {
+		return false
+	}
+	if len(cr.Fields) == 1 {
+		return true
+	}
+	schema := cr.Fields[len(cr.Fields)-2]
+	named := func(table, tableSchema string) bool {
+		return res.relMust(table) == res.relMust(name) &&
+			(tableSchema == "" || res.relMust(tableSchema) == res.relMust(schema))
+	}
+	deep, own := 0, 0
+	for _, tr := range res.deepTables {
+		if named(tr.Name, tr.Schema) {
+			deep++
+		}
+	}
+	for _, rel := range res.rels {
+		if rel.Table != "" && named(rel.Table, rel.Schema) {
+			own++
+		}
+	}
+	return deep > own
+}
+
+// outputNames returns the column-folded output column names of a derived
+// table's body, or nil when its select list does not state every one: a
+// star, an item that is neither aliased nor a bare column (the engine
+// derives such a name from the expression), a set operation, VALUES.
+func (res *resolver) outputNames(body dialect.Tree) map[string]bool {
+	if body == nil || body.HasSetOperation() {
+		return nil
+	}
+	items := body.TargetItems()
+	if len(items) == 0 {
+		return nil
+	}
+	names := map[string]bool{}
+	for _, ti := range items {
+		switch {
+		case ti.Star:
+			return nil
+		case ti.Name != "":
+			names[res.colFold(ti.Name)] = true
+		case len(ti.Column) > 0:
+			names[res.colFold(ti.Column[len(ti.Column)-1])] = true
+		default:
+			return nil
+		}
+	}
+	return names
+}
+
+// mayDefine reports whether rel, whose column names the catalog does not
+// give, can define the unqualified name of the reference at loc.
+func (res *resolver) mayDefine(rel *relInfo, name string, loc int) bool {
+	if slices.Contains(rel.ArgRefs, loc) {
+		return false // the reference is an argument of this table function
+	}
+	if rel.outNames != nil {
+		return rel.outNames[res.colFold(name)]
+	}
+	return true
 }
 
 // fragAt returns the @if-present fragment whose rendered range covers
@@ -400,13 +490,13 @@ func (res *resolver) columnCandidates(col string) []*relInfo {
 // The engine reads a column first, and the catalog does not hold every
 // column: a derived table, a CTE, a table function, a table missing from
 // the catalog and a relation with a column alias list can define the
-// name. Each of them is one more reading. (A GROUP BY or ORDER BY item
-// that reads an output column never gets here: the caller knows the
-// position.) The row reading is taken only when every such
-// relation is itself an optional join whose guard does not cover the
-// reference: one that is in every shape of the reference may be what the
-// name reads, and keeps it unreported.
-func (res *resolver) rowCandidates(name string, refGuards []template.GuardAtom) []*relInfo {
+// name. Each of them is one more reading, unless it cannot define the
+// name (mayDefine). (A GROUP BY or ORDER BY item that reads an output
+// column never gets here: the caller knows the position.) The row reading
+// is taken only when every such relation is itself an optional join whose
+// guard does not cover the reference: one that is in every shape of the
+// reference may be what the name reads, and keeps it unreported.
+func (res *resolver) rowCandidates(name string, loc int, refGuards []template.GuardAtom) []*relInfo {
 	if !res.readsRow(name) {
 		return nil
 	}
@@ -415,7 +505,7 @@ func (res *resolver) rowCandidates(name string, refGuards []template.GuardAtom) 
 		return len(rel.guards) > 0 && !supersetAtoms(refGuards, rel.guards)
 	}
 	for _, rel := range res.rels {
-		if rel.columnsUnknown() && !uncovered(rel) {
+		if rel.columnsUnknown() && !uncovered(rel) && res.mayDefine(rel, name, loc) {
 			return nil
 		}
 	}

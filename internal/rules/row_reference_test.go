@@ -367,7 +367,18 @@ ORDER BY ` + tail + `;
 		},
 	}
 	for _, dialect := range []string{"postgres", "mysql", "sqlite"} {
-		for _, tail := range []string{"name", "(name)", "name DESC", "u.id, name"} {
+		accepted := []string{"name", "(name)", "name DESC", "u.id, name"}
+		rejected := []string{"name IS NULL", "name = 'x'", "length(name)", "u.id, name = 'x'"}
+		switch dialect {
+		case "sqlite":
+			// SQLite looks through COLLATE when it matches an ORDER BY
+			// item with an output column.
+			accepted = append(accepted, "name COLLATE nocase", "(name) COLLATE nocase DESC")
+			rejected = append(rejected, "(name || '') COLLATE nocase")
+		case "postgres":
+			rejected = append(rejected, `name COLLATE "C"`)
+		}
+		for _, tail := range accepted {
 			t.Run(dialect+" accepted "+tail, func(t *testing.T) {
 				_, diags := check[dialect](t, tail)
 				if got := scopeViolations(diags); len(got) != 0 {
@@ -375,7 +386,7 @@ ORDER BY ` + tail + `;
 				}
 			})
 		}
-		for _, tail := range []string{"name IS NULL", "name = 'x'", "length(name)", "u.id, name = 'x'"} {
+		for _, tail := range rejected {
 			t.Run(dialect+" rejected "+tail, func(t *testing.T) {
 				src, diags := check[dialect](t, tail)
 				got := scopeViolations(diags)
@@ -387,5 +398,111 @@ ORDER BY ` + tail + `;
 				}
 			})
 		}
+	}
+}
+
+// A relation whose column names the catalog does not give keeps a bare
+// name unreported only when it can define the name and is in every shape
+// of the reference (e2e.TestRowReference_UnknownColumns_Postgres).
+func TestCheckResolved_R3_RowReference_UnknownColumns_Postgres(t *testing.T) {
+	tmpl := func(before, after, where string) string {
+		return `-- name: Q :many
+SELECT u.id FROM users AS u
+` + before + `@if-present(k)
+JOIN orgs AS o ON o.id = u.org_id AND o.id = :k
+@endif
+` + after + `WHERE TRUE` + where + `
+;
+`
+	}
+	// R1 refuses an optional derived table or function (SQLETCH102), so
+	// the optional relation of unknown columns is one with a column list.
+	const guardedDerived = `@if-present(j)
+JOIN audits AS d(x, y, z) ON d.x = :j
+@endif
+`
+	rejected := []struct{ name, src, ref string }{
+		// The relation is absent from some shape of the reference:
+		// it cannot be what the name reads there.
+		{"guarded relation with a column list", tmpl(guardedDerived, "", " AND o IS NOT NULL"), "o IS NOT NULL"},
+		{"guarded relation with a column list after the join", tmpl("", guardedDerived, " AND o IS NOT NULL"), "o IS NOT NULL"},
+		// Its select list names every output column, and none is `o`.
+		{"derived table listing other names", tmpl("JOIN (SELECT 1 AS x, 2 AS y) AS d ON TRUE\n", "", " AND o IS NOT NULL"), "o IS NOT NULL"},
+		{"derived table listing bare columns", tmpl("JOIN (SELECT a.id AS aid, a.kind, (a.user_id) FROM audits AS a) AS d ON TRUE\n", "", " AND o IS NOT NULL"), "o IS NOT NULL"},
+		// A table function cannot read its own output in its arguments.
+		{"function item holding the reference", tmpl("", "JOIN LATERAL jsonb_each(to_jsonb(o)) AS e ON TRUE\n", ""), "o)) AS e"},
+	}
+	// The same with an optional CTE reference.
+	rejected = append(rejected, struct{ name, src, ref string }{"guarded CTE reference",
+		"-- name: Q :many\nWITH c AS (SELECT a.* FROM audits AS a)\n" + strings.TrimPrefix(tmpl(
+			"@if-present(j)\nJOIN c ON c.id = :j\n@endif\n", "", " AND o IS NOT NULL"), "-- name: Q :many\n"),
+		"o IS NOT NULL"})
+	for _, c := range rejected {
+		t.Run(c.name, func(t *testing.T) {
+			got := scopeViolations(checkResolved(t, c.src))
+			if len(got) != 1 {
+				t.Fatalf("want one SQLETCH115, got %+v", got)
+			}
+			if at := strings.Index(c.src, c.ref); got[0].Span.Start != at {
+				t.Errorf("SQLETCH115 span starts at %d, want the reference at %d", got[0].Span.Start, at)
+			}
+		})
+	}
+	accepted := map[string]string{
+		"derived table listing the name":       tmpl("JOIN (SELECT 1 AS x, 2 AS o) AS d ON TRUE\n", "", " AND o IS NOT NULL"),
+		"derived table listing it as a column": tmpl("JOIN (SELECT a.kind, a.o FROM audits AS a) AS d ON TRUE\n", "", " AND o IS NOT NULL"),
+		"derived table with a star":            tmpl("JOIN (SELECT a.* FROM audits AS a) AS d ON TRUE\n", "", " AND o IS NOT NULL"),
+		"derived table with an unnamed item":   tmpl("JOIN (SELECT 1 AS x, lower('x')) AS d ON TRUE\n", "", " AND o IS NOT NULL"),
+		"derived table with a column list":     tmpl("JOIN (SELECT 1 AS x) AS d(o) ON TRUE\n", "", " AND o IS NOT NULL"),
+		"derived set operation":                tmpl("JOIN (SELECT 1 AS x UNION ALL SELECT 2) AS d ON TRUE\n", "", " AND o IS NOT NULL"),
+		"derived VALUES":                       tmpl("JOIN (VALUES (1)) AS d ON TRUE\n", "", " AND o IS NOT NULL"),
+		"another function item":                tmpl("JOIN jsonb_each('{}') AS e ON TRUE\n", "", " AND o IS NOT NULL"),
+		"function item before the reference's": tmpl("JOIN jsonb_each('{}') AS e ON TRUE\n", "JOIN LATERAL jsonb_each(to_jsonb(o)) AS f ON TRUE\n", ""),
+	}
+	for name, src := range accepted {
+		t.Run("accepted "+name, func(t *testing.T) {
+			if got := scopeViolations(checkResolved(t, src)); len(got) != 0 {
+				t.Fatalf("unexpected SQLETCH115: %+v", got)
+			}
+		})
+	}
+}
+
+// `orgs.*` in a subquery is the subquery's own `orgs`, schema-qualified
+// or not. A schema-qualified star does not bind to an alias of that
+// spelling: it stays the optional join's.
+func TestCheckResolved_R3_SchemaQualifiedStarInSubquery(t *testing.T) {
+	tmpl := func(sub string) string {
+		return `-- name: Q :many
+SELECT u.id FROM users AS u
+@if-present(k)
+JOIN orgs ON orgs.id = u.org_id AND orgs.id = :k
+@endif
+WHERE TRUE AND EXISTS (` + sub + `)
+;
+`
+	}
+	for _, sub := range []string{
+		"SELECT orgs.* FROM orgs",
+		"SELECT public.orgs.* FROM orgs",
+		"SELECT public.orgs.* FROM public.orgs",
+		"SELECT row_to_json(public.orgs.*) FROM orgs",
+	} {
+		t.Run("accepted "+sub, func(t *testing.T) {
+			if got := scopeViolations(checkResolved(t, tmpl(sub))); len(got) != 0 {
+				t.Fatalf("unexpected SQLETCH115: %+v", got)
+			}
+		})
+	}
+	for _, sub := range []string{
+		"SELECT orgs.* FROM audits AS a",
+		"SELECT public.orgs.* FROM audits AS a",
+		"SELECT public.orgs.* FROM audits AS orgs",
+	} {
+		t.Run("rejected "+sub, func(t *testing.T) {
+			if got := scopeViolations(checkResolved(t, tmpl(sub))); len(got) != 1 {
+				t.Fatalf("want one SQLETCH115, got %+v", got)
+			}
+		})
 	}
 }

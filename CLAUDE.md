@@ -1125,7 +1125,13 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   (`Tree.OrderByNameLocs` / `GroupByNameLocs`: a statement-level item
   that is the name and nothing else): WHERE, HAVING, the select list and
   ORDER BY/GROUP BY expressions read the FROM clause on every engine.
-  Never exempt by alias name alone, or by a clause-wide location. Never report the row reading without that
+  Never exempt by alias name alone, or by a clause-wide location. A
+  relation of unknown columns suppresses the row reading only when it can
+  define the name (`resolver.mayDefine`: not a derived table whose select
+  list states other names, not the table function holding the reference)
+  and is in every shape; a schema-qualified star in a subquery is the
+  scope's only when `DeepTables` shows a further table of that name
+  (`resolver.starInScope`: it passes by an alias of that spelling). Never report the row reading without that
   check (false SQLETCH115), and never drop the top-level `alias.*` skip
   (R2 owns it).
 - Indeterminate-parameter detection covers SQLSTATE 42P18 and 42725;

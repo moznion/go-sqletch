@@ -166,24 +166,51 @@ the name:
   output column;
 - every relation whose column names the catalog does not give — a
   derived table, a CTE, a table function, a table missing from the
-  catalog, a relation with a column alias list — is itself an optional
-  join whose guard does not cover the reference. A relation of that
-  kind that is in every shape of the reference may define the name as a
-  column, and then the reference is not reported.
+  catalog, a relation with a column alias list — either cannot define
+  the name or is itself an optional join whose guard does not cover the
+  reference. A relation of that kind that can define the name and is in
+  every shape of the reference may be what the name reads, and then the
+  reference is not reported.
 
-Unqualified names inside subquery scopes are skipped here as well.
+A relation cannot define the name in two cases:
+
+- it is a derived table whose select list states every output name
+  (each item has an alias or is a bare column; no star, no set
+  operation, no VALUES, no column alias list on the relation) and the
+  name is not among them;
+- it is a table function and the reference stands in its own arguments
+  (`RelRef.ArgRefs`: `JOIN LATERAL jsonb_each(to_jsonb(ou)) AS e`),
+  where the function's output columns are not visible.
+
+Known limits: the row reading stays unreported when a CTE, a table
+function, a table missing from the catalog, a relation with a column
+alias list, or a derived table whose output names are not all stated is
+in every shape of the reference; and an unqualified name inside a
+subquery scope is not resolved at all (`EXISTS (SELECT 1 FROM t WHERE
+t.id = (ou).user_id)`). The shape without the join then fails to
+prepare, and only `check --exhaustive` reports it.
+
+**Star in a subquery.** `ou.*` inside a subquery reads the nearest
+relation of that name, so a subquery scope that has the name takes it.
+A schema-qualified star (`public.orgs.*`) binds only to a table without
+an alias and passes by an alias of that spelling (`FROM audits AS
+orgs`). The scope takes it only when the statement also references a
+table of that name beyond its own FROM clause (`Tree.DeepTables`);
+otherwise it is judged against the statement's own relation.
 
 **Output aliases.** A select-list alias can have the name of the
 optional join or of one of its columns. It takes an unqualified name
 away from R3 only at a position where the engine reads an output column
 before anything of the FROM clause. The facades report those positions
 (`Tree.OrderByNameLocs`, `Tree.GroupByNameLocs`): the statement-level
-items that are one unqualified name, parentheses apart. At any other
-position the name is judged as a column or a row.
+items that are one unqualified name, parentheses apart (and, in a
+SQLite ORDER BY, a COLLATE around it). At any other position the name
+is judged as a column or a row.
 
 | Position of the bare name | PostgreSQL | MySQL | SQLite | R3 |
 |---|---|---|---|---|
 | ORDER BY item: `ORDER BY x`, `(x)`, `x DESC` | output column | output column | output column | not judged |
+| ORDER BY item with a collation: `ORDER BY x COLLATE nocase` | column or row | treated as an expression | output column | SQLite: not judged; PostgreSQL, MySQL: judged |
 | GROUP BY item: `GROUP BY x`, `(x)` | column, then output column, never a row | column or output column | column first | judged as a column; with no such column, not judged |
 | Inside an ORDER BY or GROUP BY expression: `ORDER BY x IS NULL`, `x::text`, `lower(x)` | column or row | column first | column first | judged |
 | WHERE, HAVING, select list, window definition | column or row | column (HAVING: column or output column) | column first | judged |
@@ -308,6 +335,12 @@ test cheap to build.
   `TestOutputAlias_RowReference_Postgres` /
   `TestOutputAlias_OrderByReadings`, where each engine shows at which
   positions it reads the output column.
+- Relations of unknown columns and schema-qualified stars:
+  `TestCheckResolved_R3_RowReference_UnknownColumns_Postgres`,
+  `TestCheckResolved_R3_SchemaQualifiedStarInSubquery`, and the devdb
+  tests `TestRowReference_UnknownColumns_Postgres` (which also pins
+  the known limits: the engine fails the shape, R3 reports nothing) and
+  `TestRowReference_SchemaQualifiedStar_Postgres`.
 - R9 truth table test: (unguarded?, self-guarded?, other-guarded?,
   is-guard?, binds-under-self?) × expected classification/diagnostic.
 - Enumeration: Use Case 1 counts 64; iteration is duplicate-free and

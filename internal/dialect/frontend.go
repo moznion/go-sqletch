@@ -87,6 +87,12 @@ type RelRef struct {
 	// relation is; 0 for any other relation. An alias cannot identify it: two
 	// items can have the same one, or none. Only the PostgreSQL facade sets it.
 	Derived int
+	// ArgRefs holds the byte locations of the column references inside the
+	// arguments of this table function (`jsonb_each(to_jsonb(o)) AS e`).
+	// The function's own output columns are not visible there, so it
+	// cannot be what such a reference reads. Only the PostgreSQL facade
+	// sets it.
+	ArgRefs []int
 }
 
 // TableRef is one base-table name referenced anywhere in the

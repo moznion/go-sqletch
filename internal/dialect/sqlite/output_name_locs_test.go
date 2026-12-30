@@ -11,8 +11,8 @@ import (
 // R3 check exempts an output alias at a reported position.
 func TestOutputNameLocs(t *testing.T) {
 	sql := "SELECT a AS x, count(*) AS n FROM t " +
-		"GROUP BY x, (y), t.z, w + 1, lower(v) " +
-		"ORDER BY x DESC, (y), t.z, w + 1, lower(v), v IS NULL, 1, x COLLATE nocase"
+		"GROUP BY x, (y), t.z, w + 1, lower(v), x COLLATE nocase " +
+		"ORDER BY x DESC, (y), t.z, w + 1, lower(v), v IS NULL, 1, x COLLATE nocase, (w || '') COLLATE nocase"
 	tree := parse(t, sql)
 	names := func(locs []int) string {
 		var out []string
@@ -25,8 +25,9 @@ func TestOutputNameLocs(t *testing.T) {
 	if got := names(gb); got != "x,y" {
 		t.Errorf("GroupByNameLocs = %v (%s), want the items x and (y)", gb, got)
 	}
-	if got := names(ob); got != "x,y" {
-		t.Errorf("OrderByNameLocs = %v (%s), want the items x and (y)", ob, got)
+	// SQLite looks through COLLATE in ORDER BY, not in GROUP BY.
+	if got := names(ob); got != "x,y,x" {
+		t.Errorf("OrderByNameLocs = %v (%s), want the items x, (y) and x COLLATE nocase", ob, got)
 	}
 	for _, l := range append(gb, ob...) {
 		if l < strings.Index(sql, "GROUP BY") {

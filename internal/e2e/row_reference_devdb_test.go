@@ -375,12 +375,26 @@ func TestOutputAlias_OrderByReadings(t *testing.T) {
 			// Which reading the engine takes.
 			const ambiguous = "SELECT n.id AS user_id FROM user_notes AS n " +
 				"JOIN organization_users AS ou ON ou.user_id = n.user_id ORDER BY "
-			for _, item := range []string{"user_id", "(user_id)", "user_id DESC", "n.id, user_id"} {
+			aliasItems := []string{"%s", "(%s)", "%s DESC", "n.id, %s"}
+			columnItems := []string{"%s IS NULL", "%s = 1", "abs(%s)", "n.id, %s = 1"}
+			if name == "sqlite" {
+				// SQLite looks through COLLATE on an ORDER BY item.
+				aliasItems = append(aliasItems, "%s COLLATE nocase", "(%s) COLLATE nocase DESC")
+				columnItems = append(columnItems, "(%s || '') COLLATE nocase")
+			}
+			items := func(formats []string, name string) []string {
+				out := make([]string, len(formats))
+				for i, f := range formats {
+					out[i] = strings.ReplaceAll(f, "%s", name)
+				}
+				return out
+			}
+			for _, item := range items(aliasItems, "user_id") {
 				if _, err := c.oracle.Describe(ctx, ambiguous+item); err != nil {
 					t.Errorf("ORDER BY %s does not read the output alias: %v", item, err)
 				}
 			}
-			for _, item := range []string{"user_id IS NULL", "user_id = 1", "abs(user_id)", "n.id, user_id = 1"} {
+			for _, item := range items(columnItems, "user_id") {
 				if _, err := c.oracle.Describe(ctx, ambiguous+item); err == nil {
 					t.Errorf("ORDER BY %s prepares: the name is not read as a column first", item)
 				}
@@ -397,10 +411,10 @@ JOIN organization_users AS ou
  AND ou.organization_id = :organization_id
 @endif
 WHERE TRUE
-ORDER BY ` + item + `;
+ORDER BY ` + strings.Replace(item, "n.id", "u.id", 1) + `;
 `
 			}
-			for _, item := range []string{"organization_id", "(organization_id)", "organization_id DESC", "u.id, organization_id"} {
+			for _, item := range items(aliasItems, "organization_id") {
 				q := c.compile(t, tmpl(item))
 				if failed := rowRefShapes(ctx, t, c.profile, c.oracle, q, ""); len(failed) != 0 {
 					t.Errorf("ORDER BY %s: a shape fails on the engine: %+v", item, failed)
@@ -409,11 +423,161 @@ ORDER BY ` + item + `;
 					t.Errorf("ORDER BY %s: unexpected SQLETCH115: %+v", item, got)
 				}
 			}
-			for _, item := range []string{"organization_id IS NULL", "organization_id = 1", "abs(organization_id)", "u.id, organization_id = 1"} {
+			for _, item := range items(columnItems, "organization_id") {
 				q := c.compile(t, tmpl(item))
 				if got := rowRefViolations(c.profile, c.fe, t, q, c.cat); len(got) != 1 {
 					t.Errorf("ORDER BY %s: want one SQLETCH115, got %+v", item, got)
 				}
+			}
+		})
+	}
+}
+
+// TestRowReference_UnknownColumns_Postgres: a relation whose columns the
+// catalog does not give keeps a bare name unreported only when it can
+// define the name and is in every shape of the reference. Each rejected
+// template prepares with the optional join and fails without it.
+func TestRowReference_UnknownColumns_Postgres(t *testing.T) {
+	conn, ctx := acquire(t)
+	oracle := postgres.NewOracle(conn)
+	cat, err := oracle.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := func(with, before, after, where string) string {
+		return "-- name: Q :many\n" + with + `SELECT u.id
+FROM users AS u
+` + before + `@if-present(organization_id)
+JOIN organization_users AS ou
+  ON ou.user_id = u.id
+ AND ou.organization_id = :organization_id
+@endif
+` + after + `WHERE TRUE` + where + `;
+`
+	}
+	rejected := map[string]string{
+		"derived table listing other names": tmpl("",
+			"JOIN (SELECT 1 AS x, n.tag, (n.note) FROM user_notes AS n) AS d ON TRUE\n", "", " AND ou IS NOT NULL"),
+		"function item holding the reference": tmpl("",
+			"", "JOIN LATERAL jsonb_each(to_jsonb(ou)) AS e ON TRUE\n", ""),
+		"optional relation with a column list": tmpl("",
+			"@if-present(note_id)\nJOIN user_notes AS d(a, b, c, e) ON d.a = :note_id\n@endif\n", "", " AND ou IS NOT NULL"),
+		"optional CTE reference": tmpl("WITH c AS (SELECT n.* FROM user_notes AS n)\n",
+			"@if-present(note_id)\nJOIN c ON c.id = :note_id\n@endif\n", "", " AND ou IS NOT NULL"),
+	}
+	for name, src := range rejected {
+		t.Run(name, func(t *testing.T) {
+			q := compile(t, src)
+			failed := rowRefShapes(ctx, t, postgres.Profile{}, oracle, q, "JOIN organization_users")
+			if len(failed) == 0 {
+				t.Fatal("no shape fails on the engine")
+			}
+			for _, oe := range failed {
+				if oe.SQLState != "42703" { // undefined_column
+					t.Errorf("SQLSTATE = %s (%s), want 42703", oe.SQLState, oe.Msg)
+				}
+			}
+			if got := rowRefViolations(postgres.Profile{}, postgres.Frontend{}, t, q, cat); len(got) != 1 {
+				t.Errorf("want one SQLETCH115, got %+v", got)
+			}
+		})
+	}
+	// The relation defines the name: every shape prepares.
+	accepted := map[string]string{
+		"derived table listing the name": tmpl("",
+			"JOIN (SELECT 1 AS x, 'y'::text AS ou) AS d ON TRUE\n", "", " AND ou IS NOT NULL"),
+		"derived table listing it as a column": tmpl("",
+			"JOIN (SELECT n.tag AS x, t.ou FROM user_notes AS n, (SELECT 1 AS ou) AS t) AS d ON TRUE\n", "", " AND ou IS NOT NULL"),
+		"derived table with a star": tmpl("",
+			"JOIN (SELECT t.* FROM (SELECT 1 AS ou) AS t) AS d ON TRUE\n", "", " AND ou IS NOT NULL"),
+		"derived table with a column list": tmpl("",
+			"JOIN (SELECT 1 AS x) AS d(ou) ON TRUE\n", "", " AND ou IS NOT NULL"),
+	}
+	for name, src := range accepted {
+		t.Run(name, func(t *testing.T) {
+			q := compile(t, src)
+			if failed := rowRefShapes(ctx, t, postgres.Profile{}, oracle, q, ""); len(failed) != 0 {
+				t.Fatalf("a shape fails on the engine: %+v", failed)
+			}
+			if got := rowRefViolations(postgres.Profile{}, postgres.Frontend{}, t, q, cat); len(got) != 0 {
+				t.Errorf("unexpected SQLETCH115: %+v", got)
+			}
+		})
+	}
+	// Known limits (design 03 §6): R3 does not resolve a bare name inside
+	// a subquery, and a relation whose column names are not known and
+	// that is in every shape keeps the name unreported. The shape without
+	// the join fails on the engine; check --exhaustive finds it.
+	limits := map[string]string{
+		"row inside a subquery": tmpl("", "", "",
+			" AND EXISTS (SELECT 1 FROM user_notes AS n WHERE n.user_id = (ou).user_id)"),
+		"table function of unknown columns": tmpl("",
+			"JOIN jsonb_each('{}') AS e ON TRUE\n", "", " AND ou IS NOT NULL"),
+		"derived table with a star": tmpl("",
+			"JOIN (SELECT n.* FROM user_notes AS n) AS d ON TRUE\n", "", " AND ou IS NOT NULL"),
+	}
+	for name, src := range limits {
+		t.Run("known limit: "+name, func(t *testing.T) {
+			q := compile(t, src)
+			if failed := rowRefShapes(ctx, t, postgres.Profile{}, oracle, q, "JOIN organization_users"); len(failed) == 0 {
+				t.Fatal("no shape fails on the engine: this is no limit any more")
+			}
+			if got := rowRefViolations(postgres.Profile{}, postgres.Frontend{}, t, q, cat); len(got) != 0 {
+				t.Errorf("SQLETCH115 is reported now; move the case to the rejected ones: %+v", got)
+			}
+		})
+	}
+}
+
+// TestRowReference_SchemaQualifiedStar_Postgres: `public.t.*` in a
+// subquery reads the subquery's own unaliased `t`, so every shape
+// prepares; it passes by an alias of that spelling and reads the optional
+// join, so the shape without the join fails.
+func TestRowReference_SchemaQualifiedStar_Postgres(t *testing.T) {
+	conn, ctx := acquire(t)
+	oracle := postgres.NewOracle(conn)
+	cat, err := oracle.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := func(sub string) string {
+		return `-- name: Q :many
+SELECT u.id
+FROM users AS u
+@if-present(organization_id)
+JOIN organization_users
+  ON organization_users.user_id = u.id
+ AND organization_users.organization_id = :organization_id
+@endif
+WHERE TRUE AND EXISTS (` + sub + `);
+`
+	}
+	for _, sub := range []string{
+		"SELECT organization_users.* FROM organization_users",
+		"SELECT public.organization_users.* FROM organization_users",
+		"SELECT public.organization_users.* FROM public.organization_users",
+	} {
+		t.Run("own "+sub, func(t *testing.T) {
+			q := compile(t, tmpl(sub))
+			if failed := rowRefShapes(ctx, t, postgres.Profile{}, oracle, q, ""); len(failed) != 0 {
+				t.Fatalf("a shape fails on the engine: %+v", failed)
+			}
+			if got := rowRefViolations(postgres.Profile{}, postgres.Frontend{}, t, q, cat); len(got) != 0 {
+				t.Errorf("unexpected SQLETCH115: %+v", got)
+			}
+		})
+	}
+	for _, sub := range []string{
+		"SELECT public.organization_users.* FROM user_notes AS n",
+		"SELECT public.organization_users.* FROM user_notes AS organization_users",
+	} {
+		t.Run("outer "+sub, func(t *testing.T) {
+			q := compile(t, tmpl(sub))
+			if failed := rowRefShapes(ctx, t, postgres.Profile{}, oracle, q, "JOIN organization_users"); len(failed) == 0 {
+				t.Fatal("no shape fails on the engine")
+			}
+			if got := rowRefViolations(postgres.Profile{}, postgres.Frontend{}, t, q, cat); len(got) != 1 {
+				t.Errorf("want one SQLETCH115, got %+v", got)
 			}
 		})
 	}

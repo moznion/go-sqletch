@@ -628,7 +628,9 @@ func collectFromItem(node *pgquery.Node, join dialect.JoinType, nullable bool, o
 		if rf.Alias != nil {
 			alias = rf.Alias.Aliasname
 		}
-		*out = append(*out, dialect.RelRef{Alias: alias, Loc: -1, Join: join, NullableSide: nullable})
+		rel := dialect.RelRef{Alias: alias, Loc: -1, Join: join, NullableSide: nullable}
+		collectColumnRefLocs(rf.ProtoReflect(), &rel.ArgRefs)
+		*out = append(*out, rel)
 	case node.GetRangeTableSample() != nil:
 		// TABLESAMPLE wraps a plain relation; its rows are genuine
 		// table rows, so the relation participates normally.
@@ -636,6 +638,30 @@ func collectFromItem(node *pgquery.Node, join dialect.JoinType, nullable bool, o
 			collectFromItem(r, join, nullable, out)
 		}
 	}
+}
+
+// collectColumnRefLocs appends the location of every column reference
+// under m, at any depth.
+func collectColumnRefLocs(m protoreflect.Message, out *[]int) {
+	if cr, ok := m.Interface().(*pgquery.ColumnRef); ok {
+		if cr.Location >= 0 {
+			*out = append(*out, int(cr.Location))
+		}
+		return
+	}
+	m.Range(func(fd protoreflect.FieldDescriptor, val protoreflect.Value) bool {
+		switch {
+		case fd.Kind() != protoreflect.MessageKind || fd.IsMap():
+		case fd.IsList():
+			l := val.List()
+			for i := 0; i < l.Len(); i++ {
+				collectColumnRefLocs(l.Get(i).Message(), out)
+			}
+		default:
+			collectColumnRefLocs(val.Message(), out)
+		}
+		return true
+	})
 }
 
 // HasSetOperation reports a statement-level UNION/INTERSECT/EXCEPT.
