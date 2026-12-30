@@ -907,33 +907,80 @@ o.created_at >= :from AND o.created_at < :to
 ORDER BY o.id DESC;
 ```
 
-**Go** — one constructor per predicate, plus `And` / `Or` / `Unscoped`
+**Go** — the query's tree type, one constructor per predicate, plus `And` / `Or` / `Unscoped`
 
 ```go
-func ListOrdersTenant(tenantID int64) runtime.Tree
-func ListOrdersStatusEq(status string) runtime.Tree
-func ListOrdersCreatedIn(from, to time.Time) runtime.Tree
-func ListOrdersUnscoped() runtime.Tree   // renders TRUE — the explicit opt-out
+type ListOrdersScope struct{ /* opaque */ }   // <Query><Param>
+
+func ListOrdersTenant(tenantID int64) ListOrdersScope
+func ListOrdersStatusEq(status string) ListOrdersScope
+func ListOrdersCreatedIn(from, to time.Time) ListOrdersScope
+func ListOrdersUnscoped() ListOrdersScope   // renders TRUE — the explicit opt-out
 
 // The tree is an argument of a value type, so both ways of forgetting
 // it are refused by the compiler: omitting it is "not enough arguments",
-// and `nil` is not a runtime.Tree.
+// and `nil` is not a ListOrdersScope.
 func (q *Queries) ListOrders(
     ctx context.Context,
-    scope runtime.Tree,           // @filter-tree!; ListOrdersUnscoped() opts out
+    scope ListOrdersScope,        // @filter-tree!; ListOrdersUnscoped() opts out
     arg ListOrdersParams,
 ) ([]ListOrdersRow, error)
 ```
 
-The one zero that still compiles is `runtime.Tree{}`, written out in
-full — not something a caller produces by accident. It is refused at
-runtime with `ErrFilterRequired`. `Unscoped()` remains how you say "no
-scope" deliberately, and the two are distinguishable: `Tree{}` means
-the caller did not decide.
+The one zero that still compiles is `gen.ListOrdersScope{}`, written
+out in full — not something a caller produces by accident. It is
+refused at runtime with `ErrFilterRequired`. `Unscoped()` remains how
+you say "no scope" deliberately, and the two are distinguishable
+(`IsZero()`): the zero value means the caller did not decide.
+
+Every query has its own tree type, and `gen.And` / `gen.Or` take and
+return one query's type. A predicate is identified inside the tree by
+its position in the query's `@predicate` list, so a tree of another
+query would select other predicates; the compiler refuses to pass one,
+to combine two, and to convert one into the other.
+
+`And` / `Or` take the query's type from their operands. A call written
+without operands, `gen.And()` or `gen.Or()`, does not compile: nothing
+says which query's tree it builds. A combination can still have no
+operands in two ways:
+
+```go
+var leaves []gen.ListOrdersScope        // empty at run time
+gen.Or(leaves...)                       // a slice of the tree type, spread
+gen.Or[gen.ListOrdersScope]()           // an explicit type argument
+```
+
+Neither removes the filter:
+
+| Combination without operands | On `@filter-tree!` | On `@filter-tree` |
+|---|---|---|
+| `And` | the zero value: `runtime.ErrFilterRequired` | the zero value: renders `TRUE` |
+| `Or` | `runtime.ErrTreeEmptyOr` | `runtime.ErrTreeEmptyOr` |
+
+An `Or` without operands is refused at any depth of the tree
+(`gen.And(gen.ListOrdersTenant(id), gen.Or(leaves...))` included), and
+every error in the table is returned before any SQL is sent. Zero
+values among the operands drop out, so `gen.Or(gen.ListOrdersScope{})`
+is an `Or` without operands too.
+
+An `Or` over nothing matches no row, and sqletch composes no SQL for
+that. When the operands come from a list (the tenants a user may read),
+check for the empty list first and skip the query:
+
+```go
+if len(tenantIDs) == 0 {
+    return nil, nil // nothing is visible
+}
+leaves := make([]gen.ListOrdersScope, len(tenantIDs))
+for i, id := range tenantIDs {
+    leaves[i] = gen.ListOrdersTenant(id)
+}
+rows, err := q.ListOrders(ctx, gen.Or(leaves...), gen.ListOrdersParams{})
+```
 
 ```go
 // A repository that does not hard-code its filtering:
-func (r *OrderRepo) List(ctx context.Context, scope *runtime.Tree) ([]gen.ListOrdersRow, error) {
+func (r *OrderRepo) List(ctx context.Context, scope gen.ListOrdersScope) ([]gen.ListOrdersRow, error) {
     return r.q.ListOrders(ctx, scope, gen.ListOrdersParams{})
 }
 
@@ -979,12 +1026,17 @@ bind *plans*.
 
 ### Required mode: `@filter-tree!`
 
-With the `!`, a `nil` tree returns `runtime.ErrFilterRequired` before
-any SQL is sent, and deliberately unfiltered access must be spelled
-with the generated `…Unscoped()` constructor. This exists for
+With the `!`, the tree is an argument of the query method. `nil` does
+not compile; the zero value (`gen.ListOrdersScope{}`) returns
+`runtime.ErrFilterRequired` before any SQL is sent, and deliberately
+unfiltered access must be spelled with the generated `…Unscoped()`
+constructor. This exists for
 multi-tenant robustness: *forgetting* the filter is an error, and
 *opting out* is one greppable, reviewable line at the call site.
-Without the `!`, an empty or nil tree simply renders `TRUE`.
+Without the `!`, the tree is a field of the params struct. Leaving the
+field unset (its zero value) renders `TRUE`; assigning `nil` does not
+compile, and an `Or` without operands is `runtime.ErrTreeEmptyOr` here
+too.
 
 Every example project carries a runnable `FilterUsers` query in this
 mode — see [`examples/sqlite/`](../../examples/sqlite/) for the

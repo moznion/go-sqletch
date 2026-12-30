@@ -536,6 +536,12 @@ constructors, so injection remains impossible.
 
 Specification details:
 
+-   Each query has **its own tree type**, and the combinators take and
+    return one query's type. Inside a tree a predicate is identified by
+    its position in the query's predicate list, which means nothing in
+    another query, so a tree built from another query's constructors is
+    refused at compile time: as an argument, as an operand, and through
+    a type conversion.
 -   The composer wraps **every predicate and every subtree in
     parentheses** — a predicate containing a top-level `OR` can never
     change the meaning of its neighbors (P2).
@@ -555,6 +561,17 @@ Specification details:
     `TRUE`), so the fallback is parsed, described, and planned like
     any other rendering, and the runtime's nil/`Unscoped` composition
     is conformance-pinned to it byte-for-byte.
+-   A combination without operands is never the opt-out. Written
+    without operands, `gen.And()` and `gen.Or()` do not compile: the
+    combinators take the query's type from their operands. A
+    combination has no operands at run time when it is given an empty
+    list of the query's tree type, or an explicit type argument and
+    nothing else. Then an `And` is the zero value (an error on a
+    required tree, `TRUE` on an optional one). An `Or` matches nothing,
+    and no rendering exists for that: on required and optional trees
+    alike the generated function returns an error before touching the
+    database. A caller that builds `Or(…)` from a list handles the
+    empty list itself; only `<Query>Unscoped()` removes the filter.
 -   The runtime enforces configurable tree caps (default: 32 nodes,
     depth 8; `filter_tree_caps` in sqletch.yaml, baked into generated
     code) to bound adversarially large inputs.
