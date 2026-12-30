@@ -120,6 +120,31 @@ func (c *caseNest) inCase() bool { return c.depth > 0 }
 // balanced reports whether the clause's CASE nesting was read cleanly.
 func (c *caseNest) balanced() bool { return !c.bad && c.depth == 0 }
 
+// nesting reports +1 for a token that opens a bracketed expression, -1
+// for the token that closes one, and 0 for every other token. Besides
+// parentheses these are square brackets (PostgreSQL's ARRAY[…] and
+// subscripts) and braces (MySQL's ODBC escape `{name expr}`): a comma,
+// AND, OR or clause keyword inside them belongs to the bracketed
+// expression, never to the clause around it. The profiles lex these as
+// one-character KindOther tokens; SQLite's `[name]` is a quoted
+// identifier and never reaches here as a bracket.
+func nesting(tok dialect.Token) int {
+	switch tok.Kind {
+	case dialect.KindLParen:
+		return 1
+	case dialect.KindRParen:
+		return -1
+	case dialect.KindOther:
+		switch tok.Text {
+		case "[", "{":
+			return 1
+		case "]", "}":
+			return -1
+		}
+	}
+	return 0
+}
+
 // afterOperand reports the operand-position state produced by consuming
 // tok, given the current state. It returns true when the NEXT depth-0
 // identifier is in operand position (a column/function name, never a
@@ -142,6 +167,12 @@ func afterOperand(tok dialect.Token, up string, cur bool) bool {
 	case dialect.KindOther:
 		if tok.Text == "." {
 			return true // a column name follows a qualifier dot
+		}
+		switch nesting(tok) {
+		case 1:
+			return true // an operand is expected next
+		case -1:
+			return false // an operand just completed
 		}
 		return cur
 	case dialect.KindIdent:
@@ -411,9 +442,11 @@ func whereClause(profile dialect.LexerProfile, q *template.QueryTemplate) clause
 			switch tok.Kind {
 			case dialect.KindWhitespace, dialect.KindLineComment, dialect.KindBlockComment:
 				continue
-			case dialect.KindLParen:
+			}
+			switch nesting(tok) {
+			case 1:
 				depth++
-			case dialect.KindRParen:
+			case -1:
 				if depth > 0 {
 					depth--
 				}
@@ -637,6 +670,24 @@ func joinOn(profile dialect.LexerProfile, q *template.QueryTemplate, relOff int,
 			var up string
 			if tok.Kind == dialect.KindIdent {
 				up = dialect.ASCIIUpper(tok.Text)
+			}
+			if tok.Kind == dialect.KindOther {
+				// Square brackets and braces nest like parentheses.
+				switch nesting(tok) {
+				case 1:
+					depth++
+				case -1:
+					if depth == 0 {
+						// No bracket of this scan is open: the text is
+						// not what the scan takes it for.
+						if inOn {
+							res.unreadable = "a closing bracket has no opening one"
+							col.cs.lexOK = false
+						}
+						return finish()
+					}
+					depth--
+				}
 			}
 			switch tok.Kind {
 			case dialect.KindWhitespace, dialect.KindLineComment, dialect.KindBlockComment:

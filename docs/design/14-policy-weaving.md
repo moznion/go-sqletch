@@ -1237,6 +1237,33 @@ Pinned by `weave_columnalias_test.go`, `TestFrontend_ColumnAliases`,
 `TestPolicyWeave_ColumnAlias_*` on a real server, and the
 `columnListSeeds` of `FuzzPolicyWeaveNoLeak_Postgres`.
 
+### 11.13 Square brackets and braces nest like parentheses
+
+"Depth 0" in every clause scanner (`whereClause`, `joinOn`, the
+set-operation scan) counts three kinds of brackets, through the one
+function `nesting`:
+
+| Brackets | Where they occur |
+|---|---|
+| `(` `)` | every dialect |
+| `[` `]` | PostgreSQL: `ARRAY[…]`, subscripts and slices |
+| `{` `}` | MySQL: the ODBC escape `{name expr}` |
+
+A comma, AND, OR or clause keyword between such brackets belongs to the
+bracketed expression. It neither ends a join's ON, nor splits the
+clause's conjuncts, nor asks for the OR wrap. The woven conjunct is
+therefore placed outside the brackets, and policy text written inside
+them is not credited: Weave weaves the query and Enforce reports
+SQLETCH124.
+
+A closing bracket without an opening one inside an ON makes the ON
+unreadable (SQLETCH125/124). SQLite's `[name]` is a quoted identifier
+to its lexer and is never a bracket here.
+
+Pinned by `bracket_nesting_test.go` and, on real servers,
+`TestPolicyWeaveNoLeak_Brackets_Postgres` and
+`TestPolicyWeaveNoLeak_Braces_MySQL`.
+
 ## 12. Mandatory acknowledgment (`require_annotation`)
 
 **Status: settled 2026-09-16 (D7).** §6.2 made *disabling* a policy
