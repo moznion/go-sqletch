@@ -74,3 +74,16 @@ func TestOrderBy_KeyWithDirectionIsRefused(t *testing.T) {
 		t.Fatalf("want SQLETCH102, got %+v", diags)
 	}
 }
+
+// A line comment after the direction must not hide it: the probe appends
+// its own direction after the key's text, and without the newline that
+// ends a trailing line comment the appended words would be comment text
+// and the key would pass.
+func TestOrderBy_KeyWithDirectionAndTrailingCommentIsRefused(t *testing.T) {
+	for _, key := range []string{"u.id ASC -- note", "u.id DESC -- note"} {
+		src := "-- name: Bad :many\nSELECT u.id FROM users AS u\nWHERE TRUE\n@order-by(sort)\n@key(id)\n" + key + "\n@end\n;\n"
+		if diags := checkR1(t, src); !hasCode(diags, diagnostics.CodeNodeIncomplete) {
+			t.Errorf("%q: want SQLETCH102, got %+v", key, diags)
+		}
+	}
+}

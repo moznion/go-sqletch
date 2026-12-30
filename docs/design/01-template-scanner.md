@@ -298,6 +298,14 @@ The stored `Body` is the verbatim bytes after the lifted separator,
 trimmed of leading/trailing blank lines but **not** re-indented
 (fragment bytes are sacred; P2 premise).
 
+A body whose last token is a line comment keeps the newline that ends
+the comment (`closeLineComment`, every body kind: guarded fragments,
+`@case`/`@default`, `@key`, `@predicate`). The renderer and the
+runtime put text directly after a body (`)`, `, `, ` DESC`, the
+skeleton text on the terminator's line); without the newline the engine
+reads that text as part of the comment. The body's span names the
+trimmed text, and the formatter writes the body without this newline.
+
 Nested constructs inside a body (a guard within a guard, R5) are
 `SQLETCH012`, with the multi-parameter-guard rewrite as the hint; the
 scanner skips the nested block with a marker stack so one mistake does

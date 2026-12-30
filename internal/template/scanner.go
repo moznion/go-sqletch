@@ -1410,6 +1410,7 @@ func (fs *fileScan) finishGuardBlock(pos, afterArgs int, guards []GuardAtom, mar
 			"@%s is not allowed in the %s position; allowed slots: WHERE/HAVING conjunct, SET item, INSERT column/value pair, FROM join item", markerName, ctx)
 	}
 
+	item.Body = fs.closeLineComment(item.Body)
 	qb.q.Items = append(qb.q.Items, item)
 	qb.skelStart = endPos
 	return endPos
@@ -1484,7 +1485,7 @@ func (fs *fileScan) parseChoose(pos, nameEnd int) int {
 			caseNames[names[0]] = true
 			caseBodyEnd, _ := fs.peekBodyEnd(afterCase, terminators)
 			body, bodyOff := trimEdges(fs.src, afterCase, caseBodyEnd)
-			cs := ChooseCase{Name: names[0], Body: body, Span: fs.span(bodyOff, bodyOff+len(body))}
+			cs := ChooseCase{Name: names[0], Body: fs.closeLineComment(body), Span: fs.span(bodyOff, bodyOff+len(body))}
 			item.Cases = append(item.Cases, cs)
 			p = afterCase
 			continue
@@ -1496,7 +1497,7 @@ func (fs *fileScan) parseChoose(pos, nameEnd int) int {
 			sawDefault = true
 			caseBodyEnd, _ := fs.peekBodyEnd(markerEnd, terminators)
 			body, bodyOff := trimEdges(fs.src, markerEnd, caseBodyEnd)
-			cs := ChooseCase{Body: body, Span: fs.span(bodyOff, bodyOff+len(body))}
+			cs := ChooseCase{Body: fs.closeLineComment(body), Span: fs.span(bodyOff, bodyOff+len(body))}
 			item.Default = &cs
 			p = markerEnd
 			continue
@@ -1604,7 +1605,7 @@ func (fs *fileScan) parseOrderBy(pos, nameEnd int) int {
 				fs.errorf(diagnostics.CodeChooseStructure, fs.span(afterKey, afterKey+1),
 					"@key body must be a non-empty sort expression")
 			}
-			item.Keys = append(item.Keys, OrderKey{Name: names[0], Body: body,
+			item.Keys = append(item.Keys, OrderKey{Name: names[0], Body: fs.closeLineComment(body),
 				Span: fs.span(bodyOff, bodyOff+len(body))})
 			p = afterKey
 			continue
@@ -1620,7 +1621,7 @@ func (fs *fileScan) parseOrderBy(pos, nameEnd int) int {
 				fs.errorf(diagnostics.CodeChooseStructure, fs.span(bodyOff, bodyOff+len(body)),
 					"the @order-by @default body must be a whole `ORDER BY …` clause (or empty)")
 			}
-			item.Default = &ChooseCase{Body: body, Span: fs.span(bodyOff, bodyOff+len(body))}
+			item.Default = &ChooseCase{Body: fs.closeLineComment(body), Span: fs.span(bodyOff, bodyOff+len(body))}
 			p = markerEnd
 			continue
 		}
@@ -1734,7 +1735,7 @@ func (fs *fileScan) parseFilterTree(pos, nameEnd int) int {
 					"@predicate body must be a non-empty boolean expression")
 			}
 			item.Predicates = append(item.Predicates, Predicate{
-				Name: names[0], Body: body,
+				Name: names[0], Body: fs.closeLineComment(body),
 				Params: fs.distinctParams(body),
 				Span:   fs.span(bodyOff, bodyOff+len(body)),
 			})
@@ -2013,6 +2014,32 @@ func (qb *queryBuilder) flushSkeleton(fs *fileScan, upTo int) {
 		})
 	}
 	qb.skelStart = -1
+}
+
+// closeLineComment returns body with a newline appended when its last
+// token is a line comment, and body itself otherwise. Trimming a body
+// removes the newline that ends such a comment, and the text composed
+// directly after a body (a list separator, ` DESC`, a closing
+// parenthesis, the skeleton text on the terminator's line) would then
+// be read by the engine as part of the comment. BodySpan keeps naming
+// the trimmed text; the newline stands at the offset just past it.
+func (fs *fileScan) closeLineComment(body string) string {
+	src := []byte(body)
+	last := dialect.KindEOF
+	for pos := 0; pos < len(src); {
+		tok, err := fs.profile.NextToken(src, pos)
+		if err != nil || tok.Kind == dialect.KindEOF || tok.End <= pos {
+			break
+		}
+		if tok.Kind != dialect.KindWhitespace {
+			last = tok.Kind
+		}
+		pos = tok.End
+	}
+	if last == dialect.KindLineComment {
+		return body + "\n"
+	}
+	return body
 }
 
 // trimEdges trims whitespace-only edges of src[start:end], returning

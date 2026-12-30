@@ -99,13 +99,18 @@ func writeIfPresent(b *strings.Builder, v *IfPresent) {
 	case SepComma:
 		b.WriteString("  , ")
 	}
-	b.WriteString(v.Body)
+	b.WriteString(bodyText(v.Body))
 	if isWhen {
 		b.WriteString("\n@end")
 	} else {
 		b.WriteString("\n@endif")
 	}
 }
+
+// bodyText is a body as the author wrote it: without the newline the
+// scanner keeps after a trailing line comment (closeLineComment). The
+// writers end every body with a newline of their own.
+func bodyText(body string) string { return strings.TrimSuffix(body, "\n") }
 
 func writeChoose(b *strings.Builder, v *Choose) {
 	b.WriteString("@choose(")
@@ -115,13 +120,13 @@ func writeChoose(b *strings.Builder, v *Choose) {
 		b.WriteString("@case(")
 		b.WriteString(cs.Name)
 		b.WriteString(")\n")
-		b.WriteString(cs.Body)
+		b.WriteString(bodyText(cs.Body))
 		b.WriteString("\n")
 	}
 	if v.Default != nil {
 		b.WriteString("@default\n")
 		if v.Default.Body != "" {
-			b.WriteString(v.Default.Body)
+			b.WriteString(bodyText(v.Default.Body))
 			b.WriteString("\n")
 		}
 	}
@@ -136,13 +141,13 @@ func writeOrderBy(b *strings.Builder, v *OrderBy) {
 		b.WriteString("@key(")
 		b.WriteString(k.Name)
 		b.WriteString(")\n")
-		b.WriteString(k.Body)
+		b.WriteString(bodyText(k.Body))
 		b.WriteString("\n")
 	}
 	if v.Default != nil {
 		b.WriteString("@default\n")
 		if v.Default.Body != "" {
-			b.WriteString(v.Default.Body)
+			b.WriteString(bodyText(v.Default.Body))
 			b.WriteString("\n")
 		}
 	}
@@ -161,7 +166,7 @@ func writeFilterTree(b *strings.Builder, v *FilterTree) {
 		b.WriteString("@predicate(")
 		b.WriteString(pr.Name)
 		b.WriteString(")\n")
-		b.WriteString(pr.Body)
+		b.WriteString(bodyText(pr.Body))
 		b.WriteString("\n")
 	}
 	b.WriteString("@end")
