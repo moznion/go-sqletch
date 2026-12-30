@@ -547,7 +547,7 @@ func main() {
 	die(err)
 	err = gen.New(mconn).CheckSQLMode(ctx)
 	expect(errors.Is(err, sqletchruntime.ErrMySQLSQLMode), "a session in ANSI mode is refused")
-	expect(strings.HasSuffix(err.Error(), ": ANSI_QUOTES, PIPES_AS_CONCAT, IGNORE_SPACE"), "the refusal names the modes: "+err.Error())
+	expect(strings.HasSuffix(err.Error(), ": ANSI_QUOTES, PIPES_AS_CONCAT, IGNORE_SPACE, REAL_AS_FLOAT"), "the refusal names the modes: "+err.Error())
 	_, err = mconn.ExecContext(ctx, "SET SESSION sql_mode = DEFAULT")
 	die(err)
 	die(gen.New(mconn).CheckSQLMode(ctx))

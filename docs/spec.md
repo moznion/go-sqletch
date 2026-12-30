@@ -1457,8 +1457,8 @@ argument is *correct*. They complement, not replace, `@filter-tree!`
 non-sqletch clients). On MySQL the guarantee assumes that the session
 `sql_mode` of every connection running the queries parses a statement
 as the default mode does: none of `ANSI_QUOTES`,
-`NO_BACKSLASH_ESCAPES`, `PIPES_AS_CONCAT`, `HIGH_NOT_PRECEDENCE` and
-`IGNORE_SPACE`.
+`NO_BACKSLASH_ESCAPES`, `PIPES_AS_CONCAT`, `HIGH_NOT_PRECEDENCE`,
+`IGNORE_SPACE` and `REAL_AS_FLOAT`.
 
 ------------------------------------------------------------------------
 

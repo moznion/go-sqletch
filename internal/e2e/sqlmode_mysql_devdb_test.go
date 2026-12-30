@@ -42,7 +42,7 @@ var mysql84Modes = map[string]bool{
 	"ONLY_FULL_GROUP_BY":         false,
 	"PAD_CHAR_TO_FULL_LENGTH":    false,
 	"PIPES_AS_CONCAT":            true,
-	"REAL_AS_FLOAT":              false,
+	"REAL_AS_FLOAT":              true,
 	"STRICT_ALL_TABLES":          false,
 	"STRICT_TRANS_TABLES":        false,
 	"TIME_TRUNCATE_FRACTIONAL":   false,
@@ -98,6 +98,14 @@ var sqlModeEvidence = []struct {
 		stmt:    `SELECT count (id) AS v FROM notes ORDER BY 1`,
 		base:    [][]string{{"101"}, {"102"}, {"103"}},
 		changed: [][]string{{"3"}},
+	},
+	{
+		// The parser reads the type name REAL as DOUBLE by default and
+		// as FLOAT with the mode: another column type, another value.
+		mode:    "REAL_AS_FLOAT",
+		stmt:    `SELECT CAST(0.1234567890123 AS REAL) AS v`,
+		base:    [][]string{{"0.1234567890123"}},
+		changed: [][]string{{"0.123457"}},
 	},
 }
 
@@ -290,8 +298,8 @@ func TestMySQLSQLModeChangesMeaning(t *testing.T) {
 		if !errors.Is(err, sqletchruntime.ErrMySQLSQLMode) {
 			t.Fatalf("ANSI: err = %v, want ErrMySQLSQLMode", err)
 		}
-		if !strings.HasSuffix(err.Error(), ": ANSI_QUOTES, PIPES_AS_CONCAT, IGNORE_SPACE") {
-			t.Errorf("ANSI refusal %q must name its three listed members", err)
+		if !strings.HasSuffix(err.Error(), ": ANSI_QUOTES, PIPES_AS_CONCAT, IGNORE_SPACE, REAL_AS_FLOAT") {
+			t.Errorf("ANSI refusal %q must name its four listed members", err)
 		}
 		trad := session(t)
 		if _, err := trad.ExecContext(ctx, "SET SESSION sql_mode = 'TRADITIONAL'"); err != nil {
@@ -385,8 +393,26 @@ cache:
 		}
 		out.Reset()
 		errW.Reset()
-		if code := cli.Check(ctx, configPath, false, false, opts, &out, &errW); code != cli.ExitOK {
-			t.Fatalf("check against the default sql_mode: exit %d\n%s%s", code, out.String(), errW.String())
+		if code := cli.Generate(ctx, configPath, false, opts, &out, &errW); code != cli.ExitOK {
+			t.Fatalf("generate against the default sql_mode: exit %d\n%s%s", code, out.String(), errW.String())
+		}
+
+		// The schema files run on the connection that then describes the
+		// queries: a mode a schema statement sets is refused as well,
+		// before anything is described under it.
+		writeFile(t, dir, "db/schema.sql", "SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',PIPES_AS_CONCAT');\n"+
+			"CREATE TABLE users (id BIGINT PRIMARY KEY, email VARCHAR(64) NOT NULL);\n")
+		writeFile(t, dir, "queries/q.sql", "-- name: GetUser :one\n-- @param id: bigint\nSELECT u.id, u.email || u.email AS twice FROM users AS u WHERE u.id = :id;\n")
+		out.Reset()
+		errW.Reset()
+		code = cli.Generate(ctx, configPath, false, opts, &out, &errW)
+		if code != cli.ExitDiagnostics {
+			t.Fatalf("generate with a schema file that sets PIPES_AS_CONCAT: exit %d, want %d\n%s%s",
+				code, cli.ExitDiagnostics, out.String(), errW.String())
+		}
+		if !strings.Contains(errW.String(), string(diagnostics.CodeDevSQLMode)) ||
+			!strings.Contains(errW.String(), "PIPES_AS_CONCAT") {
+			t.Errorf("want %s naming PIPES_AS_CONCAT in output:\n%s", diagnostics.CodeDevSQLMode, errW.String())
 		}
 	})
 }

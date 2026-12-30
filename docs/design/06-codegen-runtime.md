@@ -73,10 +73,14 @@ differently.
 | `PIPES_AS_CONCAT` | `\|\|` is concatenation | `\|\|` is OR-class (`dialect.PipesOr`), the oracle's result type |
 | `HIGH_NOT_PRECEDENCE` | `NOT` binds like `!` | the parse tree of the TiDB parser |
 | `IGNORE_SPACE` | `name (` is the built-in function, and built-in names are reserved | which function a call resolves to (a stored function of a built-in's name), so its type and whether it aggregates |
+| `REAL_AS_FLOAT` | the type name `REAL` is `FLOAT`, not `DOUBLE` | the oracle's column type for `CAST(… AS REAL)`, the catalog type of a `REAL` column |
 
-Modes that leave the parse alone are not listed, whatever they do to
-values or errors (strict modes, zero dates, `ONLY_FULL_GROUP_BY`,
-`REAL_AS_FLOAT`, `NO_UNSIGNED_SUBTRACTION`, `PAD_CHAR_TO_FULL_LENGTH`,
+The criterion is the server's reading of the statement text: a mode is
+listed when the server's lexer or parser gives the same bytes another
+token, tree, function or type, and an executed statement shows another
+result. Modes that act after the parse are not listed, whatever they do
+to values or errors (strict modes, zero dates, `ONLY_FULL_GROUP_BY`,
+`NO_UNSIGNED_SUBTRACTION`, `PAD_CHAR_TO_FULL_LENGTH`,
 `TIME_TRUNCATE_FRACTIONAL`). The server reports a combination mode
 (`ANSI`) together with its members, so matching whole comma-separated
 names covers it. `TestMySQLSQLModeChangesMeaning` (devdb) holds one

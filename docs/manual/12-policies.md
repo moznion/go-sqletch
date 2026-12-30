@@ -455,12 +455,12 @@ defense in depth that also covers non-sqletch clients) — use RLS *as
 well*, not instead, where it exists.
 
 On MySQL the guarantee holds for sessions that parse a statement the way
-sqletch does: under the default `sql_mode`. Five modes change the
-parse: `ANSI_QUOTES`, `NO_BACKSLASH_ESCAPES`, `PIPES_AS_CONCAT`, `HIGH_NOT_PRECEDENCE` and `IGNORE_SPACE`. With
+sqletch does: under the default `sql_mode`. Six modes change the
+parse: `ANSI_QUOTES`, `NO_BACKSLASH_ESCAPES`, `PIPES_AS_CONCAT`, `HIGH_NOT_PRECEDENCE`, `IGNORE_SPACE` and `REAL_AS_FLOAT`. With
 `NO_BACKSLASH_ESCAPES` or `ANSI_QUOTES` a string in the template can end
 elsewhere, and text that was inside it (an `OR`, a comment opener)
 becomes part of the statement, beside the woven predicate. Keep all
-five out of the session `sql_mode` of every connection that runs the
+six out of the session `sql_mode` of every connection that runs the
 generated queries, and call the generated `CheckSQLMode` at startup to
 have a session with one of them refused
 ([Dialects — MySQL](04-dialects.md#mysql),

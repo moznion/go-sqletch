@@ -70,7 +70,7 @@ instead of `latest`, so that the generated code matches the runtime.
 
 On MySQL, the session `sql_mode` of every connection that runs the generated
 queries must exclude `ANSI_QUOTES`, `NO_BACKSLASH_ESCAPES`, `PIPES_AS_CONCAT`,
-`HIGH_NOT_PRECEDENCE` and `IGNORE_SPACE`: sqletch reads statements under the
+`HIGH_NOT_PRECEDENCE`, `IGNORE_SPACE` and `REAL_AS_FLOAT`: sqletch reads statements under the
 default mode. `q.CheckSQLMode(ctx)` (MySQL packages only) returns an error
 wrapping `runtime.ErrMySQLSQLMode` when the session it runs on has one. It
 tests one connection: set `sql_mode` in the DSN and call it once at startup.
@@ -376,7 +376,7 @@ filtered, err := q.FilterUsers(ctx,
 | SQLETCH203 | The cache came from another server version. Ask whether to regenerate the whole cache or to match the version. |
 | SQLETCH204 | sqletch refused to use the database at `database.dsn` (it drops the schema there and records the database's tables in the cache). Ask the user; an empty `dsn` uses a disposable database. |
 | SQLETCH205 | `check --exhaustive` found a committed cache file that differs from the database. Delete the file the message names and run `sqletch generate`; never edit cache JSON by hand. |
-| SQLETCH206 | The MySQL server at `database.dsn` has a global `sql_mode` that changes how statements are parsed (the message names the modes). Ask the user to remove them on that server; an empty `dsn` uses a disposable database. |
+| SQLETCH206 | The MySQL dev database session has a `sql_mode` that changes how statements are parsed (the message names the modes). Remove a `SET sql_mode` from the schema files; when the server's global `sql_mode` has them, ask the user to remove them there. An empty `dsn` uses a disposable database. |
 | SQLETCH210 | The result columns differ between shapes. Give every `@choose` projection case the same names and types, and cast a projected parameter (`:param::text`). |
 | SQLETCH211 | A parameter has different types in different shapes: write the same cast at every occurrence. Or a `@when` literal does not agree with the type of a parameter that also binds in SQL: write a literal of that type (string for text, integer for numbers, `true`/`false` for booleans; MySQL `BOOLEAN` is an integer), or compare a separate control parameter. |
 | SQLETCH213, SQLETCH216 | The annotation contradicts the database. Correct or remove it. |

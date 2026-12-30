@@ -25,6 +25,7 @@ var mysqlParseModes = [...]string{
 	"PIPES_AS_CONCAT",      // || is string concatenation, not OR
 	"HIGH_NOT_PRECEDENCE",  // NOT binds like !, above comparison and BETWEEN
 	"IGNORE_SPACE",         // name (…) with a space is the built-in function, not a stored one
+	"REAL_AS_FLOAT",        // the type name REAL is FLOAT, not DOUBLE
 }
 
 // MySQLParseModes returns the MySQL sql_mode values that change how the
@@ -33,7 +34,7 @@ var mysqlParseModes = [...]string{
 // session with one executes a statement sqletch did not verify, and a
 // cross-query policy conjunct can stop restricting it. The combination
 // mode ANSI is not listed: the server reports it together with its
-// members, three of which are.
+// members, four of which are.
 func MySQLParseModes() []string {
 	return append([]string(nil), mysqlParseModes[:]...)
 }

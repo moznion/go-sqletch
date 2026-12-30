@@ -29,7 +29,7 @@ func TestCheckMySQLSQLMode_Accepts(t *testing.T) {
 		mysql84Default,
 		"",
 		// Every mode of MySQL 8.4 that leaves the parse alone.
-		"ALLOW_INVALID_DATES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_VALUE_ON_ZERO,NO_DIR_IN_CREATE,NO_ENGINE_SUBSTITUTION,NO_UNSIGNED_SUBTRACTION,NO_ZERO_DATE,NO_ZERO_IN_DATE,ONLY_FULL_GROUP_BY,PAD_CHAR_TO_FULL_LENGTH,REAL_AS_FLOAT,STRICT_ALL_TABLES,STRICT_TRANS_TABLES,TIME_TRUNCATE_FRACTIONAL",
+		"ALLOW_INVALID_DATES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_VALUE_ON_ZERO,NO_DIR_IN_CREATE,NO_ENGINE_SUBSTITUTION,NO_UNSIGNED_SUBTRACTION,NO_ZERO_DATE,NO_ZERO_IN_DATE,ONLY_FULL_GROUP_BY,PAD_CHAR_TO_FULL_LENGTH,STRICT_ALL_TABLES,STRICT_TRANS_TABLES,TIME_TRUNCATE_FRACTIONAL",
 		// What the server reports for TRADITIONAL.
 		"STRICT_TRANS_TABLES,STRICT_ALL_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,TRADITIONAL,NO_ENGINE_SUBSTITUTION",
 		// Names that only contain a listed name.
@@ -49,12 +49,12 @@ func TestCheckMySQLSQLMode_Accepts(t *testing.T) {
 }
 
 func TestCheckMySQLSQLMode_RefusesEachListedMode(t *testing.T) {
-	want := []string{"ANSI_QUOTES", "NO_BACKSLASH_ESCAPES", "PIPES_AS_CONCAT", "HIGH_NOT_PRECEDENCE", "IGNORE_SPACE"}
+	want := []string{"ANSI_QUOTES", "NO_BACKSLASH_ESCAPES", "PIPES_AS_CONCAT", "HIGH_NOT_PRECEDENCE", "IGNORE_SPACE", "REAL_AS_FLOAT"}
 	if got := MySQLParseModes(); !slices.Equal(got, want) {
 		t.Fatalf("MySQLParseModes() = %v, want %v", got, want)
 	}
 	for _, m := range want {
-		for _, mode := range []string{m, mysql84Default + "," + m, m + "," + mysql84Default, "REAL_AS_FLOAT," + m + ",ONLY_FULL_GROUP_BY"} {
+		for _, mode := range []string{m, mysql84Default + "," + m, m + "," + mysql84Default, "NO_ZERO_DATE," + m + ",ONLY_FULL_GROUP_BY"} {
 			err := CheckMySQLSQLMode(fakeRow{mode: mode})
 			if !errors.Is(err, ErrMySQLSQLMode) {
 				t.Errorf("sql_mode %q: err = %v, want ErrMySQLSQLMode", mode, err)
@@ -74,8 +74,8 @@ func TestCheckMySQLSQLMode_ANSICombination(t *testing.T) {
 	if !errors.Is(err, ErrMySQLSQLMode) {
 		t.Fatalf("err = %v, want ErrMySQLSQLMode", err)
 	}
-	if !strings.HasSuffix(err.Error(), ": ANSI_QUOTES, PIPES_AS_CONCAT, IGNORE_SPACE") {
-		t.Errorf("message %q must name the three listed members in list order", err)
+	if !strings.HasSuffix(err.Error(), ": ANSI_QUOTES, PIPES_AS_CONCAT, IGNORE_SPACE, REAL_AS_FLOAT") {
+		t.Errorf("message %q must name the four listed members in list order", err)
 	}
 }
 

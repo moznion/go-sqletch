@@ -175,7 +175,7 @@ plan, err = q.ExplainSearchUsers(ctx, arg, runtime.ExplainOptions{
 ## Checking the MySQL sql_mode
 
 sqletch verifies MySQL statements under the default `sql_mode`
-([Dialects — MySQL](04-dialects.md#mysql) lists the five modes that
+([Dialects — MySQL](04-dialects.md#mysql) lists the six modes that
 make the server parse a statement differently). A MySQL package has a
 method that tests the premise on a live session:
 
@@ -191,7 +191,8 @@ if err := q.CheckSQLMode(ctx); err != nil {
 `CheckSQLMode` sends `SELECT @@SESSION.sql_mode` through the `Queries`
 value's `DBTX` and returns an error wrapping `runtime.ErrMySQLSQLMode`
 when the session has `ANSI_QUOTES`, `NO_BACKSLASH_ESCAPES`,
-`PIPES_AS_CONCAT`, `HIGH_NOT_PRECEDENCE` or `IGNORE_SPACE`. Nothing
+`PIPES_AS_CONCAT`, `HIGH_NOT_PRECEDENCE`, `IGNORE_SPACE` or
+`REAL_AS_FLOAT`. Nothing
 calls it for you: `New` and the query methods send no extra statement.
 
 - **It answers for one session, at the time of the call.** A `*sql.DB`

@@ -147,7 +147,7 @@ func sqlModeDiag(cfg config.Config, err error) (diagnostics.Diagnostic, bool) {
 		return diagnostics.Diagnostic{}, false
 	}
 	d := diagnostics.Errorf(diagnostics.CodeDevSQLMode, diagnostics.Span{File: cfg.Path}, "%v", me)
-	d.Hint = fmt.Sprintf("remove %s from the server's global sql_mode (the dev database connection takes its session sql_mode from there, not from database.dsn), or leave database.dsn empty to use a disposable container",
+	d.Hint = fmt.Sprintf("remove %s from the server's global sql_mode (the dev database connection takes its session sql_mode from there, not from database.dsn) and from any SET in the schema files, or leave database.dsn empty to use a disposable container",
 		strings.Join(me.Modes, ", "))
 	return d, true
 }

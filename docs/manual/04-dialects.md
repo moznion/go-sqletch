@@ -54,7 +54,7 @@ compiler for free, and the generated driver flavor.
   `time.Time` scans).
 - Templates are read under the default `sql_mode`. The effective
   session `sql_mode` of every connection that executes generated
-  queries must exclude the five modes that change how the server parses
+  queries must exclude the six modes that change how the server parses
   a statement; with one of them the server executes a statement sqletch
   did not verify:
 
@@ -65,8 +65,9 @@ compiler for free, and the generated driver flavor.
   | `PIPES_AS_CONCAT` | `\|\|` is string concatenation, not `OR` |
   | `HIGH_NOT_PRECEDENCE` | `NOT a BETWEEN b AND c` is `(NOT a) BETWEEN b AND c` |
   | `IGNORE_SPACE` | `count (x)`, with a space, is the built-in function even when a stored function of that name exists |
+  | `REAL_AS_FLOAT` | the type name `REAL` (`CAST(x AS REAL)`, a column type) is `FLOAT`, not `DOUBLE` |
 
-  The combination mode `ANSI` contains three of them. The session value
+  The combination mode `ANSI` contains four of them. The session value
   is what counts: a connection pool's initializer or the DSN can
   override the server default. The generated `CheckSQLMode` method
   refuses a session that has one
@@ -74,7 +75,8 @@ compiler for free, and the generated driver flavor.
 - The dev database is held to the same rule. Its connection takes the
   session `sql_mode` from the server's global value (session variables
   in `database.dsn` are not applied); when that value has one of the
-  five modes, nothing is described and the run fails with SQLETCH206.
+  six modes, or a schema file sets one, nothing is described and the
+  run fails with SQLETCH206.
   The container sqletch starts for an empty `dsn` runs the default
   mode.
 

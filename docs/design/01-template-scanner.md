@@ -84,7 +84,7 @@ is not visible at generation time, so neither is modeled: the manual
 requires connections without them (manual 04, manual 12 Boundary), the
 generated `CheckSQLMode` method tests a session for them (design 06
 §2.1), and a dev database session that has one is refused (design 04
-§2.2).
+§2.3).
 
 SQLite unquoted identifiers continue through `$` (the engine's IdChar:
 `SELECT a$b FROM t` runs); a leading `$` still opens an engine variable,
