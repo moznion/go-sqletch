@@ -112,6 +112,11 @@ policies:                      # cross-query policies (see the policies chapter)
   only when that host is loopback (`localhost`, `127.0.0.0/8`, `::1`, a
   unix socket); any other host gets only the DSN's own password, and
   only over SCRAM-SHA-256 (cleartext and MD5 requests are refused).
+  A SQLite `file:` DSN may carry `_pragma=` parameters. They run under
+  the same rule as the reset: on a database you supplied, only with
+  `--allow-destructive` (SQLETCH204 otherwise, and nothing is written),
+  each as one `PRAGMA` statement. The directory pragmas a schema file
+  may not use are refused in the DSN too.
   Whatever it points at is treated as **disposable** — sqletch resets
   it (drops the public schema / all tables) before applying
   `schema.files`, and records the tables it holds in the committed

@@ -86,6 +86,13 @@ installs it before any repo SQL runs and applies schema inputs through
 its prepare as SQLETCH202. Loadable extensions and fileio functions do
 not exist in the engine build (pinned by `TestRestrict_NoFileFunctions`).
 
+A `file:` DSN's `_pragma` parameters are repo SQL too, and the driver
+runs them inside `Open`. `AcquireSQLite` therefore takes them out of
+the URI before it opens the database (`splitDSNPragmas`, reading the
+query as the driver does) and runs each as exactly one `PRAGMA`
+statement on the restricted connection, after the user-supplied
+database guard (§2.1).
+
 ### 2.1 User-supplied database guard (`SQLETCH204`)
 
 Applying the schema first **resets** it — `DROP SCHEMA public CASCADE`
