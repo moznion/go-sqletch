@@ -1,6 +1,6 @@
 ---
 name: sqletch
-description: Write, change, and debug sqletch templates - conditional SQL compiled to typed Go by github.com/moznion/go-sqletch. Use when a project has a sqletch.yaml or .sqletch/ directory, when a .sql file or a //sqletch:query const contains @if-present, @when, @choose, @order-by, @filter-tree or @in, when a SQLETCHnnn or SQLETCHLnnn diagnostic appears, when calling code that sqletch generated (sqletch.Present, Omittable, runtime.Tree), or when adding sqletch to a Go project.
+description: Write, change, and debug sqletch templates - conditional SQL compiled to typed Go by github.com/moznion/go-sqletch. Use when a project has a sqletch.yaml or .sqletch/ directory, when a .sql file or a //sqletch:query const contains @if-present, @when, @choose, @order-by, @filter-tree or @in, when a SQLETCHnnn or SQLETCHLnnn diagnostic appears, when calling code that sqletch generated (sqletch.Present, Omittable, gen.And / gen.Or filter trees), or when adding sqletch to a Go project.
 ---
 
 # sqletch
