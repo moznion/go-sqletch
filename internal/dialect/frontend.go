@@ -142,6 +142,27 @@ type StrayAggregator interface {
 	HasStrayAggregate() bool
 }
 
+// ReturningRows is an optional Tree capability, for an engine whose RETURNING
+// list can read the row before and the row after the change (PostgreSQL 18
+// `old` and `new`). The row a statement does not have is all NULL, and the
+// engine reports its columns with the target table as their source like any
+// other column (design 05 §3b). A Tree without it has no such references.
+type ReturningRows interface {
+	// ReturningItems returns one entry per item of the statement's own
+	// RETURNING list, in order; nil without one.
+	ReturningItems() []ReturningItem
+}
+
+// ReturningItem is one item of a RETURNING list (ReturningRows).
+type ReturningItem struct {
+	// Star: the item is a star and returns any number of columns.
+	Star bool
+	// Old and New report that the item reads the row before or after the
+	// change, anywhere in its expression. A qualifier that names a relation
+	// of the statement is that relation and is not reported.
+	Old, New bool
+}
+
 // UnsettledQualifiers is an optional Tree capability: the qualifiers whose
 // meaning Relations does not settle. Only the SQLite facade has it: SQLite
 // accepts several FROM items of one name. On PostgreSQL
