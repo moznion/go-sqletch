@@ -157,10 +157,10 @@ t.tenant_id = :tenant_id
 			t.Fatalf("filter-tree!: %+v", diags)
 		}
 		src := string(files["pick.sql.gen.go"])
-		if !strings.Contains(src, "func (q *Queries) ExplainPick(ctx context.Context, scope runtime.Tree, arg PickParams, opts runtime.ExplainOptions) (runtime.Plan, error) {") {
+		if !strings.Contains(src, "func (q *Queries) ExplainPick(ctx context.Context, scope PickScope, arg PickParams, opts runtime.ExplainOptions) (runtime.Plan, error) {") {
 			t.Errorf("required tree must stay a required argument of the explain method:\n%s", src)
 		}
-		if !strings.Contains(src, "\tkey.Trees = []string{scope.Encode()}\n\treturn q.explain(") {
+		if !strings.Contains(src, "\tkey.Trees = []string{scope.tree.Encode()}\n\treturn q.explain(") {
 			t.Errorf("explain must report the tree's key segment:\n%s", src)
 		}
 		gens = append(gens, gen{q.Name, files})

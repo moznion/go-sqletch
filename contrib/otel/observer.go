@@ -341,6 +341,8 @@ func rejectName(err error) string {
 		return "tree_too_large"
 	case errors.Is(err, runtime.ErrTreePredicate):
 		return "tree_predicate"
+	case errors.Is(err, runtime.ErrTreeEmptyOr):
+		return "tree_empty_or"
 	case errors.Is(err, runtime.ErrShapeKeyLimit):
 		return "shape_key_limit"
 	case errors.Is(err, runtime.ErrShapeNotExpanded):
