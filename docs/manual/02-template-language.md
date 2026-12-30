@@ -780,7 +780,7 @@ past any hand-written query.
 ```
 @order-by(param)
 @key(name)
-  <sort expression>       -- no ORDER BY keyword, no ASC/DESC
+  <sort expression>       -- no ORDER BY keyword, no ASC/DESC/NULLS (SQLETCH102)
 @key(other)
   <sort expression>
 @default
