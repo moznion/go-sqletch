@@ -335,6 +335,15 @@ Snapshot query: single SELECT over `pg_class` ⋈ `pg_attribute` ⋈
 `pg_namespace` (user schemas only, `attnum > 0`, not dropped), plus a
 `pg_type` name map. Serialized to `catalog.json`.
 
+`Column.NotNull` states that no row holds a NULL in the column.
+PostgreSQL 18 sets `pg_attribute.attnotnull` also for a not-null
+constraint added with `NOT VALID`, which leaves the NULLs of the rows that
+were there. The snapshot therefore reads such a column as nullable until
+the constraint is validated (`pg_constraint`, `contype = 'n'`,
+`convalidated`). PostgreSQL 16 and 17 have no such constraint rows, and
+`attnotnull` decides alone. `TestPostgres18NotValidNotNull`
+(`internal/e2e`) starts a PostgreSQL 18 server of its own for this.
+
 A relation that is a view is marked (`Table.IsView`), and the snapshot
 records the relations it reads, directly or through other views
 (`Table.Reads`; `Catalog.ViewReads` states that the record was made).
@@ -347,12 +356,57 @@ with its direct parents (`Catalog.Inherits`, from `pg_inherits`:
 ordinary, partitioned and foreign tables, not indexes), and `Catalog.Inheritance` states the version
 of that record, also when no table inherits. The policy pass uses both
 to refuse a read of a designated table's rows under another relation's
-name (design 14 §17). MySQL and SQLite catalogs carry neither field.
+name (design 14 §17), and the nullability analysis reads the edges to
+find the tables with a foreign descendant (design 05 §2a). MySQL and
+SQLite catalogs carry neither field.
 
-For `generate`, a committed catalog that lacks a record the declared
-policies read (`ViewReads` with views present, `Inheritance` on
-PostgreSQL) counts as missing in the flow below: the run connects and
-takes the snapshot again (design 14 §17.3).
+The PostgreSQL catalog also lists the builtin function names of the
+nullability analyzer that a user-defined function carries
+(`Catalog.ShadowedBuiltins`, from `pg_proc`; design 05 §2b). The field
+exists only in the catalog of a schema that has such a function. That
+the snapshot looked for them is stated by the version below (2 and
+later): a catalog of a lower version without the field says nothing
+about such functions.
+
+The PostgreSQL catalog states under which rules the snapshot read the
+facts the nullability analyzer narrows from (`Catalog.Nullability`, a
+version; `cache.NullabilityVersion` is the current one). A change of
+such a rule changes what a correct snapshot of the same schema holds
+and leaves the schema fingerprint as it is, so the version is the only
+thing that tells a catalog taken under the older rule from a current
+one. Version 1 is the rule for `Column.NotNull` above, version 2 adds
+`ShadowedBuiltins`, version 3 adds `ForeignTables`: the names of the
+foreign tables (`pg_class.relkind = 'f'`), for which the catalog holds
+no table (design 05 §2a). The field exists only in the catalog of a
+schema that has one. The version
+rises whenever the snapshot reads such a fact differently or records a
+new one. MySQL and SQLite catalogs do not carry the field
+(`dialect.NullabilityRecord`).
+
+For `generate`, two kinds of committed catalog count as missing in the
+flow below, so that the run connects and takes the snapshot again:
+
+- one that lacks a record the declared policies read (`ViewReads` with
+  views present, `Inheritance` on PostgreSQL; design 14 §17.3);
+- a PostgreSQL catalog whose `Nullability` is below the current version,
+  or that has no inheritance record, which the nullability analysis
+  reads too (`cli.catalogPredatesNullabilityRecord`).
+  The byte comparison of the flow then finds another catalog, every
+  rendering is described again, and the generated code is written from
+  the new snapshot. The next run finds the current version and stays
+  offline.
+
+`check` and the language server never connect because of such a
+catalog. For a missing policy record they keep running on the committed
+catalog and report the refusal it causes. For a catalog of a lower
+`Nullability` version, or one without the inheritance record on
+PostgreSQL, they report `SQLETCH207`, one error at
+`catalog.json` with the hint to run `generate`
+(`cli.staleCatalogDiag`), and plain `check` stops there: the generated
+files on disk were written from that catalog, so the comparison of
+design 07 §2.1 would find them current although a field can be narrowed
+under the older rule. `check --exhaustive` connects and reports the
+version difference as `SQLETCH205` (§4.1).
 
 ## 4. Pipeline flow (cache-aware)
 

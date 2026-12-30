@@ -40,6 +40,10 @@ change that alters generated code without touching a template counts
 too: a policy or `query_timeout.default` in `sqletch.yaml`, a schema
 change, a new sqletch version.
 
+A PostgreSQL `catalog.json` written under older nullability rules is
+reported as SQLETCH207 instead (see [offline behavior](#offline-behavior)):
+the fix is the same.
+
 The comparison reads files only and needs no database: with a complete
 committed cache `check` stays offline. It runs after every other check
 has passed; when the run has an error, only that error is reported.
@@ -79,3 +83,18 @@ rest of its content. `check --exhaustive` is the command that compares
 the content with the database (SQLETCH205), so run it in a CI lane that
 has a database when cache files can change without a `generate` — a
 hand edit or a merge conflict resolved by hand.
+
+On PostgreSQL, `generate` also connects once when the committed
+`catalog.json` was written by a sqletch release that read the schema
+snapshot under older nullability rules (its `nullability` version is
+lower than the current one, or absent, or the catalog has no
+`inheritance` record). The schema did not change, but
+a column the old snapshot calls `NOT NULL` may be nullable under the
+current rules, so the run takes the snapshot again and rewrites the
+cache and the generated code. Commit the result; the next run is
+offline. `check` and the editor do not connect for this: they report
+such a catalog as SQLETCH207, one error at `catalog.json`, and
+`check` reports nothing else for the run (the generated files on disk
+were written from that catalog, so comparing them proves nothing).
+`check --exhaustive` reports it as SQLETCH205 on `catalog.json`,
+naming both versions. Run `generate` after upgrading sqletch.

@@ -68,7 +68,7 @@ WHERE name IS NOT NULL;
 // is ambiguous. PostgreSQL rejects the statement, but the analyzer
 // runs on the rendering and must not pick a candidate on its own.
 func TestAnalyze_UnqualifiedAmbiguousNeverNarrows(t *testing.T) {
-	c := &cache.Catalog{Tables: []cache.Table{
+	c := &cache.Catalog{Inheritance: cache.InheritanceVersion, Tables: []cache.Table{
 		{Schema: "public", Name: "a", OID: 100, Cols: []cache.Column{
 			{Name: "id", Att: 1, NotNull: true},
 			{Name: "note", Att: 2},
@@ -115,7 +115,7 @@ GROUP BY email;
 	}}, nil)
 	assertNullable(t, got, []bool{false, true})
 
-	c := &cache.Catalog{Tables: []cache.Table{
+	c := &cache.Catalog{Inheritance: cache.InheritanceVersion, Tables: []cache.Table{
 		{Schema: "public", Name: "a", OID: 100, Cols: []cache.Column{
 			{Name: "id", Att: 1, NotNull: true},
 			{Name: "k", Att: 2, NotNull: true},

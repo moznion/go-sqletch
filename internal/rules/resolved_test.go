@@ -19,7 +19,8 @@ func fixtureCatalog() *cache.Catalog {
 		return t
 	}
 	return &cache.Catalog{
-		SchemaFP: "fixture",
+		SchemaFP:    "fixture",
+		Inheritance: cache.InheritanceVersion,
 		Tables: []cache.Table{
 			tbl(1001, "users", "id", "email", "status", "created_at", "tenant_id", "org_id"),
 			tbl(1002, "organization_users", "user_id", "organization_id", "created_at"),

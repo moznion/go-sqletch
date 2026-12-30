@@ -202,6 +202,25 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   intentionally ignores guarded joins/predicates (review
   counterexamples F1a/F1b are permanent must-stay-nullable tests).
   "Guarded INNER join implies non-null FK" is per-shape UNSOUND.
+- **A foreign table's NOT NULL is never trusted** (design 05 §2a):
+  PostgreSQL does not check it, so a relation with a foreign table among
+  its inheritance descendants or partitions never narrows (FROM ONLY and
+  a skeleton IS NOT NULL excepted). `Catalog.ForeignDescendants` reads
+  it from `Catalog.Inherits` (a child that `Catalog.Tables` does not
+  hold); `nameKeys.unenforced` is the one place the analyzer asks, for
+  this and for `HasChildren`. A PostgreSQL catalog
+  without the inheritance record (`Catalog.Inheritance` 0) is unenforced
+  for EVERY table: never read an absent `Inherits` as "no descendants".
+  Hand-built PostgreSQL test catalogs set `Inheritance`.
+  `cli.catalogPredatesNullabilityRecord` is true for such a catalog
+  whatever nullability version it states: `generate` replaces it,
+  policies or not, and `check` reports SQLETCH207 (never per-file
+  SQLETCH323, and before any SQLETCH134 the missing record would cause).
+  The snapshot NAMES the foreign tables (`Catalog.ForeignTables`,
+  `cache.NullabilityVersion` 3): `nameKeys.tables` returns no certain
+  table for a name a foreign table may carry (unqualified: any schema),
+  because `Catalog.Lookup` would take it for a same-named table of
+  another schema.
 - **An aggregate without GROUP BY nulls every bare column** (design 05
   §2c): on SQLite and MySQL it returns a row even for no input, so it
   switches narrowing off (statement) or poisons (body exposing a column).
@@ -267,6 +286,21 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   go-mysql result strings are zero-copy over pooled buffers: anything
   retained past res.Close() must strings.Clone (a corrupted catalog
   silently un-marks null-extended tables).
+- **A not-null constraint that is not validated is nullable** (design 04,
+  catalog model; PostgreSQL 18 `NOT NULL … NOT VALID`): `attnotnull` is true while the
+  old rows keep their NULLs, so `postgres.snapshotQuery` also requires that
+  no `pg_constraint` row (`contype = 'n'`) of the column is unvalidated.
+  Never read `attnotnull` alone. The suites run on PostgreSQL 16:
+  `TestPostgres18NotValidNotNull` starts its own 18 server.
+- **PostgreSQL 18 `old`/`new` in RETURNING** (design 05 §3b): the server
+  reports `old.c`/`new.c` with the target table as source, but `old` is all
+  NULL for an INSERT (upserts included) and `new` for a DELETE.
+  `dialect.ReturningRows` reports the items, `nullability.absentRows`
+  makes them nullable (a star in the list: the whole statement). Every
+  reference counts, a name that stands alone included: a whole row hands
+  its columns on as `c(old)`, `(old::t).c`, a function argument. A relation
+  of the statement named `old`/`new` is that relation. The suites run on
+  PostgreSQL 16: `TestPostgres18ReturningOldNew` starts its own 18 server.
 - **Determinism everywhere**: byte-identical outputs for identical
   inputs (renderings, cache JSON, generated Go, composed SQL). Never
   range over a map into output without sorting.
@@ -499,6 +533,23 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   need a database) treat a catalog without a record the declared
   policies read (view reads, inheritance) as missing, so it connects.
   Extend it with every new catalog record a policy check reads.
+- **A PostgreSQL snapshot rule that feeds nullability is versioned**
+  (design 04 §3): `cache.Catalog.Nullability` = `cache.NullabilityVersion`
+  (profile `dialect.NullabilityRecord`; MySQL/SQLite catalogs keep their
+  bytes). The fingerprint does not move when such a rule changes, so
+  `cli.catalogPredatesNullabilityRecord` makes `generate` (only generate,
+  with or without policies) treat a catalog of a lower version as missing:
+  it connects once and rewrites catalog, entries and code. Raise the
+  version with every change of what the snapshot reads for the analyzer
+  (a column's NOT NULL, a new record), regenerate
+  examples/postgres, and add an old-warm-cache case with
+  `runStaleNullabilityRecord` (internal/e2e). Never bump
+  `cache.FormatVersion` for this. Plain `check` and the LSP never
+  connect for it: `cli.staleCatalogDiag` reports SQLETCH207 once at
+  `catalog.json`, and `check` stops there (the SQLETCH323 comparison is
+  computed from the same old catalog and would pass or mislead).
+  `check --exhaustive` names both versions in SQLETCH205
+  (`nullabilityRecordDifference`, compared first).
 - `FuzzPolicyRelationCoverage` (testing.md §7.5) judges these rules
   against a model that hands rows to direct parents. Never compute its
   expectation with `SetInherits`/`InheritedFrom`/`SetViewReads` or a
@@ -1161,6 +1212,22 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   `"COUNT"` / unquoted `mİn` are user functions — lowering them narrowed
   NULL results on a real server), MySQL/SQLite `dialect.ASCIILower`
   (MySQL 8.4 matches builtins ASCII-only). Never TiDB's `FnName.L`.
+- A builtin name grants only while no user function carries it (design
+  05 §2b): on PostgreSQL `count(bigint)` beats `count("any")` for an
+  unqualified call. The snapshot records the collisions
+  (`cache.Catalog.ShadowedBuiltins`, omitempty: catalogs without one
+  keep their bytes; `cache.NullabilityVersion` 2 says the snapshot looked) for the names in `dialect.NullabilityBuiltins`; a
+  name added to `funcWhitelist`/`strictAggs` must be added there too
+  (`TestNullabilityBuiltinsCoverEveryGrantingName`). MySQL needs no
+  record (`TestMySQLStoredFunctionNeverShadowsBuiltin`). The snapshot
+  finds user functions by `pg_proc.oid >= 16384`, never by schema (a
+  superuser can create one in `pg_catalog`) and never by `prokind`.
+- PostgreSQL reads `f(x)` as the field `x.f` when no function `f` takes
+  a row `x` (`now(s)`, `max(b.p)` over a composite column): a
+  `TargetItem.FieldCall` grants under a builtin name only over a catalog
+  column of a built-in type (`instanceResolver.scalarColumn`); `count`
+  takes "any" and is exempt. A name added to the whitelists needs the
+  same question: which argument types does the builtin take?
 - Type names (2026-11-21): `TypeByName` on all three dialects and SQLite
   `AffinityRef` (engine decltypes) fold with `dialect.ASCIILower` /
   `ASCIIUpper` — `İnt4`/`bİgint` are unknown types (SQLETCH311), and

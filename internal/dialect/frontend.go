@@ -142,6 +142,27 @@ type StrayAggregator interface {
 	HasStrayAggregate() bool
 }
 
+// ReturningRows is an optional Tree capability, for an engine whose RETURNING
+// list can read the row before and the row after the change (PostgreSQL 18
+// `old` and `new`). The row a statement does not have is all NULL, and the
+// engine reports its columns with the target table as their source like any
+// other column (design 05 §3b). A Tree without it has no such references.
+type ReturningRows interface {
+	// ReturningItems returns one entry per item of the statement's own
+	// RETURNING list, in order; nil without one.
+	ReturningItems() []ReturningItem
+}
+
+// ReturningItem is one item of a RETURNING list (ReturningRows).
+type ReturningItem struct {
+	// Star: the item is a star and returns any number of columns.
+	Star bool
+	// Old and New report that the item reads the row before or after the
+	// change, anywhere in its expression. A qualifier that names a relation
+	// of the statement is that relation and is not reported.
+	Old, New bool
+}
+
 // UnsettledQualifiers is an optional Tree capability: the qualifiers whose
 // meaning Relations does not settle. Only the SQLite facade has it: SQLite
 // accepts several FROM items of one name. On PostgreSQL
@@ -221,12 +242,32 @@ type ColumnOrigin struct {
 	Casts []string
 }
 
+// NullabilityBuiltins returns, sorted, every builtin function name under
+// which the nullability analyzer grants a non-null verdict
+// (TargetItem.FuncName: the total functions and the strict aggregates,
+// design 05 §2b). On an engine whose overload resolution lets a user
+// function of such a name win an unqualified call (PostgreSQL), the
+// snapshot records which of these names a user function carries
+// (cache.Catalog.ShadowedBuiltins), and the analyzer grants nothing
+// under a recorded name.
+func NullabilityBuiltins() []string {
+	return []string{"avg", "count", "max", "min", "now", "sum"}
+}
+
 // TargetItem is one projection entry.
 type TargetItem struct {
 	Name      string // output alias ("" if none)
 	Star      bool   // item is * or qualifier.*
 	Qualifier string // "u" for u.*; "" for bare *
 	FuncName  string // builtin-lookup key when the item is a bare call: the name as the engine matches builtins (PG exact post-parse, MySQL/SQLite ASCII-lowered) — never a Go Unicode fold
+	// FieldCall marks a call the engine reads as a field selection when no
+	// function of that name takes the argument: PostgreSQL resolves f(x)
+	// to x.f for a row-valued x with a field f. Set for an unqualified
+	// call with exactly one argument and nothing else (no DISTINCT, ORDER
+	// BY, FILTER, OVER, VARIADIC, argument name or star). A builtin's
+	// guarantee then holds only when the builtin takes the argument
+	// (design 05 §2b). MySQL and SQLite have no such reading.
+	FieldCall bool
 	// Total marks an expression that can never evaluate to NULL
 	// regardless of data: a non-NULL literal, EXISTS, an IS [NOT]
 	// NULL / boolean test, a non-null value function, a cast of a

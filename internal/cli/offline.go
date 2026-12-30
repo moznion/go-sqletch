@@ -360,6 +360,11 @@ func (c *OfflineChecker) Check(overlay map[string][]byte) (WorkspaceCheck, error
 	// partial oracle data must not produce half-true agreement
 	// diagnostics.
 	if rel, store, fp, ok := c.loadCatalog(); ok {
+		// A catalog written under older nullability rules is reported
+		// once, at the catalog file; the editor never connects.
+		if d, old := staleCatalogDiag(c.cfg, c.drv.profile, c.catMemo.cat); old {
+			res.Diags[d.Span.File] = append(res.Diags[d.Span.File], d)
+		}
 		for _, p := range paths {
 			m := c.memo[p]
 			if m.rends == nil || diagnostics.HasErrors(res.Diags[p]) {

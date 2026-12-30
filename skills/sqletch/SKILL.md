@@ -341,6 +341,11 @@ filtered, err := q.FilterUsers(ctx,
     list such as `members AS m(k, org)` (PostgreSQL): rename it in the
     outermost select list instead
   - a `UNION`/`INTERSECT`/`EXCEPT`, or `ROLLUP`/`CUBE`/`GROUPING SETS`
+  - a `NOT NULL` constraint added with `NOT VALID` (PostgreSQL 18): add
+    `ALTER TABLE … VALIDATE CONSTRAINT` to the schema once the rows comply
+  - `RETURNING old.col` of an `INSERT` or `RETURNING new.col` of a `DELETE`
+    (PostgreSQL 18): that row does not exist and is NULL. Name the columns
+    instead of `old.*`/`new.*`, which makes every column `Option[T]`
 - A parameter from a `policies` entry is a separate method argument with its
   own type, such as `gen.TenantID(id)`. The compiler adds the predicate, so do
   not add it to the template. A policy for `select` also scopes a table that
@@ -389,6 +394,7 @@ filtered, err := q.FilterUsers(ctx,
 | SQLETCH204 | sqletch refused to use the database at `database.dsn` (it drops the schema there and records the database's tables in the cache). Ask the user; an empty `dsn` uses a disposable database. |
 | SQLETCH205 | `check --exhaustive` found a committed cache file that differs from the database. Delete the file or files the hint names and run `sqletch generate`; never edit cache JSON by hand. |
 | SQLETCH206 | The MySQL dev database session has a `sql_mode` that changes how statements are parsed (the message names the modes). Remove a `SET sql_mode` from the schema files; when the server's global `sql_mode` has them, ask the user to remove them there. An empty `dsn` uses a disposable database. |
+| SQLETCH207 | The committed `catalog.json` comes from an older sqletch release (older nullability rules). Run `sqletch generate` (it needs the dev database once), then `sqletch check` again, and commit the cache and the generated files. |
 | SQLETCH210 | The result columns differ between shapes. Give every `@choose` projection case the same names and types, and cast a projected parameter (`:param::text`). |
 | SQLETCH211 | A parameter has different types in different shapes: write the same cast at every occurrence. Or a `@when` literal does not agree with the type of a parameter that also binds in SQL: write a literal of that type (string for text, integer for numbers, `true`/`false` for booleans; MySQL `BOOLEAN` is an integer), or compare a separate control parameter. |
 | SQLETCH213, SQLETCH216 | The annotation contradicts the database. Correct or remove it. |
