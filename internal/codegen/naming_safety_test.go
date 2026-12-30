@@ -118,15 +118,15 @@ t.tenant_id = :scope_tenant_id
 	}
 	src := string(files["pick.sql.gen.go"])
 	// The argument is renamed away from the local.
-	if !regexp.MustCompile(`func \(q \*Queries\) Pick\(ctx context\.Context, execStartArg runtime\.Tree,`).MatchString(src) {
+	if !regexp.MustCompile(`func \(q \*Queries\) Pick\(ctx context\.Context, execStartArg PickExecStart,`).MatchString(src) {
 		t.Errorf("required tree arg not renamed to execStartArg\n----\n%s", src)
 	}
 	// The generated local it would have collided with is still emitted.
 	if !strings.Contains(src, "var execStart time.Time") {
 		t.Errorf("expected the execStart local to remain\n----\n%s", src)
 	}
-	// And there is no bare `execStart runtime.Tree` parameter (the collision).
-	if regexp.MustCompile(`\bexecStart runtime\.Tree\b`).MatchString(src) {
+	// And there is no bare `execStart PickExecStart` parameter (the collision).
+	if regexp.MustCompile(`\bexecStart PickExecStart\b`).MatchString(src) {
 		t.Errorf("required tree arg still collides with the local\n----\n%s", src)
 	}
 }

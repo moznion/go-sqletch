@@ -1,6 +1,6 @@
 ---
 name: sqletch
-description: Write, change, and debug sqletch templates - conditional SQL compiled to typed Go by github.com/moznion/go-sqletch. Use when a project has a sqletch.yaml or .sqletch/ directory, when a .sql file or a //sqletch:query const contains @if-present, @when, @choose, @order-by, @filter-tree or @in, when a SQLETCHnnn or SQLETCHLnnn diagnostic appears, when calling code that sqletch generated (sqletch.Present, Omittable, runtime.Tree), or when adding sqletch to a Go project.
+description: Write, change, and debug sqletch templates - conditional SQL compiled to typed Go by github.com/moznion/go-sqletch. Use when a project has a sqletch.yaml or .sqletch/ directory, when a .sql file or a //sqletch:query const contains @if-present, @when, @choose, @order-by, @filter-tree or @in, when a SQLETCHnnn or SQLETCHLnnn diagnostic appears, when calling code that sqletch generated (sqletch.Present, Omittable, gen.And / gen.Or filter trees), or when adding sqletch to a Go project.
 ---
 
 # sqletch
@@ -250,11 +250,13 @@ LIMIT :limit;
 One per query, directly after an unconditional `AND`.
 
 Callers combine the generated predicate constructors with `And` / `Or`.
-Only the generated `<Query>Unscoped()` removes the filter. `And()`
-without operands is the zero `Tree` (`ErrFilterRequired` on
-`@filter-tree!`), and `Or()` without operands returns
-`ErrTreeEmptyOr`: when the operands come from a list, return early for
-the empty list instead of running the query.
+Only the generated `<Query>Unscoped()` removes the filter. A combination
+over an empty list (`gen.And(leaves...)`, `gen.Or(leaves...)` with
+`leaves` a `[]gen.<Query><Param>`) does not: the `And` is the zero value
+(`runtime.ErrFilterRequired` on `@filter-tree!`, `TRUE` on `@filter-tree`),
+and the `Or` returns `runtime.ErrTreeEmptyOr` on both. When the operands
+come from a list, return early for the empty list instead of running the
+query.
 
 ### List membership
 
@@ -305,6 +307,12 @@ filtered, err := q.FilterUsers(ctx,
 )
 ```
 
+- A `@filter-tree` value has the query's own type, `gen.<Query><Param>`
+  (`gen.FilterUsersScope`). Build it with that query's predicate constructors,
+  `gen.And` / `gen.Or` and `gen.<Query>Unscoped()`. A tree of another query does
+  not compile. Neither do `nil` and a bare `gen.And()` / `gen.Or()`: with no
+  operand to take the type from, write `gen.Or[gen.FilterUsersScope]()` or
+  spread a `[]gen.FilterUsersScope`.
 - `sqletch.Omittable[T]` (`github.com/moznion/go-sqletch`) means "leave the
   fragment out". `optional.Option[T]` (`github.com/moznion/go-optional`) means
   SQL NULL. An omitted parameter never means `IS NULL`.
