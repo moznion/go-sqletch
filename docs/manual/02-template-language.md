@@ -128,6 +128,7 @@ You never declare this — it follows from where the parameter binds:
 | only inside fragments guarded by *other* parameters | required; the value is simply unused when those fragments are off |
 | only inside `@choose` cases / `@order-by` keys | required; unused when that case/key is not selected |
 | only in a `@when` condition (never in SQL) | required, typed by the literal |
+| in a `@when` condition and in SQL | required, typed by the SQL type; the literal must agree with it ([§5](#5-when--value-conditioned-fragments)) |
 
 Two consequences worth internalising:
 
@@ -549,6 +550,24 @@ against a compile-time literal, evaluated in Go before any SQL is sent.
 Literals are strings (`'…'`, with `''` escapes), integers, or booleans.
 The literal fixes the parameter's Go type; the parameter does not need
 to bind in SQL at all — this is the sanctioned *pure control parameter*.
+
+A `@when` parameter that also binds in SQL (`:param`) takes the Go type
+of its SQL type instead (inferred on PostgreSQL, from `-- @param` on
+MySQL and SQLite), and the generated code compares that value with the
+literal. The literal must agree with it, otherwise `sqletch check`
+reports SQLETCH211:
+
+| Go type of the parameter | Literal that agrees |
+|--------------------------|---------------------|
+| `string` (text types, PostgreSQL `uuid`) | string |
+| `bool` | boolean |
+| integer types | integer that fits the type (`smallint`: at most 32767) |
+| `float32`, `float64` (also PostgreSQL `numeric`, MySQL `decimal`) | integer |
+| anything else (`[]byte`, `time.Time`, enums, `@in` lists) | none |
+
+MySQL `BOOLEAN` is `TINYINT(1)`, an `int8`: compare it with `0` or `1`.
+When no literal agrees, compare a separate control parameter in `@when`
+and keep the bound parameter for the SQL.
 
 **Template**
 

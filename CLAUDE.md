@@ -282,7 +282,12 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
 
 - @when literals: string/integer/boolean; `=`/`!=` (`<>` alias);
   modeled as IfPresent items carrying value atoms so all downstream
-  machinery is shared.
+  machinery is shared. A @when parameter that also binds in SQL is
+  generated with the SQL type's Go type; `rules.CheckWhenLiterals`
+  (in `cli.resolvedChecks`, every dialect) requires the literal to
+  agree with it (SQLETCH211, design 04 §5). It decides from
+  `TypeMap.GoType` only — never add a per-dialect OID list; the Go
+  compiler is its oracle (`TestWhenLiteralAgreement_MatchesGoBuild`).
 - @filter-tree: one block per query (local restriction, documented in
   the spec); WHERE or HAVING conjunct slot, and the conjunct-anchor
   discipline is ENFORCED — directly after an unconditional `AND`,

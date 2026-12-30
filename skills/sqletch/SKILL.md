@@ -227,6 +227,8 @@ LIMIT :limit;
 ```
 
 `@when` accepts `=` and `!=` against a string, integer, or boolean literal. A
+parameter used only in `@when` is typed by the literal; one that also binds in
+SQL keeps its SQL type, and the literal must be of that type (SQLETCH211). A
 `@key` body has no `ORDER BY` and no `ASC`/`DESC`; the `@default` body has the
 whole clause.
 
@@ -348,7 +350,7 @@ filtered, err := q.FilterUsers(ctx,
 | SQLETCH203 | The cache came from another server version. Ask whether to regenerate the whole cache or to match the version. |
 | SQLETCH204 | sqletch refused to drop the schema at `database.dsn`. Ask the user; an empty `dsn` uses a disposable database. |
 | SQLETCH210 | The result columns differ between shapes. Give every `@choose` projection case the same names and types, and cast a projected parameter (`:param::text`). |
-| SQLETCH211 | A parameter has different types in different shapes. Write the same cast at every occurrence. |
+| SQLETCH211 | A parameter has different types in different shapes: write the same cast at every occurrence. Or a `@when` literal does not agree with the type of a parameter that also binds in SQL: write a literal of that type (string for text, integer for numbers, `true`/`false` for booleans; MySQL `BOOLEAN` is an integer), or compare a separate control parameter. |
 | SQLETCH213, SQLETCH216 | The annotation contradicts the database. Correct or remove it. |
 | SQLETCH311 | Add the missing `-- @param` or `-- @column`, or cast to a supported type. |
 

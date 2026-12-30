@@ -151,7 +151,7 @@ const (
 	CodeCacheServerDrift      Code = "SQLETCH203" // committed cache was generated against a different server version
 	CodeDestructiveReset      Code = "SQLETCH204" // refused to reset a user-supplied database's schema (pass --allow-destructive)
 	CodeColumnAgreement       Code = "SQLETCH210" // renderings disagree on result columns
-	CodeParamAgreement        Code = "SQLETCH211" // renderings disagree on a param's type
+	CodeParamAgreement        Code = "SQLETCH211" // renderings disagree on a param's type, or a @when literal with it
 	CodeOptionalInsertNotNull Code = "SQLETCH212" // optional NOT NULL column without default (warning)
 	CodeParamHintConflict     Code = "SQLETCH213" // `-- @param` hint disagrees with the oracle (Tier 1)
 	CodeNativeUnsupported     Code = "SQLETCH214" // native oracle: query construct outside the modeled subset

@@ -70,8 +70,9 @@ starts; this file records the deltas and the landmines.
   structural-conflict diagnostic when mutually exclusive joins share
   an alias (`SQLETCH121`, "use distinct aliases").
 - codegen: guard evaluation compiles to `arg.Mode == "a"` etc.; typed
-  from the literal; if the param also binds, 04's agreement check
-  covers literal-type vs SQL-type (`SQLETCH211` reused).
+  from the literal; if the param also binds, the field takes the SQL
+  type's Go type and 04 §5's `@when` literal check requires the literal
+  to agree with it on every dialect (`SQLETCH211` reused).
 
 ### `@filter-tree`
 
