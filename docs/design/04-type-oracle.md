@@ -86,7 +86,14 @@ installs it before any repo SQL runs and applies schema inputs through
 its prepare as SQLETCH202. Loadable extensions and fileio functions do
 not exist in the engine build (pinned by `TestRestrict_NoFileFunctions`).
 
-### 2.1 Destructive-reset guard (`SQLETCH204`)
+A `file:` DSN's `_pragma` parameters are repo SQL too, and the driver
+runs them inside `Open`. `AcquireSQLite` therefore takes them out of
+the URI before it opens the database (`splitDSNPragmas`, reading the
+query as the driver does) and runs each as exactly one `PRAGMA`
+statement on the restricted connection, after the user-supplied
+database guard (§2.1).
+
+### 2.1 User-supplied database guard (`SQLETCH204`)
 
 Applying the schema first **resets** it — `DROP SCHEMA public CASCADE`
 on PostgreSQL, drop every table and view on MySQL and on
@@ -94,26 +101,34 @@ SQLite — so runs are idempotent. That is safe only for a *disposable*
 database, but `database.dsn` comes from `sqletch.yaml`, which is
 repo-controlled: a cloned project could aim it at a database the
 developer cares about, and a cold `generate`/`check`/`explain --analyze`
-would wipe it before printing anything.
+would wipe it before printing anything. With schema files that hold no
+statement nothing is reset, but the run describes queries against
+whatever the database holds and writes its tables into the committed
+`catalog.json`.
 
-So the reset is gated:
+So the use of the database is gated, independent of the schema:
 
 - **A database sqletch provisioned itself** (empty `dsn` → a fresh
   container, temp file, or `:memory:`) is disposable by construction and
-  always resets. This is the common path and is unchanged.
-- **A user-supplied `dsn`** does NOT reset by default: `devdb`'s
+  is never gated. This is the common path.
+- **A user-supplied `dsn`** is NOT used by default: `devdb`'s
   `Acquire*` returns `*DestructiveResetError` (mapped to `SQLETCH204`
   against `config.Path` by `cli.destructiveResetDiag`, in both
-  `pipeline.Run` and `explain --analyze`). Nothing is dropped.
+  `pipeline.Run` and `explain --analyze`), whether or not the schema
+  inputs hold a statement. Nothing is dropped and nothing is described.
 - The escape hatch is **`--allow-destructive`** — a flag, deliberately
   not a config key (same reasoning as `--allow-server-drift` in §3.1: a
   repo-controlled key could disarm the guard invisibly). It threads
   through `RunOptions`/`ExplainOptions` → `devdb.Config.AllowDestructive`
-  and confirms the operator accepts the reset.
+  and states that the database is a disposable dev database: the
+  operator accepts the reset and the recording of its tables.
 
-The guard sits immediately before the reset, after connecting and the
-version check (both of which write nothing), so a refusal leaves the
-target untouched. `SQLETCH204` reaches `--json`/editors like any coded
+`Config.guardReset` is the one expression all three `Acquire*` judge.
+PostgreSQL and MySQL judge it before the DSN is parsed or dialed, so a
+refused DSN receives no connection and no credentials. SQLite judges it
+after opening the file and the version check, before any statement
+runs; `:memory:` holds nothing persistent and is exempt. A refusal
+leaves the target's data untouched. `SQLETCH204` reaches `--json`/editors like any coded
 diagnostic. The error carries only the engine name, never the DSN
 (which may embed credentials).
 
@@ -251,6 +266,15 @@ Snapshot query: single SELECT over `pg_class` ⋈ `pg_attribute` ⋈
 `pg_namespace` (user schemas only, `attnum > 0`, not dropped), plus a
 `pg_type` name map. Serialized to `catalog.json`.
 
+`Column.NotNull` states that no row holds a NULL in the column.
+PostgreSQL 18 sets `pg_attribute.attnotnull` also for a not-null
+constraint added with `NOT VALID`, which leaves the NULLs of the rows that
+were there. The snapshot therefore reads such a column as nullable until
+the constraint is validated (`pg_constraint`, `contype = 'n'`,
+`convalidated`). PostgreSQL 16 and 17 have no such constraint rows, and
+`attnotnull` decides alone. `TestPostgres18NotValidNotNull`
+(`internal/e2e`) starts a PostgreSQL 18 server of its own for this.
+
 A relation that is a view is marked (`Table.IsView`), and the snapshot
 records the relations it reads, directly or through other views
 (`Table.Reads`; `Catalog.ViewReads` states that the record was made).
@@ -265,10 +289,38 @@ of that record, also when no table inherits. The policy pass uses both
 to refuse a read of a designated table's rows under another relation's
 name (design 14 §17). MySQL and SQLite catalogs carry neither field.
 
-For `generate`, a committed catalog that lacks a record the declared
-policies read (`ViewReads` with views present, `Inheritance` on
-PostgreSQL) counts as missing in the flow below: the run connects and
-takes the snapshot again (design 14 §17.3).
+The PostgreSQL catalog states under which rules the snapshot read the
+facts the nullability analyzer narrows from (`Catalog.Nullability`, a
+version; `cache.NullabilityVersion` is the current one). A change of
+such a rule changes what a correct snapshot of the same schema holds
+and leaves the schema fingerprint as it is, so the version is the only
+thing that tells a catalog taken under the older rule from a current
+one. Version 1 is the rule for `Column.NotNull` above. The version
+rises whenever the snapshot reads such a fact differently or records a
+new one. MySQL and SQLite catalogs do not carry the field
+(`dialect.NullabilityRecord`).
+
+For `generate`, two kinds of committed catalog count as missing in the
+flow below, so that the run connects and takes the snapshot again:
+
+- one that lacks a record the declared policies read (`ViewReads` with
+  views present, `Inheritance` on PostgreSQL; design 14 §17.3);
+- a PostgreSQL catalog whose `Nullability` is below the current version.
+  The byte comparison of the flow then finds another catalog, every
+  rendering is described again, and the generated code is written from
+  the new snapshot. The next run finds the current version and stays
+  offline.
+
+`check` and the language server never connect because of such a
+catalog. For a missing policy record they keep running on the committed
+catalog and report the refusal it causes. For a catalog of a lower
+`Nullability` version they report `SQLETCH207`, one error at
+`catalog.json` with the hint to run `generate`
+(`cli.staleCatalogDiag`), and plain `check` stops there: the generated
+files on disk were written from that catalog, so the comparison of
+design 07 §2.1 would find them current although a field can be narrowed
+under the older rule. `check --exhaustive` connects and reports the
+version difference as `SQLETCH205` (§4.1).
 
 ## 4. Pipeline flow (cache-aware)
 
@@ -307,6 +359,81 @@ their hits; a configured PostgreSQL DSN rewrites the cache's OIDs on
 every connected run — the price of correctness, accepted (owner
 decision 2026-10-16) over translating identities across epochs inside
 the provenance check. Pinned by `TestCatalogEpoch_*` (cli, devdb).
+
+### 4.1 Re-verification of the committed cache (`check --exhaustive`)
+
+The flow above trusts a committed file whose keys match: an entry is a
+hit on `(schema_fp, rendered_sql)`, the catalog on `schema_fp`. The
+rest of the file — a column's type, its provenance, a catalog column's
+`not_null`, a view's reads — decides the generated types and the
+policy checks, and no key covers it. An edit of those bytes (a hand
+change, a badly resolved merge conflict) therefore passes every offline
+run. `check --exhaustive` is the command that asks the database:
+
+```
+if mode == exhaustive && catalog loaded {
+    conn := devdb.Acquire(...)
+    live := oracle.Snapshot()
+    if form(cat) != form(live)            -> SQLETCH205 at the config
+    for each hit h {
+        desc := oracle.Describe(h.rendering.SQL)
+        if form(h.entry) != form(entry(desc))  -> SQLETCH205 at the query
+    }
+}
+```
+
+- **What is compared**: the committed catalog with a live snapshot, and
+  every committed entry the run uses (every hit, interaction renderings
+  included) with a fresh `Describe` of its rendering. Both sides are
+  compared as the bytes the store writes (`cache.EncodeCatalog`,
+  `cache.EncodeOracle`), so every recorded field takes part.
+- **It writes nothing and runs first**: before the flow above adopts a
+  snapshot or fills a miss. A mismatch stops the run with the committed
+  tree as it was. The server record of §3.1, which a connected run adopts
+  when the tree has none, is written only after the verification has
+  passed; the drift check (SQLETCH203) still runs on connecting. With no
+  committed catalog there is nothing to verify,
+  and the flow above describes every rendering itself.
+- **Entries are not compared under a catalog that differs**: their
+  provenance only means something against the catalog, so the catalog
+  mismatch is the one diagnostic.
+- **Attribution**: the catalog belongs to no query, so its mismatch is
+  reported at the config path; an entry's mismatch at the query's
+  header. The message names the cache file and the first difference.
+- **A source relation that differs names two files** (PostgreSQL): the
+  epoch-neutral form below hides a relation id in the catalog itself,
+  so an id edited in `catalog.json` shows only in the entries that name
+  the relation by it. The message says that the source relation differs
+  and that it is read through `catalog.json`; the hint has both files
+  deleted.
+- **The fix the hint gives is "delete the named file, run `sqletch
+  generate`"**: `generate` reads a missing file from the database, but
+  a file that is present and keyed right is a hit that a warm
+  `generate` never rewrites.
+- `check` without the flag, the LSP and `generate` do not verify:
+  the first two never connect, and `generate` follows the flow above.
+
+**Epoch-neutral form (PostgreSQL).** A reset database gives relations
+and user-defined types new OIDs, so on PostgreSQL the committed bytes
+and the live ones differ although nobody edited anything. Both sides
+are therefore rewritten the same way before the comparison
+(`postgres.EpochNeutral`, the driver's `epochNeutral` hook):
+
+| field | rewritten to |
+| --- | --- |
+| `Table.OID`; an entry column's `SrcRel` naming a snapshot relation | the relation's position in its own snapshot (ordered by schema, name), offset into the user OID range |
+| `SrcRel` in the user OID range that the snapshot does not list | one fixed value |
+| a user-defined type OID (catalog column, entry parameter, entry column) | one fixed value; the type's name, schema, kind and labels stay and are compared |
+| built-in type OIDs, system relation OIDs, everything else | unchanged |
+
+Each side resolves `SrcRel` through its own catalog, so a committed
+entry is read against the committed catalog and a live one against the
+live snapshot. The rewritten values resolve in no catalog; nothing but
+this comparison uses them. MySQL and SQLite assign identical identities
+for identical DDL and are compared without a rewrite.
+
+Pinned by `TestCacheVerify_*` (cli on SQLite; e2e devdb on a reset
+PostgreSQL database) and `TestEpochNeutral_*`.
 
 Describe errors are mapped through the rendering's source map; the
 postgres driver pattern-matches "could not determine data type of

@@ -386,6 +386,11 @@ func (c *OfflineChecker) Check(overlay map[string][]byte) (WorkspaceCheck, error
 			cfgKey := absClean(c.cfg.Path)
 			res.Diags[cfgKey] = append(res.Diags[cfgKey], d...)
 		}
+		// A catalog written under older nullability rules is reported
+		// once, at the catalog file; the editor never connects.
+		if d, old := staleCatalogDiag(c.cfg, c.drv.profile, c.catMemo.cat); old {
+			res.Diags[d.Span.File] = append(res.Diags[d.Span.File], d)
+		}
 		for _, p := range paths {
 			m := c.memo[p]
 			if m.rends == nil || diagnostics.HasErrors(res.Diags[p]) {

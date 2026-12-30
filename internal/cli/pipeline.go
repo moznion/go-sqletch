@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -73,11 +74,14 @@ func versionPinDiag(cfg config.Config, err error) (diagnostics.Diagnostic, bool)
 	return d, true
 }
 
-// destructiveResetDiag converts devdb's refusal to reset a
+// destructiveResetDiag converts devdb's refusal to use a
 // user-supplied database into SQLETCH204 against the config's
-// database.dsn. sqletch drops the schema before applying it, so a cold
-// run against a DSN the repo chose could wipe a database the developer
-// cares about — this is a fail-closed safety guard (H1), not an
+// database.dsn. sqletch drops the schema before applying the schema
+// files, and records the tables the database holds in the committed
+// cache, so a cold run against a DSN the repo chose could wipe a
+// database the developer cares about, or (with schema files that hold
+// no statement) copy its schema into the cache — this is a fail-closed
+// safety guard (H1), not an
 // environment failure, so it belongs in the coded diagnostic stream and
 // reaches `--json`/editors. The escape hatch is the --allow-destructive
 // flag, deliberately not a config key: a repo-controlled key could
@@ -89,9 +93,9 @@ func destructiveResetDiag(cfg config.Config, err error) (diagnostics.Diagnostic,
 	}
 	d := diagnostics.Errorf(diagnostics.CodeDestructiveReset,
 		diagnostics.Span{File: cfg.Path},
-		"refusing to reset the %s database at database.dsn: sqletch drops the schema before applying it, which destroys data unless the database is disposable",
+		"refusing to use the %s database at database.dsn: sqletch treats a dev database as disposable — it drops the schema before applying the schema files, which destroys data, and records the tables the database holds in the committed cache",
 		dre.Server)
-	d.Hint = "leave database.dsn empty to use a disposable container, or point it at a throwaway database and pass --allow-destructive to confirm sqletch may drop and recreate its schema"
+	d.Hint = "leave database.dsn empty to use a disposable container, or point it at a throwaway database and pass --allow-destructive to state that it is a disposable dev database (sqletch may drop and recreate its schema)"
 	return d, true
 }
 
@@ -159,11 +163,13 @@ type RunOptions struct {
 	// Lint overrides sqletch.yaml's `lint` for this invocation (--lint /
 	// --lint=false); nil leaves the config's choice.
 	Lint *bool
-	// AllowDestructive confirms that the database at a user-supplied
-	// database.dsn is disposable, letting sqletch reset (drop and
-	// recreate) its schema. Without it a cold run against a
-	// user-supplied DSN is refused with SQLETCH204 rather than wiping a
-	// database a cloned repo pointed sqletch at (H1). A database
+	// AllowDestructive states that the database at a user-supplied
+	// database.dsn is a disposable dev database, letting sqletch
+	// connect to it, reset (drop and recreate) its schema and record
+	// what it holds. Without it every run that needs the database is
+	// refused with SQLETCH204, whether or not the schema files hold a
+	// statement, rather than wiping or describing a database a cloned
+	// repo pointed sqletch at (H1). A database
 	// sqletch provisioned itself (empty dsn → a disposable container or
 	// temp file) is never gated.
 	AllowDestructive bool
@@ -279,24 +285,40 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 
 	// ---- oracle (cache-aware) -------------------------------------------
 	cat, haveCat := store.LoadCatalog(fp)
-	if mode == ModeGenerate && haveCat && catalogPredatesPolicyRecords(drv.profile, pols, cat) {
-		// generate takes the snapshot again, as for a missing catalog:
-		// the refusal this catalog causes (SQLETCH134) tells the author
-		// to run generate, and a warm cache would otherwise never
-		// connect. check keeps reporting the refusal: it must not start
-		// to need a database because the committed cache is old.
+	if mode == ModeGenerate && haveCat &&
+		(catalogPredatesPolicyRecords(drv.profile, pols, cat) || catalogPredatesNullabilityRecord(drv.profile, cat)) {
+		// generate takes the snapshot again, as for a missing catalog.
+		// For a policy record: the refusal this catalog causes
+		// (SQLETCH134) tells the author to run generate, and a warm
+		// cache would otherwise never connect. For the nullability
+		// record: the code generate writes must not narrow from facts
+		// read under older rules. check must not start to need a
+		// database because the committed cache is old: it keeps
+		// reporting the policy refusal, and reports a catalog of an
+		// older nullability record as SQLETCH207 below.
 		haveCat = false
+	}
+	if mode == ModeCheck && haveCat {
+		if d, old := staleCatalogDiag(cfg, drv.profile, cat); old {
+			// One error for the one cause, and no connection: what the
+			// rest of the run would say of the generated files
+			// (SQLETCH323) follows from this catalog.
+			res.Diags = append(res.Diags, d)
+			return res, nil
+		}
 	}
 	type miss struct {
 		cq *compiledQuery
 		ri int
 	}
 	var misses []miss
+	var hits []committedEntry // what the run takes from the committed tree
 	for _, cq := range queries {
 		cq.descs = make([]dialect.Desc, len(cq.rs))
 		for i, r := range cq.rs {
 			if e, ok := loadOracleEntry(drv, store, oracleRef(cq.slug, cq.q.Name, r), fp, r.SQL); ok {
 				cq.descs[i] = dialect.DescFromEntry(e)
+				hits = append(hits, committedEntry{cq: cq, ri: i, entry: e})
 				res.OracleHits++
 			} else {
 				misses = append(misses, miss{cq, i})
@@ -306,8 +328,10 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 	}
 	res.Offline = haveCat && len(misses) == 0 && mode != ModeCheckExhaustive
 
+	verifyCommitted := mode == ModeCheckExhaustive && haveCat
 	var oracle dialect.Oracle
 	var oracleCleanup func()
+	var adoptEnv func() error // writes env.json; set by acquireOracle
 	acquireOracle := func() (dialect.Oracle, error) {
 		if oracle != nil {
 			return oracle, nil
@@ -342,8 +366,15 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 		if err := store.CheckWritable(refs); err != nil {
 			return nil, err
 		}
-		if err := store.SaveEnv(envRecord(cfg, fp, det.ServerVersion)); err != nil {
-			return nil, err
+		// check --exhaustive first re-verifies the committed tree and
+		// must leave it as it was on a mismatch, a missing env.json
+		// included: there the record is adopted once the verification
+		// has passed.
+		adoptEnv = func() error { return store.SaveEnv(envRecord(cfg, fp, det.ServerVersion)) }
+		if !verifyCommitted {
+			if err := adoptEnv(); err != nil {
+				return nil, err
+			}
 		}
 		oracle = o
 		return oracle, nil
@@ -354,29 +385,76 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 		}
 	}()
 
-	if !haveCat || len(misses) > 0 {
+	// connect acquires the oracle and turns the acquisition failures
+	// that are the user's to fix into diagnostics (ok=false: stop the
+	// run, res.Diags says why).
+	connect := func() (dialect.Oracle, bool, error) {
 		o, err := acquireOracle()
-		if d, ok := acquireDiag(cfg, err); ok {
-			res.Diags = append(res.Diags, d)
-			return res, nil
-		}
-		if d, ok := nativeDDLDiag(err); ok {
-			res.Diags = append(res.Diags, d)
-			return res, nil
-		}
-		if d, ok := sqliteFileAccessDiag(err); ok {
-			res.Diags = append(res.Diags, d)
-			return res, nil
+		if err == nil {
+			return o, true, nil
 		}
 		if errors.Is(err, errServerDrift) {
-			return res, nil // SQLETCH203 is already in res.Diags
+			return nil, false, nil // SQLETCH203 is already in res.Diags
 		}
-		if d, ok := cacheSymlinkDiag(cfg, err); ok {
+		d, ok := acquireDiag(cfg, err)
+		if !ok {
+			d, ok = nativeDDLDiag(err)
+		}
+		if !ok {
+			d, ok = sqliteFileAccessDiag(err)
+		}
+		if !ok {
+			d, ok = cacheSymlinkDiag(cfg, err)
+		}
+		if ok {
 			res.Diags = append(res.Diags, d)
-			return res, nil
+			return nil, false, nil
 		}
+		return nil, false, err
+	}
+
+	// check --exhaustive re-verifies the committed cache (design 04
+	// §4.1): the catalog against a live snapshot, every committed entry
+	// the run uses against a fresh Describe. It runs before anything
+	// below can adopt a snapshot or fill a miss, so a mismatch
+	// (SQLETCH205) leaves the tree as it was committed.
+	var liveCat *cache.Catalog
+	if verifyCommitted {
+		o, ok, err := connect()
 		if err != nil {
 			return nil, err
+		}
+		if !ok {
+			return res, nil
+		}
+		if liveCat, err = o.Snapshot(ctx); err != nil {
+			return nil, err
+		}
+		liveCat.SchemaFP = fp
+		d, err := verifyCommittedCache(ctx, drv, cfg, o, cat, liveCat, hits)
+		if err != nil {
+			return nil, err
+		}
+		res.Diags = append(res.Diags, d...)
+		if diagnostics.HasErrors(res.Diags) {
+			return res, nil
+		}
+		if err := adoptEnv(); err != nil {
+			if d, ok := cacheSymlinkDiag(cfg, err); ok {
+				res.Diags = append(res.Diags, d)
+				return res, nil
+			}
+			return nil, err
+		}
+	}
+
+	if !haveCat || len(misses) > 0 {
+		o, ok, err := connect()
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return res, nil
 		}
 		// The catalog and every entry this run uses must come from ONE
 		// database epoch: provenance (SrcRel) and user-defined type OIDs
@@ -386,13 +464,14 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 		// hits only when the committed catalog is byte-identical to it
 		// (a fresh container, MySQL and SQLite always are); otherwise
 		// adopt the snapshot and re-describe every rendering.
-		live, err := o.Snapshot(ctx)
-		if err != nil {
-			return nil, err
+		if liveCat == nil {
+			if liveCat, err = o.Snapshot(ctx); err != nil {
+				return nil, err
+			}
+			liveCat.SchemaFP = fp
 		}
-		live.SchemaFP = fp
-		if !haveCat || !sameCatalog(cat, live) {
-			cat = live
+		if !haveCat || !sameCatalog(cat, liveCat) {
+			cat = liveCat
 			if err := store.SaveCatalog(cat); err != nil {
 				if d, ok := cacheSymlinkDiag(cfg, err); ok {
 					res.Diags = append(res.Diags, d)
@@ -483,28 +562,12 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 	// ---- exhaustive: prepare + plan every shape -------------------------
 	if mode == ModeCheckExhaustive {
 		res.NativePlan = cfg.NativeOracle()
-		o, err := acquireOracle()
-		if d, ok := acquireDiag(cfg, err); ok {
-			res.Diags = append(res.Diags, d)
-			return res, nil
-		}
-		if d, ok := nativeDDLDiag(err); ok {
-			res.Diags = append(res.Diags, d)
-			return res, nil
-		}
-		if d, ok := sqliteFileAccessDiag(err); ok {
-			res.Diags = append(res.Diags, d)
-			return res, nil
-		}
-		if errors.Is(err, errServerDrift) {
-			return res, nil // SQLETCH203 is already in res.Diags
-		}
-		if d, ok := cacheSymlinkDiag(cfg, err); ok {
-			res.Diags = append(res.Diags, d)
-			return res, nil
-		}
+		o, ok, err := connect()
 		if err != nil {
 			return nil, err
+		}
+		if !ok {
+			return res, nil
 		}
 		for _, cq := range queries {
 			keys, truncated := shape.EnumerateExpand(cq.q, cfg.Verification.MaxShapes, drv.expandIn)
@@ -588,6 +651,7 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 	if diagnostics.HasErrors(res.Diags) {
 		return res, nil
 	}
+	var stale []diagnostics.Diagnostic
 	for ti, t := range resolution.Targets {
 		files, diags := codegen.Generate(codegen.Options{
 			Package:  t.Package,
@@ -598,7 +662,17 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 			Explain:        drv.explain,
 		}, drv.typemap, inputsByTarget[ti])
 		res.Diags = append(res.Diags, diags...)
-		if diagnostics.HasErrors(res.Diags) || mode != ModeGenerate {
+		if diagnostics.HasErrors(res.Diags) {
+			continue
+		}
+		if mode != ModeGenerate {
+			// check writes nothing; it compares the bytes generate
+			// would write with the files on disk (design 07 §2.1).
+			d, err := staleGenerated(cfg, t, files)
+			if err != nil {
+				return nil, err
+			}
+			stale = append(stale, d...)
 			continue
 		}
 		outDir := t.Abs(cfg)
@@ -620,7 +694,14 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 		}
 		res.Diags = append(res.Diags, d...)
 	}
-	if diagnostics.HasErrors(res.Diags) || mode != ModeGenerate {
+	if diagnostics.HasErrors(res.Diags) {
+		return res, nil
+	}
+	if mode != ModeGenerate {
+		// Only a run that produced every target's bytes judges the
+		// files on disk: after an error in any target the findings are
+		// dropped, the error being what the author has to fix first.
+		res.Diags = append(res.Diags, stale...)
 		return res, nil
 	}
 	// The committed tree is now exactly the live set: every entry this
@@ -962,6 +1043,71 @@ func removeStaleGenerated(cfg config.Config, t config.ResolvedTarget, written ma
 	return nil, nil
 }
 
+// staleGenerated is `check`'s read-only counterpart of generate's write
+// loop and removeStaleGenerated: one SQLETCH323 per file in a target's
+// output directory that is not what generate leaves there — a file
+// whose bytes differ from the ones generate writes, a file generate
+// writes that is absent, and a *.gen.go generate removes. `files` is
+// codegen.Generate's own result, so the two commands cannot disagree
+// about what the output is.
+//
+// A passing check then means the code that ships is the code that was
+// verified: without the comparison, a template, schema or config change
+// (a policy added to sqletch.yaml) that was never followed by generate
+// left the old code in place under a green check.
+//
+// Leftovers are reported only where generate sweeps them: an output
+// directory outside the project is never swept, so a *.gen.go there
+// that this run does not produce is not sqletch's to judge.
+func staleGenerated(cfg config.Config, t config.ResolvedTarget, files map[string][]byte) ([]diagnostics.Diagnostic, error) {
+	dir := t.Abs(cfg)
+	report := func(name, format string) diagnostics.Diagnostic {
+		return diagnostics.Errorf(diagnostics.CodeGeneratedStale,
+			diagnostics.Span{File: filepath.Join(dir, name)}, format, name).
+			WithHint("run `sqletch generate`")
+	}
+	names := make([]string, 0, len(files))
+	for name := range files {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var diags []diagnostics.Diagnostic
+	for _, name := range names {
+		prev, err := os.ReadFile(filepath.Join(dir, name))
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			diags = append(diags, report(name,
+				"generated file %s is missing: `sqletch generate` writes it for the current templates, schema and config"))
+		case err != nil:
+			return nil, err
+		case !bytes.Equal(prev, files[name]):
+			diags = append(diags, report(name,
+				"generated file %s is out of date: `sqletch generate` writes different content for the current templates, schema and config, so the code on disk is not the code this check verified"))
+		}
+	}
+	if outsideProject(cfg, t.Path) {
+		return diags, nil
+	}
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return diags, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".gen.go") {
+			continue
+		}
+		if _, ok := files[e.Name()]; ok {
+			continue
+		}
+		diags = append(diags, report(e.Name(),
+			"generated file %s is left over: nothing in the current templates and config produces it, and `sqletch generate` removes it"))
+	}
+	return diags, nil
+}
+
 // PrintDiags renders diagnostics in text or JSON to w.
 func PrintDiags(w io.Writer, res *Result, jsonFormat bool) {
 	diagnostics.Sort(res.Diags)
@@ -1000,6 +1146,34 @@ func sameCatalog(a, b *cache.Catalog) bool {
 	ab, errA := cache.EncodeCatalog(a)
 	bb, errB := cache.EncodeCatalog(b)
 	return errA == nil && errB == nil && bytes.Equal(ab, bb)
+}
+
+// catalogPredatesNullabilityRecord reports whether a committed catalog
+// was taken under an older nullability record than the current one
+// (cache.NullabilityVersion), on a dialect whose snapshot states it
+// (design 04 §3). The schema fingerprint is the same under both, so
+// nothing else tells such a catalog from a current one.
+func catalogPredatesNullabilityRecord(profile dialect.LexerProfile, cat *cache.Catalog) bool {
+	return dialect.RecordsNullability(profile) && cat.Nullability < cache.NullabilityVersion
+}
+
+// staleCatalogDiag is SQLETCH207: the committed catalog was written
+// under an older nullability record (catalogPredatesNullabilityRecord).
+// Plain check and the language server report it, at the catalog file,
+// instead of connecting: the generated code on disk was written from
+// that catalog and can hold a non-nullable field the current rules make
+// nullable, and a comparison of generated bytes computed from the same
+// catalog cannot see it. generate takes the snapshot again.
+func staleCatalogDiag(cfg config.Config, profile dialect.LexerProfile, cat *cache.Catalog) (diagnostics.Diagnostic, bool) {
+	if !catalogPredatesNullabilityRecord(profile, cat) {
+		return diagnostics.Diagnostic{}, false
+	}
+	file := filepath.Join(cfg.Abs(cfg.Cache.Path), cache.CatalogFile)
+	d := diagnostics.Errorf(diagnostics.CodeCatalogStale, diagnostics.Span{File: file},
+		"the committed catalog %s was written under older nullability rules (nullability record version %d, this sqletch reads the schema under version %d): a column it calls NOT NULL can be nullable under the current rules, and the generated code written from it can hold a non-nullable field for such a column",
+		cacheFilePath(cfg, cache.CatalogFile), cat.Nullability, cache.NullabilityVersion)
+	d.Hint = "run `sqletch generate`: it connects to the dev database once, takes the schema snapshot again and rewrites the cache and the generated code; commit the result"
+	return d, true
 }
 
 // catalogPredatesPolicyRecords reports whether a committed catalog lacks

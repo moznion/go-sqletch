@@ -215,6 +215,24 @@ func TablesInherit(profile LexerProfile) bool {
 	return ok && p.TableInheritance()
 }
 
+// NullabilityRecord is implemented by lexer profiles whose catalog
+// snapshot states under which rules it read the facts the nullability
+// analyzer narrows from (cache.Catalog.Nullability, PostgreSQL). A
+// committed catalog of such a dialect with a version below
+// cache.NullabilityVersion was taken under older rules; generate takes
+// the snapshot again. MySQL and SQLite catalogs carry no such record
+// and leave it unimplemented.
+type NullabilityRecord interface {
+	NullabilityRecord() bool
+}
+
+// RecordsNullability reports whether profile's catalog snapshot carries
+// the nullability record.
+func RecordsNullability(profile LexerProfile) bool {
+	p, ok := profile.(NullabilityRecord)
+	return ok && p.NullabilityRecord()
+}
+
 // TrailingJoinQual is implemented by lexer profiles whose dialect allows
 // a join qualification (ON/USING) only directly after the join's right
 // operand, and allows EVERY join to have none — an outer join included
