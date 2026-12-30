@@ -53,7 +53,7 @@ func newShapeEngine(tb testing.TB) *shapeEngine {
 	tb.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	tb.Cleanup(cancel)
-	conn, cleanup, err := devdb.Acquire(ctx, devdb.Config{DSN: os.Getenv("SQLETCH_TEST_DSN"), ServerVersion: "16"})
+	conn, cleanup, err := devdb.Acquire(ctx, devdb.Config{DSN: os.Getenv("SQLETCH_TEST_DSN"), AllowDestructive: true, ServerVersion: "16"})
 	if err != nil {
 		tb.Fatalf("acquire PostgreSQL: %v", err)
 	}

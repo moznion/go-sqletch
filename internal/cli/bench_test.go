@@ -73,6 +73,12 @@ func BenchmarkRunGenerate(b *testing.B) {
 // and CI runs cost.
 func BenchmarkRunCheck(b *testing.B) {
 	cfg := benchWorkspace(b)
+	// check compares the generated files with what it would write
+	// (SQLETCH323), so they have to be there; the comparison is part of
+	// what a check costs.
+	if res, err := Run(context.Background(), cfg, ModeGenerate, RunOptions{}); err != nil || diagnostics.HasErrors(res.Diags) {
+		b.Fatalf("generate: %v %+v", err, res)
+	}
 	b.ReportAllocs()
 	for b.Loop() {
 		res, err := Run(context.Background(), cfg, ModeCheck, RunOptions{})
