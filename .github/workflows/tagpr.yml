@@ -30,6 +30,33 @@ jobs:
       # contrib/otel/vX.Y.Z too, so both modules have the same versions.
       # It is done here because a tag pushed with GITHUB_TOKEN starts no
       # other workflow.
+      #
+      # Before that, build the adapter the way a consumer does. Inside
+      # the repository a replace directive points it at the root module
+      # of the same commit, so every other check passes even when the
+      # version on its require line lacks a symbol the adapter uses.
+      # A consumer's build ignores the replace. The copy below drops it
+      # and resolves the required root version from GitHub (not through
+      # the proxy or the checksum database, which may not know a tag
+      # made a moment ago). When this fails, no adapter tag is made:
+      # raise the require line in contrib/otel/go.mod and release again.
+      - uses: actions/setup-go@v7.1.0
+        if: steps.tagpr.outputs.tag != ''
+        with:
+          go-version-file: "go.mod"
+      - name: build contrib/otel as a consumer does
+        if: steps.tagpr.outputs.tag != ''
+        env:
+          GOWORK: "off"
+          GOFLAGS: -mod=mod
+          GOPRIVATE: github.com/moznion/go-sqletch
+        run: |
+          work="$(mktemp -d)"
+          cp -R contrib/otel/. "$work"
+          cd "$work"
+          go mod edit -dropreplace github.com/moznion/go-sqletch
+          go list -m github.com/moznion/go-sqletch
+          go build ./...
       - name: tag contrib/otel
         if: steps.tagpr.outputs.tag != ''
         env:

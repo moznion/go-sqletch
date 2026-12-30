@@ -300,7 +300,12 @@ directive and resolves the version on the `require` line, so that line
 names a released version of the root module that has every runtime
 symbol the adapter uses (`TestModuleRequiresReleasedRoot`).
 It is released with the root module: the release workflow tags the
-commit it tags `vX.Y.Z` as `contrib/otel/vX.Y.Z` too. Surface:
+commit it tags `vX.Y.Z` as `contrib/otel/vX.Y.Z` too. Before it does,
+it builds a copy of the adapter without the `replace` directive, as a
+consumer's build would, and makes no adapter tag when that fails. A
+release in which the adapter uses a runtime symbol newer than its
+`require` line therefore raises that line to the version being
+released, in the release pull request. Surface:
 
 ```go
 // Metrics owns the instrument set; Bind wires one generated Queries
