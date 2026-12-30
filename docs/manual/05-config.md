@@ -119,7 +119,12 @@ policies:                      # cross-query policies (see the policies chapter)
   may not use are refused in the DSN too.
   Whatever it points at is treated as **disposable** — sqletch resets
   it (drops the public schema / all tables) before applying
-  `schema.files`. Never point it at data you care about. On
+  `schema.files`, and records the tables it holds in the committed
+  cache. Never point it at data you care about. Every run that needs
+  the database at a `dsn` you set is refused (SQLETCH204) until you
+  pass `--allow-destructive`, which states that the database is a
+  disposable dev database; the refusal does not depend on what
+  `schema.files` contain. On
   PostgreSQL that reset hands out new object identities (OIDs), which
   the committed cache records; so with a configured DSN, any run that
   has to reach the database re-describes every query and rewrites the

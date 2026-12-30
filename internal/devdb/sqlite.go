@@ -97,15 +97,15 @@ func AcquireSQLite(ctx context.Context, cfg Config) (*sqlite3.Conn, func(), erro
 		}
 	}
 
-	// A DSN pragma can write to the database (user_version,
-	// journal_mode, …) like the reset does, so the same guard decides
-	// whether it may run.
-	// `:memory:` holds no persistent data — a reset can destroy
-	// nothing, so it is exempt from the user-supplied-DSN guard.
-	if (hasSchema(cfg.SchemaSQL) || len(pragmas) > 0) && cfg.DSN != ":memory:" && cfg.guardReset() {
+	// `:memory:` holds no persistent data — there is nothing to destroy
+	// and nothing of the developer's to describe, so it is exempt from
+	// the user-supplied-DSN guard.
+	if cfg.DSN != ":memory:" && cfg.guardReset() {
 		closeAll()
 		return nil, func() {}, &DestructiveResetError{Server: "SQLite"}
 	}
+	// A DSN pragma can write to the database (user_version,
+	// journal_mode, …), so it runs only past the guard.
 	for _, p := range pragmas {
 		if err := execDSNPragma(conn, guard, p); err != nil {
 			closeAll()

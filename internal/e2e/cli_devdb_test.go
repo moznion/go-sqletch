@@ -25,9 +25,10 @@ func TestCLIColdWarmRoundTrip(t *testing.T) {
 	defer cancel()
 
 	dsn, cleanup, err := devdb.AcquireDSN(ctx, devdb.Config{
-		DSN:           os.Getenv("SQLETCH_TEST_DSN"),
-		ServerVersion: "16",
-		SchemaSQL:     nil, // schema applied by the CLI from config
+		DSN:              os.Getenv("SQLETCH_TEST_DSN"),
+		AllowDestructive: true,
+		ServerVersion:    "16",
+		SchemaSQL:        nil, // schema applied by the CLI from config
 	})
 	if err != nil {
 		t.Fatal(err)

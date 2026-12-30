@@ -74,11 +74,14 @@ func versionPinDiag(cfg config.Config, err error) (diagnostics.Diagnostic, bool)
 	return d, true
 }
 
-// destructiveResetDiag converts devdb's refusal to reset a
+// destructiveResetDiag converts devdb's refusal to use a
 // user-supplied database into SQLETCH204 against the config's
-// database.dsn. sqletch drops the schema before applying it, so a cold
-// run against a DSN the repo chose could wipe a database the developer
-// cares about — this is a fail-closed safety guard (H1), not an
+// database.dsn. sqletch drops the schema before applying the schema
+// files, and records the tables the database holds in the committed
+// cache, so a cold run against a DSN the repo chose could wipe a
+// database the developer cares about, or (with schema files that hold
+// no statement) copy its schema into the cache — this is a fail-closed
+// safety guard (H1), not an
 // environment failure, so it belongs in the coded diagnostic stream and
 // reaches `--json`/editors. The escape hatch is the --allow-destructive
 // flag, deliberately not a config key: a repo-controlled key could
@@ -90,9 +93,9 @@ func destructiveResetDiag(cfg config.Config, err error) (diagnostics.Diagnostic,
 	}
 	d := diagnostics.Errorf(diagnostics.CodeDestructiveReset,
 		diagnostics.Span{File: cfg.Path},
-		"refusing to reset the %s database at database.dsn: sqletch drops the schema before applying it, which destroys data unless the database is disposable",
+		"refusing to use the %s database at database.dsn: sqletch treats a dev database as disposable — it drops the schema before applying the schema files, which destroys data, and records the tables the database holds in the committed cache",
 		dre.Server)
-	d.Hint = "leave database.dsn empty to use a disposable container, or point it at a throwaway database and pass --allow-destructive to confirm sqletch may drop and recreate its schema"
+	d.Hint = "leave database.dsn empty to use a disposable container, or point it at a throwaway database and pass --allow-destructive to state that it is a disposable dev database (sqletch may drop and recreate its schema)"
 	return d, true
 }
 
@@ -160,11 +163,13 @@ type RunOptions struct {
 	// Lint overrides sqletch.yaml's `lint` for this invocation (--lint /
 	// --lint=false); nil leaves the config's choice.
 	Lint *bool
-	// AllowDestructive confirms that the database at a user-supplied
-	// database.dsn is disposable, letting sqletch reset (drop and
-	// recreate) its schema. Without it a cold run against a
-	// user-supplied DSN is refused with SQLETCH204 rather than wiping a
-	// database a cloned repo pointed sqletch at (H1). A database
+	// AllowDestructive states that the database at a user-supplied
+	// database.dsn is a disposable dev database, letting sqletch
+	// connect to it, reset (drop and recreate) its schema and record
+	// what it holds. Without it every run that needs the database is
+	// refused with SQLETCH204, whether or not the schema files hold a
+	// statement, rather than wiping or describing a database a cloned
+	// repo pointed sqletch at (H1). A database
 	// sqletch provisioned itself (empty dsn → a disposable container or
 	// temp file) is never gated.
 	AllowDestructive bool
