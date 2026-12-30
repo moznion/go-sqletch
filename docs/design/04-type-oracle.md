@@ -132,7 +132,53 @@ leaves the target's data untouched. `SQLETCH204` reaches `--json`/editors like a
 diagnostic. The error carries only the engine name, never the DSN
 (which may embed credentials).
 
-### 2.2 MySQL session `sql_mode` (`SQLETCH206`)
+### 2.2 Container exposure
+
+A container sqletch starts (empty `dsn`, PostgreSQL and MySQL) holds
+the project's schema for as long as the run lasts, and Docker publishes
+a container port on every interface of its host unless told otherwise.
+Two rules keep the database off the network; `devdb/container.go` is
+the one place both live.
+
+- **Loopback-only ports.** `devdb.LoopbackPublish` binds every
+  published port (PostgreSQL 5432; MySQL 3306 and 33060) to
+  `127.0.0.1`, with a host port Docker picks. It does so only when the
+  host at which testcontainers reaches published ports
+  (`DockerProvider.DaemonHost`, the value `Container.Host` returns) is
+  this machine: `localhost` (ASCII case-insensitive) or a loopback
+  address. Any other host — `DOCKER_HOST=tcp://…`, a process that runs
+  in a container itself (docker-in-docker, where the host is the bridge
+  gateway), `TESTCONTAINERS_HOST_OVERRIDE` — means the daemon publishes
+  on another machine's interfaces, where a loopback binding cannot be
+  reached from the sqletch process. There the ports stay on all
+  interfaces of the daemon's host and the password is the only
+  protection.
+- **Random password.** Each container gets its own password: 128 bits
+  from `crypto/rand`, written as 32 lower-case hex characters, which
+  need no escaping in a PostgreSQL URL, a go-sql-driver DSN or the
+  image's environment. On MySQL the image gives `root` the same
+  password. The password exists only in the connection config, in the
+  container's environment (visible to whoever may ask the Docker
+  daemon), and in the DSN that `AcquireDSN`/`AcquireMySQLDSN` return
+  for tests that hand the database to a subprocess. No error,
+  diagnostic, cache file or generated file carries it.
+
+Test helpers that start their own container may keep a fixed password
+when they pass the `LoopbackPublish` customizer.
+
+Limit: testcontainers also starts its reaper container (Ryuk), which
+removes containers a crashed run left behind. Its port is published by
+testcontainers on all interfaces and is outside sqletch's control. It
+speaks only the reaper's own protocol (which containers to remove at the
+end of the session) and holds no project data; `TESTCONTAINERS_RYUK_DISABLED=true`
+turns it off.
+
+Pinned by `TestDevContainer_*` (e2e, devdb), which ask Docker for the
+bindings of the running container, try the former fixed password, and
+search the output, the cache tree and the generated files of real runs
+for the password.
+
+### 2.3 MySQL session `sql_mode` (`SQLETCH206`)
 
 The oracle's answers are about the statement the server parsed. sqletch
 reads every MySQL statement under the default `sql_mode` (design 06

@@ -179,25 +179,40 @@ func Acquire(ctx context.Context, cfg Config) (*pgx.Conn, func(), error) {
 		if cfg.ServerVersion != "" {
 			image = "postgres:" + cfg.ServerVersion + "-alpine"
 		}
+		// Loopback-only ports and a random password (container.go).
+		password, err := containerPassword()
+		if err != nil {
+			return nil, func() {}, err
+		}
+		publish, err := LoopbackPublish(ctx, "5432/tcp")
+		if err != nil {
+			return nil, func() {}, fmt.Errorf("start dev database container: %w", err)
+		}
 		ctr, err := tcpostgres.Run(ctx, image,
 			tcpostgres.WithDatabase("sqletch"),
 			tcpostgres.WithUsername("sqletch"),
-			tcpostgres.WithPassword("sqletch"),
+			tcpostgres.WithPassword(password),
 			tcpostgres.BasicWaitStrategies(),
+			publish,
 		)
 		if err != nil {
+			// Run can fail after the container exists.
+			_ = testcontainers.TerminateContainer(ctr)
 			return nil, func() {}, fmt.Errorf("start dev database container: %w", err)
 		}
 		stopContainer = func() { _ = testcontainers.TerminateContainer(ctr) }
 		// sqletch's own container DSN (it states its password) is not
-		// repo-controlled and needs no policy.
+		// repo-controlled and needs no policy. The DSN holds the
+		// password: it is never put into an error.
 		dsn, err := ctr.ConnectionString(ctx, "sslmode=disable")
-		if err == nil {
-			connCfg, err = pgx.ParseConfig(dsn)
-		}
 		if err != nil {
 			stopContainer()
-			return nil, func() {}, err
+			return nil, func() {}, fmt.Errorf("locate dev database container: %w", err)
+		}
+		connCfg, err = pgx.ParseConfig(dsn)
+		if err != nil {
+			stopContainer()
+			return nil, func() {}, errors.New("parse the dev database container's connection string")
 		}
 	}
 
