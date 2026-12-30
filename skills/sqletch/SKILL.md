@@ -313,6 +313,9 @@ filtered, err := q.FilterUsers(ctx,
     list such as `members AS m(k, org)` (PostgreSQL): rename it in the
     outermost select list instead
   - a `UNION`/`INTERSECT`/`EXCEPT`, or `ROLLUP`/`CUBE`/`GROUPING SETS`
+  - `RETURNING old.col` of an `INSERT` or `RETURNING new.col` of a `DELETE`
+    (PostgreSQL 18): that row does not exist and is NULL. Name the columns
+    instead of `old.*`/`new.*`, which makes every column `Option[T]`
   - a cast (PostgreSQL): only a literal, or a cast PostgreSQL ships, to a
     type spelled as a SQL keyword (`'0'::bigint`, `0::numeric`) or with
     `pg_catalog.` (`''::pg_catalog.text`) is non-null. `''::text`,
