@@ -273,3 +273,119 @@ func TestRowReferenceProfile(t *testing.T) {
 		}
 	}
 }
+
+// An output alias takes a bare name from the optional join only where the
+// engine reads an output column: PostgreSQL does in a GROUP BY or ORDER BY
+// item that is the name and nothing else. Everywhere else the name is the
+// relation's row, whatever the select list calls its columns
+// (e2e.TestOutputAlias_RowReference_Postgres).
+func TestCheckResolved_R3_RowReference_OutputAlias_Postgres(t *testing.T) {
+	tmpl := func(proj, where, tail string) string {
+		return rowRefTemplate(", u.status AS o"+proj, where, tail)
+	}
+	rejected := []struct {
+		name, proj, where, tail string
+		ref                     string
+	}{
+		{name: "WHERE", where: " AND o IS NOT NULL", ref: "o IS NOT NULL"},
+		{name: "select list", proj: ", to_jsonb(o) AS j", ref: "o) AS j"},
+		{name: "HAVING", tail: "GROUP BY u.id, u.status HAVING count(o) > 0", ref: "o) > 0"},
+		{name: "ORDER BY expression", tail: "ORDER BY o IS NULL", ref: "o IS NULL"},
+		{name: "ORDER BY cast", tail: "ORDER BY o::text", ref: "o::text"},
+		{name: "ORDER BY function", tail: "ORDER BY to_jsonb(o)::text", ref: "o)::text"},
+		{name: "GROUP BY expression", tail: "GROUP BY u.id, u.status, o IS NULL", ref: "o IS NULL"},
+		{name: "window PARTITION BY", proj: ", count(*) OVER (PARTITION BY o) AS n", ref: "o) AS n"},
+		{name: "window ORDER BY", proj: ", count(*) OVER (ORDER BY o) AS n", ref: "o) AS n"},
+		// PostgreSQL reads an output column in these two as well; the
+		// facades do not report the positions, so the name stays reported.
+		{name: "GROUP BY ROLLUP", tail: "GROUP BY u.id, ROLLUP (o)", ref: "o);"},
+	}
+	for _, c := range rejected {
+		t.Run(c.name, func(t *testing.T) {
+			src := tmpl(c.proj, c.where, c.tail)
+			got := scopeViolations(checkResolved(t, src))
+			if len(got) != 1 {
+				t.Fatalf("want one SQLETCH115, got %+v", got)
+			}
+			if at := strings.Index(src, c.ref); got[0].Span.Start != at {
+				t.Errorf("SQLETCH115 span starts at %d, want the reference at %d", got[0].Span.Start, at)
+			}
+		})
+	}
+	t.Run("DISTINCT ON", func(t *testing.T) {
+		src := strings.Replace(tmpl("", "", ""), "SELECT u.id", "SELECT DISTINCT ON (o) u.id", 1)
+		if got := scopeViolations(checkResolved(t, src)); len(got) != 1 {
+			t.Fatalf("want one SQLETCH115, got %+v", got)
+		}
+	})
+	for _, tail := range []string{
+		"GROUP BY u.id, o",
+		"GROUP BY (o), u.id",
+		"ORDER BY o",
+		"ORDER BY (o)",
+		"ORDER BY u.id, o DESC NULLS LAST",
+		"GROUP BY u.id, o ORDER BY o",
+	} {
+		t.Run("accepted "+tail, func(t *testing.T) {
+			if got := scopeViolations(checkResolved(t, tmpl("", "", tail))); len(got) != 0 {
+				t.Fatalf("unexpected SQLETCH115: %+v", got)
+			}
+		})
+	}
+}
+
+// An output alias named like a column of the optional join: every engine
+// reads the alias in an ORDER BY item that is the name and nothing else,
+// and the column in an ORDER BY expression
+// (e2e.TestOutputAlias_OrderByReadings).
+func TestCheckResolved_R3_OutputAliasInOrderBy(t *testing.T) {
+	tmpl := func(typ, tail string) string {
+		src := "-- name: Q :many\n"
+		if typ != "" {
+			src += "-- @param k: " + typ + "\n"
+		}
+		return src + `SELECT u.id AS name FROM users AS u
+@if-present(k)
+JOIN orgs AS o ON o.id = u.org_id AND o.id = :k
+@endif
+WHERE TRUE
+ORDER BY ` + tail + `;
+`
+	}
+	check := map[string]func(t *testing.T, tail string) (string, []diagnostics.Diagnostic){
+		"postgres": func(t *testing.T, tail string) (string, []diagnostics.Diagnostic) {
+			src := tmpl("", tail)
+			return src, checkResolvedDialectCat(t, postgres.Profile{}, postgres.Frontend{}, src, rowRefCatalog())
+		},
+		"mysql": func(t *testing.T, tail string) (string, []diagnostics.Diagnostic) {
+			src := tmpl("bigint", tail)
+			return src, checkResolvedDialectCat(t, mysql.Profile{}, mysql.Frontend{}, src, rowRefCatalog())
+		},
+		"sqlite": func(t *testing.T, tail string) (string, []diagnostics.Diagnostic) {
+			src := tmpl("integer", tail)
+			return src, checkResolvedDialectCat(t, sqlite.Profile{}, sqlite.Frontend{}, src, rowRefCatalog())
+		},
+	}
+	for _, dialect := range []string{"postgres", "mysql", "sqlite"} {
+		for _, tail := range []string{"name", "(name)", "name DESC", "u.id, name"} {
+			t.Run(dialect+" accepted "+tail, func(t *testing.T) {
+				_, diags := check[dialect](t, tail)
+				if got := scopeViolations(diags); len(got) != 0 {
+					t.Fatalf("unexpected SQLETCH115: %+v", got)
+				}
+			})
+		}
+		for _, tail := range []string{"name IS NULL", "name = 'x'", "length(name)", "u.id, name = 'x'"} {
+			t.Run(dialect+" rejected "+tail, func(t *testing.T) {
+				src, diags := check[dialect](t, tail)
+				got := scopeViolations(diags)
+				if len(got) != 1 {
+					t.Fatalf("want one SQLETCH115, got %+v", got)
+				}
+				if at := strings.LastIndex(src, "name"); got[0].Span.Start != at {
+					t.Errorf("SQLETCH115 span starts at %d, want the reference at %d", got[0].Span.Start, at)
+				}
+			})
+		}
+	}
+}

@@ -1054,10 +1054,14 @@ Only `internal/dialect/postgres` may import pg_query/pgx (plus
   own locking list (`ColRef.Relation`, PG and MySQL), and a bare name
   that is no catalog column is the relation's row where
   `dialect.RowReferences` says so (PostgreSQL only: SQLite reads `"o"`
-  as a string). The engine reads a column, and in GROUP BY/ORDER BY an
-  output alias, first: a relation whose columns the catalog does not give
-  (derived table, CTE, column alias list) and that is in every shape
-  keeps the name unreported. Never report the row reading without that
+  as a string). The engine reads a column first: a relation whose columns
+  the catalog does not give (derived table, CTE, column alias list) and
+  that is in every shape keeps the name unreported. An output alias takes
+  a bare name from R3 ONLY at a position a facade reports
+  (`Tree.OrderByNameLocs` / `GroupByNameLocs`: a statement-level item
+  that is the name and nothing else): WHERE, HAVING, the select list and
+  ORDER BY/GROUP BY expressions read the FROM clause on every engine.
+  Never exempt by alias name alone, or by a clause-wide location. Never report the row reading without that
   check (false SQLETCH115), and never drop the top-level `alias.*` skip
   (R2 owns it).
 - Indeterminate-parameter detection covers SQLSTATE 42P18 and 42725;

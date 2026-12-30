@@ -1550,6 +1550,44 @@ func (t *tree) OrderByLocs() []int {
 	return locs
 }
 
+func (t *tree) OrderByNameLocs() []int {
+	sel := t.sel()
+	if sel == nil || sel.OrderBy == nil {
+		return nil
+	}
+	return bareNameLocs(sel.OrderBy.Items)
+}
+
+func (t *tree) GroupByNameLocs() []int {
+	sel := t.sel()
+	if sel == nil || sel.GroupBy == nil {
+		return nil
+	}
+	return bareNameLocs(sel.GroupBy.Items)
+}
+
+// bareNameLocs returns the locations of the items that are one
+// unqualified column name, looking through parentheses only.
+func bareNameLocs(items []*ast.ByItem) []int {
+	var locs []int
+	for _, it := range items {
+		e := it.Expr
+		for {
+			p, ok := e.(*ast.ParenthesesExpr)
+			if !ok {
+				break
+			}
+			e = p.Expr
+		}
+		c, ok := e.(*ast.ColumnNameExpr)
+		if !ok || c.Name == nil || c.Name.Table.O != "" || c.Name.Schema.O != "" {
+			continue
+		}
+		locs = append(locs, c.OriginTextPosition())
+	}
+	return locs
+}
+
 // HasDistinctOn: MySQL has no DISTINCT ON.
 func (t *tree) HasDistinctOn() bool { return false }
 

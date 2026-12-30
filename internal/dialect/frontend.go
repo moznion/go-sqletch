@@ -314,6 +314,14 @@ type Tree interface {
 	// OrderByLocs returns byte locations of statement-level ORDER BY
 	// item expressions.
 	OrderByLocs() []int
+	// OrderByNameLocs and GroupByNameLocs return the byte locations of
+	// the statement-level ORDER BY / GROUP BY items that are one
+	// unqualified name and nothing else (parentheses around it apart):
+	// the positions where an engine can read a bare name as an output
+	// column. An item inside an expression, a grouping set or a window
+	// definition is not reported.
+	OrderByNameLocs() []int
+	GroupByNameLocs() []int
 	HasDistinctOn() bool
 	HasLockingClause() bool
 	// HasFetchWithTies reports FETCH FIRST … WITH TIES, which makes

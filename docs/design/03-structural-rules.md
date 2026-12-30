@@ -151,8 +151,9 @@ second time. A locking clause inside a subquery names only that
 subquery's relations and is not reported.
 
 **Row of a relation.** PostgreSQL reads an unqualified name as a column
-first, and in GROUP BY and ORDER BY as an output column before it reads
-a row. `dialect.RowReferences` (PostgreSQL profile only) says that the
+first, and as an output column before it reads a row in one place only:
+a GROUP BY or ORDER BY item that is the name and nothing else (see
+"Output aliases" below). `dialect.RowReferences` (PostgreSQL profile only) says that the
 engine has the row reading at all; system column names are excluded,
 because every table has them as columns. MySQL and SQLite read such a
 name only as a column, so the maximal rendering already fails there.
@@ -161,7 +162,8 @@ the name:
 
 - no relation's catalog columns contain it (otherwise it is the column
   reference above);
-- it is no output alias of the statement;
+- it is no output alias read at a position where the engine reads an
+  output column;
 - every relation whose column names the catalog does not give — a
   derived table, a CTE, a table function, a table missing from the
   catalog, a relation with a column alias list — is itself an optional
@@ -170,6 +172,26 @@ the name:
   column, and then the reference is not reported.
 
 Unqualified names inside subquery scopes are skipped here as well.
+
+**Output aliases.** A select-list alias can have the name of the
+optional join or of one of its columns. It takes an unqualified name
+away from R3 only at a position where the engine reads an output column
+before anything of the FROM clause. The facades report those positions
+(`Tree.OrderByNameLocs`, `Tree.GroupByNameLocs`): the statement-level
+items that are one unqualified name, parentheses apart. At any other
+position the name is judged as a column or a row.
+
+| Position of the bare name | PostgreSQL | MySQL | SQLite | R3 |
+|---|---|---|---|---|
+| ORDER BY item: `ORDER BY x`, `(x)`, `x DESC` | output column | output column | output column | not judged |
+| GROUP BY item: `GROUP BY x`, `(x)` | column, then output column, never a row | column or output column | column first | judged as a column; with no such column, not judged |
+| Inside an ORDER BY or GROUP BY expression: `ORDER BY x IS NULL`, `x::text`, `lower(x)` | column or row | column first | column first | judged |
+| WHERE, HAVING, select list, window definition | column or row | column (HAVING: column or output column) | column first | judged |
+
+PostgreSQL also reads an output column in `DISTINCT ON (x)` and inside
+a grouping set (`ROLLUP (x)`). The facades do not report these
+positions, so a name there is judged, and a name that is only the
+optional join's alias is SQLETCH115.
 
 **MySQL locations.** The TiDB parser gives the locked table names no
 offsets. `lockedNameLocs` reads them from the token stream (the names
@@ -279,6 +301,13 @@ test cheap to build.
   `TestRowReference_GuardOffShapeFails_*` /
   `TestRowReference_EngineReadsColumnFirst_Postgres`, where the engine
   shows that the guard-off shape fails and which reading it takes.
+- Output aliases: one unit test per position
+  (`TestCheckResolved_R3_RowReference_OutputAlias_Postgres`,
+  `TestCheckResolved_R3_OutputAliasInOrderBy` on all three dialects,
+  `TestOutputNameLocs` per facade) and the devdb tests
+  `TestOutputAlias_RowReference_Postgres` /
+  `TestOutputAlias_OrderByReadings`, where each engine shows at which
+  positions it reads the output column.
 - R9 truth table test: (unguarded?, self-guarded?, other-guarded?,
   is-guard?, binds-under-self?) × expected classification/diagnostic.
 - Enumeration: Use Case 1 counts 64; iteration is duplicate-free and

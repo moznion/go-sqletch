@@ -94,14 +94,16 @@ func CheckResolved(profile dialect.LexerProfile, q *template.QueryTemplate, maxR
 				continue // conservative skip; see doc comment
 			}
 			name := field
-			// Output aliases are visible ONLY in ORDER BY (a bare
-			// output-column name binds to the alias, universally across
-			// dialects); in WHERE/HAVING/ON the reference binds to a real
-			// column, so the guard must still be resolved even when the
-			// name equals an output alias. Skipping on name equality alone
-			// masked R3 for a guarded-column reference sharing an alias's
-			// spelling (F2).
-			if res.outputAliases[res.colFold(name)] && res.inOrderBy[cr.Loc] {
+			// An output alias takes the name only where the engine reads
+			// an output column. Every engine reads one first in an ORDER
+			// BY item that is the name and nothing else; inside an ORDER
+			// BY expression, and in WHERE/HAVING/ON, the name is a column
+			// (or a row) of a FROM item, so the guard must still be
+			// resolved even when the name equals an output alias. Skipping
+			// on name equality alone masked R3 for a guarded-column
+			// reference sharing an alias's spelling (F2).
+			alias := res.outputAliases[res.colFold(name)]
+			if alias && res.orderByNames[cr.Loc] {
 				continue
 			}
 			cands = res.columnCandidates(name)
@@ -112,8 +114,15 @@ func CheckResolved(profile dialect.LexerProfile, q *template.QueryTemplate, maxR
 				continue
 			}
 			if len(cands) == 0 {
-				// No column of that name: the engine may read the row of
-				// the relation of that name.
+				// No column of that name. A GROUP BY item that is the name
+				// and nothing else reads a column first and an output
+				// column second, never a row.
+				if alias && res.groupByNames[cr.Loc] {
+					continue
+				}
+				// Anywhere else the engine may read the row of the
+				// relation of that name, whatever the select list calls
+				// its columns.
 				cands = res.rowCandidates(name, refGuards)
 			}
 		}
@@ -241,10 +250,12 @@ type resolver struct {
 	byMust map[string][]*relInfo
 	// outputAliases is keyed by column-folded alias name.
 	outputAliases map[string]bool
-	// inOrderBy holds the parsed-SQL byte offset of every statement-level
-	// ORDER BY item, the only clause where a bare output-alias name binds
-	// to the alias rather than a table column (F2).
-	inOrderBy map[int]bool
+	// orderByNames and groupByNames hold the parsed-SQL byte offset of
+	// every statement-level ORDER BY / GROUP BY item that is one
+	// unqualified name and nothing else: the only positions where a name
+	// can be an output alias (F2). A position the facade does not report
+	// gets no exemption.
+	orderByNames, groupByNames map[int]bool
 	// starItems holds the parsed-SQL byte offset of every top-level
 	// `qualifier.*` select item: R2 judges those, so R3 leaves them.
 	starItems map[int]bool
@@ -264,7 +275,8 @@ func newResolver(profile dialect.LexerProfile, q *template.QueryTemplate, maxR a
 		byMay:         map[string][]*relInfo{},
 		byMust:        map[string][]*relInfo{},
 		outputAliases: map[string]bool{},
-		inOrderBy:     map[int]bool{},
+		orderByNames:  map[int]bool{},
+		groupByNames:  map[int]bool{},
 		starItems:     map[int]bool{},
 		colFold:       dialect.ColumnFold(profile),
 		readsRow:      func(name string) bool { return dialect.NameReadsRow(profile, name) },
@@ -300,9 +312,14 @@ func newResolver(profile dialect.LexerProfile, q *template.QueryTemplate, maxR a
 			res.starItems[ti.Loc] = true
 		}
 	}
-	for _, loc := range maxTree.OrderByLocs() {
+	for _, loc := range maxTree.OrderByNameLocs() {
 		if loc >= 0 {
-			res.inOrderBy[loc] = true
+			res.orderByNames[loc] = true
+		}
+	}
+	for _, loc := range maxTree.GroupByNameLocs() {
+		if loc >= 0 {
+			res.groupByNames[loc] = true
 		}
 	}
 	return res
@@ -383,13 +400,14 @@ func (res *resolver) columnCandidates(col string) []*relInfo {
 // The engine reads a column first, and the catalog does not hold every
 // column: a derived table, a CTE, a table function, a table missing from
 // the catalog and a relation with a column alias list can define the
-// name. Each of them is one more reading, and so is a GROUP BY or
-// ORDER BY output column. The row reading is taken only when every such
+// name. Each of them is one more reading. (A GROUP BY or ORDER BY item
+// that reads an output column never gets here: the caller knows the
+// position.) The row reading is taken only when every such
 // relation is itself an optional join whose guard does not cover the
 // reference: one that is in every shape of the reference may be what the
 // name reads, and keeps it unreported.
 func (res *resolver) rowCandidates(name string, refGuards []template.GuardAtom) []*relInfo {
-	if !res.readsRow(name) || res.outputAliases[res.colFold(name)] {
+	if !res.readsRow(name) {
 		return nil
 	}
 	rows := res.byMay[res.relMay(name)]

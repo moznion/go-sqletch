@@ -14,6 +14,7 @@ import (
 	"github.com/moznion/go-sqletch/internal/dialect"
 	"github.com/moznion/go-sqletch/internal/dialect/mysql"
 	"github.com/moznion/go-sqletch/internal/dialect/postgres"
+	"github.com/moznion/go-sqletch/internal/dialect/sqlite"
 	"github.com/moznion/go-sqletch/internal/rules"
 	"github.com/moznion/go-sqletch/internal/shape"
 	"github.com/moznion/go-sqletch/internal/template"
@@ -240,5 +241,180 @@ FOR UPDATE OF ou;
 	}
 	if got := rowRefViolations(mysql.Profile{}, mysql.Frontend{}, t, q, cat); len(got) != 1 {
 		t.Errorf("want one SQLETCH115, got %+v", got)
+	}
+}
+
+// TestOutputAlias_RowReference_Postgres: the select list names an output
+// column like the optional join's alias. PostgreSQL reads that output
+// column only in a GROUP BY or ORDER BY item that is the name and nothing
+// else; everywhere else the name is the join's row, and the shape without
+// the join fails. R3 follows the engine at each position.
+func TestOutputAlias_RowReference_Postgres(t *testing.T) {
+	conn, ctx := acquire(t)
+	oracle := postgres.NewOracle(conn)
+	cat, err := oracle.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := func(proj, where, tail string) string {
+		return pgRowRefTemplate(", u.status AS ou"+proj, where, tail)
+	}
+	row := []struct {
+		name, proj, where, tail string
+	}{
+		{name: "WHERE", where: " AND ou IS NOT NULL"},
+		{name: "select list", proj: ", to_jsonb(ou) AS j"},
+		{name: "HAVING", tail: "GROUP BY u.id, u.status HAVING count(ou) > 0"},
+		{name: "ORDER BY expression", tail: "ORDER BY ou IS NULL"},
+		{name: "ORDER BY cast", tail: "ORDER BY ou::text"},
+		{name: "GROUP BY expression", tail: "GROUP BY u.id, u.status, ou IS NULL"},
+		{name: "window PARTITION BY", proj: ", count(*) OVER (PARTITION BY ou) AS n"},
+		{name: "window ORDER BY", proj: ", count(*) OVER (ORDER BY ou) AS n"},
+	}
+	for _, c := range row {
+		t.Run("row in "+c.name, func(t *testing.T) {
+			q := compile(t, tmpl(c.proj, c.where, c.tail))
+			failed := rowRefShapes(ctx, t, postgres.Profile{}, oracle, q, "JOIN organization_users")
+			if len(failed) == 0 {
+				t.Fatal("no shape fails on the engine")
+			}
+			for _, oe := range failed {
+				if oe.SQLState != "42703" { // undefined_column
+					t.Errorf("SQLSTATE = %s (%s), want 42703", oe.SQLState, oe.Msg)
+				}
+			}
+			if got := rowRefViolations(postgres.Profile{}, postgres.Frontend{}, t, q, cat); len(got) != 1 {
+				t.Errorf("want one SQLETCH115, got %+v", got)
+			}
+		})
+	}
+	// Accepted: every shape prepares. Grouping or sorting by the row would
+	// fail with the join present (u.status ungrouped, 42803; DISTINCT
+	// with a sort key that is no output column, 42P10).
+	for _, src := range []string{
+		tmpl("", "", "GROUP BY u.id, ou"),
+		tmpl("", "", "GROUP BY (ou), u.id"),
+		tmpl("", "", "GROUP BY u.id, ou ORDER BY ou"),
+		strings.Replace(tmpl("", "", "ORDER BY ou"), "SELECT u.id", "SELECT DISTINCT u.id", 1),
+		strings.Replace(tmpl("", "", "ORDER BY (ou)"), "SELECT u.id", "SELECT DISTINCT u.id", 1),
+		strings.Replace(tmpl("", "", "ORDER BY u.id, ou DESC NULLS LAST"), "SELECT u.id", "SELECT DISTINCT u.id", 1),
+	} {
+		t.Run("output column in "+src[strings.Index(src, "WHERE TRUE")+11:], func(t *testing.T) {
+			q := compile(t, src)
+			if failed := rowRefShapes(ctx, t, postgres.Profile{}, oracle, q, ""); len(failed) != 0 {
+				t.Fatalf("a shape fails on the engine: %+v", failed)
+			}
+			if got := rowRefViolations(postgres.Profile{}, postgres.Frontend{}, t, q, cat); len(got) != 0 {
+				t.Errorf("unexpected SQLETCH115: %+v", got)
+			}
+		})
+	}
+	// PostgreSQL reads an output column in these positions too, so every
+	// shape prepares; the facade does not report them, and R3 refuses
+	// what it cannot place.
+	for name, src := range map[string]string{
+		"GROUP BY ROLLUP": tmpl("", "", "GROUP BY u.id, ROLLUP (ou)"),
+		"DISTINCT ON":     strings.Replace(tmpl("", "", ""), "SELECT u.id", "SELECT DISTINCT ON (ou) u.id", 1),
+	} {
+		t.Run("refused though an output column in "+name, func(t *testing.T) {
+			q := compile(t, src)
+			if failed := rowRefShapes(ctx, t, postgres.Profile{}, oracle, q, ""); len(failed) != 0 {
+				t.Fatalf("a shape fails on the engine: %+v", failed)
+			}
+			if got := rowRefViolations(postgres.Profile{}, postgres.Frontend{}, t, q, cat); len(got) != 1 {
+				t.Errorf("want one SQLETCH115, got %+v", got)
+			}
+		})
+	}
+}
+
+// outputAliasOrderByCase is one engine of TestOutputAlias_OrderByReadings.
+type outputAliasOrderByCase struct {
+	profile dialect.LexerProfile
+	fe      dialect.Frontend
+	oracle  dialect.Oracle
+	cat     *cache.Catalog
+	compile func(*testing.T, string) *template.QueryTemplate
+	param   string // the -- @param line, "" where the engine types parameters
+}
+
+// TestOutputAlias_OrderByReadings: an output alias named like a column of
+// the optional join. On every engine an ORDER BY item that is the name
+// and nothing else reads the alias, and a name inside an ORDER BY
+// expression reads the column. The engine shows which: user_id is a column
+// of both FROM items, so the column reading is ambiguous and fails.
+func TestOutputAlias_OrderByReadings(t *testing.T) {
+	engines := map[string]func(*testing.T) (outputAliasOrderByCase, context.Context){
+		"postgres": func(t *testing.T) (outputAliasOrderByCase, context.Context) {
+			conn, ctx := acquire(t)
+			return outputAliasOrderByCase{profile: postgres.Profile{}, fe: postgres.Frontend{},
+				oracle: postgres.NewOracle(conn), compile: compile}, ctx
+		},
+		"mysql": func(t *testing.T) (outputAliasOrderByCase, context.Context) {
+			conn, ctx := acquireMySQL(t)
+			return outputAliasOrderByCase{profile: mysql.Profile{}, fe: mysql.Frontend{},
+				oracle: mysql.NewOracle(conn), compile: compileMySQL,
+				param: "-- @param organization_id: bigint\n"}, ctx
+		},
+		"sqlite": func(t *testing.T) (outputAliasOrderByCase, context.Context) {
+			conn, ctx := acquireSQLite(t)
+			return outputAliasOrderByCase{profile: sqlite.Profile{}, fe: sqlite.Frontend{},
+				oracle: sqlite.NewOracle(conn), compile: compileSQLite,
+				param: "-- @param organization_id: integer\n"}, ctx
+		},
+	}
+	for name, open := range engines {
+		t.Run(name, func(t *testing.T) {
+			c, ctx := open(t)
+			cat, err := c.oracle.Snapshot(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.cat = cat
+
+			// Which reading the engine takes.
+			const ambiguous = "SELECT n.id AS user_id FROM user_notes AS n " +
+				"JOIN organization_users AS ou ON ou.user_id = n.user_id ORDER BY "
+			for _, item := range []string{"user_id", "(user_id)", "user_id DESC", "n.id, user_id"} {
+				if _, err := c.oracle.Describe(ctx, ambiguous+item); err != nil {
+					t.Errorf("ORDER BY %s does not read the output alias: %v", item, err)
+				}
+			}
+			for _, item := range []string{"user_id IS NULL", "user_id = 1", "abs(user_id)", "n.id, user_id = 1"} {
+				if _, err := c.oracle.Describe(ctx, ambiguous+item); err == nil {
+					t.Errorf("ORDER BY %s prepares: the name is not read as a column first", item)
+				}
+			}
+
+			// What R3 makes of it: organization_id is a column of the
+			// optional join only.
+			tmpl := func(item string) string {
+				return "-- name: Q :many\n" + c.param + `SELECT u.id AS organization_id
+FROM users AS u
+@if-present(organization_id)
+JOIN organization_users AS ou
+  ON ou.user_id = u.id
+ AND ou.organization_id = :organization_id
+@endif
+WHERE TRUE
+ORDER BY ` + item + `;
+`
+			}
+			for _, item := range []string{"organization_id", "(organization_id)", "organization_id DESC", "u.id, organization_id"} {
+				q := c.compile(t, tmpl(item))
+				if failed := rowRefShapes(ctx, t, c.profile, c.oracle, q, ""); len(failed) != 0 {
+					t.Errorf("ORDER BY %s: a shape fails on the engine: %+v", item, failed)
+				}
+				if got := rowRefViolations(c.profile, c.fe, t, q, c.cat); len(got) != 0 {
+					t.Errorf("ORDER BY %s: unexpected SQLETCH115: %+v", item, got)
+				}
+			}
+			for _, item := range []string{"organization_id IS NULL", "organization_id = 1", "abs(organization_id)", "u.id, organization_id = 1"} {
+				q := c.compile(t, tmpl(item))
+				if got := rowRefViolations(c.profile, c.fe, t, q, c.cat); len(got) != 1 {
+					t.Errorf("ORDER BY %s: want one SQLETCH115, got %+v", item, got)
+				}
+			}
+		})
 	}
 }

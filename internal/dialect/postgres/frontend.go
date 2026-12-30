@@ -1482,6 +1482,43 @@ func (t *tree) OrderByLocs() []int {
 	return locs
 }
 
+func (t *tree) OrderByNameLocs() []int {
+	sel := t.sel()
+	if sel == nil {
+		return nil
+	}
+	var locs []int
+	for _, sb := range sel.SortClause {
+		if s := sb.GetSortBy(); s != nil {
+			locs = appendBareNameLoc(locs, s.Node)
+		}
+	}
+	return locs
+}
+
+func (t *tree) GroupByNameLocs() []int {
+	sel := t.sel()
+	if sel == nil {
+		return nil
+	}
+	var locs []int
+	for _, g := range sel.GroupClause {
+		locs = appendBareNameLoc(locs, g)
+	}
+	return locs
+}
+
+// appendBareNameLoc appends n's location when n is one unqualified
+// column name. The parser keeps no node for parentheses, so `(o)` is
+// the same node as `o`, as it is to the engine.
+func appendBareNameLoc(locs []int, n *pgquery.Node) []int {
+	cr := n.GetColumnRef()
+	if cr == nil || len(cr.Fields) != 1 || cr.Fields[0].GetString_() == nil || cr.Location < 0 {
+		return locs
+	}
+	return append(locs, int(cr.Location))
+}
+
 func (t *tree) HasDistinctOn() bool {
 	sel := t.sel()
 	if sel == nil {
