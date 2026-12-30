@@ -38,6 +38,7 @@ codes).
 | SQLETCH022 | A `//sqletch:query` const whose value is not a single raw (backquoted) string literal. Interpreted strings process escapes and concatenations have no contiguous source range, so template spans could not point back at the file. |
 | SQLETCH023 | A `//sqletch:query` const that declares no value, or more names than values. |
 | SQLETCH024 | A lone carriage return (a CR not followed by LF) outside a string literal or quoted identifier, on any dialect. Database engines disagree on whether it ends a `--` line comment (PostgreSQL ends it there; MySQL and SQLite read on to the next LF), so text after it could be live SQL to sqletch but a comment to the engine — a policy conjunct sqletch credits or weaves would silently not apply. Convert the file's line endings to LF (CRLF is also accepted); a CR inside a string literal is fine. |
+| SQLETCH025 | Two `@when` conditions in one query compare the same parameter with literals of different kinds (string, integer, boolean), such as `@when(mode = 'a')` and `@when(mode = 1)`. The parameter has one Go type, taken from the literal, so the generated comparison with the other kind would not compile. Reported at each condition whose kind differs from the first one's. Write every literal for the parameter in one kind, or compare a separate parameter. |
 
 ## SQLETCH1xx — structural rules
 

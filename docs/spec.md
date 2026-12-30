@@ -471,7 +471,11 @@ enumeration or unverified SQL.
 Like `@if-present`, but the condition compares a **required** parameter
 against a compile-time literal (`op` is `=` or `!=`; `<>` is accepted
 as an alias), evaluated in Go. Literals are strings (with `''`
-escapes), integers, or booleans. An integer literal must be a plain decimal digit run that fits a
+escapes), integers, or booleans. All `@when` literals compared with one
+parameter in a query must be of one kind: the parameter has one Go
+type, and a second kind (`@when(m = 'a')` beside `@when(m = 1)`) would
+be compared with a field of that type in the generated Go, which does
+not compile, so it is rejected (SQLETCH025). An integer literal must be a plain decimal digit run that fits a
 64-bit signed integer, with no leading zero: the literal is emitted
 verbatim into the generated Go comparison, where a leading zero would
 read as an octal constant (`010` == 8) and silently change which value
