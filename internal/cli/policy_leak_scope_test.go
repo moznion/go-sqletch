@@ -616,6 +616,8 @@ var ineffectiveConjuncts = []string{
 	"SELECT h.secret AS s0 FROM orders AS h WHERE h.tenant_id = :tid::bigint + 1",
 	"SELECT h.secret AS s0 FROM orders AS h WHERE h.tenant_id = :tid COLLATE \"C\"",
 	"SELECT h.secret AS s0 FROM orders AS h WHERE h.tenant_id = :tid IN (FALSE)",
+	"SELECT h.secret AS s0 FROM orders AS h WHERE (h.tenant_id = :tid) @in(:ks) IS NOT TRUE",
+	"SELECT h.secret AS s0 FROM orders AS h WHERE h.v = 1 AND (h.tenant_id = :tid) @in(:ks) IS NOT TRUE",
 	"SELECT h.secret AS s0 FROM orders AS h WHERE h.tenant_id = :tid BETWEEN FALSE AND FALSE",
 	"SELECT h.secret AS s0 FROM orders AS h WHERE h.tenant_id = :tid LIKE '0'",
 	"SELECT h.secret AS s0 FROM orders AS h WHERE h.tenant_id = :tid -> 0",

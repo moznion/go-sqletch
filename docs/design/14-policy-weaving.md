@@ -1284,6 +1284,22 @@ Pinned by `bracket_nesting_test.go` and, on real servers,
 `TestPolicyWeaveNoLeak_Brackets_Postgres` and
 `TestPolicyWeaveNoLeak_Braces_MySQL`.
 
+### 11.14 `@in` is an operator, not a conjunct boundary
+
+A construct in a conjunct slot brings its own `AND`, so the WHERE reader
+(`exprScan`) ends the conjunct before it. `@in(:param)` is an infix
+operator: the text before it is its left operand, and the text after it
+(`IS NOT TRUE`, `= …`) continues the same expression. The reader keeps
+all of it in one segment, with a token for the construct that matches
+nothing. In `(o.tenant_id = :tenant_id) @in(:flags)` the policy text is
+therefore not credited: a list that holds `0` selects the rows of every
+other tenant. Weave weaves the query and Enforce reports SQLETCH124.
+A conjunct of its own beside an `@in` one stays credited.
+
+Pinned by `in_operand_conjunct_test.go` and, by execution on SQLite and
+MySQL, by the `@in` entries of `ineffectiveConjuncts`
+(`TestPolicyWeaveNoLeak_Statements_*`).
+
 ## 12. Mandatory acknowledgment (`require_annotation`)
 
 **Status: settled 2026-09-16 (D7).** §6.2 made *disabling* a policy

@@ -372,14 +372,22 @@ func (e *exprScan) step(tok dialect.Token, up string, abs int, depth0, dotted bo
 
 // construct consumes a construct item met inside the expression. It
 // returns true when the item ends the clause (an ORDER BY/GROUP BY
-// replacement); a conjunct-slot construct is clause content.
+// replacement); a conjunct-slot construct is clause content and brings
+// its own AND, so the segment before it is complete. `@in` is neither:
+// it is an infix operator, whose left operand is the text before it and
+// whose expression the text after it continues. It joins the segment as
+// a token without text, which no token of a policy conjunct equals.
 func (e *exprScan) construct(it template.Item) bool {
 	if e.cases.inCase() {
 		// A construct inside a CASE arm: the arm's extent is no longer
 		// lexically knowable — fail closed.
 		e.cases.bad = true
 	}
-	e.col.flush()
+	if _, isIn := it.(*template.InExpr); isIn {
+		e.col.cur = append(e.col.cur, conjTok{})
+	} else {
+		e.col.flush()
+	}
 	e.expectOperand = false
 	if whereBoundary(it) {
 		return true
