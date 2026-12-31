@@ -63,6 +63,33 @@ var infixOperandKeywords = map[string]bool{
 	"FROM": true, "TO": true,
 }
 
+// qualifies reports whether the word that ends at src[end] is directly
+// followed by a dot: it is then the first part of a qualified name
+// (`group.status`), which MySQL accepts for a reserved word too, and
+// never a keyword. White space between the two makes it a keyword there.
+// The dot of a number (`OR.5` on PostgreSQL and SQLite) is part of the
+// number's token and does not count.
+func qualifies(profile dialect.LexerProfile, src []byte, end int) bool {
+	if end >= len(src) || src[end] != '.' {
+		return false
+	}
+	tok, err := profile.NextToken(src, end)
+	return err == nil && tok.Kind == dialect.KindOther && tok.Text == "."
+}
+
+// withinGroup recognizes the GROUP of an ordered-set aggregate,
+// `f(…) WITHIN GROUP (ORDER BY …)`, which ends no clause. PostgreSQL
+// accepts one in the WHERE of a sublink in a HAVING, over the outer
+// query's columns. A column named within stands in operand position.
+type withinGroup struct{ after bool }
+
+// isGroup consumes one identifier and reports whether it is that GROUP.
+func (w *withinGroup) isGroup(up string, expectOperand, dotted bool) bool {
+	was := w.after
+	w.after = up == "WITHIN" && !expectOperand && !dotted
+	return was && up == "GROUP"
+}
+
 // caseNest tracks CASE … END nesting at a clause's own paren depth
 // (security finding F14). A CASE expression is ONE operand, exactly like
 // a parenthesized expression: an AND/OR inside its arms is not a
@@ -160,7 +187,7 @@ func nesting(tok dialect.Token) int {
 func afterOperand(tok dialect.Token, up string, cur bool) bool {
 	switch tok.Kind {
 	case dialect.KindNumber, dialect.KindString, dialect.KindQuotedIdent,
-		dialect.KindParamRef, dialect.KindPositionalParam, dialect.KindRParen:
+		dialect.KindVariable, dialect.KindParamRef, dialect.KindPositionalParam, dialect.KindRParen:
 		return false // an operand just completed
 	case dialect.KindLParen, dialect.KindComma, dialect.KindOperator, dialect.KindCast:
 		return true // an operand is expected next
@@ -314,6 +341,8 @@ type exprScan struct {
 	// cases tracks CASE … END nesting: inside a CASE nothing splits,
 	// flags OR, or ends the clause (F14).
 	cases caseNest
+	// within tells an aggregate's WITHIN GROUP from a GROUP BY.
+	within withinGroup
 }
 
 // newExprScan starts a WHERE expression (the WHERE keyword itself is
@@ -329,7 +358,7 @@ func newExprScan(profile dialect.LexerProfile) *exprScan {
 
 // step consumes one significant token of the expression. depth0 reports
 // whether the token sits at the clause's own paren depth, dotted whether
-// it follows a qualifier `.`. It returns true when the token ENDS the
+// it is part of a qualified name (it follows a `.` or stands before one). It returns true when the token ENDS the
 // clause (a tail keyword in operator position); such a token is not
 // collected.
 func (e *exprScan) step(tok dialect.Token, up string, abs int, depth0, dotted bool) bool {
@@ -352,6 +381,10 @@ func (e *exprScan) step(tok dialect.Token, up string, abs int, depth0, dotted bo
 			e.col.cs.hasOR = true
 			e.col.flush()
 			e.expectOperand = true
+			return false
+		}
+		if e.within.isGroup(up, e.expectOperand, dotted) {
+			e.col.content(tok, abs)
 			return false
 		}
 		if tailKeywords[up] && endsClause(e.profile, up, e.expectOperand) {
@@ -456,6 +489,7 @@ func whereClause(profile dialect.LexerProfile, q *template.QueryTemplate) clause
 			var up string
 			if tok.Kind == dialect.KindIdent {
 				up = dialect.ASCIIUpper(tok.Text)
+				dotted = dotted || qualifies(profile, src, tok.End)
 			}
 			if depth == 0 && tok.Kind == dialect.KindSemicolon {
 				return result()
@@ -609,6 +643,7 @@ func joinOn(profile dialect.LexerProfile, q *template.QueryTemplate, relOff int,
 	// cases: CASE … END nesting inside the ON expression, as in exprScan
 	// (F14) — inside a CASE nothing splits, flags OR, or ends the ON.
 	var cases caseNest
+	var within withinGroup
 	finish := func() joinOnResult {
 		col.flush()
 		res.cs = col.cs
@@ -670,6 +705,7 @@ func joinOn(profile dialect.LexerProfile, q *template.QueryTemplate, relOff int,
 			var up string
 			if tok.Kind == dialect.KindIdent {
 				up = dialect.ASCIIUpper(tok.Text)
+				dotted = dotted || qualifies(profile, src, tok.End)
 			}
 			if tok.Kind == dialect.KindOther {
 				// Square brackets and braces nest like parentheses.
@@ -794,6 +830,10 @@ func joinOn(profile dialect.LexerProfile, q *template.QueryTemplate, relOff int,
 						col.cs.hasOR = true
 						col.flush()
 						expectOperand = true
+						continue
+					}
+					if within.isGroup(up, expectOperand, dotted) {
+						col.content(tok, abs)
 						continue
 					}
 					// A join modifier ends the ON only in OPERATOR position;

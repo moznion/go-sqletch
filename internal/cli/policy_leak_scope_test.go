@@ -358,6 +358,7 @@ var hiddenReadsCommon = []string{
 
 // hiddenReadsPostgres adds PostgreSQL-only positions and spellings.
 var hiddenReadsPostgres = []string{
+	"SELECT count(*) AS n FROM acc AS a HAVING EXISTS (SELECT 1 FROM orders AS h WHERE h.tenant_id = :tid AND h.v > percentile_cont(0.5) WITHIN GROUP (ORDER BY a.id) OR h.secret = 'T2')",
 	"SELECT a.id AS n FROM acc AS a ORDER BY a.id LIMIT " + hiddenCount + " - 17",
 	"SELECT a.id AS n FROM acc AS a ORDER BY a.id OFFSET " + hiddenCount + " - 18",
 	"SELECT a.id AS n FROM acc AS a ORDER BY a.id FETCH FIRST (" + hiddenCount + " - 17) ROWS ONLY",
@@ -443,6 +444,15 @@ var hiddenReadsPostgres = []string{
 
 // hiddenReadsMySQL adds MySQL-only positions and spellings.
 var hiddenReadsMySQL = []string{
+	"SELECT h.secret AS s0 FROM orders AS h WHERE h.v = @limit OR h.v = 0",
+	"SELECT h.secret AS s0 FROM orders AS h WHERE h.v = 1 + @a.group OR h.v = 0",
+	"SELECT h.secret AS s0 FROM orders AS h WHERE h.tenant_id = :tid AND h.v = @order OR h.v = 0",
+	"SELECT h.secret AS s0 FROM orders AS h JOIN acc AS `group` ON group.id = h.acc_id WHERE group.k = 1 OR h.v = 0",
+	"SELECT h.secret AS s0 FROM orders AS h JOIN acc AS `group` ON group.id = h.acc_id WHERE h.tenant_id = :tid AND group.k = 1 OR h.v = 0",
+	"SELECT h.secret AS s0 FROM acc AS a LEFT JOIN orders AS h ON h.acc_id = @limit OR h.v = 0",
+	"SELECT h.secret AS s0 FROM acc AS `group` LEFT JOIN orders AS h ON h.tenant_id = :tid AND group.id = h.acc_id OR h.v = 0",
+	"UPDATE orders SET v = 9 WHERE v = @limit OR v = 0",
+	"DELETE FROM orders WHERE v = @limit OR v = 0",
 	"SELECT h.secret AS s0 FROM orders AS h USE INDEX (PRIMARY)",
 	"SELECT h.secret AS s0 FROM orders AS h FORCE INDEX FOR ORDER BY (PRIMARY) WHERE h.k = 1 OR h.v = 1",
 	"SELECT h.secret AS s0 FROM orders h IGNORE INDEX (PRIMARY), acc AS a",

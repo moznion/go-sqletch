@@ -1284,6 +1284,22 @@ Pinned by `bracket_nesting_test.go` and, on real servers,
 `TestPolicyWeaveNoLeak_Brackets_Postgres` and
 `TestPolicyWeaveNoLeak_Braces_MySQL`.
 
+### 11.15 A keyword that is part of a name ends no clause
+
+The clause scanners end a WHERE or ON at a reserved clause word. Such a
+word is not a keyword in three places, and a scan that stops there does
+not see an OR behind it:
+
+| Form | Dialect | Rule |
+|---|---|---|
+| `@limit`, `@a.order`, `@@session.x` | MySQL | The lexer returns the variable with its name as one token (`dialect.KindVariable`). |
+| `group.status` | MySQL | A word directly before a dot is a qualifier (`qualifies`). With white space before the dot the server reads a keyword. The dot of a number (`OR.5` on PostgreSQL and SQLite) does not count. |
+| `f(…) WITHIN GROUP (…)` | PostgreSQL | GROUP after WITHIN in operator position belongs to the aggregate (`withinGroup`). PostgreSQL accepts one in the WHERE of a sublink in a HAVING, over the outer query's columns. |
+
+Pinned by `keyword_name_test.go` and, by execution, by the entries for
+these forms in `hiddenReadsMySQL` and `hiddenReadsPostgres`
+(`TestPolicyWeaveNoLeak_Statements_*`).
+
 ## 12. Mandatory acknowledgment (`require_annotation`)
 
 **Status: settled 2026-09-16 (D7).** §6.2 made *disabling* a policy

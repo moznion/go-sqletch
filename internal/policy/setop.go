@@ -69,7 +69,7 @@ type soElem struct {
 	abs    int    // template offset of the token
 	synth  bool   // the token belongs to woven (synthesized) text
 	depth  int    // paren depth OUTSIDE the token ('(' and ')' included)
-	dotted bool   // the token follows a qualifier '.'
+	dotted bool   // part of a qualified name (after a '.' or before one)
 	item   template.Item
 }
 
@@ -212,6 +212,7 @@ func setOpElems(profile dialect.LexerProfile, q *template.QueryTemplate) ([]soEl
 			prevDot = tok.Kind == dialect.KindOther && tok.Text == "."
 			if tok.Kind == dialect.KindIdent {
 				e.up = dialect.ASCIIUpper(tok.Text)
+				e.dotted = e.dotted || qualifies(profile, src, tok.End)
 			}
 			// Square brackets and braces nest like parentheses (nesting).
 			n := nesting(tok)

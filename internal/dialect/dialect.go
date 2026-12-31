@@ -21,6 +21,7 @@ const (
 	KindParamRef        // :name (Text includes the colon)
 	KindPositionalParam // $1, $2, …
 	KindCast            // ::
+	KindVariable        // an engine variable: MySQL @name, @@name
 	KindOperator
 	KindLParen
 	KindRParen
