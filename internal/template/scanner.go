@@ -181,6 +181,9 @@ type queryBuilder struct {
 	// whenKinds is the literal kind of the first @when condition on each
 	// parameter: a parameter has one Go type, so later ones must match.
 	whenKinds map[string]ValueKind
+	// label tells a name after AS (`SELECT o.id AS where`) from a clause
+	// keyword; transition never sees such a name.
+	label dialect.NameAfterAS
 	// prevKw is the previous top-level keyword seen by transition, used
 	// to recognize the two-token `ON CONFLICT` sequence. afterOnConflict
 	// records that the INSERT conflict clause has begun: a WHERE inside
@@ -689,6 +692,7 @@ func (qb *queryBuilder) feed(fs *fileScan, tok dialect.Token) {
 		// statement token, semicolon excluded.
 		qb.q.StmtEnd = tok.End
 	}
+	isLabel := qb.label.Next(tok)
 	switch tok.Kind {
 	case dialect.KindLParen:
 		if qb.depth == 0 {
@@ -734,7 +738,7 @@ func (qb *queryBuilder) feed(fs *fileScan, tok dialect.Token) {
 		fs.errorf(diagnostics.CodePositionalParam, fs.span(tok.Start, tok.End),
 			"positional parameter %q is not allowed; use a named parameter (:name)", tok.Text)
 	case dialect.KindIdent:
-		if qb.depth == 0 {
+		if qb.depth == 0 && !isLabel {
 			qb.transition(dialect.ASCIIUpper(tok.Text), tok)
 		}
 	}
@@ -960,6 +964,7 @@ func (fs *fileScan) handleConstruct(name string, pos, nameEnd int) int {
 	// and lands on the FOLLOWING query — an opt-out scoping the wrong
 	// query.
 	fs.applyDirectives(fs.qb.q)
+	fs.qb.label.Reset()
 	switch name {
 	case "if-present":
 		return fs.parseIfPresent(pos, nameEnd)

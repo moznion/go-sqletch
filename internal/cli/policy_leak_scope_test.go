@@ -358,6 +358,15 @@ var hiddenReadsCommon = []string{
 
 // hiddenReadsPostgres adds PostgreSQL-only positions and spellings.
 var hiddenReadsPostgres = []string{
+	"SELECT h.secret AS where, true AND h.tenant_id = :tid AND true AS ok, h.secret AS s0 FROM orders AS h",
+	"SELECT h.secret AS where, true AND h.tenant_id = :tid AND true AS ok, h.secret AS s0 FROM orders AS h WHERE h.v = 1 OR h.k = 0",
+	"UPDATE orders SET v = 9 RETURNING id AS where, true AND orders.tenant_id = :tid AND true AS ok",
+	"DELETE FROM orders RETURNING id AS where, true AND orders.tenant_id = :tid AND true AS ok",
+	"SELECT h.secret AS where, true AND h.tenant_id = :tid AND true AS ok, h.secret AS s0 FROM orders AS h UNION ALL SELECT 'x', true, 'x'",
+	"WITH d AS (SELECT h.secret AS where, true AND h.tenant_id = :tid AND true AS ok FROM orders AS h) SELECT d.where AS s0 FROM d",
+	"SELECT d.where AS s0 FROM (SELECT h.secret AS where, true AND h.tenant_id = :tid AND true AS ok FROM orders AS h) AS d",
+	"SELECT h.k AS union, h.k AS from, h.v AS group, h.secret AS s0 FROM orders AS h",
+	"SELECT h.k AS as FROM orders AS h WHERE h.v = 1 OR h.k = 0",
 	"SELECT a.id AS n FROM acc AS a ORDER BY a.id LIMIT " + hiddenCount + " - 17",
 	"SELECT a.id AS n FROM acc AS a ORDER BY a.id OFFSET " + hiddenCount + " - 18",
 	"SELECT a.id AS n FROM acc AS a ORDER BY a.id FETCH FIRST (" + hiddenCount + " - 17) ROWS ONLY",
