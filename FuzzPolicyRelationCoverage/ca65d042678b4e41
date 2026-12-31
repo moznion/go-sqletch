@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("A*c*x#7cy7Z170C70.(*%0")

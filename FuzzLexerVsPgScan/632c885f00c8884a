@@ -1,0 +1,2 @@
+go test fuzz v1
+string("ƅ\"0\"A A A A ұ A A A A A A A A A A A\"0\"A A A A A A A A\"0\"A A A A ħ A A A A A A A A ѹ ě A A A A A A A A A A A A A я A A A\"0\"A A''A A A A A A A A A A A A A A A A A A A A A A A A A A A A A A A A A A A A\"0\"A A A A A A ұ A A A A A A A A A A A\"0\"A A A A A A A A\"0\"A A A A A A ұ")

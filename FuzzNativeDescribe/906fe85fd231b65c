@@ -1,0 +1,2 @@
+go test fuzz v1
+string("-- @c\x00 umn a:0\n-- @column x:ChAr\nSELECT(0)x")

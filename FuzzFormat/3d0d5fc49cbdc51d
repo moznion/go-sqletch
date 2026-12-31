@@ -1,0 +1,2 @@
+go test fuzz v1
+string("--name:A :many\n@when(A=fAlse)@end@when(A=0)@end@when(A=0)")
