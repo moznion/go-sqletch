@@ -307,8 +307,12 @@ start are checked (`checkJoinFront`, `SQLETCH008`):
   following join completes: `INNER`, `LEFT`, `RIGHT`, `CROSS`,
   `NATURAL`, `OUTER` or `AS`. In `a LEFT @if-present(x) JOIN b …
   @endif JOIN c …` the `LEFT` binds to `c` when the guard is off. A
-  word behind a dot or behind `AS` is a name and is accepted, unless that
-  `AS` is a name behind a dot itself (`FROM public.as LEFT`).
+  word is a name, and accepted, where the token in front of it needs a
+  name or an operand: behind a dot, `AS` (unless that `AS` is a name
+  behind a dot itself, `FROM public.as LEFT`), `INDEXED BY` or an
+  operator (`INDEXED BY left`, `ON a.x = left` on SQLite). The skeleton
+  text must not end in such a token either (`ON a.x =`): the join's
+  first word would be read as the name.
 - The body must start with `JOIN`, `INNER`, `LEFT`, `RIGHT`, `CROSS`,
   `NATURAL`, `FULL` or `STRAIGHT_JOIN` (a comma passes here; R2 refuses
   it). Any other first token (an alias, call arguments,

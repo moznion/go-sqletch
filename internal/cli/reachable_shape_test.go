@@ -49,8 +49,13 @@ func shapeSchema(d string) []string {
 		"INSERT INTO sh_tags (id, doc_id, label) VALUES (1, 1, 1), (2, 3, 1)",
 		"INSERT INTO sh_members (org_id, user_id) VALUES (1, 1), (2, 2)",
 	}
-	if d != "sqlite" { // `left` is no bare column name there
-		out = append(out, "CREATE TABLE sh_kw (id INTEGER NOT NULL PRIMARY KEY, "+map[string]string{"postgres": `"left"`, "mysql": "`left`"}[d]+" INTEGER NOT NULL)")
+	left := `"left"`
+	if d == "mysql" {
+		left = "`left`"
+	}
+	out = append(out, "CREATE TABLE sh_kw (id INTEGER NOT NULL PRIMARY KEY, "+left+" INTEGER NOT NULL)")
+	if d == "sqlite" {
+		out = append(out, "CREATE INDEX "+left+" ON sh_docs (org_id)")
 	}
 	if d == "postgres" {
 		out = append(out,
@@ -262,8 +267,16 @@ var shapeCases = []shapeCase{
 	},
 	// Names spelled like a join keyword, and every form of a guarded join.
 	{
-		name: "a name spelled LEFT ends the ON in front", dialects: []string{"postgres", "mysql"},
+		name: "a name spelled LEFT ends the ON in front", dialects: shapeAll,
 		src: "SELECT k.id FROM sh_docs AS d JOIN sh_kw AS k ON k.id = d.id AND d.id = k.left\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nWHERE d.id = :id",
+	},
+	{
+		name: "an index spelled LEFT", dialects: []string{"sqlite"},
+		src: "SELECT d.id FROM sh_docs AS d INDEXED BY left\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nWHERE d.org_id = :id",
+	},
+	{
+		name: "a bare column spelled LEFT", dialects: []string{"sqlite"},
+		src: "SELECT d.id FROM sh_docs AS d JOIN sh_kw AS k ON k.id = left\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nWHERE d.org_id = :id",
 	},
 	{
 		name: "LEFT JOIN inside the block", dialects: shapeAll,

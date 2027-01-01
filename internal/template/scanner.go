@@ -2272,9 +2272,13 @@ func (fs *fileScan) checkJoinFront(q *QueryTemplate) {
 			continue
 		}
 		if word := fs.openJoinWord(q, i); word != "" {
+			hint := fmt.Sprintf("move %s inside the block: `@if-present(…) LEFT JOIN … @endif`", word)
+			if !joinFrontWords[dialect.ASCIIUpper(word)] {
+				hint = fmt.Sprintf("complete the text behind %s before the block", word)
+			}
 			fs.emit(diagnostics.Errorf(diagnostics.CodeConjunctNeedsAnd, g.Span,
 				"an optional join must start at its join keyword but is preceded by %q; that word would attach to the fragment when its guard is on and to the text behind it when the guard is off (R1)", word).
-				WithHint("move %s inside the block: `@if-present(…) LEFT JOIN … @endif`", word))
+				WithHint("%s", hint))
 			continue
 		}
 		first := fs.firstSignificantToken(g.Body)
@@ -2288,9 +2292,9 @@ func (fs *fileScan) checkJoinFront(q *QueryTemplate) {
 	}
 }
 
-// openJoinWord returns the joinFrontWords entry that the skeleton text
-// directly in front of q.Items[i] ends in, or "". A word behind a dot or
-// AS is a name, but that AS can be a name itself (`public.as LEFT`).
+// openJoinWord returns the text in which the skeleton directly in front of
+// q.Items[i] ends and that waits for more, or "": a joinFrontWords entry
+// that is no name, or a token that a name or an operand has to follow.
 func (fs *fileScan) openJoinWord(q *QueryTemplate, i int) string {
 	if i == 0 {
 		return ""
@@ -2299,31 +2303,93 @@ func (fs *fileScan) openJoinWord(q *QueryTemplate, i int) string {
 	if !ok {
 		return "" // another block: the text in front of it is judged there
 	}
-	before, prev, last := fs.lastThreeTokens(front.Text)
-	if !joinFrontWords[last] || prev == "." || prev == "AS" && before != "." {
+	toks := fs.significantTokens(front.Text)
+	last := len(toks) - 1
+	if last < 0 {
 		return ""
 	}
-	return last
+	word := wordOf(toks[last])
+	if joinFrontWords[word] && !nameAt(toks, last) {
+		return word
+	}
+	if needsName(toks, last) {
+		return toks[last].Text
+	}
+	return ""
 }
 
-// lastThreeTokens returns the last three significant tokens of text
-// (identifiers ASCII-uppercased), "" where there is none.
-func (fs *fileScan) lastThreeTokens(text string) (before, prev, last string) {
-	src := []byte(text)
+// significantTokens returns the tokens of text without space and comments,
+// up to the first one that does not lex.
+func (fs *fileScan) significantTokens(text string) []dialect.Token {
+	var out []dialect.Token
 	for pos := 0; ; {
-		tok, err := fs.profile.NextToken(src, pos)
+		tok, err := fs.profile.NextToken([]byte(text), pos)
 		if err != nil || tok.Kind == dialect.KindEOF {
-			return before, prev, last
-		}
-		switch tok.Kind {
-		case dialect.KindWhitespace, dialect.KindLineComment, dialect.KindBlockComment:
-		case dialect.KindIdent:
-			before, prev, last = prev, last, dialect.ASCIIUpper(tok.Text)
-		default:
-			before, prev, last = prev, last, tok.Text
+			return out
 		}
 		pos = tok.End
+		switch tok.Kind {
+		case dialect.KindWhitespace, dialect.KindLineComment, dialect.KindBlockComment:
+		default:
+			out = append(out, tok)
+		}
 	}
+}
+
+// wordOf returns an unquoted word in upper case, "" for any other token.
+func wordOf(tok dialect.Token) string {
+	if tok.Kind != dialect.KindIdent {
+		return ""
+	}
+	return dialect.ASCIIUpper(tok.Text)
+}
+
+// nameAt reports whether toks[i] can only be a name, whatever keyword it
+// is spelled like, because the token in front of it needs one: `public.as`,
+// `AS left`, and on SQLite, whose join words are names, `INDEXED BY left`
+// or `= left`.
+func nameAt(toks []dialect.Token, i int) bool {
+	return i > 0 && needsName(toks, i-1)
+}
+
+// needsName reports whether a name or an operand has to follow toks[i], so
+// that no join can start there. The words are the ones every dialect
+// reserves, which are names only behind a dot (`public.as`) or an `@`
+// (MySQL: `@as`). Another word can be a name itself, which ends an operand
+// (`= match LEFT`, SQLite).
+func needsName(toks []dialect.Token, i int) bool {
+	switch word := wordOf(toks[i]); word {
+	case "":
+	case "AS", "FROM", "JOIN", "ON", "AND", "OR", "NOT", "IS", "IN", "COLLATE":
+		return i == 0 || toks[i-1].Text != "." && toks[i-1].Text != "@"
+	case "BY":
+		// INDEXED BY follows a relation (SQLite). PostgreSQL has `indexed`
+		// as a relation with the alias `by`.
+		return i > 1 && wordOf(toks[i-1]) == "INDEXED" && !nameAt(toks, i-1) && wordOf(toks[i-2]) != "ONLY"
+	default:
+		return false
+	}
+	switch toks[i].Kind {
+	case dialect.KindCast, dialect.KindLParen, dialect.KindComma:
+		return true
+	case dialect.KindOperator:
+		return toks[i].Text != "*" || !behindRelation(toks[:i])
+	}
+	return toks[i].Text == "." || toks[i].Text == "@"
+}
+
+// behindRelation reports whether toks ends in a relation name and not in
+// an ON expression: a `*` there is PostgreSQL's `FROM t *`, no product.
+func behindRelation(toks []dialect.Token) bool {
+	for i := len(toks) - 1; i >= 0; i-- {
+		switch wordOf(toks[i]) {
+		case "ON":
+			return false
+		case "FROM", "JOIN":
+			return i == 0 || wordOf(toks[i-1]) != "DISTINCT" // IS DISTINCT FROM
+		}
+	}
+	return false
 }
 
 // checkGuardTail enforces the closing half of the separator discipline
