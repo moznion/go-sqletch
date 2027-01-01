@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/go-mysql-org/go-mysql/client"
@@ -212,8 +214,41 @@ FROM information_schema.view_table_usage
 WHERE view_schema = DATABASE()
 ORDER BY BINARY view_name, BINARY table_schema, BINARY table_name`
 
+// viewDefinitionsQuery lists the body of each view of the current
+// database, empty where the account may not see it. The server writes
+// every base table and view in it with its database; a bare name is a
+// CTE's.
+const viewDefinitionsQuery = `
+SELECT table_name, view_definition, DATABASE()
+FROM information_schema.views
+WHERE table_schema = DATABASE()`
+
+// viewDefinitions returns the body of each view the account may see.
+func (o *Oracle) viewDefinitions() ([]viewDefinition, error) {
+	res, err := o.conn.Execute(viewDefinitionsQuery)
+	if err != nil {
+		return nil, toOracleError(err)
+	}
+	defer res.Close()
+	var out []viewDefinition
+	for i := range res.Values {
+		view, err1 := res.GetString(i, 0)
+		body, err2 := res.GetString(i, 1)
+		schema, err3 := res.GetString(i, 2)
+		if err := errors.Join(err1, err2, err3); err != nil {
+			return nil, fmt.Errorf("view definitions row %d: %w", i, err)
+		}
+		// GetString aliases pooled buffers (see Snapshot).
+		out = append(out, viewDefinition{view: strings.Clone(view), body: strings.Clone(body), schema: strings.Clone(schema)})
+	}
+	return out, nil
+}
+
 // viewReads records what each view of cat reads (cache.Table.Reads).
-// A catalog without views asks the server nothing.
+// A catalog without views asks the server nothing. The server hides the
+// usage rows of a view from an account without SHOW VIEW on it, and a row
+// that names a table from an account without any privilege on that table,
+// so the views' bodies complete the rows (completeReads).
 func (o *Oracle) viewReads(cat *cache.Catalog) error {
 	views := map[string]uint32{}
 	for _, t := range cat.Tables {
@@ -241,8 +276,196 @@ func (o *Oracle) viewReads(cat *cache.Catalog) error {
 		// GetString aliases pooled buffers (see Snapshot).
 		usage = append(usage, viewUsage{view: strings.Clone(view), schema: strings.Clone(schema), name: strings.Clone(name), local: local != 0})
 	}
-	cat.SetViewReads(viewReadsOf(views, usage))
+	direct, unknown := viewReadsOf(views, usage)
+	defs, err := o.viewDefinitions()
+	if err != nil {
+		return err
+	}
+	fold, err := o.foldsTableNames()
+	if err != nil {
+		return err
+	}
+	completeReads(cat, fold, views, defs, direct, unknown)
+	cat.SetViewReads(direct, unknown)
+	cat.SetViewReadsVersion(Profile{}.ViewReadsVersion())
 	return nil
+}
+
+// foldsTableNames reports whether the server compares table and database
+// names without case (lower_case_table_names 1 and 2).
+func (o *Oracle) foldsTableNames() (bool, error) {
+	res, err := o.conn.Execute("SELECT @@lower_case_table_names")
+	if err != nil {
+		return false, toOracleError(err)
+	}
+	defer res.Close()
+	n, err := res.GetInt(0, 0)
+	return n != 0, err
+}
+
+// viewDefinition is the body of one view of the database schema.
+type viewDefinition struct{ view, body, schema string }
+
+// completeReads adds to direct the relations the views' bodies name. A
+// view is unknown when its body is hidden or cannot be read whole, or
+// names a relation that cat does not hold: another database's, or one
+// hidden from the account. Such a relation can be a view. fold is
+// foldsTableNames.
+func completeReads(cat *cache.Catalog, fold bool, views map[string]uint32, defs []viewDefinition, direct map[uint32][]cache.RelName, unknown map[uint32]bool) {
+	may, _ := dialect.RelationFolds(Profile{})
+	// The body keeps the case a name was written in, which can differ
+	// from the catalog's where the server compares names without case.
+	// Elsewhere such a name is another relation's.
+	held := map[string]cache.RelName{}
+	if fold {
+		for _, t := range cat.Tables {
+			held[may(t.Name)] = cache.RelName{Schema: t.Schema, Name: t.Name}
+		}
+	}
+	seen := map[uint32]bool{}
+	for _, d := range defs {
+		oid, ok := views[d.view]
+		if !ok || d.body == "" {
+			continue
+		}
+		refs, complete := bodyRelations(d.body, d.schema)
+		seen[oid] = complete
+		for _, r := range refs {
+			if may(r.Schema) == may(d.schema) && cat.LookupQualified(r.Schema, r.Name) == nil {
+				if h, ok := held[may(r.Name)]; ok {
+					r = h
+				}
+			}
+			direct[oid] = append(direct[oid], r)
+			unknown[oid] = unknown[oid] || cat.LookupQualified(r.Schema, r.Name) == nil
+		}
+	}
+	for _, oid := range views {
+		if !seen[oid] {
+			unknown[oid] = true
+		}
+	}
+	maps.DeleteFunc(unknown, func(_ uint32, u bool) bool { return !u })
+}
+
+// bodyRelations returns the relations a view's stored body names with
+// their database. ok is false when that list may leave one out: the body
+// does not lex, or a place where a relation stands holds something this
+// function does not know. schema is the view's database.
+//
+// The server writes every base table and view as `database`.`name`, so a
+// bare name is right only where the body defines it as a CTE.
+func bodyRelations(body, schema string) (refs []cache.RelName, ok bool) {
+	var toks []dialect.Token
+	src, prof := []byte(body), Profile{}
+	for pos := 0; ; {
+		tok, err := prof.NextToken(src, pos)
+		if err != nil {
+			return nil, false
+		}
+		if tok.Kind == dialect.KindEOF {
+			break
+		}
+		if pos = tok.End; tok.Kind != dialect.KindWhitespace {
+			toks = append(toks, tok)
+		}
+	}
+	text := func(i int) string {
+		if i < 0 || i >= len(toks) {
+			return ""
+		}
+		return string(src[toks[i].Start:toks[i].End])
+	}
+	// word is an unquoted word in capitals, "" for anything else.
+	word := func(i int) string {
+		if i < 0 || i >= len(toks) || toks[i].Kind != dialect.KindIdent {
+			return ""
+		}
+		return dialect.ASCIIUpper(text(i))
+	}
+	name := func(i int) (string, bool) {
+		if i < 0 || i >= len(toks) || toks[i].Kind != dialect.KindQuotedIdent {
+			return "", false
+		}
+		t := text(i)
+		return strings.ReplaceAll(t[1:len(t)-1], "``", "`"), true
+	}
+	// `c` as (…) and `c` (`x`) as (…)
+	may, _ := dialect.RelationFolds(prof)
+	ctes := map[string]bool{}
+	for i := range toks {
+		if n, quoted := name(i); quoted && text(i-1) != "." && (text(i+1) == "(" || word(i+1) == "AS" && text(i+2) == "(") {
+			ctes[may(n)] = true
+		}
+	}
+
+	if t, err := (Frontend{}).Parse(body); err == nil {
+		for _, r := range t.DeepTables() {
+			switch {
+			case r.Schema != "":
+				refs = append(refs, cache.RelName{Schema: r.Schema, Name: r.Name})
+			case !ctes[may(r.Name)]:
+				return refs, false
+			}
+		}
+		return refs, true
+	}
+
+	// The bundled parser lacks some of the server's syntax (JSON_TABLE).
+	// The tokens are read instead, and every FROM and every JOIN must lead
+	// to something known.
+	inRefs := map[int]bool{}  // the first tokens of refs
+	function := []bool{false} // per open parenthesis: EXTRACT( or TRIM(
+	for i := range toks {
+		switch {
+		case toks[i].Kind == dialect.KindLParen:
+			w := word(i - 1)
+			function = append(function, w == "EXTRACT" || w == "TRIM")
+			continue
+		case toks[i].Kind == dialect.KindRParen:
+			if len(function) == 1 {
+				return refs, false
+			}
+			function = function[:len(function)-1]
+			continue
+		case word(i) == "TABLE":
+			return refs, false // the statement TABLE t
+		case word(i) == "FROM" && !function[len(function)-1]:
+		case (word(i) == "JOIN" || word(i) == "STRAIGHT_JOIN") && word(i-1) != "FOR": // USE INDEX FOR JOIN
+		default:
+			continue
+		}
+		at := i + 1
+		for text(at) == "(" || word(at) == "LATERAL" {
+			at++
+		}
+		switch word(at) {
+		case "SELECT", "WITH", "VALUES", "JSON_TABLE", "DUAL":
+			continue // what these read stands behind a FROM of its own
+		}
+		first, quoted := name(at)
+		second, qualified := name(at + 2)
+		switch {
+		case quoted && qualified && text(at+1) == ".":
+			refs, inRefs[at] = append(refs, cache.RelName{Schema: first, Name: second}), true
+		case quoted && text(at+1) != "." && ctes[may(first)]:
+		default:
+			return refs, false
+		}
+	}
+	// A name of the view's database anywhere else: `db`.`t`.`c` is a column
+	// of a relation found above and `db`.`f`(…) a stored function.
+	for i := range toks {
+		db, ok1 := name(i)
+		rel, ok2 := name(i + 2)
+		if !ok1 || !ok2 || text(i+1) != "." || text(i-1) == "." || inRefs[i] || may(db) != may(schema) || text(i+3) == "(" {
+			continue
+		}
+		if !slices.Contains(refs, cache.RelName{Schema: db, Name: rel}) {
+			return refs, false
+		}
+	}
+	return refs, true
 }
 
 // viewUsage is one VIEW_TABLE_USAGE row; local says the relation is in

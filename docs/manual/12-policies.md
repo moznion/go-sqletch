@@ -340,9 +340,15 @@ What each view reads is recorded in `.sqletch/cache/catalog.json` by a
 run that connects to the dev database. Two cases are refused without
 looking further: a view whose reads sqletch could not determine
 (SQLite: the body uses syntax the SQLite frontend does not parse;
-MySQL: the view names a table or view of another database), and a
-committed catalog written before sqletch recorded views (run `sqletch
-generate` once against the dev database). A function called by a view
+MySQL: the view names a table or view of another database, or the
+account of `database.dsn` may not see its definition), and a committed
+catalog written before sqletch recorded views, or recorded them under
+older rules (run `sqletch generate` once against the dev database).
+
+In the first case, once the cause is gone (MySQL: the account has `SHOW
+VIEW` on the view and a right on the tables behind it), delete
+`.sqletch/cache/catalog.json` and run `sqletch generate`: without the
+deletion it keeps the committed record. A function called by a view
 is not followed: if it reads a designated table, nothing reports it.
 
 ### Child tables and partitions (PostgreSQL)
