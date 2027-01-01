@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/moznion/go-sqletch/internal/devdb"
 	"github.com/moznion/go-sqletch/internal/dialect/postgres"
 )
@@ -41,7 +43,7 @@ func TestPolicyRelationCoverage_PostgresWithoutColumns(t *testing.T) {
 		for i := range m.rels {
 			m.rels[i].unknown = false
 		}
-		rows := buildModel(t, ctx, conn, m)
+		buildModel(t, ctx, conn, m)
 		ref := func(i int) string {
 			n := m.relName(i)
 			return n.Schema + `."` + n.Name + `"`
@@ -66,17 +68,16 @@ func TestPolicyRelationCoverage_PostgresWithoutColumns(t *testing.T) {
 			default:
 				continue
 			}
+			// Counted, not taken from buildModel: that leaves out the row of a
+			// constant view, which has no table's id.
+			before := countRows(t, ctx, conn, ref(i), m)
 			for _, s := range stmts {
 				if _, err := conn.Exec(ctx, s); err != nil {
 					t.Fatalf("%s: %v\nmodel:\n%s", s, err, m)
 				}
 			}
-			var returns bool
-			if err := conn.QueryRow(ctx, "SELECT count(*) > 0 FROM "+ref(i)).Scan(&returns); err != nil {
-				t.Fatalf("count relation %d: %v\n%s", i, err, m)
-			}
-			if returns != (rows[i] != 0) {
-				t.Fatalf("relation %d without columns returns rows: %v, with them it returned %016b\n%s", i, returns, rows[i], m)
+			if after := countRows(t, ctx, conn, ref(i), m); after != before {
+				t.Fatalf("relation %d returns %d rows without columns and %d with them\n%s", i, after, before, m)
 			}
 		}
 		cat, err := postgres.NewOracle(conn).Snapshot(ctx)
@@ -94,4 +95,13 @@ func TestPolicyRelationCoverage_PostgresWithoutColumns(t *testing.T) {
 	if views < 20 || tables < 20 {
 		t.Errorf("views without columns %d, tables %d: want at least 20 of each", views, tables)
 	}
+}
+
+func countRows(t *testing.T, ctx context.Context, conn *pgx.Conn, ref string, m relModel) int {
+	t.Helper()
+	var n int
+	if err := conn.QueryRow(ctx, "SELECT count(*) FROM "+ref).Scan(&n); err != nil {
+		t.Fatalf("count %s: %v\n%s", ref, err, m)
+	}
+	return n
 }
