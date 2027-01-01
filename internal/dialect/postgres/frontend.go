@@ -355,9 +355,11 @@ func (t *tree) ReturningItems() []dialect.ReturningItem {
 		var rows []string
 		collectRowQualifiers(val.ProtoReflect(), &rows)
 		out[i] = dialect.ReturningItem{
-			Star: isStarItem(val),
-			Old:  !taken[oldRow] && slices.Contains(rows, oldRow),
-			New:  !taken[newRow] && slices.Contains(rows, newRow),
+			Star:         isStarItem(val),
+			AllRelations: isStarItem(val) && len(val.GetColumnRef().GetFields()) == 1,
+			Loc:          int(item.GetResTarget().Location),
+			Old:          !taken[oldRow] && slices.Contains(rows, oldRow),
+			New:          !taken[newRow] && slices.Contains(rows, newRow),
 		}
 	}
 	return out

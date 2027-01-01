@@ -145,20 +145,31 @@ func CheckResolved(profile dialect.LexerProfile, q *template.QueryTemplate, maxR
 	diags = append(diags, res.checkMergingJoins(maxTree.MergingJoins())...)
 
 	// R2: SELECT * must not expand into optional-join columns.
+	allRelations := func(clause string, loc int) {
+		for _, rel := range res.rels {
+			if len(rel.guards) > 0 {
+				diags = append(diags, diagnostics.Errorf(diagnostics.CodeStarExpansion,
+					res.spanAt(loc, 1),
+					"%s * would include columns of the optional join %q, changing the result shape per shape (R2)", clause, rel.name()).
+					WithHint("list the skeleton columns explicitly or use a qualified star"))
+				return
+			}
+		}
+	}
+	// A qualified star of a RETURNING list is a column reference to R3.
+	if rt, ok := maxTree.(dialect.ReturningRows); ok {
+		for _, it := range rt.ReturningItems() {
+			if it.AllRelations {
+				allRelations("RETURNING", it.Loc)
+			}
+		}
+	}
 	for _, ti := range maxTree.TargetItems() {
 		if !ti.Star {
 			continue
 		}
 		if ti.Qualifier == "" {
-			for _, rel := range res.rels {
-				if len(rel.guards) > 0 {
-					diags = append(diags, diagnostics.Errorf(diagnostics.CodeStarExpansion,
-						res.spanAt(ti.Loc, 1),
-						"SELECT * would include columns of the optional join %q, changing the result shape per shape (R2)", rel.name()).
-						WithHint("list the skeleton columns explicitly or use a qualified star"))
-					break
-				}
-			}
+			allRelations("SELECT", ti.Loc)
 			continue
 		}
 		for _, rel := range res.named(res.starPath(ti)) {

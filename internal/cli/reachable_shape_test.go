@@ -152,20 +152,32 @@ func (l *shapeLab) check(t *testing.T, src string) (*template.QueryTemplate, []d
 }
 
 // broken returns the first shape that does not prepare, with the
-// engine's error.
+// engine's error, or that returns other result columns than the first
+// one (rule R2).
 func (l *shapeLab) broken(t *testing.T, q *template.QueryTemplate) (string, error) {
 	t.Helper()
 	keys, truncated := shape.Enumerate(q, 4096)
 	if truncated {
 		t.Fatal("the case has too many shapes")
 	}
-	for _, k := range keys {
+	var first []string
+	for i, k := range keys {
 		r, err := ast.RenderShape(l.drv.profile, q, k.Guards, k.Selection(), k.OrderSelection(), k.InSelection())
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := l.oracle.Describe(context.Background(), r.SQL); err != nil {
+		desc, err := l.oracle.Describe(context.Background(), r.SQL)
+		if err != nil {
 			return r.SQL, err
+		}
+		var cols []string
+		for _, c := range desc.Columns {
+			cols = append(cols, fmt.Sprintf("%s (type %d)", c.Name, c.Type.OID))
+		}
+		if i == 0 {
+			first = cols
+		} else if !slices.Equal(cols, first) {
+			return r.SQL, fmt.Errorf("the shape returns columns %v, another one %v", cols, first)
 		}
 	}
 	return "", nil
@@ -674,5 +686,27 @@ var shapeCases = []shapeCase{
 		name: "subquery scope: the same name in both operands of a set operation", dialects: shapeAll,
 		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\n" +
 			"WHERE d.id IN (SELECT t.id FROM sh_tags AS t UNION SELECT t.doc_id FROM sh_tags AS t)",
+	},
+	// RETURNING * is every relation of the statement on PostgreSQL, and the
+	// written table alone on SQLite.
+	{
+		name: "UPDATE FROM the optional relation, RETURNING *", dialects: []string{"postgres"}, code: diagnostics.CodeStarExpansion,
+		src: "UPDATE sh_docs AS d SET org_id = 1 FROM sh_members AS m\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = m.user_id AND t.label = :tag\n@endif\nWHERE d.id = :id RETURNING *",
+	},
+	{
+		name: "DELETE USING the optional relation, RETURNING *", dialects: []string{"postgres"}, code: diagnostics.CodeStarExpansion,
+		src: "DELETE FROM sh_docs AS d USING sh_members AS m\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = m.user_id AND t.label = :tag\n@endif\nWHERE d.id = :id RETURNING d.id AS gone, *",
+	},
+	{
+		name: "UPDATE FROM the optional relation, RETURNING * of the written table", dialects: []string{"sqlite"},
+		src: "UPDATE sh_docs AS d SET org_id = 1 FROM sh_members AS m\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = m.user_id AND t.label = :tag\n@endif\nWHERE d.id = :id RETURNING *",
+	},
+	{
+		name: "UPDATE FROM the optional relation, RETURNING a qualified star", dialects: []string{"postgres"},
+		src: "UPDATE sh_docs AS d SET org_id = 1 FROM sh_members AS m\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = m.user_id AND t.label = :tag\n@endif\nWHERE d.id = :id RETURNING d.*, m.*",
+	},
+	{
+		name: "UPDATE without an optional relation, RETURNING *", dialects: []string{"postgres", "sqlite"},
+		src: "UPDATE sh_docs AS d SET org_id = 1 FROM sh_members AS m WHERE d.id = :id RETURNING *",
 	},
 }

@@ -349,6 +349,11 @@ scopes is not modeled, and the EXPLAIN backstop covers the corner.
 
 ## 7. R2 — star expansion & shape constancy (catalog-dependent)
 
+- `RETURNING *` on PostgreSQL returns the columns of every relation of
+  the statement, so `UPDATE … FROM` / `DELETE … USING` with a guarded
+  join is `SQLETCH117` too (`ReturningItem.AllRelations`). A qualified
+  star there is a column reference and R3's finding. SQLite's
+  `RETURNING *` is the written table alone.
 - `SELECT *` / `qualifier.*` in the target list: expand against the
   resolver's relation list. If expansion includes any column from a
   guarded join's relation → `SQLETCH117` (R2: optional joins

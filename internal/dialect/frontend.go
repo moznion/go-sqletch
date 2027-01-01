@@ -163,6 +163,10 @@ type ReturningRows interface {
 type ReturningItem struct {
 	// Star: the item is a star and returns any number of columns.
 	Star bool
+	// AllRelations: the item is the unqualified star, which returns the
+	// columns of every relation of the statement. Loc is its location.
+	AllRelations bool
+	Loc          int
 	// Old and New report that the item reads the row before or after the
 	// change, anywhere in its expression. A qualifier that names a relation
 	// of the statement is that relation and is not reported.
