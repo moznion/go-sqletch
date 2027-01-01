@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -149,6 +150,10 @@ func (s *Store) Walk(fn func(ref OracleRef, path string) error) error {
 // layouts wrote. The two singletons are the store's own and are never
 // removed.
 //
+// A file is accounted for by the name OracleFileName gives a live ref,
+// never by reading a ref back out of its path: the name is a folded form
+// of the ref (`gen/a.b` is stored as `gen/a_b`).
+//
 // It touches only files the store itself writes — regular `.json`
 // files under OracleDir, plus legacyRootFile matches at the root — so
 // a `.gitignore`, a README, a sibling tool's data file, and every
@@ -178,9 +183,10 @@ func (s *Store) Sweep(live map[OracleRef]bool) error {
 		}
 	}
 
+	keep := newEntryNames(live)
 	var dirs []string
 	err = s.walkEntryFiles(&dirs, func(rel, p string) error {
-		if ref, ok := parseOracleRef(rel); ok && live[ref] {
+		if s.holds(keep, rel, p) {
 			return nil
 		}
 		return os.Remove(p)
@@ -195,6 +201,59 @@ func (s *Store) Sweep(live map[OracleRef]bool) error {
 		_ = os.Remove(dirs[i])
 	}
 	return nil
+}
+
+// entryNames are the store-relative names of a set of entries, by their
+// lower-case form.
+type entryNames map[string][]string
+
+func newEntryNames(live map[OracleRef]bool) entryNames {
+	names := make([]string, 0, len(live))
+	for ref, ok := range live {
+		if ok {
+			names = append(names, OracleFileName(ref))
+		}
+	}
+	sort.Strings(names)
+	out := make(entryNames, len(names))
+	for _, n := range names {
+		k := lowerName(n)
+		out[k] = append(out[k], n)
+	}
+	return out
+}
+
+// holds reports whether the file found at path under the name rel is one
+// of names. A name that differs in case only is the same entry when the
+// filesystem says so: after a query is renamed from getUser to GetUser, a
+// case-insensitive one keeps the directory under its old spelling.
+func (s *Store) holds(names entryNames, rel, path string) bool {
+	for _, n := range names[lowerName(rel)] {
+		if n == rel {
+			return true
+		}
+		have, err := os.Lstat(path)
+		if err != nil {
+			continue
+		}
+		want, err := os.Lstat(filepath.Join(s.dir, filepath.FromSlash(n)))
+		if err == nil && os.SameFile(have, want) {
+			return true
+		}
+	}
+	return false
+}
+
+// lowerName lower-cases an entry name, whose letters are all ASCII
+// (safeSegment).
+func lowerName(name string) string {
+	b := []byte(name)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
 }
 
 // walkEntryFiles visits every regular `.json` file under OracleDir,
