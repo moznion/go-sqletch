@@ -167,6 +167,11 @@ func (c Config) ResolveTargets() (Resolution, []diagnostics.Diagnostic) {
 	// checks, so a bad capture is reported ONCE and not once per file
 	// that expands to it.
 	rejected := map[string]bool{}
+	// spelled holds, per output directory, the path that named it first.
+	// Targets are grouped by the path as written, which names the cache
+	// entries, so a second spelling of one directory (`gen` and `./gen`)
+	// would be a second target there.
+	spelled := map[string]string{}
 	dirSeen := map[string]bool{}
 	var dirs []string
 
@@ -246,6 +251,13 @@ func (c Config) ResolveTargets() (Resolution, []diagnostics.Diagnostic) {
 							continue
 						}
 					}
+					dir := c.outputDirKey(outPath)
+					if prev, ok := spelled[dir]; ok {
+						diags = append(diags, OneDirectoryDiag(span, prev, outPath))
+						rejected[outPath] = true
+						continue
+					}
+					spelled[dir] = outPath
 					g = &group{pkg: pkg, path: outPath, seen: map[string]bool{}}
 					groups[outPath] = g
 				}
@@ -284,6 +296,30 @@ func (c Config) ResolveTargets() (Resolution, []diagnostics.Diagnostic) {
 	sort.Strings(dirs)
 	res.Dirs = dirs
 	return res, diags
+}
+
+// outputDirKey identifies the directory an output path names: absolute,
+// with symlinks resolved as far as it exists.
+func (c Config) outputDirKey(outPath string) string {
+	dir := c.Abs(filepath.FromSlash(outPath))
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	if real, err := resolveExistingPrefix(dir); err == nil {
+		return real
+	}
+	return dir
+}
+
+// OneDirectoryDiag reports two targets whose output paths a and b, spelled
+// differently, are one directory. Each target removes the *.gen.go files it
+// did not write, so the two would delete each other's code, and nothing
+// compares their package and query names.
+func OneDirectoryDiag(span diagnostics.Span, a, b string) diagnostics.Diagnostic {
+	return diagnostics.Errorf(diagnostics.CodeTargetCollision, span,
+		"two targets generate into one directory under different spellings (%q and %q): one directory is one Go package, and each target would remove the files of the other",
+		a, b).
+		WithHint("write output.path the same way in both targets to merge them, or give them distinct directories")
 }
 
 // rel spells an absolute path relative to the project directory for a

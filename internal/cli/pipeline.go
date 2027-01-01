@@ -668,6 +668,7 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 		return res, nil
 	}
 	var stale []diagnostics.Diagnostic
+	var outputs outputDirs
 	for ti, t := range resolution.Targets {
 		files, diags := codegen.Generate(codegen.Options{
 			Package:  t.Package,
@@ -681,6 +682,15 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 		if diagnostics.HasErrors(res.Diags) {
 			continue
 		}
+		if mode == ModeGenerate {
+			if err := os.MkdirAll(t.Abs(cfg), 0o755); err != nil {
+				return nil, err
+			}
+		}
+		if d := outputs.claim(cfg, t); d != nil {
+			res.Diags = append(res.Diags, *d)
+			continue
+		}
 		if mode != ModeGenerate {
 			// check writes nothing; it compares the bytes generate
 			// would write with the files on disk (design 07 §2.1).
@@ -692,9 +702,6 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 			continue
 		}
 		outDir := t.Abs(cfg)
-		if err := os.MkdirAll(outDir, 0o755); err != nil {
-			return nil, err
-		}
 		//maporder:ok one file per element; only which write error is returned depends on the order
 		for name, content := range files {
 			path := filepath.Join(outDir, name)
@@ -1021,6 +1028,34 @@ func nameScopeDiags(cfg config.Config, queryTargets map[string][]string) []diagn
 			WithHint("rename one of the queries if only one was meant"))
 	}
 	return diags
+}
+
+// outputDirs are the output directories a run has reached.
+type outputDirs []struct {
+	path string
+	info os.FileInfo
+}
+
+// claim records t's output directory, or reports the earlier target that
+// has the same one. config.ResolveTargets compares the paths; whether two
+// that differ in case name one directory is known only to the filesystem,
+// so a directory that exists is compared by identity as well.
+func (o *outputDirs) claim(cfg config.Config, t config.ResolvedTarget) *diagnostics.Diagnostic {
+	info, err := os.Stat(t.Abs(cfg))
+	if err != nil {
+		return nil // absent under check: nothing there to confuse
+	}
+	for _, prev := range *o {
+		if os.SameFile(prev.info, info) {
+			d := config.OneDirectoryDiag(diagnostics.Span{File: cfg.Path}, prev.path, t.Path)
+			return &d
+		}
+	}
+	*o = append(*o, struct {
+		path string
+		info os.FileInfo
+	}{t.Path, info})
+	return nil
 }
 
 // removeStaleGenerated deletes the *.gen.go files in a target's output
