@@ -363,6 +363,20 @@ help: move this predicate inside @if-present(organization_id)
 - Format: `file:line:col` (computed from byte offset + a lazily built
   line index), stable code, message, source excerpt with caret span,
   `help:` from the Hint field.
+- Text that sqletch did not write (file names, template lines, database
+  errors, query plans, SQL, the strings of the committed explain data)
+  can hold characters that a terminal obeys. `internal/diagnostics/terminal.go`
+  is the one place that makes them visible, as `\x1b` or `\u202e`: the
+  C0 and C1 controls, DEL, the line and paragraph separators, the
+  bidirectional controls and bytes that are not UTF-8. Everything else is
+  shown as it is. `EscapeLine` is for a name, `EscapeText` for text with
+  lines of its own, such as SQL (LF, CRLF and tabs stay), and
+  `EscapeMessage` for messages and errors: their further lines start with
+  `    | `, so foreign text never decides how an output line begins. The
+  diagnostics renderer and every print of foreign text in
+  `internal/cli/commands.go` use them, whether or not the output is a
+  terminal. The caret is placed by the escaped text.
+  `TestTerminalOutput_IsEscaped` holds one case per output path.
 - `--json` (a persistent root flag; earlier drafts of this doc called
   it `--format json`) emits one JSON object per line per diagnostic for
   editor/CI integration — this is also the LSP's data source, so it

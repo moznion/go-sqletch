@@ -50,7 +50,7 @@ func runPipeline(ctx context.Context, configPath string, mode Mode, jsonFormat b
 	}
 	res, err := Run(ctx, cfg, mode, opts)
 	if err != nil {
-		fmt.Fprintf(errW, "sqletch: %v\n", err)
+		printErr(errW, err)
 		return ExitEnvironment
 	}
 	PrintDiags(errW, res, jsonFormat)
@@ -154,7 +154,7 @@ func Explain(ctx context.Context, configPath string, queryNames []string, opts E
 		return nil
 	})
 	if err != nil {
-		fmt.Fprintf(errW, "sqletch: no explain data (run `sqletch generate` first): %v\n", err)
+		printErr(errW, fmt.Errorf("no explain data (run `sqletch generate` first): %w", err))
 		return ExitEnvironment
 	}
 	if !allNamesFound(queryNames, found, errW) {
@@ -163,7 +163,7 @@ func Explain(ctx context.Context, configPath string, queryNames []string, opts E
 	sort.Strings(targets)
 	for _, t := range targets {
 		if len(targets) > 1 {
-			fmt.Fprintf(out, "# target %s\n", t)
+			fmt.Fprintf(out, "# target %s\n", diagnostics.EscapeLine(t))
 		}
 		for _, ed := range byTarget[t] {
 			printExplain(out, ed)
@@ -172,28 +172,31 @@ func Explain(ctx context.Context, configPath string, queryNames []string, opts E
 	return ExitOK
 }
 
+// printExplain writes one query's committed explain data. The file is
+// foreign text like a template: every string of it is escaped.
 func printExplain(w io.Writer, d explainData) {
-	fmt.Fprintf(w, "%s\n", d.Name)
-	fmt.Fprintf(w, "  shapes: %s\n", d.ShapeCount)
+	line := diagnostics.EscapeLine
+	fmt.Fprintf(w, "%s\n", line(d.Name))
+	fmt.Fprintf(w, "  shapes: %s\n", line(d.ShapeCount))
 	if len(d.Guards) > 0 {
 		fmt.Fprintln(w, "  guards:")
 		for _, g := range d.Guards {
-			fmt.Fprintf(w, "    %s\n", g)
+			fmt.Fprintf(w, "    %s\n", line(g))
 		}
 	}
 	for _, c := range d.Chooses {
-		fmt.Fprintf(w, "  choose %s\n", c)
+		fmt.Fprintf(w, "  choose %s\n", line(c))
 	}
 	if len(d.Params) > 0 {
 		fmt.Fprintln(w, "  params:")
 		for _, p := range d.Params {
-			fmt.Fprintf(w, "    %s\n", p)
+			fmt.Fprintf(w, "    %s\n", line(p))
 		}
 	}
 	if len(d.Columns) > 0 {
 		fmt.Fprintln(w, "  columns:")
 		for _, c := range d.Columns {
-			fmt.Fprintf(w, "    %s\n", c)
+			fmt.Fprintf(w, "    %s\n", line(c))
 		}
 	}
 	if len(d.Policies) > 0 {
@@ -201,22 +204,28 @@ func printExplain(w io.Writer, d explainData) {
 		for _, pc := range d.Policies {
 			switch pc.Status {
 			case "opted_out":
-				fmt.Fprintf(w, "    %s: opted out (%s)\n", pc.Name, pc.Reason)
+				fmt.Fprintf(w, "    %s: opted out (%s)\n", line(pc.Name), line(pc.Reason))
 			default:
-				fmt.Fprintf(w, "    %s: woven (%s)\n", pc.Name, strings.Join(pc.Conjuncts, " AND "))
+				fmt.Fprintf(w, "    %s: woven (%s)\n", line(pc.Name), diagnostics.EscapeMessage(strings.Join(pc.Conjuncts, " AND ")))
 			}
 		}
 	}
 	// The maximal rendering, verbatim from the last generate (design 07
 	// §3): the report's whole point is that you read the SQL sqletch
 	// compiled, woven conjuncts included, without recompiling it.
-	if sql := strings.TrimSpace(d.MaximalSQL); sql != "" {
+	if sql := diagnostics.EscapeText(strings.TrimSpace(d.MaximalSQL)); sql != "" {
 		fmt.Fprintln(w, "  maximal SQL:")
-		for _, line := range strings.Split(sql, "\n") {
-			fmt.Fprintf(w, "    %s\n", line)
+		for _, l := range strings.Split(sql, "\n") {
+			fmt.Fprintf(w, "    %s\n", l)
 		}
 	}
 	fmt.Fprintln(w)
+}
+
+// printErr reports an environment failure. Its text can come from the
+// database or hold a file name.
+func printErr(w io.Writer, err error) {
+	fmt.Fprintf(w, "sqletch: %s\n", diagnostics.EscapeMessage(err.Error()))
 }
 
 func printBare(w io.Writer, diags []diagnostics.Diagnostic, jsonFormat bool) {
@@ -312,7 +321,7 @@ func wovenTemplates(cfg config.Config, drv driver, queryNames []string, verify b
 	for _, p := range paths {
 		src, err := os.ReadFile(p)
 		if err != nil {
-			fmt.Fprintf(errW, "sqletch: %v\n", err)
+			printErr(errW, err)
 			return nil, nil, ExitEnvironment, false
 		}
 		file, diags := scanSource(scanner, p, src)
@@ -329,7 +338,7 @@ func wovenTemplates(cfg config.Config, drv driver, queryNames []string, verify b
 			if verify {
 				var d []diagnostics.Diagnostic
 				if wres, _, d, err = scanChecks(drv, pols, q, cfg.Verification.MaxShapes, false); err != nil {
-					fmt.Fprintf(errW, "sqletch: %v\n", err)
+					printErr(errW, err)
 					return nil, nil, ExitEnvironment, false
 				}
 				res.Diags = append(res.Diags, d...)
@@ -390,10 +399,10 @@ func explainEnumerate(cfg config.Config, queryNames []string, capN int, out, err
 		for _, k := range keys {
 			r, err := ast.RenderShape(drv.profile, q, k.Guards, k.Selection(), k.OrderSelection(), k.InSelection())
 			if err != nil {
-				fmt.Fprintf(errW, "sqletch: %v\n", err)
+				printErr(errW, err)
 				return ExitEnvironment
 			}
-			fmt.Fprintf(out, "-- %s shape %s\n%s\n\n", q.Name, k, strings.TrimSpace(r.SQL))
+			fmt.Fprintf(out, "-- %s shape %s\n%s\n\n", q.Name, k, diagnostics.EscapeText(strings.TrimSpace(r.SQL)))
 		}
 		if truncated {
 			// Warning, and on stderr: stdout is the shape SQL
@@ -422,7 +431,7 @@ func explainAnalyze(ctx context.Context, cfg config.Config, queryNames []string,
 	profile := drv.profile
 	schemaPaths, err := cfg.ExpandGlobs(cfg.Schema.Files)
 	if err != nil {
-		fmt.Fprintf(errW, "sqletch: %v\n", err)
+		printErr(errW, err)
 		return ExitEnvironment
 	}
 	if cfg.NativeOracle() {
@@ -433,7 +442,7 @@ func explainAnalyze(ctx context.Context, cfg config.Config, queryNames []string,
 	for _, p := range schemaPaths {
 		content, err := os.ReadFile(p)
 		if err != nil {
-			fmt.Fprintf(errW, "sqletch: %v\n", err)
+			printErr(errW, err)
 			return ExitEnvironment
 		}
 		schema = append(schema, cache.SchemaFile{Path: p, Content: content})
@@ -461,7 +470,7 @@ func explainAnalyze(ctx context.Context, cfg config.Config, queryNames []string,
 		return ExitDiagnostics
 	}
 	if err != nil {
-		fmt.Fprintf(errW, "sqletch: %v\n", err)
+		printErr(errW, err)
 		return ExitEnvironment
 	}
 	defer cleanup()
@@ -475,15 +484,15 @@ func explainAnalyze(ctx context.Context, cfg config.Config, queryNames []string,
 		for _, k := range keys {
 			r, err := ast.RenderShape(profile, q, k.Guards, k.Selection(), k.OrderSelection(), k.InSelection())
 			if err != nil {
-				fmt.Fprintf(errW, "sqletch: %v\n", err)
+				printErr(errW, err)
 				return ExitEnvironment
 			}
 			plan, err := oracle.PlanText(ctx, r.SQL)
 			if err != nil {
-				fmt.Fprintf(errW, "sqletch: %s shape %s: %v\n", q.Name, k, err)
+				printErr(errW, fmt.Errorf("%s shape %s: %w", q.Name, k, err))
 				return ExitDiagnostics
 			}
-			fmt.Fprintf(out, "-- %s shape %s\n%s\n", q.Name, k, plan)
+			fmt.Fprintf(out, "-- %s shape %s\n%s\n", q.Name, k, diagnostics.EscapeText(plan))
 		}
 		if truncated {
 			// An error: the plans printed are the low guard bits
@@ -522,7 +531,7 @@ func Fmt(configPath string, check bool, out, errW io.Writer) int {
 		}
 		src, err := os.ReadFile(p)
 		if err != nil {
-			fmt.Fprintf(errW, "sqletch: %v\n", err)
+			printErr(errW, err)
 			return ExitEnvironment
 		}
 		formatted, fdiags := template.Format(driverFor(cfg).profile, p, src)
@@ -535,11 +544,11 @@ func Fmt(configPath string, check bool, out, errW io.Writer) int {
 		}
 		changed++
 		if check {
-			fmt.Fprintf(out, "%s\n", p)
+			fmt.Fprintf(out, "%s\n", diagnostics.EscapeLine(p))
 			continue
 		}
 		if err := os.WriteFile(p, formatted, 0o644); err != nil {
-			fmt.Fprintf(errW, "sqletch: %v\n", err)
+			printErr(errW, err)
 			return ExitEnvironment
 		}
 	}
