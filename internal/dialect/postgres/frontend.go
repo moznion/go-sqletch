@@ -446,8 +446,9 @@ func mergeKinds(ms *pgquery.MergeStmt) []dialect.StmtKind {
 }
 
 // collectNestedDML appends every INSERT/UPDATE/DELETE/MERGE statement
-// message under m (a MERGE once for each kind of action it has); root suppresses the top-level statement itself (the walk
-// starts at its wrapping Node, whose single set field is the statement).
+// message under m (a MERGE once for each kind of action it has); root
+// suppresses the top-level statement itself (the walk starts at its
+// wrapping Node, whose single set field is the statement).
 func collectNestedDML(m protoreflect.Message, root bool, out *[]dialect.NestedDML) {
 	add := func(kind dialect.StmtKind, rv *pgquery.RangeVar, upsert bool) {
 		d := dialect.NestedDML{Kind: kind, Upsert: upsert, Loc: -1}
