@@ -154,9 +154,18 @@ is the first moment the written path exists (design 19 §4): a **relative** path
 the project directory via `..` is an **error** (a committed relative
 path climbing out of the repo is the clone-and-run write-redirection
 vector), while an **absolute** path is a deliberate operator choice and
-only **warns**; in-tree relative paths are unaffected. Combined with the
-symlink-safe writes in design 04 §3, this closes the arbitrary-overwrite
-surface for an untrusted cloned repository.
+only **warns**; in-tree relative paths are unaffected. Symlinks are
+followed for this judgement, and only a component that does not exist is
+taken as one the run will create. A component that exists and cannot be
+resolved — a dangling link, a loop, a link the system would open but
+whose resolved path is too long, a name with a NUL byte — is the same
+**error**: a dangling link starts to lead outside as soon as the run
+creates a directory it passes through. The rule covers the files read
+through `schema.files`, `targets[].queries` and `server_version_file`
+too, except that a dangling link matched by a pattern is no escape: it
+leads to no file, so reading it fails (`SQLETCH308` in the editor).
+Combined with the symlink-safe writes in design 04 §3, this closes the
+arbitrary-overwrite surface for an untrusted cloned repository.
 
 A SQLite `database.dsn` names a file the engine creates and opens, so
 its relative forms are held to the same check (an absolute path is

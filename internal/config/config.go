@@ -5,8 +5,10 @@ package config
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -799,23 +801,28 @@ func expandedNodeSize(n ast.Node, anchors map[string]int64) int64 {
 }
 
 // resolvesOutsideRoot reports whether target — after following symlinks in
-// its existing ancestry — lands outside root, and returns the resolved real
-// path. root (the project directory) is itself symlink-resolved so a project
-// legitimately reached through a symlinked ancestor (macOS /tmp ->
-// /private/tmp, a repo under a symlinked home) is not a false positive.
-// Callers must already have ruled out a lexical `..` escape; this adds only
-// the symlinked-directory-component case.
+// its existing ancestry — lands outside root, and says how, worded to
+// follow the path in a message. root (the project directory) is itself
+// symlink-resolved so a project legitimately reached through a symlinked
+// ancestor (macOS /tmp -> /private/tmp, a repo under a symlinked home) is
+// not a false positive. Callers must already have ruled out a
+// lexical `..` escape; this adds only the symlinked-component case. A
+// target that cannot be resolved counts as outside: nothing is known about
+// where the system would take it.
 func resolvesOutsideRoot(root, target string) (string, bool) {
 	realRoot, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		realRoot = filepath.Clean(root)
 	}
-	real := resolveExistingPrefix(target)
+	real, err := resolveExistingPrefix(target)
+	if err != nil {
+		return fmt.Sprintf("cannot be shown to stay inside the project directory: %v", err), true
+	}
 	rel, err := filepath.Rel(realRoot, real)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return real, true
+		return fmt.Sprintf("escapes the project directory through a symlink (resolves to %q)", real), true
 	}
-	return real, false
+	return "", false
 }
 
 // resolveExistingPrefix resolves symlinks over the longest existing prefix
@@ -823,21 +830,29 @@ func resolvesOutsideRoot(root, target string) (string, bool) {
 // to create) and rejoins the not-yet-existing remainder lexically, so a
 // symlinked directory component anywhere in the existing ancestry is
 // followed while a missing leaf does not defeat resolution.
-func resolveExistingPrefix(path string) string {
+//
+// Only a component that does not exist is taken as part of the remainder.
+// One that exists and does not resolve is an error: a dangling link starts
+// to lead somewhere once the run creates a directory it passes through, and
+// the system can open a link whose resolved path is too long to be resolved
+// as one path. A name the system cannot even look up (a NUL byte in it) is
+// an error for the same reason.
+func resolveExistingPrefix(path string) (string, error) {
 	path = filepath.Clean(path)
 	remainder := ""
 	for {
-		if resolved, err := filepath.EvalSymlinks(path); err == nil {
-			if remainder == "" {
-				return resolved
-			}
-			return filepath.Join(resolved, remainder)
+		resolved, err := filepath.EvalSymlinks(path)
+		if err == nil {
+			return filepath.Join(resolved, remainder), nil
+		}
+		if _, lerr := os.Lstat(path); !errors.Is(lerr, fs.ErrNotExist) {
+			return "", fmt.Errorf("%q cannot be resolved (%w)", path, err)
 		}
 		parent := filepath.Dir(path)
 		if parent == path {
 			// Reached the filesystem root with nothing resolvable; fall
 			// back to the lexical join.
-			return filepath.Join(path, remainder)
+			return filepath.Join(path, remainder), nil
 		}
 		remainder = filepath.Join(filepath.Base(path), remainder)
 		path = parent
@@ -1009,9 +1024,16 @@ func (c Config) matchEscapes(pat, match string) (string, bool) {
 		return fmt.Sprintf("pattern %q matches %q, which escapes the project directory: a cloned repository could otherwise read arbitrary host files through queries/schema.files; keep patterns inside the project directory",
 			pat, resolved), true
 	}
-	if real, outside := resolvesOutsideRoot(c.Dir, resolved); outside {
-		return fmt.Sprintf("pattern %q matches %q, which escapes the project directory through a symlink (resolves to %q): a cloned repository could otherwise read arbitrary host files; keep patterns inside the project directory and remove any symlinked components",
-			pat, resolved, real), true
+	// A dangling link leads to no file, so there is nothing to disclose:
+	// reading it fails, and that failure is reported per file (SQLETCH308 in
+	// the editor). Unlike a directory to write, it is read before the run
+	// creates anything.
+	if _, err := os.Stat(resolved); errors.Is(err, fs.ErrNotExist) {
+		return "", false
+	}
+	if how, outside := resolvesOutsideRoot(c.Dir, resolved); outside {
+		return fmt.Sprintf("pattern %q matches %q, which %s: a cloned repository could otherwise read arbitrary host files; keep patterns inside the project directory and remove any symlinked components",
+			pat, resolved, how), true
 	}
 	return "", false
 }
@@ -1053,9 +1075,9 @@ func (c Config) pathEscapeDiags(field, p string, warnAbsolute bool) []diagnostic
 			"%s %q escapes the project directory (resolves to %q): a relative path climbing out with `..` is refused because a cloned repository could otherwise redirect writes to arbitrary locations", field, p, resolved).
 			WithHint("keep %s inside the project directory", field)}
 	}
-	if real, outside := resolvesOutsideRoot(c.Dir, resolved); outside {
+	if how, outside := resolvesOutsideRoot(c.Dir, resolved); outside {
 		return []diagnostics.Diagnostic{diagnostics.Errorf(diagnostics.CodePathEscape, span,
-			"%s %q escapes the project directory through a symlink (resolves to %q): a cloned repository could otherwise commit a directory symlink to redirect writes to arbitrary locations", field, p, real).
+			"%s %q %s: a cloned repository could otherwise commit a directory symlink to redirect writes to arbitrary locations", field, p, how).
 			WithHint("keep %s inside the project directory and remove any symlinked components", field)}
 	}
 	return nil
