@@ -14,6 +14,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/moznion/go-sqletch/internal/config"
+	"github.com/moznion/go-sqletch/internal/diagnostics"
 )
 
 // lspClient is a minimal LSP client speaking Content-Length framing;
@@ -201,5 +204,37 @@ func TestLSP_ConfigErrorText(t *testing.T) {
 	}
 	if got, want := startupMessage(t, configPath), strings.TrimSpace(errW.String()); got != want {
 		t.Errorf("message:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// A panic of a parser while the config loads, or while the policies are
+// compiled, leaves a degraded server: an editor restarts one that died,
+// on the same file, without end.
+func TestOpenWorkspace_RecoversPanic(t *testing.T) {
+	good := writeOfflineProject(t, map[string]string{"queries/a.sql": validQuery})
+	goodPath := filepath.Join(good.Dir, "sqletch.yaml")
+	for name, tc := range map[string]struct {
+		load  func(string) (config.Config, []diagnostics.Diagnostic)
+		build func(config.Config) *OfflineChecker
+	}{
+		"config":   {func(string) (config.Config, []diagnostics.Diagnostic) { panic("yaml parser") }, NewOfflineChecker},
+		"policies": {config.Load, func(config.Config) *OfflineChecker { panic("predicate parser") }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var log bytes.Buffer
+			ws, initErr := openWorkspace(tc.load, tc.build, goodPath, &log)
+			if ws != nil {
+				t.Error("a workspace was returned after a panic")
+			}
+			if !strings.Contains(initErr, "internal error") || !strings.Contains(initErr, "sqletch.yaml") {
+				t.Errorf("start-up error = %q", initErr)
+			}
+			if !strings.Contains(log.String(), "recovered panic") {
+				t.Errorf("log = %q, want the panic", log.String())
+			}
+		})
+	}
+	if ws, initErr := openWorkspace(config.Load, NewOfflineChecker, goodPath, io.Discard); ws == nil || initErr != "" {
+		t.Errorf("a sound config: workspace %v, error %q", ws, initErr)
 	}
 }
