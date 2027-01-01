@@ -60,7 +60,12 @@ func TestResolvedChecks_ParameterDisagreementIsReportedOnce(t *testing.T) {
 				t.Fatal(err)
 			}
 			if len(diags) != 1 || diags[0].Code != diagnostics.CodeParamAgreement {
-				t.Errorf("want SQLETCH211 once, got %+v", diags)
+				t.Fatalf("want SQLETCH211 once, got %+v", diags)
+			}
+			// The two uses can be in one rendering (two predicates).
+			const want = `parameter ":v" is typed int4 in one place and int8 in another; all its uses must agree, in every rendering (premise P1)`
+			if diags[0].Message != want {
+				t.Errorf("message %q, want %q", diags[0].Message, want)
 			}
 		})
 	}

@@ -547,7 +547,7 @@ After all `Desc`s are in hand (from cache or live):
   (spec: `@choose` case type agreement; nullability union is P5).
 - **Params**: for each template param, collect the OID at every
   (rendering, position) it occupies via `ParamsSeq`; all must agree →
-  `SQLETCH211` (names both renderings; e.g. a param typed text in one
+  `SQLETCH211` (names both types; e.g. a param typed text in one
   ORDER BY case and int8 in another).
 - The agreed OID per param is the **pinned type** (premise P1) that
   codegen bakes into the bind path (06).
