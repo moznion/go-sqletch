@@ -76,6 +76,11 @@ moves a literal/comment boundary (none of them opens with a digit
 character), so these are token-boundary fidelity fixes, not class
 fixes.
 
+The MySQL profile's white space is space and `\t` to `\r`, form feed and
+vertical tab included: the bytes that the server and TiDB skip. Both
+refuse every other control byte between tokens
+(`TestLexer_SpaceMatchesParser`, `TestMySQLLexer_SpaceMatchesServer`).
+
 The MySQL profile lexes strings under the default `sql_mode`: a
 backslash escapes the next character, and both `'` and `"` delimit a
 string. `NO_BACKSLASH_ESCAPES` and `ANSI_QUOTES` move where a string

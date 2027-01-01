@@ -63,7 +63,9 @@ func (Profile) NamedProvenance() bool { return true }
 // operands; MySQL needs FROM DUAL to attach a WHERE).
 func (Profile) InEmptySQL() string { return "IN (SELECT NULL FROM DUAL WHERE FALSE)" }
 
-func isSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' }
+// isSpace reports the bytes that the server and TiDB skip between tokens:
+// space, \t, \n, \v, \f, \r.
+func isSpace(c byte) bool { return c == ' ' || (c >= '\t' && c <= '\r') }
 func isDigit(c byte) bool { return c >= '0' && c <= '9' }
 
 // dashDashOpens reports the bytes after `--` on which the server
