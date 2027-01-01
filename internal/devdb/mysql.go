@@ -117,6 +117,7 @@ func acquireMySQL(ctx context.Context, cfg Config) (*gomysqlclient.Conn, string,
 		}
 	}
 
+	cfg.reportAccount(func() (string, error) { return mysqlRights(conn) })
 	if hasSchema(cfg.SchemaSQL) {
 		if err := resetMySQL(conn); err != nil {
 			closeAll()

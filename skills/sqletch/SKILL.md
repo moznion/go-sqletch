@@ -22,7 +22,8 @@ SQL is written only with the constructs below.
 - Ask the user before you do any of these. Each one removes a protection:
   - pass `--allow-destructive` (it states that the database at
     `database.dsn` is a disposable dev database: sqletch **drops its
-    schema** and records its tables in the cache) or `--allow-server-drift`
+    schema**, records its tables in the cache, and runs the schema files
+    with all rights of the DSN's account) or `--allow-server-drift`
   - add `-- @policy-optout` (the query then reads across tenants, or whatever
     the policy scopes)
   - add `-- @nullable col: false` (an unchecked claim; a NULL then fails at
@@ -414,7 +415,7 @@ filtered, err := q.FilterUsers(ctx,
 | SQLETCH201 | PostgreSQL cannot infer the type. Add a cast: `:param::text`. |
 | SQLETCH202 | The database rejected the SQL. Check names and types against the schema files. If the message names two cases, those cases of different `@choose`/`@order-by` blocks do not fit together. |
 | SQLETCH203 | The cache came from another server version. Ask whether to regenerate the whole cache or to match the version. |
-| SQLETCH204 | sqletch refused to use the database at `database.dsn` (it drops the schema there and records the database's tables in the cache). Ask the user; an empty `dsn` uses a disposable database. |
+| SQLETCH204 | sqletch refused to use the database at `database.dsn` (it drops the schema there and records the database's tables in the cache). Ask the user; an empty `dsn` uses a disposable database. As a warning: the DSN's account has rights beyond that database and the schema files run with them; tell the user. |
 | SQLETCH205 | `check --exhaustive` found a committed cache file that differs from the database. Delete the file or files the hint names and run `sqletch generate`; never edit cache JSON by hand. |
 | SQLETCH206 | The MySQL dev database session has a `sql_mode` that changes how statements are parsed (the message names the modes). Remove a `SET sql_mode` from the schema files; when the server's global `sql_mode` has them, ask the user to remove them there. An empty `dsn` uses a disposable database. |
 | SQLETCH207 | The committed `catalog.json` comes from an older sqletch release (older nullability rules). Run `sqletch generate` (it needs the dev database once), then `sqletch check` again, and commit the cache and the generated files. |

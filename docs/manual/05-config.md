@@ -134,7 +134,14 @@ policies:                      # cross-query policies (see the policies chapter)
   the database at a `dsn` you set is refused (SQLETCH204) until you
   pass `--allow-destructive`, which states that the database is a
   disposable dev database; the refusal does not depend on what
-  `schema.files` contain. On
+  `schema.files` contain. The schema files run with all rights of the
+  DSN's account, not only on the named database: as a PostgreSQL
+  superuser they can run programs and read or write files on the
+  server's machine, and as a MySQL account with global privileges they
+  can change other databases and accounts. sqletch warns about such an
+  account before the reset (SQLETCH204 as a warning; the exit code stays
+  the same). For a project you do not trust, use an account that owns
+  nothing but the dev database, or a server that holds nothing else. On
   PostgreSQL that reset hands out new object identities (OIDs), which
   the committed cache records; so with a configured DSN, any run that
   has to reach the database re-describes every query and rewrites the

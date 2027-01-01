@@ -132,6 +132,29 @@ leaves the target's data untouched. `SQLETCH204` reaches `--json`/editors like a
 diagnostic. The error carries only the engine name, never the DSN
 (which may embed credentials).
 
+The schema files run with every right of the DSN's account, which can
+reach beyond the named database. `devdb/account.go` therefore reads the
+account's rights after connecting and before the reset, and a powerful
+account is a `SQLETCH204` **warning** (`cli.powerfulAccountDiag`), one
+line per run, which never changes the exit code: a disposable server,
+in CI for example, commonly has no lesser account.
+
+- PostgreSQL: the session user is a superuser, or a direct or indirect
+  member of `pg_execute_server_program`, `pg_read_server_files` or
+  `pg_write_server_files`, inherited or not (a schema file can
+  `SET ROLE`).
+- MySQL: `SHOW GRANTS` states a privilege on `*.*` other than `USAGE`,
+  or any right on another database than the DSN's. Granted roles count,
+  active or not. A database pattern with an unescaped `%` counts as
+  other databases; an unescaped `_` is read as part of the name.
+- Rights that cannot be read, a row of an unknown form included, are
+  reported as unreadable, without the server's error text.
+
+The commands print it at once, so it is visible before the reset and
+also when a schema file fails afterwards. SQLite has no accounts
+(§2.0 limits its statements), a container sqletch starts is not
+reported, and a run that applies no schema statement is not either.
+
 ### 2.2 Container exposure
 
 A container sqletch starts (empty `dsn`, PostgreSQL and MySQL) holds
