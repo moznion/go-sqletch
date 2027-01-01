@@ -38,10 +38,14 @@ func (e *errDerivedSymlink) Error() string {
 // derivedRootDir is the directory derived output is kept in: the parent
 // of the cleaned cache path. Cleaning comes first, because the parent of
 // the text `link/..` is `link`, a directory config load never looked at.
-// A cache at the project directory itself (`.`) keeps its derived output
-// there too.
+// A cache at the project directory itself (`.`, or `../app` in app) keeps
+// its derived output there too.
 func derivedRootDir(cfg config.Config) string {
-	return cfg.Abs(filepath.Dir(filepath.Clean(filepath.FromSlash(cfg.Cache.Path))))
+	dir := cfg.Abs(filepath.Clean(filepath.FromSlash(cfg.Cache.Path)))
+	if rel, err := filepath.Rel(cfg.Dir, dir); err == nil && rel == "." {
+		return cfg.Dir
+	}
+	return filepath.Dir(dir)
 }
 
 // openDerivedRoot opens the directory every read and write of derived

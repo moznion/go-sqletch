@@ -100,9 +100,13 @@ func TestDerivedOutput_OneRootForEveryCachePath(t *testing.T) {
 		"cache":            ".",
 		".":                ".",
 		"out/a/b/../cache": "out/a",
+		"../PROJECT":       ".",
+		"../PROJECT/":      ".",
+		"../PROJECT/out/c": "out",
 	} {
 		t.Run(cachePath, func(t *testing.T) {
-			cfg := withCachePath(t, writeFanOutProject(t, expansionTargets), cachePath)
+			cfg := writeFanOutProject(t, expansionTargets)
+			cfg = withCachePath(t, cfg, strings.ReplaceAll(cachePath, "PROJECT", filepath.Base(cfg.Dir)))
 			mustGenerate(t, cfg)
 			for _, rel := range []string{"expanded/app/signin/gen/SearchUsers", "explain/app/signin/gen/SearchUsers.json"} {
 				if _, err := os.Stat(filepath.Join(cfg.Dir, filepath.FromSlash(root), filepath.FromSlash(rel))); err != nil {
@@ -112,6 +116,22 @@ func TestDerivedOutput_OneRootForEveryCachePath(t *testing.T) {
 			var out, errW bytes.Buffer
 			if code := Explain(context.Background(), cfg.Path, nil, ExplainOptions{}, &out, &errW); code != ExitOK || !strings.Contains(out.String(), "SearchUsers") {
 				t.Errorf("explain: exit %d, %s%s", code, out.String(), errW.String())
+			}
+
+			// The same from inside the project, where its directory is "."
+			// and config load refuses every path that climbs out of it.
+			if strings.HasPrefix(cachePath, "../") {
+				return
+			}
+			t.Chdir(cfg.Dir)
+			rel, diags := config.Load(filepath.Base(cfg.Path))
+			if diagnostics.HasErrors(diags) {
+				t.Fatalf("config: %+v", diags)
+			}
+			mustGenerate(t, rel)
+			out.Reset()
+			if code := Explain(context.Background(), rel.Path, nil, ExplainOptions{}, &out, &errW); code != ExitOK || !strings.Contains(out.String(), "SearchUsers") {
+				t.Errorf("explain in the project directory: exit %d, %s%s", code, out.String(), errW.String())
 			}
 		})
 	}
@@ -141,6 +161,18 @@ func TestDerivedOutput_LinkedParentOfTheCacheIsRefused(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(outside); len(entries) != 1 {
 		t.Errorf("generate wrote outside the project: %v", entries)
+	}
+
+	planted := filepath.Join(outside, "explain", "app", "signin", "gen", "SearchUsers.json")
+	if err := os.MkdirAll(filepath.Dir(planted), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(planted, []byte(`{"name":"OutsideQuery"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errW bytes.Buffer
+	if code := Explain(context.Background(), cfg.Path, nil, ExplainOptions{}, &out, &errW); code != ExitDiagnostics || strings.Contains(out.String(), "OutsideQuery") || !strings.Contains(errW.String(), string(diagnostics.CodePathEscape)) {
+		t.Errorf("explain: exit %d, %s%s", code, out.String(), errW.String())
 	}
 }
 
