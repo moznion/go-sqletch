@@ -164,17 +164,28 @@ func TestLeftover_TargetWithoutTemplates(t *testing.T) {
 // their name and directory. What none of them writes any more is left over
 // for all of them.
 func TestLeftover_SeveralConfigs(t *testing.T) {
-	for _, tc := range []struct{ rel, pattern, out string }{
-		{"sqletch.b.yaml", "app/signup/queries/q.sql", "gen-b"},
-		{"b.yml", "app/signup/queries/q.sql", "gen-b"},
-		{"app/second.yaml", "signup/queries/q.sql", "gen-b"},
+	const dialect = "dialect: mysql\n"
+	for _, tc := range []struct{ name, rel, pattern, out, dialect string }{
+		{"another name", "sqletch.b.yaml", "app/signup/queries/q.sql", "gen-b", dialect},
+		{"yml", "b.yml", "app/signup/queries/q.sql", "gen-b", dialect},
+		{"another directory", "app/second.yaml", "signup/queries/q.sql", "gen-b", dialect},
+		{"merge key", "b.yaml", "app/signup/queries/q.sql", "gen-b", "<<: {dialect: mysql}\n"},
 	} {
-		t.Run(tc.rel, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			a := writeFanOutProject(t, oneTarget("app/signin/queries/q.sql", "gen-a"))
 			if strings.Contains(tc.rel, "/") {
 				put(t, a.Dir, "app/db/schema.sql", nativeCLISchema)
 			}
 			b := secondConfig(t, a, tc.rel, oneTarget(tc.pattern, tc.out))
+			raw, err := os.ReadFile(b.Path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			put(t, b.Dir, filepath.Base(b.Path), strings.Replace(string(raw), dialect, tc.dialect, 1))
+			b, diags := config.Load(b.Path)
+			if diagnostics.HasErrors(diags) {
+				t.Fatal(diags)
+			}
 			mustGenerate(t, a)
 			mustGenerate(t, b)
 			for _, cfg := range []config.Config{a, b} {

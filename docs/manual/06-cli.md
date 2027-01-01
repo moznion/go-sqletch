@@ -39,7 +39,8 @@ It reports SQLETCH323 (an error, exit 1), once per file, for:
   place.
 
 The fix for the first three is `sqletch generate`, then committing the
-result. For the last one, delete the old package, or restore its target. A
+result. For the last one, delete the reported files, or restore the
+target. Other files in that directory may still be in use. A
 change that alters generated code without touching a template counts
 too: a policy or `query_timeout.default` in `sqletch.yaml`, a schema
 change, a new sqletch version.

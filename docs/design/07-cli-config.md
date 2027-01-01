@@ -289,11 +289,12 @@ header and whose directory no current target writes into.
 
 - **Several configs.** A `*.yaml` or `*.yml` file found on the walk whose
   top level has the keys `dialect` and `targets` is another sqletch config
-  (`config.IsConfig`). Its targets are resolved, and their directories are
-  not left over. When such a config cannot be loaded or resolved, or a
-  YAML file cannot be read, the run warns at that file and reports no
-  package of no target. The other configs are read only when there is a
-  file in question.
+  (`config.IsConfig`). The config decoder decides this, so keys from a
+  YAML merge (`<<`) count. Its targets are resolved, and their
+  directories are not left over. When such a config cannot be loaded or
+  resolved, or a YAML file cannot be read, the run warns at that file and
+  reports no package of no target. The other configs are read only when
+  there is a file in question.
 - **Not searched:** hidden directories, `vendor`, `node_modules`,
   `testdata`, the cache directory, directories with a `go.mod` or a
   `sqletch.yaml` of their own, anything behind a symlink, and what the
