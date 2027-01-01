@@ -194,6 +194,12 @@ v1 subset:
   `NotNull`, as MySQL does implicitly).
 - `DROP TABLE IF EXISTS`, `SET`, and other statements with no catalog
   effect in a fresh schema: ignored.
+- Comments are read as the pinned server reads them, before the parser
+  sees the text. `/*! … */` is SQL, and so is `/*!NNNNN … */` from server
+  version NNNNN on; with a later version it is a comment, and so is
+  `/*T! … */`. The TiDB parser would execute all of them. Refused: a
+  version that `server_version` does not settle (`80410` against `8.4`),
+  a version not written with five digits, and nested forms.
 - Everything else — `ALTER TABLE`, `CREATE VIEW`, generated columns,
   spatial columns, triggers, `CREATE TABLE … SELECT` — is **fail-closed** (D5) with a
   diagnostic naming the statement and the escape hatches.

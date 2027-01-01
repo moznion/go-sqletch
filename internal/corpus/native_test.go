@@ -19,7 +19,7 @@ func TestNativeCatalogMatchesCorpus(t *testing.T) {
 		if c.Dialect != "mysql" {
 			continue
 		}
-		cat, err := mysql.BuildCatalog(c.Schema)
+		cat, err := mysql.BuildCatalog(c.Schema, c.ServerVersion)
 		if err != nil {
 			t.Errorf("%s: BuildCatalog: %v", c.Name, err)
 			continue

@@ -9,7 +9,7 @@ import (
 
 func buildOne(t *testing.T, ddl string) *cache.Catalog {
 	t.Helper()
-	cat, err := BuildCatalog([]cache.SchemaFile{{Path: "s.sql", Content: []byte(ddl)}})
+	cat, err := BuildCatalog([]cache.SchemaFile{{Path: "s.sql", Content: []byte(ddl)}}, "8.4")
 	if err != nil {
 		t.Fatalf("BuildCatalog: %v", err)
 	}
@@ -131,7 +131,7 @@ func TestBuildCatalogRejections(t *testing.T) {
 		{"unparsable", "CREATE TABLE t (id BIGINT;", "unparsable"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := BuildCatalog([]cache.SchemaFile{{Path: "s.sql", Content: []byte(tt.ddl)}})
+			_, err := BuildCatalog([]cache.SchemaFile{{Path: "s.sql", Content: []byte(tt.ddl)}}, "8.4")
 			if err == nil {
 				t.Fatal("want an UnsupportedDDLError")
 			}

@@ -54,10 +54,16 @@ func (e *UnsupportedDDLError) Error() string {
 // (non-NULL default, auto_increment, or generated default).
 //
 // v1 subset: CREATE TABLE, DROP TABLE, and no-op SET statements.
-func BuildCatalog(schema []cache.SchemaFile) (*cache.Catalog, error) {
+//
+// serverVersion is the pinned version: it decides which executable
+// comments (`/*!NNNNN … */`) take effect.
+func BuildCatalog(schema []cache.SchemaFile, serverVersion string) (*cache.Catalog, error) {
 	tables := map[string]*cache.Table{}
 	for _, f := range schema {
-		content := string(f.Content)
+		content, err := serverComments(f.Path, string(f.Content), serverVersion)
+		if err != nil {
+			return nil, err
+		}
 		stmts, err := parseSQL(content)
 		if err != nil {
 			pos := 0
