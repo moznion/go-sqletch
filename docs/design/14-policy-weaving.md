@@ -1298,6 +1298,9 @@ designated name is a hidden read and is refused with `SQLETCH125`; a
 function carries no designated name and stays accepted. The form that can
 be woven is `FROM docs WHERE docs MATCH :q`.
 
+The record of what a view reads (§16.2) holds such a name only where the
+catalog has a relation of that name.
+
 The policy predicate itself may call a table-valued function
 (`{}.tenant_id IN (SELECT j.value FROM json_each(:ids) AS j)`): the check
 that a predicate reads no other relation leaves `Call` names out.
