@@ -111,7 +111,7 @@ func Explain(ctx context.Context, configPath string, queryNames []string, opts E
 	if opts.Enumerate {
 		return explainEnumerate(cfg, queryNames, shapeCap(opts.MaxShapes, enumerateCap), out, errW)
 	}
-	root := cfg.Abs(filepath.Join(filepath.Dir(cfg.Cache.Path), "explain"))
+	root := filepath.Join(derivedRootDir(cfg), "explain")
 	want := map[string]bool{}
 	for _, n := range queryNames {
 		want[n] = true
