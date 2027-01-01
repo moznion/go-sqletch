@@ -437,30 +437,24 @@ func (k nameKeys) unenforced(t *cache.Table) bool {
 }
 
 // tables resolves a written relation name: every catalog table it may
-// denote, and the one among them it must denote (nil when that depends on
-// server configuration). An unqualified name follows Catalog.Lookup's
-// schema preference per spelling. A name that may denote a foreign table
-// (cache.Catalog.ForeignTables, which Tables does not hold) must denote
-// nothing: the search path decides between it and a catalog table of the
-// same name in another schema, and a foreign table enforces no NOT NULL.
-func (k nameKeys) tables(schema, name string) (certain *cache.Table, may []*cache.Table) {
+// denote, and those of which it certainly denotes one (nil when something
+// else can carry the name, or when that depends on server configuration).
+// They are several for an unqualified name that tables of several schemas
+// have: the server's search path decides, which the catalog does not hold. A
+// name that may denote a foreign table (cache.Catalog.ForeignTables, which
+// Tables does not hold) has none for the same reason: a foreign table
+// enforces no NOT NULL.
+func (k nameKeys) tables(schema, name string) (oneOf, may []*cache.Table) {
 	key, schemaKey := k.relMay(name), k.relMay(schema)
 	for i := range k.cat.Tables {
 		t := &k.cat.Tables[i]
-		if k.relMay(t.Name) != key {
-			continue
-		}
-		if schema == "" {
-			if k.cat.Lookup(t.Name) != t {
-				continue
-			}
-		} else if k.relMay(t.Schema) != schemaKey {
+		if k.relMay(t.Name) != key || schema != "" && k.relMay(t.Schema) != schemaKey {
 			continue
 		}
 		may = append(may, t)
 		if k.relMust(t.Name) == k.relMust(name) &&
 			(schema == "" || k.relMust(t.Schema) == k.relMust(schema)) {
-			certain = t
+			oneOf = append(oneOf, t)
 		}
 	}
 	for _, f := range k.cat.ForeignTables {
@@ -468,7 +462,15 @@ func (k nameKeys) tables(schema, name string) (certain *cache.Table, may []*cach
 			return nil, may
 		}
 	}
-	return certain, may
+	return oneOf, may
+}
+
+// only returns the single table of a set, or nil.
+func only(tables []*cache.Table) *cache.Table {
+	if len(tables) != 1 {
+		return nil
+	}
+	return tables[0]
 }
 
 func (k nameKeys) column(t *cache.Table, name string) *cache.Column {
@@ -696,17 +698,25 @@ func srcVerdict(col dialect.ColumnDesc, cat *cache.Catalog,
 // snapshot (information_schema.tables.table_type = 'VIEW'). A base table
 // present in FROM alongside a view that exposes it is exactly the
 // unsound case this kill-switch closes.
+//
+// A name that a table of one schema and a view of another share does not fire
+// it: only PostgreSQL has such names, and it reports a view's columns with the
+// view as their source (design 05 §2b).
 func touchesView(t dialect.Tree, names nameKeys) bool {
 	if names.cat == nil {
 		return false
 	}
 	for _, tr := range t.DeepTables() {
-		if _, may := names.tables(tr.Schema, tr.Name); slices.ContainsFunc(may, func(tbl *cache.Table) bool { return tbl.IsView }) {
+		oneOf, may := names.tables(tr.Schema, tr.Name)
+		if slices.ContainsFunc(may, isView) &&
+			(len(oneOf) < 2 || !slices.ContainsFunc(oneOf, func(tbl *cache.Table) bool { return !tbl.IsView })) {
 			return true
 		}
 	}
 	return false
 }
+
+func isView(t *cache.Table) bool { return t.IsView }
 
 // inSkeleton reports whether a rendered offset lies in skeleton text:
 // covered by NO fragment. Fragments carry every conditional emission
@@ -989,9 +999,9 @@ func collectPresence(t dialect.Tree, env cteEnv,
 		if hidden {
 			continue
 		}
-		certain, may := names.tables(rel.Schema, rel.Table)
+		oneOf, may := names.tables(rel.Schema, rel.Table)
 		if len(ctes) > 0 {
-			certain = nil
+			oneOf = nil
 		}
 		for _, tbl := range may {
 			p := present[tbl.OID]
@@ -1000,7 +1010,9 @@ func collectPresence(t dialect.Tree, env cteEnv,
 				present[tbl.OID] = p
 			}
 			p.count++
-			if tbl == certain {
+			// A column that reports tbl as its source settles which of them
+			// the name denotes.
+			if slices.Contains(oneOf, tbl) {
 				p.granted = true
 			}
 			if nullExt || rel.NullableSide {
@@ -1016,7 +1028,7 @@ func collectPresence(t dialect.Tree, env cteEnv,
 			}
 		}
 		if top {
-			res.add(rel, certain, may)
+			res.add(rel, only(oneOf), may)
 			res.opaque = res.opaque || len(may) == 0
 		}
 	}

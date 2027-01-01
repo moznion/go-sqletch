@@ -300,6 +300,11 @@ What this means in practice:
   `count("any")`). Every call under that name is then nullable, the
   `pg_catalog.`-qualified one included. Give the function another name
   to get the builtin's verdict back.
+- **PostgreSQL tables of one name in two schemas**: `search_path` decides
+  which one `users` reads, and sqletch does not know it. `max(u.score)` over
+  such a table is nullable, and `u.score IS NOT NULL` does not make the column
+  non-null. Write the schema: `public.users AS u`. Plain columns are not
+  affected.
 - **PostgreSQL `NOT NULL … NOT VALID`** (PostgreSQL 18): a constraint
   added with `NOT VALID` does not check the rows that were there, so the
   column stays nullable until `ALTER TABLE … VALIDATE CONSTRAINT` is in

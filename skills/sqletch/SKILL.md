@@ -354,6 +354,8 @@ filtered, err := q.FilterUsers(ctx,
     `NATURAL` join merges: give each table its own alias and qualify columns
   - a plain column beside an aggregate without `GROUP BY` (MySQL, SQLite):
     add the `GROUP BY`
+  - `max(x)` and other aggregates, or a column under `IS NOT NULL`, over a table
+    whose name exists in two schemas (PostgreSQL): write `public.users`
   - a column renamed inside a derived table or CTE (MySQL), or by an alias
     list such as `members AS m(k, org)` (PostgreSQL): rename it in the
     outermost select list instead

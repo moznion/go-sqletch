@@ -173,10 +173,10 @@ func (o *outerReads) exposes(rel dialect.RelRef, l *level, name string) (may, mu
 		}
 		return o.outputs(ctes[0].def.Tree, ctes[0].def.Columns, name)
 	}
-	certain, tables := k.tables(rel.Schema, rel.Table)
+	oneOf, tables := k.tables(rel.Schema, rel.Table)
 	for _, t := range tables {
 		if k.column(t, name) != nil {
-			may, must = true, must || t == certain
+			may, must = true, must || slices.Contains(oneOf, t)
 		}
 	}
 	return may, must && (rel.Schema != "" || k.anySchema(rel.Table, name))

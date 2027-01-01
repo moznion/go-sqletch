@@ -869,6 +869,88 @@ SELECT min(o.id) AS lo, now() AS at FROM orgs AS o GROUP BY o.id;
 	}
 }
 
+// TestNullabilitySearchPath: search_path decides which of two tables of one
+// name an unqualified name reads. Here it is app's, not public's.
+func TestNullabilitySearchPath(t *testing.T) {
+	const drop = "DROP SCHEMA IF EXISTS app CASCADE"
+	const schema = drop + `;
+CREATE SCHEMA app;
+CREATE TABLE users (id bigint PRIMARY KEY, team bigint NOT NULL, score bigint NOT NULL);
+CREATE TABLE app.users (id bigint PRIMARY KEY, team bigint NOT NULL, score bigint);
+CREATE TABLE teams (id bigint PRIMARY KEY);
+CREATE TABLE squads (id bigint PRIMARY KEY);
+CREATE VIEW app.squads AS SELECT s.id FROM teams AS t LEFT JOIN public.squads AS s ON s.id = t.id;
+SET search_path = app, public;
+`
+	const seed = `
+INSERT INTO public.users VALUES (1, 1, 1);
+INSERT INTO app.users VALUES (1, 1, NULL);
+INSERT INTO teams VALUES (1), (2);
+INSERT INTO public.squads VALUES (1);`
+	runNullSoundCases(t, schema, seed, []nullSoundCase{
+		{
+			name: "strict_aggregate",
+			src: `-- name: Top :many
+SELECT u.team, max(u.score) AS top FROM users AS u GROUP BY u.team;
+`,
+			note:    "max reads app.users.score; public.users.score is NOT NULL",
+			null:    "top",
+			notNull: "team",
+		},
+		{
+			name: "null_extended_beside_the_qualified_table",
+			src: `-- name: Beside :many
+SELECT a.id AS aid, u.id AS uid FROM app.users AS a LEFT JOIN users AS u ON u.id = a.id + 99;
+`,
+			note: "both relations are app.users, and only the clean one names it with its schema",
+			null: "uid",
+		},
+		{
+			name: "filter_on_the_other_table",
+			src: `-- name: Filtered :many
+SELECT p.score FROM users AS u JOIN teams AS t ON t.id = u.team LEFT JOIN public.users AS p ON p.id = u.id + 99 WHERE u.team IS NOT NULL;
+`,
+			note: "the filter is on app.users, the column is public.users'",
+			null: "score",
+		},
+		{
+			name: "poisoned_through_the_unqualified_name",
+			src: `-- name: Poisoned :many
+SELECT a.id AS aid, d.id AS did FROM app.users AS a CROSS JOIN (SELECT u.id FROM users AS u GROUP BY GROUPING SETS ((u.id), ())) AS d;
+`,
+			note: "the grouping sets null app.users.id",
+			null: "did",
+		},
+		{
+			name: "plain_columns_keep_their_verdict",
+			src: `-- name: Plain :many
+SELECT u.id, u.score FROM users AS u;
+`,
+			note:    "positive: PostgreSQL names the source table of a plain column",
+			null:    "score",
+			notNull: "id",
+		},
+		{
+			name: "a_view_and_a_table_of_one_name",
+			src: `-- name: ViewOrTable :many
+SELECT s.id AS sid, p.id AS pid, t.id AS tid FROM squads AS s CROSS JOIN public.squads AS p CROSS JOIN teams AS t;
+`,
+			note:    "squads is the view, which null-extends public.squads; PostgreSQL names the view as the source",
+			null:    "sid",
+			notNull: "tid",
+		},
+		{
+			name: "qualified_aggregate",
+			src: `-- name: Qualified :many
+SELECT max(p.score) AS top, NULLIF(1, 1) AS n FROM public.users AS p GROUP BY p.team;
+`,
+			note:    "positive: a name with its schema is certain",
+			null:    "n",
+			notNull: "top",
+		},
+	}, drop)
+}
+
 // TestNullabilityBuiltinOverload_SystemSchema: a superuser's schema file
 // can define the function in pg_catalog itself, where the schema says
 // nothing about who wrote it. min(boolean) is no builtin (PostgreSQL has
