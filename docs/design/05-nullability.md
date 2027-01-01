@@ -434,11 +434,14 @@ strict-aggregate verdict too). `count` is exempt: `count("any")` takes
 every argument, so the function is found before the field is tried.
 `TestNullabilityFieldCall` executes these on PostgreSQL.
 
-MySQL and SQLite record nothing. MySQL resolves an unqualified call to
-the builtin even when the default database holds a stored function of
-that name; the stored function needs its schema qualifier, and a
-qualified call has no `FuncName`
-(`TestMySQLStoredFunctionNeverShadowsBuiltin`). SQLite has no SQL
+MySQL and SQLite record nothing. On MySQL the spelling of a call says
+whether it can invoke a stored function of a builtin's name. It can when the
+name has a schema, when it is quoted (`` `now`() ``), and, for `count` and
+`now`, when anything stands between the name and the parenthesis
+(`count (x)`); `coalesce (x, 1)` is always the builtin. Such a call has no
+`FuncName` and is not total (`builtinCall`,
+`TestMySQLStoredFunctionNeverShadowsBuiltin`). The analysis assumes the default
+`sql_mode`, like the rest of sqletch (design 06 §2.1). SQLite has no SQL
 statement that defines a function.
 
 ## 2c. Aggregates without GROUP BY

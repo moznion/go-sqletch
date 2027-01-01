@@ -1738,11 +1738,11 @@ func TestMySQLNullabilitySoundnessAdversarial(t *testing.T) {
 	}
 }
 
-// TestMySQLStoredFunctionNeverShadowsBuiltin: MySQL resolves an
-// unqualified call to the builtin even when the default database holds a
-// stored function of the same name (the stored one needs its schema
-// qualifier, and a qualified call has no FuncName). So the count/now/max
-// verdicts need no record of user functions there.
+// TestMySQLStoredFunctionNeverShadowsBuiltin: MySQL resolves a call in a
+// builtin's own spelling to the builtin even when the default database holds a
+// stored function of the same name, and every other spelling (a qualified or
+// quoted name, a space after count) to the stored one. So the verdicts need no
+// record of user functions there, only the spelling.
 func TestMySQLStoredFunctionNeverShadowsBuiltin(t *testing.T) {
 	// The dev database user may create a stored function only when the
 	// server trusts function creators, so this test always starts its own
@@ -1765,6 +1765,7 @@ func TestMySQLStoredFunctionNeverShadowsBuiltin(t *testing.T) {
 			"CREATE TABLE orgs (id bigint PRIMARY KEY, name varchar(64) NOT NULL);\n" +
 				"CREATE FUNCTION `count` (x bigint) RETURNS bigint DETERMINISTIC RETURN NULL;\n" +
 				"CREATE FUNCTION `now` () RETURNS datetime DETERMINISTIC RETURN NULL;\n" +
+				"CREATE FUNCTION `coalesce` (x bigint, y bigint) RETURNS bigint DETERMINISTIC RETURN NULL;\n" +
 				"CREATE FUNCTION `max` (x varchar(64)) RETURNS varchar(64) DETERMINISTIC RETURN NULL;\n"},
 	})
 	if err != nil {
@@ -1803,7 +1804,9 @@ func TestMySQLStoredFunctionNeverShadowsBuiltin(t *testing.T) {
 -- @column n: bigint
 -- @column at: datetime
 -- @column m: varchar
-SELECT count(o.id) AS n, now() AS at, max(o.name) AS m FROM orgs AS o GROUP BY o.id;
+-- @column c: bigint
+-- @column cs: bigint
+SELECT count(o.id) AS n, now() AS at, max(o.name) AS m, coalesce(NULL, 1) AS c, coalesce (NULL, 1) AS cs FROM orgs AS o GROUP BY o.id;
 `)
 	rs, err := ast.Renderings(mysql.Profile{}, q)
 	if err != nil {
@@ -1833,6 +1836,44 @@ SELECT count(o.id) AS n, now() AS at, max(o.name) AS m FROM orgs AS o GROUP BY o
 		if v.Value() == nil {
 			t.Errorf("column %d %q returned NULL: a stored function shadowed the builtin", i, desc.Columns[i].Name)
 		}
+	}
+
+	// Every other spelling calls the stored function, which returns NULL.
+	q = compileMySQL(t, `-- name: Stored :many
+-- @column a: bigint
+-- @column b: bigint
+-- @column c: datetime
+-- @column d: bigint
+SELECT count (o.id) AS a, `+"`count`(o.id) AS b, `now`() AS c, `coalesce`(o.id, 1) AS d"+` FROM orgs AS o;
+`)
+	rs, err = ast.Renderings(mysql.Profile{}, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stmts := []string{rs[0].SQL, "SELECT " + qual + "`coalesce`(o.id, 1) AS d, " + db + ".coalesce(o.id, 1) AS e FROM orgs AS o"}
+	for _, sql := range stmts {
+		desc, err := oracle.Describe(ctx, sql)
+		if err != nil {
+			t.Fatalf("describe %s: %v", sql, err)
+		}
+		tree, err := mysql.Frontend{}.Parse(sql)
+		if err != nil {
+			t.Fatal(err)
+		}
+		verdict := nullability.Analyze(mysql.Profile{}, tree, ast.Rendering{SQL: sql}, desc, cat, nil)
+		out, err := conn.Execute(sql)
+		if err != nil {
+			t.Fatalf("execute %s: %v", sql, err)
+		}
+		for i, v := range out.Values[0] {
+			if v.Value() != nil {
+				t.Errorf("%s: column %q returned %v, want the stored function's NULL", sql, desc.Columns[i].Name, v.Value())
+			}
+			if !verdict[i] {
+				t.Errorf("SOUNDNESS VIOLATION: %s: column %q claimed non-nullable but execution returned NULL", sql, desc.Columns[i].Name)
+			}
+		}
+		out.Close()
 	}
 }
 
