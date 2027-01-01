@@ -1304,6 +1304,10 @@ The record is made only when a MERGE table exists, so other MySQL catalogs
 keep their bytes, and a MySQL catalog without `Inheritance` is read as one
 without MERGE tables.
 
+Nullability does not read this record. MySQL opens no MERGE table with a
+member that allows NULL in a column the MERGE table declares `NOT NULL`,
+so a `NOT NULL` of the MERGE table holds for the members' rows too.
+
 The native catalog builder refuses such a table in the schema files
 (`SQLETCH215`): it accepts only the engines that store their own rows, and
 no `UNION` option.

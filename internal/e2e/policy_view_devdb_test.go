@@ -312,3 +312,22 @@ CREATE VIEW all_audit_v AS SELECT id, action FROM all_audit;
 	schema = strings.Replace(schema, "id BIGINT PRIMARY KEY, tenant_id", "id BIGINT NOT NULL, KEY (id), tenant_id", 1)
 	runPolicyViewCLI(t, ctx, "mysql", "8.4", dsn, "bigint", schema, "all_audit", "all_audit_v")
 }
+
+// MySQL opens no MERGE table whose member allows NULL where the MERGE
+// table does not: the analyzer trusts the MERGE table's NOT NULL for that
+// reason (design 14 §11.51).
+func TestMySQLMergeTableRefusesNullableMember(t *testing.T) {
+	conn, _ := acquireMySQL(t)
+	for _, s := range []string{
+		"CREATE TABLE mm_null (id BIGINT NULL, KEY (id)) ENGINE=MyISAM",
+		"CREATE TABLE mm_all (id BIGINT NOT NULL, KEY (id)) ENGINE=MERGE UNION=(mm_null)",
+	} {
+		if _, err := conn.Execute(s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
+	defer func() { _, _ = conn.Execute("DROP TABLE mm_all, mm_null") }()
+	if _, err := conn.Execute("SELECT id FROM mm_all"); err == nil || !strings.Contains(err.Error(), "1168") {
+		t.Errorf("SELECT from the MERGE table: %v, want ERROR 1168", err)
+	}
+}
