@@ -7,6 +7,7 @@ package mysql
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/moznion/go-sqletch/internal/dialect"
 )
@@ -19,6 +20,7 @@ var (
 	_ dialect.InEmpty                = Profile{}
 	_ dialect.CaseInsensitiveIdents  = Profile{}
 	_ dialect.PipesOr                = Profile{}
+	_ dialect.IntervalQuantity       = Profile{}
 	_ dialect.ReservedClauseKeywords = Profile{}
 	_ dialect.CTEReferenceScope      = Profile{}
 	_ dialect.NamedProvenance        = Profile{}
@@ -47,6 +49,19 @@ func (Profile) CaseInsensitiveIdents() bool { return true }
 // looser than AND. With PIPES_AS_CONCAT it is concatenation instead;
 // treating it as OR-class then costs only a redundant wrap.
 func (Profile) PipesOr() bool { return true }
+
+// IntervalUnit reports the keywords that end the quantity of an INTERVAL
+// (TiDB grammar: `INTERVAL Expression TimeUnit`).
+func (Profile) IntervalUnit(up string) bool {
+	switch strings.TrimPrefix(up, "SQL_TSI_") {
+	case "MICROSECOND", "SECOND", "MINUTE", "HOUR", "DAY", "WEEK", "MONTH", "QUARTER", "YEAR",
+		"SECOND_MICROSECOND", "MINUTE_MICROSECOND", "MINUTE_SECOND",
+		"HOUR_MICROSECOND", "HOUR_SECOND", "HOUR_MINUTE",
+		"DAY_MICROSECOND", "DAY_SECOND", "DAY_MINUTE", "DAY_HOUR", "YEAR_MONTH":
+		return true
+	}
+	return false
+}
 
 // CTEReferenceScope reports that MySQL resolves a CTE's body in the scope
 // of each reference (TestNullabilityNameFold_MySQL*).

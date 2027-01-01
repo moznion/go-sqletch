@@ -302,7 +302,8 @@ func looseOrOperator(tok dialect.Token, up string, dotted, pipesOr bool) bool {
 // region (a WHERE clause or one join's ON expression) of a template's
 // item stream: its depth-0 AND-separated conjunct segments in
 // normalized token form, whether a depth-0 OR-class operator (OR, XOR,
-// MySQL's `||` — see looseOrOperator) is present (segment
+// MySQL's `||` — see looseOrOperator — or an AND that an INTERVAL's
+// quantity may own, see andSplits) is present (segment
 // matching would mis-model precedence, and an appended conjunct would
 // bind below the OR — the caller must wrap), and the clause's extent.
 // "Depth 0" means outside every parenthesis AND every CASE … END
@@ -325,6 +326,31 @@ type segCollector struct {
 	cur []conjTok
 	// between counts the BETWEENs whose own AND has not been read yet.
 	between int
+	// intervals counts the INTERVALs whose unit has not been read yet, on
+	// a dialect with an interval profile (nil elsewhere).
+	intervals int
+	interval  dialect.IntervalQuantity
+}
+
+func newSegCollector(profile dialect.LexerProfile) *segCollector {
+	c := &segCollector{cs: clauseScan{lexOK: true, start: -1, end: -1}}
+	c.interval, _ = profile.(dialect.IntervalQuantity)
+	return c
+}
+
+// operand records an undotted depth-0 identifier, outside every CASE,
+// that changes what a following AND means. A unit in operand position is
+// a column (`INTERVAL day DAY`).
+func (c *segCollector) operand(up string, expectOperand bool) {
+	switch {
+	case up == "BETWEEN":
+		c.between++
+	case c.interval == nil:
+	case up == "INTERVAL":
+		c.intervals++
+	case c.intervals > 0 && !expectOperand && c.interval.IntervalUnit(up):
+		c.intervals--
+	}
 }
 
 // andSplits reports whether a depth-0 AND separates two conjuncts. The
@@ -333,7 +359,16 @@ type segCollector struct {
 // segment split off there would be credited as a conjunct it is not. A
 // count that is too high (a PostgreSQL column named between) only joins
 // segments, which credits less.
+//
+// An AND before the unit of an INTERVAL can belong to the quantity:
+// `t < n - INTERVAL 1 AND o.t = :t AND 1 DAY` is one comparison. It is
+// then no boundary either, and since an interval that is thought open can
+// be a closed one (MySQL's function INTERVAL(…)), the clause is treated
+// like one with an OR: nothing in it is credited and it gets wrapped.
 func (c *segCollector) andSplits() bool {
+	if c.intervals > 0 {
+		c.cs.hasOR = true
+	}
 	if c.between > 0 {
 		c.between--
 		return false
@@ -399,7 +434,7 @@ type exprScan struct {
 // not fed): an operand is expected first.
 func newExprScan(profile dialect.LexerProfile) *exprScan {
 	return &exprScan{
-		col:           &segCollector{cs: clauseScan{lexOK: true, start: -1, end: -1}},
+		col:           newSegCollector(profile),
 		expectOperand: true,
 		pipesOr:       dialect.PipesAreOr(profile),
 		profile:       profile,
@@ -442,9 +477,7 @@ func (e *exprScan) step(tok dialect.Token, up string, abs int, depth0, dotted, p
 			e.col.flush()
 			return true
 		}
-		if up == "BETWEEN" {
-			e.col.between++
-		}
+		e.col.operand(up, e.expectOperand)
 	}
 	if depth0 && !e.cases.inCase() && looseOrOperator(tok, up, dotted, e.pipesOr) {
 		e.col.cs.hasOR = true
@@ -638,7 +671,8 @@ type joinOnResult struct {
 //     with swapped operands, which can exchange the locations of two
 //     occurrences of one table).
 func joinOn(profile dialect.LexerProfile, q *template.QueryTemplate, relOff int, ownJoin dialect.JoinType) joinOnResult {
-	res := joinOnResult{cs: clauseScan{lexOK: true, start: -1, end: -1}}
+	col := newSegCollector(profile)
+	res := joinOnResult{cs: col.cs}
 	startItem := -1
 	for i, it := range q.Items {
 		if s, ok := it.(*template.Skeleton); ok &&
@@ -652,7 +686,6 @@ func joinOn(profile dialect.LexerProfile, q *template.QueryTemplate, relOff int,
 		return res
 	}
 
-	col := &segCollector{cs: res.cs}
 	depth := 0
 	inOn := false
 	// crossedJoin records the first join keyword crossed before the ON
@@ -895,9 +928,7 @@ func joinOn(profile dialect.LexerProfile, q *template.QueryTemplate, relOff int,
 					if !expectOperand && startsJoin(profile, up, src, tok.End) || endsClause(profile, up, expectOperand) {
 						return finish()
 					}
-					if up == "BETWEEN" {
-						col.between++
-					}
+					col.operand(up, expectOperand)
 				}
 			}
 			if inOn {

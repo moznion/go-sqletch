@@ -530,6 +530,11 @@ var hiddenReadsMySQL = []string{
 	"DO " + hiddenCount,
 	"HANDLER orders OPEN",
 	"TRUNCATE orders",
+	"SELECT h.secret AS s0 FROM orders AS h WHERE '2020-01-01' < NOW() - INTERVAL 1 AND h.tenant_id = :tid AND 1 DAY",
+	"SELECT h.secret AS s0 FROM acc AS a LEFT JOIN orders AS h ON '2020-01-01' < NOW() - INTERVAL 1 AND h.tenant_id = :tid AND 1 DAY",
+	"SELECT h.secret AS s0 FROM orders AS h WHERE '2020-01-01' < NOW() - INTERVAL 1 OR h.v = 1 DAY",
+	"SELECT h.secret AS s0 FROM orders AS h WHERE '2020-01-01' < NOW() - INTERVAL h.v DAY AND h.tenant_id = :tid",
+	"DELETE FROM orders WHERE '2020-01-01' < NOW() - INTERVAL 1 AND orders.tenant_id = :tid AND 1 DAY",
 }
 
 // hiddenReadsSQLite adds SQLite-only positions and spellings.

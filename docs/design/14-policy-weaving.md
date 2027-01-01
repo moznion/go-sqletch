@@ -1319,6 +1319,25 @@ there does not see an OR behind it.
 Pinned by `join_word_call_test.go` and, by execution, by the entries for
 these forms in `hiddenReadsPostgres`.
 
+### 11.18 An AND inside an INTERVAL's quantity is no conjunct boundary
+
+MySQL takes a whole expression between INTERVAL and its unit:
+`t < NOW() - INTERVAL 1 AND o.tenant_id = :t AND 1 DAY` is one
+comparison, and the tenant comparison in it scopes nothing. The clause
+readers count the INTERVALs whose unit has not been read yet
+(`segCollector.intervals`; the units come from
+`dialect.IntervalQuantity`, which only the MySQL profile implements). An
+AND read while one is open sets the OR flag of §11.7: nothing in the
+clause is credited and it is wrapped when it is woven. An interval that is
+wrongly counted as open, such as MySQL's function `INTERVAL(a, b, c)`,
+costs a redundant conjunct.
+
+A unit closes the interval only in operator position: in `INTERVAL day
+DAY` the first word is a column.
+
+Pinned by `interval_quantity_test.go` and, by execution, by the INTERVAL
+entries of `hiddenReadsMySQL`.
+
 ## 12. Mandatory acknowledgment (`require_annotation`)
 
 **Status: settled 2026-09-16 (D7).** §6.2 made *disabling* a policy
