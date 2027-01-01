@@ -1,3 +1,5 @@
+//go:build spike
+
 package main
 
 import (

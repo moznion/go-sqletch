@@ -1,3 +1,5 @@
+//go:build spike
+
 // Command wasm-oracle is the v0.4 spike mandated by
 // docs/design/08-later-phases.md: boot libpglite's WASI build of
 // PostgreSQL 16 in-process under wazero, expose its file-transport
@@ -8,7 +10,7 @@
 //
 // Usage:
 //
-//	go run ./spike/wasm-oracle [-dir <workdir>]
+//	go run -tags spike ./spike/wasm-oracle [-dir <workdir>]
 //
 // The libpglite WASI bundle (~14 MB, PostgreSQL 16 + a pre-initdb'd
 // data directory) is downloaded into the workdir on first run from
