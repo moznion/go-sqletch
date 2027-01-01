@@ -293,16 +293,18 @@ header and whose directory no current target writes into.
   YAML merge (`<<`) count. Its targets are resolved, and their
   directories are not left over. When such a config cannot be loaded or
   resolved, or a YAML file cannot be read, the run warns at that file and
-  reports no package of no target. The other configs are read only when
-  there is a file in question.
+  reports no package of no target. The warning gives the diagnostic's code
+  only, because its text can quote a file that the other config names. The
+  other configs are read only when there is a file in question.
 - **Not searched:** hidden directories, `vendor`, `node_modules`,
   `testdata`, the cache directory, directories with a `go.mod` or a
   `sqletch.yaml` of their own, anything behind a symlink, and what the
   user has no permission to read.
 - **Bounds.** A YAML file larger than a config may be (256 KiB) is no
   config. Above 200,000 files and directories the search stops with a
-  warning. All reads go through an `os.Root` of the project directory,
-  except that another config is loaded like the run's own.
+  warning. A directory is listed whole before its entries are counted. All
+  reads go through an `os.Root` of the project directory, except that
+  another config is loaded like the run's own.
 - **Not found:** leftovers in the places above, and files whose name or
   first line was changed.
 - **Found by mistake:**

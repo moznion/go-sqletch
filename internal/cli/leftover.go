@@ -229,7 +229,9 @@ func otherConfigDirs(root *os.Root, rel, file string) (dirs []os.FileInfo, why s
 	}
 	for _, d := range diags {
 		if d.Severity == diagnostics.Error {
-			return nil, fmt.Sprintf("a sqletch config that cannot be used: %s: %s", d.Code, d.Message)
+			// Not the message: it can quote a file that this config names,
+			// and the user did not select this config.
+			return nil, fmt.Sprintf("a sqletch config that cannot be used (%s); `sqletch check --config %s` shows why", d.Code, file)
 		}
 	}
 	return nil, ""

@@ -231,6 +231,39 @@ func TestLeftover_BrokenSecondConfig(t *testing.T) {
 	}
 }
 
+// The user did not select the other config, so the warning names it, the
+// code and the command that shows the rest. The diagnostic itself can quote
+// a file: server_version_file names one here.
+func TestLeftover_BrokenSecondConfigIsNotQuoted(t *testing.T) {
+	cfg := writeFanOutProject(t, oneTarget("app/signin/queries/q.sql", "gen"))
+	mustGenerate(t, cfg)
+	put(t, cfg.Dir, "private.txt", "not a version")
+	other := put(t, cfg.Dir, "other.yaml", "version: 1\ndialect: mysql\nserver_version_file: private.txt\n"+
+		"schema: {files: [db/schema.sql]}\n"+oneTarget("app/signup/queries/q.sql", "gen-b"))
+	put(t, cfg.Dir, "old/db.gen.go", generatedHeader)
+
+	_, diags := config.Load(other)
+	if len(diags) != 1 || !strings.Contains(diags[0].Message, "not a version") {
+		t.Fatalf("the config's own diagnostic does not quote the file: %+v", diags)
+	}
+	_, warns, res := findings(t, cfg, ModeCheck)
+	wantFiles(t, "warnings", warns, "other.yaml")
+	for _, d := range res.Diags {
+		if d.Code != diagnostics.CodeGeneratedStale {
+			continue
+		}
+		text := d.Message + d.Hint
+		if strings.Contains(text, "not a version") {
+			t.Errorf("the warning quotes the file: %s", text)
+		}
+		for _, want := range []string{"other.yaml", string(diags[0].Code), "sqletch check --config " + other} {
+			if !strings.Contains(text, want) {
+				t.Errorf("no %q in the warning: %s", want, text)
+			}
+		}
+	}
+}
+
 // Which files and directories the search looks at.
 func TestLeftover_WhereItLooks(t *testing.T) {
 	for _, tc := range []struct {
