@@ -1,6 +1,7 @@
 {
   "format": 2,
   "schema_fp": "44d17665cce4d5e44dd2b14be8d402361f288d230137214fecd7edfd2848536f",
+  "inheritance": 1,
   "tables": [
     {
       "schema": "sqletch",
