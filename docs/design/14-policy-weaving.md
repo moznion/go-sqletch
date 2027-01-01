@@ -1308,6 +1308,15 @@ carve-out, §14.1). A `{}` in a comment is substituted and counts: it keeps
 the conjunct in the `ON` clause of an outer join.
 Validate, Weave and Enforce all take the bound text from `bind`.
 
+### 11.32 No engine placeholder in a predicate
+
+Validate refuses an engine placeholder in a predicate (`$1`, `?`, and
+SQLite's `?1`, `$x`, `@x`, `:1`) with `SQLETCH303`. It would be numbered
+together with the query's own binds: in `h.tenant_id = $1 AND h.id > $1`
+the caller's `after` value selects the tenant. MySQL's `@x` is a session
+variable, no placeholder, and stays legal. The scanner refuses the same
+tokens in a template (`KindPositionalParam`).
+
 ## 12. Mandatory acknowledgment (`require_annotation`)
 
 **Status: settled 2026-09-16 (D7).** §6.2 made *disabling* a policy
