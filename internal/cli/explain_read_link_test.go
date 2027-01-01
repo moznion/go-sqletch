@@ -68,3 +68,24 @@ func TestExplain_LinkOfAnotherQueryIsIgnored(t *testing.T) {
 		t.Errorf("want both targets, got:\n%s", out.String())
 	}
 }
+
+// A linked directory inside the tree is not entered: what lies behind it
+// is not printed.
+func TestExplain_LinkedDirectoryIsNotEntered(t *testing.T) {
+	cfg := writeFanOutProject(t, "")
+	mustGenerate(t, cfg)
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "Q.json"), []byte(`{"name":"OutsideQuery"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(cfg.Dir, ".sqletch", "explain", "other")); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	var out, errW bytes.Buffer
+	if code := Explain(context.Background(), cfg.Path, nil, ExplainOptions{}, &out, &errW); code != ExitOK {
+		t.Fatalf("exit %d: %s", code, errW.String())
+	}
+	if strings.Contains(out.String(), "OutsideQuery") || !strings.Contains(out.String(), "SearchUsers") {
+		t.Errorf("got:\n%s", out.String())
+	}
+}

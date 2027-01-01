@@ -191,6 +191,7 @@ the target path as a heading when more than one target is present.
 It reads through the same anchor and writes no links itself, so a symlink
 on the way to the tree, or in place of a file it would print, is an
 `SQLETCH306` error and is not read.
+A linked directory inside the tree is not entered.
 
 **Stale cleanup** (`generate` only, settled with the owner 2026-09):
 after writing a target, any `*.gen.go` in its directory that this run
