@@ -12,6 +12,7 @@ import (
 
 	"github.com/moznion/go-sqletch/internal/cache"
 	"github.com/moznion/go-sqletch/internal/dialect"
+	"github.com/moznion/go-sqletch/runtime"
 )
 
 // CatalogSchemaName is the schema name stamped on natively-built
@@ -53,10 +54,12 @@ func (e *UnsupportedDDLError) Error() string {
 // spellings, HasDefault mirrors the snapshot query's predicate
 // (non-NULL default, auto_increment, or generated default).
 //
-// v1 subset: CREATE TABLE, DROP TABLE, and no-op SET statements.
+// v1 subset: CREATE TABLE, DROP TABLE, and SET statements that do not change
+// how the server parses the others (schemaModes).
 func BuildCatalog(schema []cache.SchemaFile) (*cache.Catalog, error) {
 	tables := map[string]*cache.Table{}
 	var database oneDatabase
+	var modes schemaModes
 	for _, f := range schema {
 		content := string(f.Content)
 		stmts, err := parseSQL(content)
@@ -109,7 +112,13 @@ func BuildCatalog(schema []cache.SchemaFile) (*cache.Catalog, error) {
 					delete(tables, tn.Name.O)
 				}
 			case *ast.SetStmt:
-				// Session/variable statements have no catalog effect.
+				// Only a mode that changes the parse of the later statements has
+				// an effect on the catalog.
+				if !modes.apply(s) {
+					return nil, &UnsupportedDDLError{File: f.Path, Pos: pos,
+						Msg: "SET sql_mode to a value that has, or may have, a mode under which the server parses the later statements differently (" +
+							strings.Join(runtime.MySQLParseModes(), ", ") + "); write the schema for the default sql_mode and remove the mode"}
+				}
 			default:
 				return nil, &UnsupportedDDLError{File: f.Path, Pos: pos,
 					Msg: unsupportedMsg(stmtLabel(stmt))}

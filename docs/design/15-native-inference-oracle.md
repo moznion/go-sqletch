@@ -194,6 +194,13 @@ v1 subset:
   `NotNull`, as MySQL does implicitly).
 - `DROP TABLE IF EXISTS`, `SET`, and other statements with no catalog
   effect in a fresh schema: ignored.
+- `SET sql_mode` is fail-closed when the value has a mode of
+  `runtime.MySQLParseModes`, or when its modes are not certain: the builder
+  parses every statement under the default `sql_mode`. Literals, `DEFAULT`,
+  `@@sql_mode`, a user variable that got one of these, and `IFNULL` of them
+  are certain, which
+  covers the save and restore of a dump (`schemaModes`). The server backend
+  refuses such a session with SQLETCH206 (design 04 §2.3).
 - `CREATE TABLE` and `DROP TABLE` must name their tables in one database,
   and a name without one is in `sqletch`. A second database is fail-closed,
   because its tables are not the ones of the same names in the first.

@@ -102,7 +102,8 @@ The discipline, relative to the server backend:
 - **Schema files must be plain DDL**: `CREATE TABLE`, `DROP TABLE`,
   and `SET` statements only. `ALTER TABLE`, views, generated columns,
   spatial columns, and tables of a second database (`archive.users` beside `users`) are
-  refused (`SQLETCH215`) — consolidate migrations into a
+  refused (`SQLETCH215`), and so is a `SET sql_mode` that changes how MySQL
+  parses (`ANSI_QUOTES`, `NO_BACKSLASH_ESCAPES`, …) or whose value is computed — consolidate migrations into a
   dump, or use the server backend.
 - **Expression result columns** (`count(*)`, arithmetic, `concat`)
   need an `AS` alias *and* a `-- @column alias: type` annotation
