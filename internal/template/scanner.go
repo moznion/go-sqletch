@@ -923,17 +923,25 @@ var constructVocab = map[string]bool{
 }
 
 // matchConstruct reports whether src[pos:] starts a template construct.
-// Returns the construct name and the offset just past it.
+// Returns the construct name and the offset just past it. A construct
+// name that goes on as an identifier (`@end_date`, `@in1`, `@end.x`) is
+// none: it names a MySQL variable, which the lexer profile reads.
 func matchConstruct(src []byte, pos int) (string, int) {
 	i := pos + 1
 	for i < len(src) && ((src[i] >= 'a' && src[i] <= 'z') || src[i] == '-') {
 		i++
 	}
 	name := string(src[pos+1 : i])
-	if !constructVocab[name] {
+	if !constructVocab[name] || i < len(src) && continuesName(src[i]) {
 		return "", pos
 	}
 	return name, i
+}
+
+// continuesName reports whether c can go on a name in a lexer profile.
+func continuesName(c byte) bool {
+	return c == '_' || c == '$' || c == '.' || c >= 0x80 ||
+		(c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }
 
 func (fs *fileScan) handleConstruct(name string, pos, nameEnd int) int {

@@ -80,14 +80,37 @@ func qualifies(profile dialect.LexerProfile, src []byte, end int) bool {
 // withinGroup recognizes the GROUP of an ordered-set aggregate,
 // `f(…) WITHIN GROUP (ORDER BY …)`, which ends no clause. PostgreSQL
 // accepts one in the WHERE of a sublink in a HAVING, over the outer
-// query's columns. A column named within stands in operand position.
+// query's columns. A column named within stands in operand position; the
+// scan does not see that behind every operator (`AT TIME ZONE within
+// GROUP BY …`), so the parenthesis behind GROUP decides.
 type withinGroup struct{ after bool }
 
-// isGroup consumes one identifier and reports whether it is that GROUP.
-func (w *withinGroup) isGroup(up string, expectOperand, dotted bool) bool {
+// isGroup consumes one identifier and reports whether it is that GROUP;
+// paren is groupOpensParen of the identifier.
+func (w *withinGroup) isGroup(up string, expectOperand, dotted, paren bool) bool {
 	was := w.after
 	w.after = up == "WITHIN" && !expectOperand && !dotted
-	return was && up == "GROUP"
+	return was && up == "GROUP" && paren
+}
+
+// groupOpensParen reports whether the word up, which ends at src[end],
+// is GROUP directly before an opening parenthesis.
+func groupOpensParen(profile dialect.LexerProfile, src []byte, up string, end int) bool {
+	if up != "GROUP" {
+		return false
+	}
+	for {
+		tok, err := profile.NextToken(src, end)
+		if err != nil {
+			return false
+		}
+		switch tok.Kind {
+		case dialect.KindWhitespace, dialect.KindLineComment, dialect.KindBlockComment:
+			end = tok.End
+			continue
+		}
+		return tok.Kind == dialect.KindLParen
+	}
 }
 
 // caseNest tracks CASE … END nesting at a clause's own paren depth
@@ -358,10 +381,11 @@ func newExprScan(profile dialect.LexerProfile) *exprScan {
 
 // step consumes one significant token of the expression. depth0 reports
 // whether the token sits at the clause's own paren depth, dotted whether
-// it is part of a qualified name (it follows a `.` or stands before one). It returns true when the token ENDS the
-// clause (a tail keyword in operator position); such a token is not
-// collected.
-func (e *exprScan) step(tok dialect.Token, up string, abs int, depth0, dotted bool) bool {
+// it is part of a qualified name (it follows a `.` or stands before
+// one), paren what groupOpensParen says of it. It returns true when the
+// token ENDS the clause (a tail keyword in operator position); such a
+// token is not collected.
+func (e *exprScan) step(tok dialect.Token, up string, abs int, depth0, dotted, paren bool) bool {
 	if depth0 && tok.Kind == dialect.KindIdent && !dotted {
 		e.cases.ident(up, e.expectOperand)
 	}
@@ -383,7 +407,7 @@ func (e *exprScan) step(tok dialect.Token, up string, abs int, depth0, dotted bo
 			e.expectOperand = true
 			return false
 		}
-		if e.within.isGroup(up, e.expectOperand, dotted) {
+		if e.within.isGroup(up, e.expectOperand, dotted, paren) {
 			e.col.content(tok, abs)
 			return false
 		}
@@ -500,7 +524,7 @@ func whereClause(profile dialect.LexerProfile, q *template.QueryTemplate) clause
 				}
 				continue
 			}
-			if ex.step(tok, up, abs, depth == 0, dotted) {
+			if ex.step(tok, up, abs, depth == 0, dotted, groupOpensParen(profile, src, up, tok.End)) {
 				return ex.result()
 			}
 		}
@@ -832,7 +856,7 @@ func joinOn(profile dialect.LexerProfile, q *template.QueryTemplate, relOff int,
 						expectOperand = true
 						continue
 					}
-					if within.isGroup(up, expectOperand, dotted) {
+					if within.isGroup(up, expectOperand, dotted, groupOpensParen(profile, src, up, tok.End)) {
 						col.content(tok, abs)
 						continue
 					}

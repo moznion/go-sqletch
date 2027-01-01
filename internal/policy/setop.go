@@ -70,6 +70,7 @@ type soElem struct {
 	synth  bool   // the token belongs to woven (synthesized) text
 	depth  int    // paren depth OUTSIDE the token ('(' and ')' included)
 	dotted bool   // part of a qualified name (after a '.' or before one)
+	paren  bool   // groupOpensParen of the token
 	item   template.Item
 }
 
@@ -213,6 +214,7 @@ func setOpElems(profile dialect.LexerProfile, q *template.QueryTemplate) ([]soEl
 			if tok.Kind == dialect.KindIdent {
 				e.up = dialect.ASCIIUpper(tok.Text)
 				e.dotted = e.dotted || qualifies(profile, src, tok.End)
+				e.paren = groupOpensParen(profile, src, e.up, tok.End)
 			}
 			// Square brackets and braces nest like parentheses (nesting).
 			n := nesting(tok)
@@ -404,7 +406,7 @@ func (p *setOpParser) core(d int) {
 		if e.tok.Kind == dialect.KindLParen && p.startsQuery(p.i+1) {
 			p.regions = append(p.regions, nestedRegion{i: p.i + 1, d: e.depth + 1})
 		}
-		if ex != nil && ex.step(e.tok, e.up, e.abs, e.depth == d, e.dotted) {
+		if ex != nil && ex.step(e.tok, e.up, e.abs, e.depth == d, e.dotted, e.paren) {
 			b.where = ex.result()
 			ex = nil
 		}

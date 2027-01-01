@@ -1294,7 +1294,7 @@ not see an OR behind it:
 |---|---|---|
 | `@limit`, `@a.order`, `@@session.x` | MySQL | The lexer returns the variable with its name as one token (`dialect.KindVariable`). |
 | `group.status` | MySQL | A word directly before a dot is a qualifier (`qualifies`). With white space before the dot the server reads a keyword. The dot of a number (`OR.5` on PostgreSQL and SQLite) does not count. |
-| `f(…) WITHIN GROUP (…)` | PostgreSQL | GROUP after WITHIN in operator position belongs to the aggregate (`withinGroup`). PostgreSQL accepts one in the WHERE of a sublink in a HAVING, over the outer query's columns. |
+| `f(…) WITHIN GROUP (…)` | PostgreSQL | GROUP between WITHIN and `(` belongs to the aggregate (`withinGroup`). GROUP BY after a column named `within` ends the clause. PostgreSQL accepts one in the WHERE of a sublink in a HAVING, over the outer query's columns. |
 
 Pinned by `keyword_name_test.go` and, by execution, by the entries for
 these forms in `hiddenReadsMySQL` and `hiddenReadsPostgres`

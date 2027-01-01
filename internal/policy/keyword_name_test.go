@@ -119,6 +119,8 @@ func TestKeywordInName_RealClausesStillEnd(t *testing.T) {
 		{"number after OR", postgres.Profile{}, "o.v = 1 OR.5 < o.w¦", 2, true},
 		{"number after OR", sqlite.Profile{}, "o.v = 1 OR.5 < o.w¦", 2, true},
 		{"column named within before GROUP BY", postgres.Profile{}, "o.v = within¦ GROUP BY o.id, a OR b", 1, false},
+		{"column named within behind AT TIME ZONE", postgres.Profile{}, "o.v OR o.ts < now() AT TIME ZONE within¦ GROUP BY o.id", 2, true},
+		{"the same with a comment", postgres.Profile{}, "o.v OR o.ts < now() AT TIME ZONE within¦ GROUP /* ( */ BY o.id", 2, true},
 		{"bare @ before LIMIT", mysql.Profile{}, "o.v = @¦ LIMIT 5", 1, false},
 		{"variable before LIMIT", mysql.Profile{}, "o.v = @x¦ LIMIT 5", 1, false},
 		{"variable before OFFSET", mysql.Profile{}, "o.v = @x¦ OFFSET 5", 1, false},
