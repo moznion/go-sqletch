@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -16,12 +17,18 @@ import (
 // §11.51).
 func mergeCatalog() *cache.Catalog {
 	n := func(s string) cache.RelName { return cache.RelName{Schema: "app", Name: s} }
+	cols := func(names ...string) (out []cache.Column) {
+		for i, c := range names {
+			out = append(out, cache.Column{Name: c, Att: int16(i + 1)})
+		}
+		return out
+	}
 	cat := &cache.Catalog{ViewReads: true, Tables: []cache.Table{
-		{Schema: "app", Name: "all_orders", OID: 1},
-		{Schema: "app", Name: "orders", OID: 2},
-		{Schema: "app", Name: "orders_2026", OID: 3},
+		{Schema: "app", Name: "all_orders", OID: 1, Cols: cols("id", "tenant_id", "total")},
+		{Schema: "app", Name: "orders", OID: 2, Cols: cols("id", "tenant_id", "total")},
+		{Schema: "app", Name: "orders_2026", OID: 3, Cols: cols("id", "tenant_id", "total")},
 		{Schema: "app", Name: "all_view", OID: 4, IsView: true, Reads: []cache.RelName{n("all_orders")}},
-		{Schema: "app", Name: "recent", OID: 5},
+		{Schema: "app", Name: "recent", OID: 5, Cols: cols("id", "tenant_id", "total")},
 		{Schema: "app", Name: "users", OID: 6},
 	}}
 	cat.SetInherits(map[cache.RelName][]cache.RelName{
@@ -32,6 +39,11 @@ func mergeCatalog() *cache.Catalog {
 }
 
 func enforceMerge(t *testing.T, src string, tables ...string) []diagnostics.Diagnostic {
+	t.Helper()
+	return enforceMergeIn(t, mergeCatalog(), src, tables...)
+}
+
+func enforceMergeIn(t *testing.T, cat *cache.Catalog, src string, tables ...string) []diagnostics.Diagnostic {
 	t.Helper()
 	pol := tenantPolicy()
 	pol.Tables = tables
@@ -49,7 +61,7 @@ func enforceMerge(t *testing.T, src string, tables ...string) []diagnostics.Diag
 	if err != nil {
 		t.Fatal(err)
 	}
-	return EnforceWithCatalog(mysql.Profile{}, mysql.Frontend{}, []Policy{pol}, res.Query, tree, r, mergeCatalog())
+	return EnforceWithCatalog(mysql.Profile{}, mysql.Frontend{}, []Policy{pol}, res.Query, tree, r, cat)
 }
 
 func TestEnforceMergeTables(t *testing.T) {
@@ -78,5 +90,104 @@ func TestEnforceMergeTables(t *testing.T) {
 				t.Errorf("message: %s", diags[0].Message)
 			}
 		})
+	}
+}
+
+// MySQL maps the columns of a MERGE table to those of its members by
+// position, so a conjunct on a designated MERGE table scopes a member only
+// when the names agree at every position (design 14 §11.51).
+func TestEnforceMergeTables_ColumnPositions(t *testing.T) {
+	const (
+		read   = "-- name: Q :many\nSELECT a.id FROM all_orders AS a\n"
+		update = "-- name: Q :exec\nUPDATE all_orders SET total = 0\n"
+		remove = "-- name: Q :exec\nDELETE FROM all_orders\n"
+		member = "-- name: Q :many\nSELECT o.id FROM orders AS o\n"
+		view   = "-- name: Q :many\nSELECT v.id FROM all_view AS v\n"
+		insert = "-- name: Q :exec\nINSERT INTO all_orders (id) VALUES (1)\n"
+		optOut = "-- name: Q :many\n-- @policy-optout: tenant_scope (report)\nSELECT a.id FROM all_orders AS a\n"
+	)
+	table := func(cat *cache.Catalog, name string) *cache.Table { return cat.Lookup(name) }
+	swap := func(name string) func(*cache.Catalog) {
+		return func(cat *cache.Catalog) {
+			c := table(cat, name).Cols
+			c[1].Name, c[2].Name = c[2].Name, c[1].Name
+		}
+	}
+	all := "orders orders_2026 all_orders all_view"
+	for _, tc := range []struct {
+		name   string
+		edit   func(*cache.Catalog)
+		src    string
+		tables string
+		says   string // "" = accepted
+	}{
+		{"same order", func(*cache.Catalog) {}, read, all, ""},
+		{"swapped, read", swap("orders"), read, all, `column 2 of "all_orders" is "tenant_id", and that of its member "orders" is "total"`},
+		{"swapped, MERGE table alone designated", swap("orders"), read, "all_orders", `member "orders"`},
+		{"swapped, update", swap("orders"), update, all, `member "orders"`},
+		{"swapped, delete", swap("orders"), remove, all, `member "orders"`},
+		{"one member of two", swap("orders_2026"), read, all, `member "orders_2026"`},
+		{"swapped, through a designated view", swap("orders"), view, all, `view "all_view", which reads table "all_orders"`},
+		{"swapped, view alone designated", swap("orders"), view, "all_view", `member "orders"`},
+		{"swapped, member read", swap("orders"), member, all, ""},
+		{"swapped, plain insert", swap("orders"), insert, all, ""},
+		{"swapped, opt-out", swap("orders"), optOut, all, ""},
+		{"case alone", func(cat *cache.Catalog) { table(cat, "orders").Cols[1].Name = "TENANT_ID" }, read, all, ""},
+		{"case as the server folds it", func(cat *cache.Catalog) {
+			table(cat, "orders").Cols[2].Name, table(cat, "all_orders").Cols[2].Name = "É", "é"
+			table(cat, "orders_2026").Cols[2].Name = "é"
+		}, read, all, ""},
+		{"a name the server does not fold", func(cat *cache.Catalog) { table(cat, "orders").Cols[1].Name = "tenant_ıd" }, read, all, `member "orders"`},
+		{"fewer columns", func(cat *cache.Catalog) { o := table(cat, "orders"); o.Cols = o.Cols[:2] }, read, all, `member "orders"`},
+		{"more columns", func(cat *cache.Catalog) {
+			o := table(cat, "orders")
+			o.Cols = append(o.Cols, cache.Column{Name: "extra", Att: 4})
+		}, read, all, `member "orders"`},
+		// An account sees only the columns it has a right on.
+		{"hidden column", func(cat *cache.Catalog) {
+			for _, n := range []string{"orders", "all_orders"} {
+				c := table(cat, n).Cols
+				table(cat, n).Cols = []cache.Column{c[0], {Name: "tenant_id", Att: 3}}
+			}
+		}, read, all, `member "orders"`},
+		{"no columns", func(cat *cache.Catalog) { table(cat, "orders").Cols, table(cat, "all_orders").Cols = nil, nil }, read, all, `member "orders"`},
+		{"member outside the snapshot", func(cat *cache.Catalog) {
+			cat.Tables = slices.DeleteFunc(cat.Tables, func(t cache.Table) bool { return t.Name == "orders" })
+		}, read, all, `member "app.orders" is not in the schema snapshot`},
+		{"member of another database", func(cat *cache.Catalog) {
+			cat.Inherits[0].Child = cache.RelName{Schema: "archive", Name: "orders"}
+		}, read, all, `member "archive.orders" is not in the schema snapshot`},
+		{"designated view of unknown reads", func(cat *cache.Catalog) {
+			swap("orders")(cat)
+			v := table(cat, "all_view")
+			v.Reads, v.ReadsUnknown = nil, true
+		}, view, all, `"all_view"`},
+		{"designated view of unknown reads, same order", func(cat *cache.Catalog) {
+			v := table(cat, "all_view")
+			v.Reads, v.ReadsUnknown = nil, true
+		}, view, all, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cat := mergeCatalog()
+			tc.edit(cat)
+			diags := enforceMergeIn(t, cat, tc.src, strings.Fields(tc.tables)...)
+			if tc.says == "" {
+				wantCodes(t, tc.src, diags)
+				return
+			}
+			wantCodes(t, tc.src, diags, diagnostics.CodePolicyViewRead)
+			if len(diags) == 1 && (!strings.Contains(diags[0].Message, tc.says) || !strings.Contains(diags[0].Hint, "same order") || !strings.Contains(diags[0].Hint, "@policy-optout")) {
+				t.Errorf("message: %s\nhint: %s", diags[0].Message, diags[0].Hint)
+			}
+		})
+	}
+}
+
+// The remedy for an undesignated MERGE table names the condition under
+// which designating it helps.
+func TestEnforceMergeTables_HintNamesTheColumns(t *testing.T) {
+	diags := enforceMerge(t, "-- name: Q :many\nSELECT a.id FROM all_orders AS a\n", "orders")
+	if len(diags) != 1 || !strings.Contains(diags[0].Hint, "same order") {
+		t.Errorf("%+v", diags)
 	}
 }

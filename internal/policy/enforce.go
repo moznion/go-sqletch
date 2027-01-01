@@ -191,6 +191,10 @@ func EnforceWithRelations(profile dialect.LexerProfile, fe dialect.Frontend, pol
 			if vr.throughView {
 				name, what = vr.dep, fmt.Sprintf("view %q, which reads table %q", vr.view, vr.dep)
 			}
+			if vr.columns != "" {
+				diags = append(diags, mergeColumnsDiag(q, vr, name, what, p.Name))
+				continue
+			}
 			switch {
 			case vr.child:
 				d = diagnostics.Errorf(diagnostics.CodePolicyViewRead, q.HeaderSpan,
@@ -214,7 +218,7 @@ func EnforceWithRelations(profile dialect.LexerProfile, fe dialect.Frontend, pol
 					WithHint("run `sqletch generate` against the dev database to record the inheritance; or opt out with `-- @policy-optout: %s (reason)`", p.Name)
 			}
 			if vr.inheritance() {
-				if !inherits {
+				if dialect.HasMergeTables(profile) {
 					d = mergeRead(d, vr, name, what, p.Name)
 				}
 				diags = append(diags, d)
@@ -415,6 +419,9 @@ type viewRead struct {
 	via                               string
 	throughView                       bool
 	dep                               string
+	// columns: view is designated, but it is a MERGE table, or reads one
+	// (dep), whose columns are not its members' for this reason.
+	columns string
 }
 
 // inheritance reports whether the refusal is one of the inheritance
@@ -426,7 +433,10 @@ func (v viewRead) inheritance() bool { return v.child || v.parent || v.shared ||
 // records a member as inheriting from the MERGE table. name returns the
 // designated table's rows, and what is how the query reaches it.
 func mergeRead(d diagnostics.Diagnostic, vr viewRead, name, what, pol string) diagnostics.Diagnostic {
-	why := ""
+	why, condition := "", ""
+	if !vr.child { // name is the MERGE table
+		condition = fmt.Sprintf(" if %q has the columns of its members under the same names and in the same order", name)
+	}
 	switch {
 	case vr.child:
 		why = fmt.Sprintf("policy-designated MERGE table %q returns the rows of its member %q", vr.table, name)
@@ -436,7 +446,19 @@ func mergeRead(d diagnostics.Diagnostic, vr viewRead, name, what, pol string) di
 		why = fmt.Sprintf("the MERGE tables %q and %q (policy-designated) share the member %q", name, vr.table, vr.via)
 	}
 	d.Message = fmt.Sprintf("query reads %s, and %s: policy %q cannot scope those rows there", what, why, pol)
-	return d.WithHint("read %q instead, add %q to the policy's `tables:`, or opt out with `-- @policy-optout: %s (reason)`", vr.table, vr.view, pol)
+	return d.WithHint("read %q instead, add %q to the policy's `tables:`%s, or opt out with `-- @policy-optout: %s (reason)`", vr.table, vr.view, condition, pol)
+}
+
+// mergeColumnsDiag words the refusal of a designated relation that returns
+// rows through MERGE table name, whose columns are not its members'.
+func mergeColumnsDiag(q *template.QueryTemplate, vr viewRead, name, what, pol string) diagnostics.Diagnostic {
+	if vr.unknown {
+		what = fmt.Sprintf("view %q, which may read table %q (the schema snapshot does not say)", vr.view, name)
+	}
+	return diagnostics.Errorf(diagnostics.CodePolicyViewRead, q.HeaderSpan,
+		"query reads %s, a MERGE table: MySQL maps its columns to its members' by position, and %s, so a condition of policy %q on it can test another column of the member",
+		what, vr.columns, pol).
+		WithHint("give %q the columns of every member under the same names and in the same order (all in this database), read the members instead, or opt out with `-- @policy-optout: %s (reason)`", name, pol)
 }
 
 // CatalogRelations is what the catalog check reads of one snapshot,
@@ -462,6 +484,9 @@ type CatalogRelations struct {
 	// foreign table as child or partition; tbl is nil).
 	named map[string][]relCandidate
 	known map[string]bool // the "may" keys of the catalog's tables
+	// mergeColumns: the MERGE tables (MySQL) whose columns are not shown
+	// to be their members'.
+	mergeColumns map[cache.RelName]string
 }
 
 type relCandidate struct {
@@ -514,6 +539,7 @@ func (rel *CatalogRelations) compute() {
 			}
 		}
 	}
+	rel.mergeColumns = mergeColumns(rel.profile, cat, rel.byName)
 }
 
 // Catalog is the snapshot rel was built from (nil for a nil rel).
@@ -626,6 +652,9 @@ func viewReadFor(p *Policy, may func(string) string, inherits bool, rel *Catalog
 		}
 		for _, c := range rel.named[k] {
 			if p.designates(may, c.name.Name) {
+				if vr, ok := rel.mergeColumnsRead(c); ok {
+					return vr, true
+				}
 				continue
 			}
 			v := c.tbl

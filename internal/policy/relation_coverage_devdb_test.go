@@ -90,11 +90,15 @@ func (m relModel) ddl() []string {
 	return out
 }
 
+// mixedRow is added to a row's id for its tenant_id on MySQL: read as an id,
+// it shows that the relation gave the column another name.
+const mixedRow = 100
+
 // mysqlDDL is ddl for MySQL. Members exist before the MERGE table that
 // lists them, and only MyISAM tables can be members.
 func (m relModel) mysqlDDL() []string {
 	ref := func(i int) string { return "`" + m.rels[i].name + "`" }
-	const cols = " (id BIGINT, tenant_id BIGINT) ENGINE="
+	cols := func(i int) string { return " (" + strings.Join(m.columns(i), " BIGINT, ") + " BIGINT) ENGINE=" }
 	var tables, merges, views []string
 	for i, r := range m.rels {
 		switch {
@@ -107,14 +111,14 @@ func (m relModel) mysqlDDL() []string {
 			}
 			views = append(views, "CREATE VIEW "+ref(i)+" AS "+strings.Join(arms, " UNION ALL "))
 		case r.kind == relMerge:
-			stmt := "CREATE TABLE " + ref(i) + cols + "MERGE"
+			stmt := "CREATE TABLE " + ref(i) + cols(i) + "MERGE"
 			if members := m.members(i); len(members) > 0 {
 				stmt += " UNION=(" + strings.Join(members, ", ") + ")"
 			}
 			merges = append(merges, stmt)
 		default:
-			tables = append(tables, "CREATE TABLE "+ref(i)+cols+"MyISAM",
-				fmt.Sprintf("INSERT INTO %s (id, tenant_id) VALUES (%d, 1)", ref(i), i))
+			tables = append(tables, "CREATE TABLE "+ref(i)+cols(i)+"MyISAM",
+				fmt.Sprintf("INSERT INTO %s (id, tenant_id) VALUES (%d, %d)", ref(i), i, mixedRow+i))
 		}
 	}
 	return slices.Concat(tables, merges, views)
@@ -145,7 +149,7 @@ func TestPolicyRelationCoverage_Postgres(t *testing.T) {
 	}
 	defer cleanup()
 
-	c := replayModels(t, engineModels(false, 160), func(m relModel) []uint16 { return buildModel(t, ctx, conn, m) },
+	c := replayModels(t, engineModels(false, 160), func(m relModel) ([]uint16, []bool) { return buildModel(t, ctx, conn, m), nil },
 		func() (*cache.Catalog, error) { return postgres.NewOracle(conn).Snapshot(ctx) })
 	c.require(t, []countFloor{
 		{"models built", c.built, 100},
@@ -188,7 +192,7 @@ func TestPolicyRelationCoverage_MySQL(t *testing.T) {
 		}
 	}
 	var created []string // of the model built before
-	build := func(m relModel) []uint16 {
+	build := func(m relModel) ([]uint16, []bool) {
 		stmts := created
 		created = nil
 		for _, r := range m.rels {
@@ -204,6 +208,7 @@ func TestPolicyRelationCoverage_MySQL(t *testing.T) {
 			}
 		}
 		rows := make([]uint16, len(m.rels))
+		mixed := make([]bool, len(m.rels))
 		for i, r := range m.rels {
 			res, err := conn.Execute("SELECT id FROM `" + r.name + "`")
 			if err != nil {
@@ -214,19 +219,23 @@ func TestPolicyRelationCoverage_MySQL(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				if id >= mixedRow {
+					mixed[i], id = true, id-mixedRow
+				}
 				if id >= 0 {
 					rows[i] |= 1 << id
 				}
 			}
 			res.Close()
 		}
-		return rows
+		return rows, mixed
 	}
 	c := replayModels(t, models, build, func() (*cache.Catalog, error) { return mysql.NewOracle(conn).Snapshot(ctx) })
 	c.require(t, []countFloor{
 		{"models built", c.built, 80},
 		{"models with MERGE members", c.merge, 20},
 		{"models with a shared member", c.sharedMember, 10},
+		{"refused reads that mix columns", c.mixed, 5},
 		{"reads that return designated rows", c.guarded, 30},
 		{"accepted reads", c.accepted, 50},
 	})
@@ -259,7 +268,7 @@ type countFloor struct {
 type replayCounts struct {
 	built, guarded, refusals, accepted int
 	partitions, multi, twoSchemas      int
-	merge, sharedMember                int
+	merge, sharedMember, mixed         int
 }
 
 func (c replayCounts) require(t *testing.T, floors []countFloor) {
@@ -274,8 +283,9 @@ func (c replayCounts) require(t *testing.T, floors []countFloor) {
 
 // replayModels builds each model on an engine and compares as
 // TestPolicyRelationCoverage_Postgres describes. build returns, per
-// relation, the ids a read of it returns (bit i = table i's row).
-func replayModels(t *testing.T, models []relModel, build func(relModel) []uint16, snapshot func() (*cache.Catalog, error)) replayCounts {
+// relation, the ids a read of it returns (bit i = table i's row) and, on
+// MySQL, whether a row came back with its columns under each other's names.
+func replayModels(t *testing.T, models []relModel, build func(relModel) ([]uint16, []bool), snapshot func() (*cache.Catalog, error)) replayCounts {
 	t.Helper()
 	var n replayCounts
 	for _, m := range models {
@@ -285,7 +295,7 @@ func replayModels(t *testing.T, models []relModel, build func(relModel) []uint16
 		for i := range m.rels {
 			m.rels[i].unknown = false
 		}
-		rows := build(m)
+		rows, mixed := build(m)
 		n.built++
 		s := m.shape()
 		for _, c := range []struct {
@@ -349,6 +359,17 @@ func replayModels(t *testing.T, models []relModel, build func(relModel) []uint16
 			}
 			// Without the model: rows alone.
 			for _, p := range q.pols {
+				refused := slices.Contains(got, "SQLETCH134 "+p.name)
+				// A conjunct scopes the rows of a designated relation
+				// unless the engine gives their columns other names.
+				if mixed != nil && q.designatedName(p, m.rels[r].name) && q.covers(p, dialect.StmtSelect) {
+					if refused != mixed[r] {
+						t.Fatalf("LEAK or needless refusal: designated relation %d mixes columns: %v; refused for policy %s: %v\n%s", r, mixed[r], p.name, refused, q)
+					}
+					if refused {
+						n.mixed++
+					}
+				}
 				// A policy that does not cover select has no say here.
 				if q.designatedName(p, m.rels[r].name) || !q.covers(p, dialect.StmtSelect) {
 					continue
@@ -359,7 +380,6 @@ func replayModels(t *testing.T, models []relModel, build func(relModel) []uint16
 						protected |= rows[j]
 					}
 				}
-				refused := slices.Contains(got, "SQLETCH134 "+p.name)
 				switch {
 				case rows[r]&protected != 0 && !refused:
 					t.Fatalf("LEAK: relation %d returns rows %016b of tables policy %s designates, and reading it is accepted\n%s", r, rows[r]&protected, p.name, q)

@@ -365,7 +365,8 @@ run on one fixed schema, so they never vary those connections.
 `FuzzPolicyRelationCoverage` (`internal/policy`) generates the schema
 too, a PostgreSQL or a MySQL one. On PostgreSQL tables share rows through
 inheritance and partitions, on MySQL through MERGE tables: a MERGE table
-returns the rows of the tables in its UNION list.
+returns the rows of the tables in its UNION list, and gives their columns
+other names when it declares them in another order.
 
 ```
 fuzz bytes ──decode──▶ model: tables, direct inheritance edges, partitions,

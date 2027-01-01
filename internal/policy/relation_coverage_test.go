@@ -282,6 +282,15 @@ func fixedRelationCases() []fixedRelationCase {
 	// view over 0, 7 = a view over that view, 8 = a view over member 2.
 	merges := named(modelRel{kind: relMerge}, modelRel{kind: relMerge}, plainTable(0), plainTable(0, 1),
 		modelRel{kind: relMerge}, plainTable(), viewOver(0), viewOver(6), viewOver(2))
+	// The same, but member 3 declares its columns in the other order, so
+	// both MERGE tables mix its columns.
+	mixed := slices.Clone(merges)
+	mixed[3].swapped = true
+	// Every table the other way round: nothing is mixed.
+	turned := slices.Clone(merges)
+	for i := range turned {
+		turned[i].swapped = !turned[i].view
+	}
 	my := func(m relModel) relModel { m.mysql = true; return m }
 	aged := func(m relModel, age catalogAge) relModel { m.age = age; return m }
 
@@ -345,6 +354,14 @@ func fixedRelationCases() []fixedRelationCase {
 		{"merge: an ordinary table", my(sel(merges, onePolicy(0), 5)), nil},
 		{"merge: MERGE table updated", my(relModel{rels: merges, pols: onePolicy(2), form: formUpdate, r: 0}), []string{refused}},
 		{"merge: both designated", my(sel(merges, onePolicy(0, 2), 0)), nil},
+		{"mixed columns: the MERGE table read", my(sel(mixed, onePolicy(0, 2, 3), 0)), []string{refused}},
+		{"mixed columns: a MERGE table of one member read", my(sel(mixed, onePolicy(1, 3), 1)), []string{refused}},
+		{"mixed columns: the member read", my(sel(mixed, onePolicy(0, 2, 3), 3)), nil},
+		{"mixed columns: designated view over the view read", my(sel(mixed, onePolicy(0, 2, 3, 6, 7), 7)), []string{refused}},
+		{"mixed columns: designated view over a member read", my(sel(mixed, onePolicy(0, 2, 3, 8), 8)), nil},
+		{"mixed columns: MERGE table updated", my(relModel{rels: mixed, pols: onePolicy(0, 2, 3), form: formUpdate, r: 0}), []string{refused}},
+		{"mixed columns: MERGE table deleted from", my(relModel{rels: mixed, pols: onePolicy(0, 2, 3), form: formDelete, r: 0}), []string{refused}},
+		{"every table in the other order", my(sel(turned, onePolicy(0, 2, 3), 0)), nil},
 	}
 }
 
@@ -408,7 +425,7 @@ func relationCorpus(n int) [][]byte {
 // refused all pass for a reason that tests nothing.
 func TestPolicyRelationCoverage_GeneratorIsLive(t *testing.T) {
 	var total, weaverRefused, refused, clean, applied, exempt, badOptOut int
-	var shapes [13]int
+	var shapes [14]int
 	var onMySQL, mysqlRefused, mysqlClean int
 	ages := map[catalogAge]int{}
 	forms := map[int]int{}
@@ -449,7 +466,7 @@ func TestPolicyRelationCoverage_GeneratorIsLive(t *testing.T) {
 		s := m.shape()
 		for i, b := range []bool{s.multipleInheritance, s.sharedChild, s.deepInheritance, s.partition, s.viewOverView,
 			s.viewJoin, s.unknownView, s.constantView, s.twoSchemas, s.quotedName,
-			s.merge, s.sharedMember, s.viewOverMerge} {
+			s.merge, s.sharedMember, s.viewOverMerge, s.mixedColumns} {
 			if b {
 				shapes[i]++
 			}
@@ -484,6 +501,7 @@ func TestPolicyRelationCoverage_GeneratorIsLive(t *testing.T) {
 		{"MERGE tables with members", shapes[10], total * 5 / 100},
 		{"MERGE tables sharing a member", shapes[11], total * 1 / 100},
 		{"views over a MERGE table", shapes[12], total * 2 / 100},
+		{"MERGE tables that mix columns", shapes[13], total * 1 / 100},
 		{"catalogs without the inheritance record", ages[ageNoInheritance], total * 5 / 100},
 		{"catalogs without view reads", ages[ageNoViewReads], total * 5 / 100},
 	} {

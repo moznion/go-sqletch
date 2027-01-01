@@ -40,6 +40,7 @@ type modelRel struct {
 	parents      []int // table: the tables it inherits from, its partitioned parent, or the MERGE tables that list it
 	reads        []int // view: the relations its body names
 	unknown      bool  // view: nothing says what the body reads
+	swapped      bool  // table, MySQL: declares tenant_id before id
 }
 
 type modelPolicy struct {
@@ -140,6 +141,7 @@ func decodeRelModel(data []byte) relModel {
 			}
 		}
 		rel.schema, rel.name = modelName(m.rels, i, "t", nameByte)
+		rel.swapped = nameByte%16 >= 12
 		m.rels = append(m.rels, rel)
 	}
 	nv := b.next() % (maxModelViews + 1)
@@ -176,6 +178,10 @@ func decodeRelModel(data []byte) relModel {
 	m.perm = uint8(b.next())
 	if b.next()%4 == 1 {
 		m.toMySQL()
+	} else {
+		for i := range m.rels {
+			m.rels[i].swapped = false // PostgreSQL maps a child's columns by name
+		}
 	}
 	return m
 }
@@ -296,7 +302,11 @@ func encodeRelModel(m relModel) []byte {
 				kind = relPlain
 			}
 		}
-		out = append(out, byte(kind), byte(mask(m.rels[i].parents)), nameByte(i))
+		name := nameByte(i)
+		if m.rels[i].swapped {
+			name |= 12
+		}
+		out = append(out, byte(kind), byte(mask(m.rels[i].parents)), name)
 	}
 	out = append(out, byte(len(m.rels)-nt))
 	for i := nt; i < len(m.rels); i++ {
@@ -335,6 +345,22 @@ func encodeRelModel(m relModel) []byte {
 		engine = 1
 	}
 	return append(out, byte(m.form), byte(m.r), byte(m.s), byte(m.optOut), age, m.perm, engine)
+}
+
+// columns are the columns of relation i in their order.
+func (m relModel) columns(i int) []string {
+	if m.rels[i].swapped {
+		return []string{"tenant_id", "id"}
+	}
+	return []string{"id", "tenant_id"}
+}
+
+// mixesColumns reports that a MERGE table gives the columns of a member
+// each other's names: MySQL maps them by position.
+func (m relModel) mixesColumns(i int) bool {
+	return m.rels[i].kind == relMerge && slices.ContainsFunc(m.rels, func(r modelRel) bool {
+		return slices.Contains(r.parents, i) && r.swapped != m.rels[i].swapped
+	})
 }
 
 func (m relModel) relName(i int) cache.RelName {
@@ -581,6 +607,20 @@ func (m relModel) verdict(p modelPolicy) modelVerdict {
 		}
 		return false
 	}
+	// A conjunct on relation i, which the policy designates, can test
+	// another column of a row: i is a MERGE table that mixes columns, or a
+	// view over one, or nothing says what the view is over.
+	mixed := func(i int) bool {
+		if !m.rels[i].view {
+			return m.mixesColumns(i)
+		}
+		for d := range len(m.rels) {
+			if (deps[i]&(1<<d) != 0 || m.age == ageNoViewReads || unknown[i]) && m.mixesColumns(d) {
+				return true
+			}
+		}
+		return false
+	}
 	_, kind, uses := m.query()
 	var v modelVerdict
 	for _, u := range uses {
@@ -590,6 +630,11 @@ func (m relModel) verdict(p modelPolicy) modelVerdict {
 		name := m.relName(u.rel).Name
 		if m.designatedName(p, name) {
 			v.applies = true
+			for i, r := range m.rels {
+				if r.name == name && mixed(i) {
+					v.refuse = true
+				}
+			}
 			continue
 		}
 		if u.rel == len(m.rels) {
@@ -676,7 +721,12 @@ func (m relModel) catalog(shuffled bool) *cache.Catalog {
 		}
 	}
 	for i, r := range m.rels {
+		var cols []cache.Column
+		for c, name := range m.columns(i) {
+			cols = append(cols, cache.Column{Name: name, Att: int16(c + 1)})
+		}
 		cat.Tables = append(cat.Tables, cache.Table{
+			Cols:   cols,
 			Schema: r.schema, Name: r.name, OID: oid(i), IsView: r.view,
 			// The snapshot marks ordinary tables only (relkind 'r').
 			HasChildren: hasChild[i] && r.kind == relPlain && !m.mysql,
@@ -804,7 +854,7 @@ type modelShape struct {
 	multipleInheritance, sharedChild, deepInheritance bool
 	partition, viewOverView, viewJoin, unknownView    bool
 	constantView, twoSchemas, quotedName              bool
-	merge, sharedMember, viewOverMerge                bool // MySQL
+	merge, sharedMember, viewOverMerge, mixedColumns  bool // MySQL
 }
 
 func (m relModel) shape() modelShape {
@@ -826,6 +876,7 @@ func (m relModel) shape() modelShape {
 		if m.mysql {
 			s.merge = s.merge || len(r.parents) > 0
 			s.sharedMember = s.sharedMember || len(r.parents) > 1
+			s.mixedColumns = s.mixedColumns || m.mixesColumns(i)
 			continue
 		}
 		s.partition = s.partition || r.kind == relPartition
@@ -854,6 +905,9 @@ func (m relModel) String() string {
 			fmt.Fprintf(&b, " view reads=%v", r.reads)
 		default:
 			fmt.Fprintf(&b, " %s parents=%v", [...]string{"table", "partitioned", "partition", "merge"}[r.kind], r.parents)
+			if r.swapped {
+				b.WriteString(" (tenant_id, id)")
+			}
 		}
 		b.WriteByte('\n')
 	}
