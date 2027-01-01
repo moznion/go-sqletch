@@ -166,12 +166,22 @@ the one place both live.
 Test helpers that start their own container may keep a fixed password
 when they pass the `LoopbackPublish` customizer.
 
-Limit: testcontainers also starts its reaper container (Ryuk), which
-removes containers a crashed run left behind. Its port is published by
-testcontainers on all interfaces and is outside sqletch's control. It
-speaks only the reaper's own protocol (which containers to remove at the
-end of the session) and holds no project data; `TESTCONTAINERS_RYUK_DISABLED=true`
-turns it off.
+Two limits:
+
+- **The schema files are not confined inside the container.** On
+  PostgreSQL they run as the image's bootstrap user, a superuser, so a
+  schema file can run programs in the container (`COPY … FROM PROGRAM`).
+  The container is on Docker's default network, which allows outbound
+  connections. On MySQL they run as a user with rights on the `sqletch`
+  database only.
+- **The reaper's port is open.** testcontainers also starts its reaper
+  container (Ryuk), which removes containers a crashed run left behind.
+  It holds no project data, but it has access to the Docker daemon, and
+  testcontainers publishes its port on all interfaces, outside sqletch's
+  control. Ryuk takes filters from any client without authentication and
+  removes the containers, networks and volumes that match them after the
+  session has ended. `TESTCONTAINERS_RYUK_DISABLED=true` turns it off;
+  containers of a run that was killed then stay.
 
 Pinned by `TestDevContainer_*` (e2e, devdb), which ask Docker for the
 bindings of the running container, try the former fixed password, and

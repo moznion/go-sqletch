@@ -111,8 +111,16 @@ policies:                      # cross-query policies (see the policies chapter)
   interfaces of the daemon's host, because a loopback port there could
   not be reached; the random password still applies. The cleanup
   container that testcontainers starts beside it (Ryuk) publishes its
-  own port on all interfaces; it holds no project data, and
-  `TESTCONTAINERS_RYUK_DISABLED=true` turns it off.
+  own port on all interfaces while sqletch runs. It holds no project
+  data, but it asks for no password, and whoever reaches the port can
+  make it remove containers, networks and volumes of your Docker daemon.
+  `TESTCONTAINERS_RYUK_DISABLED=true` turns it off; a run that is killed
+  then leaves its container behind.
+  In the PostgreSQL container the schema files run as a superuser: they
+  can run programs inside the container, and those can open outbound
+  connections, to the internet for example. Any command that needs the
+  database runs them, so read the schema files of a project you do not
+  trust first.
   Because the DSN is committed with the repository while the driver
   would complete it from *your* environment, a PostgreSQL DSN is held
   to a policy (SQLETCH321): only the keys `host`, `port`, `dbname`,
