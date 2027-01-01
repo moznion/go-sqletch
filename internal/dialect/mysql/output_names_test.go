@@ -83,6 +83,10 @@ func TestStarMerges(t *testing.T) {
 		{"a JOIN b USING (k) RIGHT JOIN c ON 1 = 1", nil, false},
 		{"a JOIN (b JOIN c ON 1 = 1) USING (k)", nil, false},
 		{"a JOIN (b JOIN c USING (k)) ON 1 = 1", nil, false},
+		// The parser lists c before b here, and may merge them, too.
+		{"a CROSS JOIN (b RIGHT JOIN c ON 1 = 1) LEFT JOIN d ON 1 = 1", nil, false},
+		{"a CROSS JOIN (b RIGHT JOIN c USING (k)) LEFT JOIN d ON 1 = 1", nil, false},
+		{"a CROSS JOIN (b LEFT JOIN c ON 1 = 1) LEFT JOIN d ON 1 = 1", [][]string{nil, nil, nil, nil}, true},
 	} {
 		using, ok := mustParse(t, "SELECT * FROM "+tc.from).(dialect.StarMerger).StarMerges()
 		if ok != tc.ok || !reflect.DeepEqual(using, tc.using) {
@@ -92,6 +96,24 @@ func TestStarMerges(t *testing.T) {
 }
 
 // Only a SELECT has a star to expand; other statements also have relations.
+// A nested query knows from the statement's text whether its joins are as
+// written.
+func TestStarMerges_NestedQueries(t *testing.T) {
+	const turned = "SELECT * FROM a CROSS JOIN (b RIGHT JOIN c ON 1 = 1) LEFT JOIN d ON 1 = 1"
+	const written = "SELECT * FROM a CROSS JOIN (b LEFT JOIN c ON 1 = 1) LEFT JOIN d ON 1 = 1"
+	for body, want := range map[string]bool{turned: false, written: true} {
+		derived := mustParse(t, "SELECT 1 FROM ("+body+") AS x").DerivedRels()[0].Tree
+		nested := mustParse(t, "SELECT 1 FROM (SELECT 1 FROM ("+body+") AS y) AS x").DerivedRels()[0].Tree.DerivedRels()[0].Tree
+		cte := mustParse(t, "WITH x AS ("+body+") SELECT 1 FROM x").CTEs()[0].Tree
+		branch := mustParse(t, body+" UNION "+body).SetOpBranches()[1]
+		for name, sub := range map[string]dialect.Tree{"derived table": derived, "nested derived table": nested, "CTE": cte, "branch": branch} {
+			if _, ok := sub.(dialect.StarMerger).StarMerges(); ok != want {
+				t.Errorf("%s in a %s: ok = %v, want %v", body, name, ok, want)
+			}
+		}
+	}
+}
+
 func TestStarMerges_NotASelect(t *testing.T) {
 	for _, sql := range []string{"UPDATE a JOIN b USING (k) SET a.p = 1", "SELECT 1", "SELECT 1 UNION SELECT 2"} {
 		if using, ok := mustParse(t, sql).(dialect.StarMerger).StarMerges(); ok || using != nil {

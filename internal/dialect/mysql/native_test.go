@@ -202,6 +202,44 @@ func TestNativeDescribeSubsetRefusals(t *testing.T) {
 	}
 }
 
+// The parser exchanges the operands of a parenthesized RIGHT JOIN that starts
+// the right side of a longer join. The order of a star's columns is then
+// unknown; the server's is the written one (TestNativeDifferential).
+func TestNativeDescribeStarOverTurnedRightJoin(t *testing.T) {
+	for _, tc := range []struct {
+		sql  string
+		want string // the columns, or "" for a refusal
+	}{
+		{"SELECT * FROM wirey CROSS JOIN (orgs RIGHT JOIN dupes ON 1 = 1) LEFT JOIN orgs AS o ON 1 = 1", ""},
+		{"SELECT o.id, t.* FROM wirey AS t CROSS JOIN ((orgs RIGHT OUTER JOIN dupes ON 1 = 1)) JOIN orgs AS o ON 1 = 1", "id y b tt mb"},
+		{"SELECT * FROM dupes AS d CROSS JOIN ((orgs right/**/JOIN dupes ON 1 = 1)) LEFT JOIN orgs AS o ON 1 = 1", ""},
+		// One right join is as written, the other is not.
+		{"SELECT * FROM dupes AS d CROSS JOIN (orgs RIGHT JOIN dupes ON 1 = 1) RIGHT JOIN orgs AS o ON 1 = 1", ""},
+		{"SELECT * FROM dupes AS d CROSS JOIN (orgs LEFT JOIN dupes ON RIGHT('ab', 1) = 'b') LEFT JOIN orgs AS o ON 1 = 1", "email id name email id name"},
+		{"SELECT * FROM dupes AS d CROSS JOIN (orgs RIGHT JOIN dupes ON 1 = 1)", "email id name email"},
+		{"SELECT * FROM (orgs RIGHT JOIN dupes ON 1 = 1) LEFT JOIN orgs AS o ON 1 = 1", "id name email id name"},
+	} {
+		desc, err := describe(t, tc.sql)
+		if tc.want == "" {
+			if ne, ok := errors.AsType[*dialect.NativeUnsupportedError](err); !ok || !strings.Contains(ne.Construct, "RIGHT JOIN") || ne.Pos != len("SELECT ") {
+				t.Errorf("%s: error = %v, want a refusal of the star", tc.sql, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: %v", tc.sql, err)
+			continue
+		}
+		var got []string
+		for _, c := range desc.Columns {
+			got = append(got, c.Name)
+		}
+		if g := strings.Join(got, " "); g != tc.want {
+			t.Errorf("%s: columns %q, want %q", tc.sql, g, tc.want)
+		}
+	}
+}
+
 func TestNativeDescribeRefusesWithClause(t *testing.T) {
 	// A WITH (CTE) clause is outside the native subset. It must be
 	// REFUSED as a NativeUnsupportedError (SQLETCH214), never silently

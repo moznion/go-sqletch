@@ -266,7 +266,9 @@ What this means in practice:
   nullable.
 - **List the columns instead of `SELECT *` over a `NATURAL` join with a
   derived table or CTE on MySQL**, and over a `USING` join when the `FROM`
-  clause also has a `RIGHT JOIN` or a parenthesized join. sqletch does not
+  clause also has a `RIGHT JOIN` or a parenthesized join. The same goes for
+  a parenthesized `RIGHT JOIN` inside a longer join, as in
+  `a CROSS JOIN (b RIGHT JOIN c ON …) LEFT JOIN d ON …`. sqletch does not
   know the order of such a star's columns, so a column whose name several of
   the joined relations have can come out nullable. `SELECT d.id, t.name`
   keeps the verdicts.

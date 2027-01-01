@@ -217,8 +217,10 @@ Input: rendered SQL (one shape). Steps:
    refuses to half-build. (R3's documented skip of unqualified refs in
    subquery scopes is a *rule* relaxation; an oracle cannot relax —
    it must answer or refuse.)
-3. Expand stars in catalog order; type direct references from the
-   catalog; match `-- @column` hints to remaining output positions;
+3. Expand stars in catalog order, an unqualified one over the relations in
+   written order, and refuse it where the parser lost that order (a
+   parenthesized `RIGHT JOIN` inside a longer join); type direct references
+   from the catalog; match `-- @column` hints to remaining output positions;
    any expression column without a hint is refused (D3).
 4. Count `?` placeholders and emit that many zero `TypeRef`s — the
    annotation-fill downstream is unchanged.

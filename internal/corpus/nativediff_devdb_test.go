@@ -67,6 +67,10 @@ CREATE TABLE fold_t (
     É   INT NOT NULL,
     Ƀ   INT
 );
+CREATE TABLE j1 (c1 INT);
+CREATE TABLE j2 (c2 INT);
+CREATE TABLE j3 (c3 INT);
+CREATE TABLE j4 (c4 INT);
 `
 
 // Statements both backends must accept, byte-identically.
@@ -92,6 +96,10 @@ var agreeSQL = []string{
 	// server's own fold, qualifiers exactly as spelled.
 	"SELECT s.LABEL, s.Id FROM second AS s",
 	"SELECT f.é, f.Ƀ FROM fold_t AS f",
+	// The joins around a star that are told apart from the refused ones.
+	"SELECT * FROM j1 CROSS JOIN (j2 LEFT JOIN j3 ON 1 = 1) LEFT JOIN j4 ON 1 = 1",
+	"SELECT * FROM j1 CROSS JOIN (j2 RIGHT JOIN j3 ON 1 = 1)",
+	"SELECT j2.*, j3.* FROM j1 CROSS JOIN (j2 RIGHT JOIN j3 ON 1 = 1) LEFT JOIN j4 ON 1 = 1",
 }
 
 // Statements both backends must reject (engine parity: OracleError).
@@ -117,6 +125,7 @@ var nativeRefusesSQL = []string{
 	"SELECT count(*) FROM second",
 	"SELECT (SELECT max(id) FROM second) AS m FROM second",
 	"SELECT x.id FROM (SELECT id FROM second) AS x",
+	"SELECT * FROM j1 CROSS JOIN (j2 RIGHT JOIN j3 ON 1 = 1) LEFT JOIN j4 ON 1 = 1",
 }
 
 // TestNativeDifferential is differential mode 1 (design 15 §7): both
@@ -222,6 +231,42 @@ func TestNativeDifferential(t *testing.T) {
 		}
 	})
 
+	// The order of a star's columns, over every join of up to four tables:
+	// the native backend gives the server's or refuses.
+	t.Run("star order", func(t *testing.T) {
+		stmts, accepted, refused := 0, 0, 0
+		for n := 2; n <= 4; n++ {
+			for _, from := range joinTexts(1, n) {
+				sql := "SELECT * FROM " + from
+				want, err := entryBytes(t, server, sql)
+				if err != nil {
+					continue
+				}
+				stmts++
+				got, err := entryBytes(t, native, sql)
+				if _, ok := errors.AsType[*dialect.NativeUnsupportedError](err); ok {
+					refused++
+					if !strings.Contains(from, "RIGHT") {
+						t.Errorf("needless refusal of %s: %v", sql, err)
+					}
+					continue
+				}
+				if err != nil {
+					t.Errorf("native rejects what the server accepts: %s: %v", sql, err)
+					continue
+				}
+				accepted++
+				if !bytes.Equal(want, got) {
+					t.Errorf("star drift on %s:\nserver: %s\nnative: %s", sql, want, got)
+				}
+			}
+		}
+		t.Logf("%d statements, %d accepted, %d refused", stmts, accepted, refused)
+		if refused == 0 || accepted < 10*refused {
+			t.Errorf("accepted %d and refused %d of %d statements; want some refusals, and ten times as many agreements", accepted, refused, stmts)
+		}
+	})
+
 	t.Run("generative", func(t *testing.T) {
 		for _, sql := range generativeSQL() {
 			want, err := entryBytes(t, server, sql)
@@ -239,6 +284,32 @@ func TestNativeDifferential(t *testing.T) {
 			}
 		}
 	})
+}
+
+// joinTexts returns every FROM clause that joins the tables j<lo>…j<hi> in this
+// order, each operand with and without parentheses. Some are no valid SQL.
+func joinTexts(lo, hi int) []string {
+	if lo == hi {
+		return []string{fmt.Sprintf("j%d", lo)}
+	}
+	operands := func(lo, hi int) []string {
+		out := joinTexts(lo, hi)
+		if lo < hi {
+			for _, s := range out {
+				out = append(out, "("+s+")")
+			}
+		}
+		return out
+	}
+	var out []string
+	for mid := lo; mid < hi; mid++ {
+		for _, l := range operands(lo, mid) {
+			for _, r := range operands(mid+1, hi) {
+				out = append(out, l+" CROSS JOIN "+r, l+" LEFT JOIN "+r+" ON 1 = 1", l+" RIGHT JOIN "+r+" ON 1 = 1")
+			}
+		}
+	}
+	return out
 }
 
 // ---- seeded generative differential (design 15 §7.3) -----------------------

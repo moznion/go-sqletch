@@ -56,7 +56,7 @@ func (o *NativeOracle) Describe(ctx context.Context, sql string) (dialect.Desc, 
 			Msg: fmt.Sprintf("expected one statement, got %d", len(stmts))}
 	}
 
-	d := describer{cat: o.cat, hints: parseColumnHints(sql)}
+	d := describer{cat: o.cat, hints: parseColumnHints(sql), writtenOrder: joinsInWrittenOrder(sql, stmts)}
 	desc := dialect.Desc{}
 	switch s := stmts[0].(type) {
 	case *ast.SelectStmt:
@@ -139,6 +139,8 @@ type describer struct {
 	cat   *cache.Catalog
 	hints map[string]dialect.TypeRef
 	scope []nativeRel
+	// writtenOrder is joinsInWrittenOrder of the statement.
+	writtenOrder bool
 	// aliases holds output-column names, visible to GROUP BY / HAVING
 	// / ORDER BY resolution like MySQL's.
 	aliases map[string]bool
@@ -424,6 +426,11 @@ func (d *describer) describeSelect(s *ast.SelectStmt) ([]dialect.ColumnDesc, err
 	for _, f := range s.Fields.Fields {
 		switch {
 		case f.WildCard != nil:
+			if f.WildCard.Table.O == "" && !d.writtenOrder && s.From != nil && hasParenthesizedLeftJoin(s.From.TableRefs) {
+				return nil, &dialect.NativeUnsupportedError{Pos: f.Offset,
+					Construct: "SELECT * over a parenthesized RIGHT JOIN inside a longer join",
+					Hint:      "list the columns, write the join as a LEFT JOIN, or switch to database.oracle: \"server\""}
+			}
 			expanded, err := d.expandStar(f)
 			if err != nil {
 				return nil, err
