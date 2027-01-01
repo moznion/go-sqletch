@@ -321,6 +321,10 @@ type ColRef struct {
 	// statement that is not LATERAL: it does not see the statement's own
 	// relations.
 	Detached bool
+	// Returning marks a reference in the statement's own RETURNING list, a
+	// subquery there included, where PostgreSQL 18 has the rows `old` and
+	// `new`. Only the PostgreSQL facade sets it.
+	Returning bool
 }
 
 // ScopeItem is a FROM item of a subquery.

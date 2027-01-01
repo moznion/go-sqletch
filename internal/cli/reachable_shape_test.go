@@ -997,8 +997,8 @@ var shapeCases = []shapeCase{
 		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nWHERE TRUE AND EXISTS (SELECT 1 FROM sh_tags AS o WHERE o.label = 1)\nORDER BY d.id",
 	},
 	{
-		name: "generated column of the nearest relation", dialects: []string{"sqlite"},
-		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nWHERE TRUE AND EXISTS (SELECT 1 FROM sh_gen AS o WHERE o.zone = 1)\nORDER BY d.id",
+		name: "generated column of a subquery's table with its own alias", dialects: []string{"sqlite"},
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nWHERE TRUE AND EXISTS (SELECT 1 FROM sh_gen AS i WHERE i.zone = 1)\nORDER BY d.id",
 	},
 	{
 		name: "GROUP BY beside an unnamed output", dialects: shapeAll, code: diagnostics.CodeScopeViolation,
@@ -1095,6 +1095,18 @@ var shapeCases = []shapeCase{
 	{
 		name: "a name that an optional CTE states and one of two same-named tables has", dialects: []string{"postgres"}, code: diagnostics.CodeScopeViolation,
 		src: "WITH q AS (SELECT 1 AS tenant_id) SELECT d.id FROM sh_plain AS d\n@if-present(org)\nJOIN q ON d.id = :org\n@endif\nWHERE tenant_id = 1",
+	},
+	{
+		name: "a generated column behind a same-named relation of a subquery", dialects: []string{"sqlite"}, code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(id)\nJOIN sh_gen AS g ON g.gid = :id\n@endif\nWHERE EXISTS (SELECT 1 FROM sh_tags AS g WHERE g.zone = 1)",
+	},
+	{
+		name: "a written table with the name of a CTE", dialects: []string{"postgres"},
+		src: "WITH sh_docs AS (SELECT 1 AS n), q AS (SELECT * FROM sh_orgs) UPDATE sh_docs AS d SET org_id = 1 FROM sh_tags AS t\n@if-present(id)\nJOIN q ON t.id = :id\n@endif\nWHERE org_id = 1",
+	},
+	{
+		name: "a column named new outside RETURNING", dialects: []string{"postgres"}, code: diagnostics.CodeScopeViolation,
+		src: "WITH q AS (SELECT * FROM (SELECT 1 AS new) AS i) SELECT d.id FROM sh_docs AS d\n@if-present(id)\nJOIN q ON d.id = :id\n@endif\nWHERE new = 1",
 	},
 	{
 		name: "a name in a subquery beside an optional table without the column", dialects: []string{"postgres"},

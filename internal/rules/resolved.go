@@ -466,10 +466,11 @@ func (res *resolver) scopeDefines(scope []dialect.ScopeItem, qualifier, col stri
 }
 
 // canHave reports whether one of the statement's own relations can have
-// the column.
+// the column, as a SQLite generated column too, which the catalog does not
+// list.
 func (res *resolver) canHave(rel *relInfo, col string) bool {
 	has, known := res.hasColumn(rel, col)
-	return has || !known || res.implicit[res.colFold(col)]
+	return has || !known || res.implicit[res.colFold(col)] || res.mergesFirst && rel.canGenerate()
 }
 
 // having returns the relations among rels that can have the column.
@@ -739,7 +740,7 @@ func (res *resolver) definedNames(derived []dialect.SubRel, ctes []dialect.CTEDe
 				continue // a table function, or not the only item of that name
 			}
 			columns, body = derived[i].Columns, derived[i].Tree
-		case rel.Schema == "":
+		case rel.Schema == "" && !rel.DMLTarget: // a statement writes to a table, never to a CTE
 			i := slices.IndexFunc(ctes, func(c dialect.CTEDef) bool { return res.relMay(c.Name) == res.relMay(rel.Table) })
 			if i < 0 {
 				continue
@@ -921,8 +922,8 @@ func (res *resolver) unlistedCandidates(cr dialect.ColRef, name string, refGuard
 			return rows
 		}
 	}
-	if res.readsRow(name) && (folded == "old" || folded == "new") {
-		return nil // can be the row that RETURNING reads
+	if cr.Returning && (folded == "old" || folded == "new") {
+		return nil // can be the row of that name
 	}
 	if !res.hasCatalog || generated || res.implicit[folded] ||
 		res.scopeDefines(cr.Scope, "", name) || res.hasName(cr.Outputs, name) {

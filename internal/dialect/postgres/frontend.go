@@ -1130,6 +1130,8 @@ type refScope struct {
 	own      []string
 	ownFirst bool
 	visible  []int
+	// returning is ColRef.Returning.
+	returning bool
 }
 
 func (s refScope) with(items []dialect.ScopeItem) refScope {
@@ -1157,6 +1159,7 @@ func (c *refCollector) collect(m protoreflect.Message, sc refScope) {
 			Loc: int(v.Location), InSubquery: sc.inSub, Detached: sc.detached,
 			Scope: sc.items, ScopeAliases: dialect.ScopeNames(sc.items), ScopeOutputs: sc.outputs,
 			Outputs: sc.own, OutputFirst: sc.ownFirst, Visible: sc.visible,
+			Returning: sc.returning,
 		}
 		for _, f := range v.Fields {
 			if s := f.GetString_(); s != nil {
@@ -1229,7 +1232,9 @@ func (c *refCollector) statement(m protoreflect.Message, from []*pgquery.Node, f
 		if from != nil && (field == "from_clause" || field == "using_clause") || other != nil && other(field, child) {
 			return
 		}
-		c.collect(child, sc)
+		inner := sc
+		inner.returning = field == "returning_list"
+		c.collect(child, inner)
 	})
 }
 

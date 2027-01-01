@@ -215,7 +215,7 @@ relation has is judged in this order (`unlistedCandidates`):
 4. An uncovered optional relation whose names are not known is what it
    reads, because the engine accepted the statement and nothing else can
    have the name: SQLETCH115. An output column that the engine can read
-   there, `old`/`new` on PostgreSQL (RETURNING), an implicit column (`ctid`, `_rowid`, `rowid`) and, on SQLite, a
+   there, `old`/`new` in a PostgreSQL RETURNING list (`ColRef.Returning`), an implicit column (`ctid`, `_rowid`, `rowid`) and, on SQLite, a
    table in every shape (it can have a generated column, which the catalog
    does not list) rule this out.
 
@@ -386,7 +386,13 @@ and SQLite go on to the enclosing query when that relation has no such
 column (`dialect.Resolution.QualifierFallsThrough`): in `EXISTS (SELECT 1
 FROM tags AS o WHERE o.tenant_id = 1)` a `tenant_id` that `tags` lacks is
 the statement's own `o.tenant_id`. There the inner relation shadows only
-when it can have the column.
+when it can have the column. A SQLite column that the catalog lists in
+neither table can be a generated one of either, and is reported: give the
+inner relation another alias.
+
+An unqualified name that is also a CTE's reads the CTE, except for the
+table that an UPDATE or DELETE writes (`RelRef.DMLTarget`): that is always
+the table.
 
 ### Unqualified names in a subquery
 
