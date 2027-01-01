@@ -2290,7 +2290,7 @@ func (fs *fileScan) checkJoinFront(q *QueryTemplate) {
 
 // openJoinWord returns the joinFrontWords entry that the skeleton text
 // directly in front of q.Items[i] ends in, or "". A word behind a dot or
-// AS is a name.
+// AS is a name, but that AS can be a name itself (`public.as LEFT`).
 func (fs *fileScan) openJoinWord(q *QueryTemplate, i int) string {
 	if i == 0 {
 		return ""
@@ -2299,28 +2299,28 @@ func (fs *fileScan) openJoinWord(q *QueryTemplate, i int) string {
 	if !ok {
 		return "" // another block: the text in front of it is judged there
 	}
-	prev, last := fs.lastTwoTokens(front.Text)
-	if !joinFrontWords[last] || prev == "." || prev == "AS" {
+	before, prev, last := fs.lastThreeTokens(front.Text)
+	if !joinFrontWords[last] || prev == "." || prev == "AS" && before != "." {
 		return ""
 	}
 	return last
 }
 
-// lastTwoTokens returns the last two significant tokens of text
+// lastThreeTokens returns the last three significant tokens of text
 // (identifiers ASCII-uppercased), "" where there is none.
-func (fs *fileScan) lastTwoTokens(text string) (prev, last string) {
+func (fs *fileScan) lastThreeTokens(text string) (before, prev, last string) {
 	src := []byte(text)
 	for pos := 0; ; {
 		tok, err := fs.profile.NextToken(src, pos)
 		if err != nil || tok.Kind == dialect.KindEOF {
-			return prev, last
+			return before, prev, last
 		}
 		switch tok.Kind {
 		case dialect.KindWhitespace, dialect.KindLineComment, dialect.KindBlockComment:
 		case dialect.KindIdent:
-			prev, last = last, dialect.ASCIIUpper(tok.Text)
+			before, prev, last = prev, last, dialect.ASCIIUpper(tok.Text)
 		default:
-			prev, last = last, tok.Text
+			before, prev, last = prev, last, tok.Text
 		}
 		pos = tok.End
 	}

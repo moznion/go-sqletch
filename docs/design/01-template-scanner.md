@@ -307,7 +307,8 @@ start are checked (`checkJoinFront`, `SQLETCH008`):
   following join completes: `INNER`, `LEFT`, `RIGHT`, `CROSS`,
   `NATURAL`, `OUTER` or `AS`. In `a LEFT @if-present(x) JOIN b …
   @endif JOIN c …` the `LEFT` binds to `c` when the guard is off. A
-  word behind a dot or behind `AS` is a name and is accepted.
+  word behind a dot or behind `AS` is a name and is accepted, unless that
+  `AS` is a name behind a dot itself (`FROM public.as LEFT`).
 - The body must start with `JOIN`, `INNER`, `LEFT`, `RIGHT`, `CROSS`,
   `NATURAL`, `FULL` or `STRAIGHT_JOIN` (a comma passes here; R2 refuses
   it). Any other first token (an alias, call arguments,

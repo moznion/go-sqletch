@@ -31,6 +31,8 @@ func TestScan_JoinFront(t *testing.T) {
 		{"a comment behind the word", tailAll, block("t LEFT -- note\n/* note */", "JOIN"), true},
 		{"behind another block", tailAll, "-- name: Q :many\nSELECT t.id FROM t LEFT\n@if-present(y)\nJOIN u ON u.id = :y\n@endif\n@if-present(x)\nJOIN" + on, true},
 		{"@when block", tailAll, "-- name: Q :many\nSELECT t.id FROM t LEFT @when(m = 'a') JOIN v ON v.id = t.id @end WHERE t.id = 1;", true},
+		{"a table named as in front", tailAll, block("public.as LEFT", "JOIN"), true},
+		{"a column named as in front", tailAll, block("t JOIN u ON t.id = u.as LEFT", "JOIN"), true},
 		{"body: AS alias", tailAll, block("t", "AS a JOIN"), true},
 		{"body: alias", tailAll, block("t", "a JOIN"), true},
 		{"body: quoted alias spelled JOIN", tailPG, block("t", `"JOIN" JOIN`), true},
@@ -41,6 +43,7 @@ func TestScan_JoinFront(t *testing.T) {
 
 		{"plain", tailAll, block("t", "JOIN"), false},
 		{"alias in front", tailAll, block("t AS a", "LEFT OUTER JOIN"), false},
+		{"table spelled LEFT behind a schema", tailSQLite, block("main.left", "JOIN"), false},
 		{"alias spelled LEFT behind AS", tailSQLite, block("t AS left", "JOIN"), false},
 		{"quoted alias spelled LEFT", tailPG, block(`t "LEFT"`, "JOIN"), false},
 		{"column spelled LEFT", tailAll, block("t JOIN u ON t.id = u.left", "JOIN"), false},
