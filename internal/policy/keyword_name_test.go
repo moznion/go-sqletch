@@ -89,6 +89,11 @@ func TestKeywordInName_DoesNotEndTheClause(t *testing.T) {
 			"SELECT o.id FROM acc a LEFT JOIN orders o ON (o.acc_id = a.1where OR o.w = 0) AND (o.tenant_id = ?)",
 		},
 		{
+			"qualified table with a leading digit beside the policy's table", my, myFE,
+			"SELECT o.id FROM acc LEFT JOIN orders o ON 1, db.1abc",
+			"SELECT o.id FROM acc LEFT JOIN orders o ON 1 AND (o.tenant_id = ?), db.1abc",
+		},
+		{
 			"WITHIN GROUP in a sublink's WHERE", pg, pgFE,
 			"SELECT count(*) FROM acc a HAVING EXISTS (SELECT 1 FROM orders o WHERE o.tenant_id = :tenant_id AND o.v > percentile_cont(0.5) WITHIN GROUP (ORDER BY a.id) OR o.w = 0)",
 			"SELECT count(*) FROM acc a HAVING EXISTS (SELECT 1 FROM orders o WHERE (o.tenant_id = $1) AND (o.tenant_id = $1 AND o.v > percentile_cont(0.5) WITHIN GROUP (ORDER BY a.id) OR o.w = 0))",

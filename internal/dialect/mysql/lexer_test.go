@@ -3,6 +3,7 @@ package mysql
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pingcap/tidb/pkg/parser"
 	"github.com/pingcap/tidb/pkg/parser/format"
@@ -377,5 +378,23 @@ func TestLexer_NumericLiteralsTiDBReadings(t *testing.T) {
 		if sb.String() != want {
 			t.Errorf("%q restores as %q, want %q", src, sb.String(), want)
 		}
+	}
+}
+
+// Every dot looks back for the name before it, over a bounded number of
+// names: 50,000 of them take milliseconds, and took many seconds when
+// each dot went back to the first.
+func TestLexer_DottedDigitsAreLinear(t *testing.T) {
+	src := []byte("a" + strings.Repeat(".1", 50_000))
+	start := time.Now()
+	for pos := 0; pos < len(src); {
+		tok, err := Profile{}.NextToken(src, pos)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pos = tok.End
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("lexing took %v", d)
 	}
 }

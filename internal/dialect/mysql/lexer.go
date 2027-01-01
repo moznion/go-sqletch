@@ -226,9 +226,9 @@ func (Profile) NextToken(src []byte, pos int) (dialect.Token, error) {
 	case c == ';':
 		return mk(dialect.KindSemicolon, pos+1)
 
-	case c == '.' && identEndsAt(src, pos):
+	case c == '.' && identEndsAt(src, pos, 1):
 		return mk(dialect.KindOther, pos+1)
-	case isDigit(c) && pos > 0 && src[pos-1] == '.' && identEndsAt(src, pos-1):
+	case isDigit(c) && pos > 0 && src[pos-1] == '.' && identEndsAt(src, pos-1, 1):
 		return mk(dialect.KindIdent, identRunEnd(src, pos))
 
 	case isDigit(c) || (c == '.' && pos+1 < len(src) && isDigit(src[pos+1])):
@@ -326,7 +326,10 @@ func identRunEnd(src []byte, i int) int {
 // it are a name even if they start with a digit or look like a number:
 // `o.1limit` and `o.1e5` are columns, for the server and for TiDB. With
 // white space before the dot, and after a number, `.1` is a number.
-func identEndsAt(src []byte, pos int) bool {
+//
+// dots is how many further dots the name may hold: one, because a name
+// has at most three parts (`db.table.column`).
+func identEndsAt(src []byte, pos, dots int) bool {
 	start := pos
 	for start > 0 && isIdentCont(src[start-1]) {
 		start--
@@ -339,7 +342,7 @@ func identEndsAt(src []byte, pos int) bool {
 		return false // a parameter
 	case !isDigit(src[start]):
 		return true
-	case start > 0 && src[start-1] == '.' && identEndsAt(src, start-1):
+	case dots > 0 && start > 0 && src[start-1] == '.' && identEndsAt(src, start-1, dots-1):
 		return true // the middle of `a.1.b`
 	}
 	// A number that ends before pos leaves an identifier: `1e5abc`.
