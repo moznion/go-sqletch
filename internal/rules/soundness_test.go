@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/moznion/go-sqletch/internal/diagnostics"
 	"github.com/moznion/go-sqletch/internal/dialect"
 	"github.com/moznion/go-sqletch/internal/dialect/mysql"
+	"github.com/moznion/go-sqletch/internal/dialect/postgres"
 	"github.com/moznion/go-sqletch/internal/dialect/sqlite"
 	"github.com/moznion/go-sqletch/internal/template"
 )
@@ -434,5 +436,61 @@ WHERE TRUE
 	diags := checkResolvedDialectCat(t, mysql.Profile{}, mysql.Frontend{}, src, cat)
 	if hasCode(diags, diagnostics.CodeScopeViolation) || hasCode(diags, diagnostics.CodeAmbiguousRef) {
 		t.Fatalf("`ẞ` is users' own column, not audits' `ß`; got %+v", diags)
+	}
+}
+
+// What a USING or NATURAL join can find in a relation whose columns the
+// statement or the catalog states only in part.
+func TestMergingJoins_PartlyKnownColumns(t *testing.T) {
+	cat := &cache.Catalog{Tables: []cache.Table{
+		{Name: "docs", Cols: []cache.Column{{Name: "id"}}},
+		{Name: "orgs", Cols: []cache.Column{{Name: "oid"}, {Name: "tenant_id"}}},
+		{Name: "tags", Cols: []cache.Column{{Name: "label"}}},
+		{Name: "tag_view", IsView: true, Cols: []cache.Column{{Name: "label"}}},
+		{Name: "files", Cols: []cache.Column{{Name: "fid"}, {Name: "tenant_id"}}},
+	}}
+	cte := func(def, join string) string {
+		return "-- name: Q :many\n-- @param x: integer\nWITH " + def + " SELECT docs.id FROM docs\n@if-present(x)\nJOIN c ON c.k = :x\n@endif\n" + join + ";\n"
+	}
+	opt := func(rel string) string {
+		return "-- name: Q :many\n-- @param x: integer\nSELECT docs.id FROM docs\n@if-present(x)\nJOIN " + rel + " AS g ON g.label = :x\n@endif\n" +
+			"JOIN orgs ON orgs.oid = docs.id\nJOIN files USING (tenant_id);\n"
+	}
+	const natural = "NATURAL JOIN files"
+	for _, tt := range []struct {
+		name    string
+		src     string
+		refused []string
+	}{
+		{"a list over the first column", cte("c (k) AS (SELECT oid, tenant_id FROM orgs)", natural), []string{"postgres"}},
+		{"a list over every column", cte("c (k, t) AS (SELECT oid, tenant_id FROM orgs)", natural), nil},
+		{"the rest has no common column", cte("c (k) AS (SELECT oid, label FROM orgs, tags)", natural), nil},
+		{"a listed expression", cte("c (k) AS (SELECT oid + 1, label FROM orgs, tags)", natural), nil},
+		{"a list over a star", cte("c (k) AS (SELECT * FROM orgs)", natural), []string{"postgres"}},
+		{"a list over a set operation", cte("c (k) AS (SELECT oid, tenant_id FROM orgs UNION SELECT 1, 2)", natural), []string{"postgres"}},
+		{"a set operation, settled by a later table", cte("c (k) AS (SELECT oid, tenant_id FROM orgs UNION SELECT 1, 2)", "JOIN orgs ON orgs.oid = docs.id JOIN files USING (tenant_id)"), nil},
+
+		// The SQLite catalog lists no generated column, and there the first
+		// relation that has the name is the one compared.
+		{"a table that can have a generated column", opt("tags"), []string{"sqlite"}},
+		{"a view has none", opt("tag_view"), nil},
+		{"a CTE has none", "-- name: Q :many\n-- @param x: integer\nWITH tags AS (SELECT 1 AS label) " + strings.SplitN(opt("tags"), "\n", 3)[2], nil},
+	} {
+		for _, d := range []struct {
+			name    string
+			profile dialect.LexerProfile
+			fe      dialect.Frontend
+		}{
+			{"postgres", postgres.Profile{}, postgres.Frontend{}},
+			{"mysql", mysql.Profile{}, mysql.Frontend{}},
+			{"sqlite", sqlite.Profile{}, sqlite.Frontend{}},
+		} {
+			t.Run(tt.name+"/"+d.name, func(t *testing.T) {
+				diags := checkResolvedCat(t, d.profile, d.fe, cat, tt.src)
+				if got, want := hasCode(diags, diagnostics.CodeScopeViolation), slices.Contains(tt.refused, d.name); got != want {
+					t.Errorf("SQLETCH115 = %v, want %v: %+v\n%s", got, want, diags, tt.src)
+				}
+			})
+		}
 	}
 }

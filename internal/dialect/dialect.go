@@ -316,6 +316,20 @@ func ProvenanceIsNamed(profile LexerProfile) bool {
 	return ok && p.NamedProvenance()
 }
 
+// PartialColumnLists is implemented by lexer profiles whose engine lets
+// the column list of a CTE name only its first columns; the others keep
+// their names (PostgreSQL). MySQL and SQLite require a name for each.
+type PartialColumnLists interface {
+	PartialColumnLists() bool
+}
+
+// ColumnListIsPartial reports whether profile's engine has the
+// PartialColumnLists property.
+func ColumnListIsPartial(profile LexerProfile) bool {
+	p, ok := profile.(PartialColumnLists)
+	return ok && p.PartialColumnLists()
+}
+
 // RowReferences is implemented by lexer profiles whose engine reads an
 // unqualified name that is no column as the row of the FROM item of that
 // name (PostgreSQL: `WHERE o IS NOT NULL`, `count(o)`, `to_jsonb(o)`,

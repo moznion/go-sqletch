@@ -264,6 +264,8 @@ type resolver struct {
 	rels []*relInfo
 	// mergesFirst is dialect.MergesFirstColumn.
 	mergesFirst bool
+	// partialLists is dialect.ColumnListIsPartial.
+	partialLists bool
 	// byMay maps a relation name's (alias else table) "may" key to every
 	// relation carrying it: a qualifier is checked against all relations
 	// it could name under some server configuration (F3; MySQL's
@@ -305,6 +307,7 @@ func newResolver(profile dialect.LexerProfile, q *template.QueryTemplate, maxR a
 		starItems:     map[int]bool{},
 		colFold:       dialect.ColumnFold(profile),
 		mergesFirst:   dialect.MergesFirstColumn(profile),
+		partialLists:  dialect.ColumnListIsPartial(profile),
 		readsRow:      func(name string) bool { return dialect.NameReadsRow(profile, name) },
 	}
 	res.relMay, res.relMust = dialect.RelationFolds(profile)
@@ -314,7 +317,7 @@ func newResolver(profile dialect.LexerProfile, q *template.QueryTemplate, maxR a
 		ri := &relInfo{RelRef: rr}
 		if rr.Derived > 0 && rr.Derived <= len(derived) &&
 			!rr.Renamed && len(rr.ColumnAliases) == 0 && !rr.JoinColumnsRenamed {
-			ri.outNames = res.outputNames(derived[rr.Derived-1].Tree)
+			ri.outNames = res.outputNames(derived[rr.Derived-1].Tree, 0)
 		}
 		if frag := res.fragAt(rr.Loc); frag != nil {
 			ri.guards = frag.Guards
@@ -410,8 +413,9 @@ func (res *resolver) starInScope(cr dialect.ColRef) bool {
 // outputNames returns the column-folded output column names of a derived
 // table's body, or nil when its select list does not state every one: a
 // star, an item that is neither aliased nor a bare column (the engine
-// derives such a name from the expression), a set operation, VALUES.
-func (res *resolver) outputNames(body dialect.Tree) map[string]bool {
+// derives such a name from the expression), a set operation, VALUES. The
+// first listed columns are left out: a column list names them.
+func (res *resolver) outputNames(body dialect.Tree, listed int) map[string]bool {
 	if body == nil || body.HasSetOperation() {
 		return nil
 	}
@@ -420,10 +424,11 @@ func (res *resolver) outputNames(body dialect.Tree) map[string]bool {
 		return nil
 	}
 	names := map[string]bool{}
-	for _, ti := range items {
+	for i, ti := range items {
 		switch {
 		case ti.Star:
 			return nil
+		case i < listed:
 		case ti.Name != "":
 			names[res.colFold(ti.Name)] = true
 		case len(ti.Column) > 0:
@@ -541,6 +546,9 @@ func (res *resolver) checkMergingJoins(joins []dialect.MergingJoin) []diagnostic
 		what := "the common columns of this NATURAL join can include columns"
 		if name != "" {
 			what = fmt.Sprintf("this %s join compares column %q", kind, name)
+			if has, _ := res.hasColumn(rel, name); !has {
+				what = fmt.Sprintf("this %s join can compare a column %q that the catalog does not list (a SQLite generated column, or a relation whose column names are not known)", kind, name)
+			}
 		}
 		diags = append(diags, diagnostics.Errorf(diagnostics.CodeScopeViolation,
 			res.spanAt(right[0].Loc, len(right[0].Table)),
@@ -582,11 +590,13 @@ func (res *resolver) definedNames(derived []dialect.SubRel, ctes []dialect.CTEDe
 		if rel.Renamed || len(rel.ColumnAliases) > 0 || rel.JoinColumnsRenamed {
 			continue
 		}
-		if len(columns) == 0 {
-			rel.merged.names = res.outputNames(body)
-			continue
-		}
 		rel.merged.names = map[string]bool{}
+		if len(columns) == 0 || res.partialLists {
+			rel.merged.names = res.outputNames(body, len(columns))
+		}
+		if rel.merged.names == nil {
+			continue // and the list may not name them all
+		}
 		for _, c := range columns {
 			rel.merged.names[res.colFold(c)] = true
 		}
@@ -609,11 +619,13 @@ func (res *resolver) relsAt(idx []int) []*relInfo {
 // that no earlier join merged with it). A relation whose columns are not
 // known can have it, and does not settle the question for a later one; on
 // PostgreSQL and MySQL a later one that has it settles it for both,
-// because two would be ambiguous.
+// because two would be ambiguous. On SQLite, which takes the first, an
+// optional table in front of the relation that has the column can have it
+// too: the catalog lists no generated column.
 // must says that some relation has the column: USING names it, and the
 // engine has accepted the statement.
 func (res *resolver) mergedFrom(left []*relInfo, name string, must bool, uncovered func(*relInfo) bool) *relInfo {
-	var optional, unknown *relInfo
+	var optional, unknown, generated *relInfo
 	for _, rel := range left {
 		has, known := res.hasColumn(rel, name)
 		switch {
@@ -627,8 +639,11 @@ func (res *resolver) mergedFrom(left []*relInfo, name string, must bool, uncover
 			if optional == nil {
 				optional = rel
 			}
+			if generated == nil && res.mergesFirst && rel.canGenerate() {
+				generated = rel
+			}
 		case has:
-			return nil // an unknown one before it has no such column either
+			return generated // an unknown one before it has no such column either
 		case !known:
 			must = false
 		}
@@ -639,6 +654,12 @@ func (res *resolver) mergedFrom(left []*relInfo, name string, must bool, uncover
 	// The catalog lists the column in no relation (a SQLite generated
 	// column).
 	return optional
+}
+
+// canGenerate reports whether r can be a table with generated columns,
+// which the SQLite catalog does not list: no view, CTE or derived table.
+func (r *relInfo) canGenerate() bool {
+	return !r.merged.defined && slices.ContainsFunc(r.mayTables, func(t *cache.Table) bool { return !t.IsView })
 }
 
 // hasColumn reports whether rel has a column of that name, and whether

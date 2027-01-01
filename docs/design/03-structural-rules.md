@@ -216,12 +216,19 @@ report these joins with the relations on their two sides
   order; the first one that has the column and is in every shape of the
   join settles it. A `NATURAL` join is judged for each column of its
   right side;
+- on SQLite, such an optional table stands in front of the relation that
+  settles it and the catalog does not list the column there. It can have
+  the column: the catalog holds no generated columns, and the engine
+  compares the first relation that has the name. A view, CTE or derived
+  table has no generated column;
 - the columns of a `NATURAL` join's right side are not known, and an
   uncovered optional join is on its left;
 - the catalog lists a `USING` column in no relation on the left (a
   SQLite generated column), and an uncovered optional join is among
   them.
 
+On PostgreSQL the column list of a CTE can name only its first columns
+(`dialect.PartialColumnLists`): the select list gives the others.
 The columns of a derived table or CTE are its column list, or its select
 list when that states every name. They are not known for a star, an
 expression without an alias, a table function or a renaming column alias
@@ -229,8 +236,9 @@ list. Such a relation can have any name, so an uncovered optional join on
 it is reported unless another relation settles the column: one in front
 of it, or on PostgreSQL and MySQL any one on the left, because they
 refuse two candidates as ambiguous. Known limit: a `NATURAL` join over a SQLite
-generated column of an optional join is not reported, because the
-catalog does not hold the column.
+generated column of an optional join is not reported when the catalog
+lists the column in no relation in front of the join or not on its right
+side.
 
 **Output aliases.** A select-list alias can have the name of the
 optional join or of one of its columns. It takes an unqualified name

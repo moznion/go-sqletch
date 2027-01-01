@@ -15,6 +15,7 @@ var (
 	_ dialect.Placeholders           = Profile{}
 	_ dialect.ReservedClauseKeywords = Profile{}
 	_ dialect.RowReferences          = Profile{}
+	_ dialect.PartialColumnLists     = Profile{}
 )
 
 // ReservedClauseKeyword leaves out only SET, which PostgreSQL does not
@@ -38,6 +39,10 @@ func (Profile) TableInheritance() bool { return true }
 // NullabilityRecord reports that a PostgreSQL snapshot states the version
 // of its nullability record (dialect.NullabilityRecord).
 func (Profile) NullabilityRecord() bool { return true }
+
+// PartialColumnLists reports that `WITH c (a) AS (SELECT 1, 2 AS b)` has
+// the columns a and b (dialect.PartialColumnLists).
+func (Profile) PartialColumnLists() bool { return true }
 
 // RowReference reports that PostgreSQL reads a bare name that is no
 // column as the row of the FROM item of that name (dialect.RowReferences).

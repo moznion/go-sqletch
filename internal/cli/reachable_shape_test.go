@@ -430,6 +430,26 @@ var shapeCases = []shapeCase{
 			"JOIN sh_zones AS z USING (zone)\nORDER BY z.zid",
 	},
 	{
+		// The engine takes the first relation that has the column.
+		name: "USING a generated column of the optional relation before a later table's", dialects: []string{"sqlite"}, code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nLEFT JOIN sh_gen AS g ON g.gid = d.id AND g.gid > :org\n@endif\n" +
+			"JOIN sh_zones AS e ON e.zid = 1\nJOIN sh_zones AS z USING (zone)\nORDER BY d.id",
+		// The optional join that matches nothing.
+		means: "SELECT d.id FROM sh_docs AS d LEFT JOIN sh_gen AS g ON FALSE JOIN sh_zones AS e ON e.zid = 1 JOIN sh_zones AS z USING (zone) ORDER BY d.id",
+	},
+	{
+		name: "NATURAL JOIN over a generated column of the optional relation", dialects: []string{"sqlite"}, code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nLEFT JOIN sh_gen AS g ON g.gid = d.id AND g.gid > :org\n@endif\n" +
+			"JOIN (SELECT zone FROM sh_zones) AS e\nNATURAL JOIN sh_zones AS z\nORDER BY d.id",
+		means: "SELECT d.id FROM sh_docs AS d LEFT JOIN sh_gen AS g ON FALSE JOIN (SELECT zone FROM sh_zones) AS e NATURAL JOIN sh_zones AS z ORDER BY d.id",
+	},
+	{
+		name: "a USING column of an optional CTE behind its column list", dialects: []string{"postgres"}, code: diagnostics.CodeScopeViolation,
+		src: "WITH c (k) AS (SELECT oid, tenant_id FROM sh_orgs)\nSELECT f.fid FROM sh_docs AS d\n@if-present(org)\nJOIN c ON c.k = d.org_id AND c.k = :org\n@endif\n" +
+			"NATURAL JOIN sh_files AS f\nWHERE d.id = :id\nORDER BY f.fid",
+		means: "SELECT fid FROM sh_files WHERE tenant_id = 1 ORDER BY fid",
+	},
+	{
 		name: "a USING column of the skeleton that the optional join merges too", dialects: []string{"mysql", "sqlite"},
 		src: "SELECT f.fid FROM sh_files AS f\n@if-present(org)\nLEFT JOIN sh_orgs AS o USING (tenant_id)\n@endif\nJOIN sh_files AS f2 USING (tenant_id)\n" +
 			"WHERE TRUE\n@if-present(org)\nAND o.oid = :org\n@endif\nORDER BY f.fid",
