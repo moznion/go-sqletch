@@ -233,8 +233,9 @@ func TestEnforceChildren_UnrelatedNameOutsideTheCatalogTables(t *testing.T) {
 	}
 }
 
-// MySQL and SQLite have no table inheritance: their catalogs never carry
-// the record, and nothing is refused for its absence.
+// SQLite has no table inheritance, and its catalogs state the relations
+// record all the same: without it a relation can be missing, and every
+// undesignated name is refused.
 func TestEnforceChildren_DialectWithoutInheritance(t *testing.T) {
 	cat := &cache.Catalog{Tables: []cache.Table{
 		{Schema: "main", Name: "orders", OID: 1},
@@ -246,6 +247,9 @@ func TestEnforceChildren_DialectWithoutInheritance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	diags := EnforceWithCatalog(sqliteKit.profile, sqliteKit.fe, []Policy{literalTenant()}, q, tree, r, cat)
+	wantCodes(t, "without the record", diags, diagnostics.CodePolicyViewRead)
+	cat.Inheritance = dialect.RelationsVersion(sqliteKit.profile)
 	if diags := EnforceWithCatalog(sqliteKit.profile, sqliteKit.fe, []Policy{literalTenant()}, q, tree, r, cat); len(diags) != 0 {
 		t.Fatalf("unexpected diagnostics: %+v", diags)
 	}

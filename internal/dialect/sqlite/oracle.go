@@ -199,6 +199,7 @@ func (o *Oracle) Snapshot(ctx context.Context) (*cache.Catalog, error) {
 		cat.Tables = append(cat.Tables, tbl)
 	}
 	setViewReads(cat, rels)
+	cat.Inheritance = Profile{}.RelationsVersion()
 	return cat, nil
 }
 

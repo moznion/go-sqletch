@@ -27,8 +27,7 @@ func (secondViewReads) ViewReadsVersion() int { return 2 }
 
 // A committed catalog that lacks a record the policy checks read is
 // treated as missing, so that a run on a warm cache connects and takes
-// the snapshot again. Without policies, and on a dialect that has no
-// such record, the catalog is used as it is.
+// the snapshot again. Without policies the catalog is used as it is.
 func TestCatalogPredatesPolicyRecords(t *testing.T) {
 	pols := []policy.Policy{{Name: "tenant", Tables: []string{"orders"}, Predicate: "{}.tenant_id = 1"}}
 	plain := []cache.Table{{Schema: "public", Name: "orders", OID: 1}}
@@ -45,9 +44,14 @@ func TestCatalogPredatesPolicyRecords(t *testing.T) {
 		{"postgres without policies", postgres.Profile{}, nil, cache.Catalog{Tables: plain}, false},
 		{"postgres, views without their reads", postgres.Profile{}, pols, cache.Catalog{Inheritance: cache.InheritanceVersion, Tables: withView}, true},
 		{"postgres, views with their reads", postgres.Profile{}, pols, cache.Catalog{Inheritance: cache.InheritanceVersion, ViewReads: true, Tables: withView}, false},
-		{"mysql has no inheritance record", mysql.Profile{}, pols, cache.Catalog{Tables: plain}, false},
-		{"sqlite has no inheritance record", sqlite.Profile{}, pols, cache.Catalog{Tables: plain}, false},
-		{"mysql, views without their reads", mysql.Profile{}, pols, cache.Catalog{Tables: withView}, true},
+		{"postgres with an older one", postgres.Profile{}, pols, cache.Catalog{Inheritance: cache.InheritanceVersion - 1, Tables: plain}, true},
+		{"mysql without the relations record", mysql.Profile{}, pols, cache.Catalog{Tables: plain}, true},
+		{"mysql with it", mysql.Profile{}, pols, cache.Catalog{Inheritance: 1, Tables: plain}, false},
+		{"mysql without policies", mysql.Profile{}, nil, cache.Catalog{Tables: plain}, false},
+		{"sqlite without the relations record", sqlite.Profile{}, pols, cache.Catalog{Tables: plain}, true},
+		{"sqlite with it", sqlite.Profile{}, pols, cache.Catalog{Inheritance: sqlite.Profile{}.RelationsVersion(), Tables: plain}, false},
+		{"sqlite without policies", sqlite.Profile{}, nil, cache.Catalog{Tables: plain}, false},
+		{"mysql, views without their reads", mysql.Profile{}, pols, cache.Catalog{Inheritance: 1, Tables: withView}, true},
 		{"views with their reads of an older version", secondViewReads{postgres.Profile{}}, pols, cache.Catalog{Inheritance: cache.InheritanceVersion, ViewReads: true, Tables: withView}, true},
 		{"the same without policies", secondViewReads{postgres.Profile{}}, nil, cache.Catalog{Inheritance: cache.InheritanceVersion, ViewReads: true, Tables: withView}, false},
 		{"views with their reads of the current version", secondViewReads{postgres.Profile{}}, pols, cache.Catalog{Inheritance: cache.InheritanceVersion, ViewReads: true, ViewReadsVersion: 2, Tables: withView}, false},
@@ -77,6 +81,7 @@ func TestCatalogPredatesNullabilityRecord(t *testing.T) {
 		{"postgres with the record from before shadowed builtins", postgres.Profile{}, cache.Catalog{Nullability: 1, Tables: plain}, true},
 		{"postgres with the current records", postgres.Profile{}, cache.Catalog{Nullability: cache.NullabilityVersion, Inheritance: cache.InheritanceVersion, Tables: plain}, false},
 		{"postgres with the current nullability record and no inheritance record", postgres.Profile{}, cache.Catalog{Nullability: cache.NullabilityVersion, Tables: plain}, true},
+		{"postgres with an older relations record, which says what the analyzer reads", postgres.Profile{}, cache.Catalog{Nullability: cache.NullabilityVersion, Inheritance: 1, Tables: plain}, false},
 		{"postgres with the record from before foreign tables", postgres.Profile{}, cache.Catalog{Nullability: 2, Inheritance: cache.InheritanceVersion, Tables: plain}, true},
 		{"mysql has no record", mysql.Profile{}, cache.Catalog{Tables: plain}, false},
 		{"sqlite has no record", sqlite.Profile{}, cache.Catalog{Tables: plain}, false},

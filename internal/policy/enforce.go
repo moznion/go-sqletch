@@ -93,12 +93,12 @@ func EnforceWithRelations(profile dialect.LexerProfile, fe dialect.Frontend, pol
 	// the weaver regressed and let one through — the same
 	// catch-the-weaver role the conjunct re-derivation below plays.
 	may, _ := dialect.RelationFolds(profile)
-	inherits := dialect.TablesInherit(profile)
+	relationsVersion := dialect.RelationsVersion(profile)
 	readsVersion := dialect.ViewReadsVersion(profile)
 	over, overNested := overreadDeep(profile, fe, q, deep)
 	nested := append(tree.NestedDML(), overNested...)
 	applies := func(p *Policy) bool {
-		if _, ok := viewReadFor(p, may, inherits, readsVersion, rel, kind, rels, deep, over, conflict, nested); ok {
+		if _, ok := viewReadFor(p, may, relationsVersion, readsVersion, rel, kind, rels, deep, over, conflict, nested); ok {
 			return true
 		}
 		return analyzeApplicability(p, may, kind, rels, deep, conflict, nested).active || len(designatedOverread(p, may, over, kind)) > 0
@@ -182,7 +182,7 @@ func EnforceWithRelations(profile dialect.LexerProfile, fe dialect.Frontend, pol
 		if _, ok := optOutFor(q, p.Name); ok {
 			continue
 		}
-		if vr, ok := viewReadFor(p, may, inherits, readsVersion, rel, kind, rels, deep, over, conflict, nested); ok {
+		if vr, ok := viewReadFor(p, may, relationsVersion, readsVersion, rel, kind, rels, deep, over, conflict, nested); ok {
 			d := diagnostics.Errorf(diagnostics.CodePolicyViewRead, q.HeaderSpan,
 				"query reads view %q, which reads policy-designated table %q: policy %q cannot scope a read through a view",
 				vr.view, vr.table, p.Name)
@@ -210,12 +210,12 @@ func EnforceWithRelations(profile dialect.LexerProfile, fe dialect.Frontend, pol
 					WithHint("add %q to the policy's `tables:`, or opt out with `-- @policy-optout: %s (reason)`", vr.view, p.Name)
 			case vr.unrecorded:
 				d = diagnostics.Errorf(diagnostics.CodePolicyViewRead, q.HeaderSpan,
-					"query reads %s, and the schema snapshot does not record which tables inherit from which: %q may return rows of a table policy %q designates",
+					"query reads %s, and the schema snapshot was taken by an older sqletch, which did not record every relation that returns rows of another: %q may return rows of a table policy %q designates",
 					what, name, p.Name).
-					WithHint("run `sqletch generate` against the dev database to record the inheritance; or opt out with `-- @policy-optout: %s (reason)`", p.Name)
+					WithHint("run `sqletch generate` against the dev database to take the snapshot again; or opt out with `-- @policy-optout: %s (reason)`", p.Name)
 			}
 			if vr.inheritance() {
-				if !inherits {
+				if !dialect.TablesInherit(profile) && !vr.unrecorded {
 					d = mergeRead(d, vr, name, what, p.Name)
 				}
 				diags = append(diags, d)
@@ -543,7 +543,7 @@ func (rel *CatalogRelations) Catalog() *cache.Catalog {
 // matched to every catalog view sharing its "may" key, whatever its
 // schema, and a CTE of the same name does not hide the view: both err
 // towards refusing.
-func viewReadFor(p *Policy, may func(string) string, inherits bool, readsVersion int, rel *CatalogRelations, kind dialect.StmtKind,
+func viewReadFor(p *Policy, may func(string) string, relationsVersion, readsVersion int, rel *CatalogRelations, kind dialect.StmtKind,
 	rels []topRel, deep []dialect.TableRef, over map[string]bool, conflict conflictArm, nested []dialect.NestedDML) (viewRead, bool) {
 
 	if rel == nil {
@@ -553,7 +553,7 @@ func viewReadFor(p *Policy, may func(string) string, inherits bool, readsVersion
 	cat := rel.cat
 	// On a dialect with inheritance, a catalog without the record says
 	// nothing about it: every table may share rows with a designated one.
-	unrecorded := inherits && cat.Inheritance < cache.InheritanceVersion
+	unrecorded := cat.Inheritance < relationsVersion
 	// Inheritance (design 14 §17): a child's rows are also the rows of
 	// every relation it inherits from, so two relations return common
 	// rows when one inherits from the other or a third inherits from

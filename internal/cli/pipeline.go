@@ -1182,7 +1182,7 @@ func catalogPredatesNullabilityRecord(profile dialect.LexerProfile, cat *cache.C
 // catalogLacksInheritance reports a catalog of a dialect whose tables
 // inherit that does not say which do (cache.Catalog.Inheritance).
 func catalogLacksInheritance(profile dialect.LexerProfile, cat *cache.Catalog) bool {
-	return dialect.TablesInherit(profile) && cat.Inheritance < cache.InheritanceVersion
+	return dialect.TablesInherit(profile) && !cat.RecordsInherits()
 }
 
 // staleCatalogDiag is SQLETCH207: the committed catalog was written
@@ -1209,10 +1209,10 @@ func staleCatalogDiag(cfg config.Config, profile dialect.LexerProfile, cat *cach
 }
 
 // catalogPredatesPolicyRecords reports whether a committed catalog lacks
-// a record the policy checks read (design 14 §16, §17): what its views
-// read under the current rules of the dialect, or, on a dialect whose tables can inherit, which tables inherit
-// from which. Such a catalog was written by a release that did not take
-// the record. This function speaks for the policy checks alone: the
+// a record the policy checks read (design 14 §16, §17), or has it under
+// older rules of the dialect: what its views read, or its relations and
+// which of them return rows of another. Such a catalog was written by an
+// older release. This function speaks for the policy checks alone: the
 // nullability analyzer reads the inheritance record too (foreign
 // descendants, design 05 §2a), with or without policies, and
 // catalogPredatesNullabilityRecord covers that.
@@ -1220,7 +1220,7 @@ func catalogPredatesPolicyRecords(profile dialect.LexerProfile, pols []policy.Po
 	if len(pols) == 0 {
 		return false
 	}
-	if dialect.TablesInherit(profile) && cat.Inheritance < cache.InheritanceVersion {
+	if cat.Inheritance < dialect.RelationsVersion(profile) {
 		return true
 	}
 	if !cat.HasViewReads(dialect.ViewReadsVersion(profile)) {

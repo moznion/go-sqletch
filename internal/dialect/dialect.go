@@ -220,10 +220,9 @@ func PipesAreOr(profile LexerProfile) bool {
 // children and partitions). A catalog of such a dialect says which
 // relations inherit from which (cache.Catalog.Inherits) and that it was asked
 // (cache.Catalog.Inheritance); without that mark, nothing rules out that
-// two of its tables share rows. MySQL leaves it unimplemented although its
-// MERGE tables return the rows of their members: its snapshot fills
-// Inherits (mysql.Oracle.Snapshot) when such a table exists, and a catalog
-// without the record is read as one without MERGE tables.
+// two of its tables share rows. The nullability analyzer asks it. MySQL
+// leaves it unimplemented although its MERGE tables return the rows of
+// their members, which Inherits lists too: a MERGE table drops no NOT NULL.
 type TableInheritance interface {
 	TableInheritance() bool
 }
@@ -232,6 +231,28 @@ type TableInheritance interface {
 func TablesInherit(profile LexerProfile) bool {
 	p, ok := profile.(TableInheritance)
 	return ok && p.TableInheritance()
+}
+
+// RelationsRecord is implemented by lexer profiles whose snapshot states
+// the version of the rules under which it lists the relations of a schema
+// and which of them return rows of another (cache.Catalog.Inheritance).
+// RelationsVersion is the version of the current rules; raise it with every
+// change that lets the snapshot list a relation or an edge it left out
+// before. The policy check does not trust a catalog of a lower version, and
+// generate takes the snapshot again when policies are declared (design 14
+// §17.3).
+type RelationsRecord interface {
+	RelationsVersion() int
+}
+
+// RelationsVersion returns the version of the relations record a catalog
+// of profile's dialect must state to be trusted by the policy check; 0 for
+// a dialect without the record.
+func RelationsVersion(profile LexerProfile) int {
+	if p, ok := profile.(RelationsRecord); ok {
+		return p.RelationsVersion()
+	}
+	return 0
 }
 
 // NullabilityRecord is implemented by lexer profiles whose catalog

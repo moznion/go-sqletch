@@ -27,16 +27,17 @@ type Catalog struct {
 	// dialect that never changed its rules, and every catalog without
 	// views, keeps its bytes. Read it through HasViewReads.
 	ViewReadsVersion int `json:"view_reads_version,omitempty"`
-	// Inheritance is the version of the inheritance record (Inherits)
-	// this snapshot carries: InheritanceVersion when the engine was
-	// asked which relations inherit from which, also when the answer was
-	// "none"; 0 when it was not asked. Only a dialect whose tables can
-	// inherit (dialect.TableInheritance) sets it. On such a dialect a
-	// catalog without it predates the record, and any two of its tables
-	// may share rows (design 14 §17).
+	// Inheritance is the version of the rules under which this snapshot
+	// lists the relations of the schema (Tables) and which of them return
+	// rows of another (Inherits), also when none does; each dialect
+	// counts its own versions (dialect.RelationsRecord). 0 and every
+	// version below the dialect's current one predate the record the
+	// policy check reads: a relation or an edge can be missing, and any
+	// two tables may share rows (design 14 §17.2).
 	Inheritance int `json:"inheritance,omitempty"`
 	// Inherits lists every relation that inherits from another
-	// (PostgreSQL: inheritance children and partitions) with its direct
+	// (PostgreSQL: inheritance children and partitions; MySQL: the
+	// members of a MERGE table, whose parent it is) with its direct
 	// parents, sorted by child. It names relations of every kind, also
 	// those Tables does not hold (a foreign table can be a child or a
 	// partition): the rows of a child are returned by a read of each
@@ -81,8 +82,18 @@ type Inherit struct {
 	Parents []RelName `json:"parents"`
 }
 
-// InheritanceVersion is the current version of the inheritance record.
-const InheritanceVersion = 1
+// InheritanceVersion is the current version of PostgreSQL's relations
+// record (Catalog.Inheritance):
+//
+//	1: Inherits lists the edges of pg_inherits.
+//	2: Tables holds the relations without columns.
+//
+// The nullability analyzer needs version 1 only (RecordsInherits).
+const InheritanceVersion = 2
+
+// RecordsInherits reports whether the engine was asked which relations
+// inherit from which, under any version of the record.
+func (c *Catalog) RecordsInherits() bool { return c.Inheritance > 0 }
 
 // NullabilityVersion is the current version of the nullability record:
 //
@@ -222,7 +233,8 @@ func relNameCmp(a, b RelName) int {
 
 // SetInherits records which relations inherit from which, and that the
 // record was taken (Inheritance), also when none does. direct maps a
-// child to its direct parents.
+// child to its direct parents. A dialect with a version count of its own
+// states it after the call.
 func (c *Catalog) SetInherits(direct map[RelName][]RelName) {
 	c.Inheritance = InheritanceVersion
 	c.Inherits = nil

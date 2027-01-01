@@ -376,12 +376,15 @@ refuses all three with `SQLETCH134`. List every table of the hierarchy
 that queries name in the policy's `tables:`, read the designated table,
 or opt out.
 
-The schema snapshot records which tables inherit from which. A
-committed catalog written before sqletch took that record is refused
-for every table the policy does not designate in the editor, and an
-offline `sqletch check` reports the catalog itself (SQLETCH207). Run
-`sqletch generate` once against the dev database: it takes the snapshot
-again.
+### Caches written by an older sqletch
+
+The schema snapshot records which relations exist and which of them
+return the rows of others. On a committed `catalog.json` of a release that
+recorded less, the editor and an offline `sqletch check` refuse every
+query that a policy governs and that names a table no policy designates
+(`SQLETCH134`; for a PostgreSQL catalog that older nullability rules wrote,
+`check` reports the catalog itself, `SQLETCH207`). Run `sqletch generate`
+once against the dev database: it takes the snapshot again.
 
 `sqletch explain` reports per-query coverage — which policies apply,
 whether each is woven or opted out (with the reason) — and carries the

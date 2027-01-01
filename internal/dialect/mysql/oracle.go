@@ -206,6 +206,7 @@ func (o *Oracle) Snapshot(ctx context.Context) (*cache.Catalog, error) {
 	if err := o.mergeMembers(cat, schema); err != nil {
 		return nil, err
 	}
+	cat.Inheritance = Profile{}.RelationsVersion()
 	return cat, nil
 }
 
@@ -224,8 +225,7 @@ const erWrongMRGTable = 1168
 // stores nothing: it returns, and writes, the rows of the tables in its
 // UNION list, as a PostgreSQL parent returns its children's rows, so each
 // member is recorded as inheriting from it (cache.Catalog.Inherits). Only
-// SHOW CREATE TABLE prints the list. A catalog without MERGE tables is
-// left untouched.
+// SHOW CREATE TABLE prints the list.
 func (o *Oracle) mergeMembers(cat *cache.Catalog, schema string) error {
 	res, err := o.conn.Execute(mergeTablesQuery)
 	if err != nil {

@@ -5,6 +5,7 @@ package postgres
 import (
 	"bytes"
 
+	"github.com/moznion/go-sqletch/internal/cache"
 	"github.com/moznion/go-sqletch/internal/dialect"
 )
 
@@ -34,6 +35,10 @@ func (Profile) PlaceholderStyle() dialect.PlaceholderStyle { return dialect.Plac
 // TableInheritance reports that PostgreSQL has inheritance children and
 // partitions (dialect.TableInheritance).
 func (Profile) TableInheritance() bool { return true }
+
+// RelationsVersion is the version of the relations record
+// (dialect.RelationsRecord), cache.InheritanceVersion.
+func (Profile) RelationsVersion() int { return cache.InheritanceVersion }
 
 // NullabilityRecord reports that a PostgreSQL snapshot states the version
 // of its nullability record (dialect.NullabilityRecord).

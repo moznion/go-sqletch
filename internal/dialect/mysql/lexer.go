@@ -59,6 +59,11 @@ func (Profile) CTEReferenceScope() bool { return true }
 // (TestMySQLNullabilitySoundnessAdversarial).
 func (Profile) NamedProvenance() bool { return true }
 
+// RelationsVersion is the version of the relations record
+// (dialect.RelationsRecord). A catalog without it can hold a MERGE table
+// whose members it does not name.
+func (Profile) RelationsVersion() int { return 1 }
+
 // ViewReadsVersion is the version of the rules of Oracle.viewReads
 // (dialect.ViewReadsRecord). 1 took a usage row hidden from the account
 // for a relation the view does not read; 2 reads the view's body too.

@@ -53,7 +53,7 @@ type catalogAge uint8
 
 const (
 	ageCurrent       catalogAge = iota
-	ageNoInheritance            // written before the inheritance record
+	ageNoInheritance            // written before the current relations record
 	ageNoViewReads              // written before the view-reads record
 )
 
@@ -186,8 +186,7 @@ func decodeRelModel(data []byte) relModel {
 // table (without members, since its partitions keep no edge), and every
 // other table is an ordinary one that keeps its edges to MERGE tables. A
 // MERGE table cannot be a member. One database has one schema, and no
-// statement of MySQL modifies data in a CTE. A MySQL catalog has no
-// inheritance record whose absence could be seen.
+// statement of MySQL modifies data in a CTE.
 func (m *relModel) toMySQL() {
 	m.mysql = true
 	merge := make([]bool, len(m.rels))
@@ -226,9 +225,6 @@ func (m *relModel) toMySQL() {
 	}
 	if m.form == formDeleteCTE {
 		m.form = formSelect
-	}
-	if m.age == ageNoInheritance {
-		m.age = ageCurrent
 	}
 }
 
@@ -482,7 +478,8 @@ func (m relModel) query() (sql string, kind dialect.StmtKind, uses []relUse) {
 	}
 }
 
-// mysqlQuery is query in MySQL's grammar. The uses are the same.
+// mysqlQuery is query in MySQL's grammar. The uses are the same, and one
+// more where the statement names its target by an alias.
 func (m relModel) mysqlQuery() (sql string, kind dialect.StmtKind, uses []relUse) {
 	pg := m
 	pg.mysql = false
@@ -493,6 +490,9 @@ func (m relModel) mysqlQuery() (sql string, kind dialect.StmtKind, uses []relUse
 		sql = "INSERT INTO " + r + " (id, tenant_id) VALUES (1, 1)"
 	case formDeleteUsing:
 		sql = "DELETE s FROM " + s + " AS s JOIN " + r + " AS r ON r.id = s.id"
+		// The frontend reports the target list's name too. It is an alias,
+		// which no catalog holds: the same case as the ghost.
+		uses = append(uses, relUse{len(m.rels), roleRead})
 	case formInsertSelect:
 		sql = "INSERT INTO " + s + " (id, tenant_id) SELECT r.id, r.tenant_id FROM " + r + " AS r"
 	case formUpdateFrom:
@@ -686,10 +686,8 @@ func (m relModel) catalog(shuffled bool) *cache.Catalog {
 	}
 	cat.SetViewReads(reads, unknown)
 	cat.SetViewReadsVersion(dialect.ViewReadsVersion(m.profile()))
-	// A MySQL snapshot records nothing where no MERGE table has a member.
-	if !m.mysql || len(inherits) > 0 {
-		cat.SetInherits(inherits)
-	}
+	cat.SetInherits(inherits)
+	cat.Inheritance = dialect.RelationsVersion(m.profile())
 	return m.aged(cat)
 }
 
@@ -697,7 +695,13 @@ func (m relModel) catalog(shuffled bool) *cache.Catalog {
 func (m relModel) aged(cat *cache.Catalog) *cache.Catalog {
 	switch m.age {
 	case ageNoInheritance:
-		cat.Inheritance, cat.Inherits = 0, nil
+		// Without the record, or with one of an older version, whose edges
+		// do not count either.
+		if old := int(m.perm) % dialect.RelationsVersion(m.profile()); old > 0 {
+			cat.Inheritance = old
+		} else {
+			cat.Inheritance, cat.Inherits = 0, nil
+		}
 	case ageNoViewReads:
 		cat.ViewReads = false
 		for i := range cat.Tables {

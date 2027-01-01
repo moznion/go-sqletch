@@ -54,6 +54,11 @@ func (Profile) FoldRelationMust(name string) string { return dialect.ASCIILower(
 // `a LEFT JOIN b JOIN c ON p` is `(a LEFT JOIN b) JOIN c ON p`.
 func (Profile) TrailingJoinQual() bool { return true }
 
+// RelationsVersion is the version of the relations record
+// (dialect.RelationsRecord). A catalog without it can lack the tables and
+// views whose name starts with "sqlite".
+func (Profile) RelationsVersion() int { return 1 }
+
 // ViewReadsVersion is the version of the rules of setViewReads
 // (dialect.ViewReadsRecord). 1 left out a virtual table that a view reads
 // in function form (`FROM docs('x')`); 2 records it.

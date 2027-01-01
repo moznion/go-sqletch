@@ -125,7 +125,7 @@ func cacheMismatchDiag(cfg config.Config, span diagnostics.Span, rel, difference
 func catalogDifference(committed, live *cache.Catalog) string {
 	// First: under other rules the same schema gives other facts, and
 	// a difference below would name a symptom.
-	if d, differs := nullabilityRecordDifference(committed, live); differs {
+	if d, differs := recordDifference(committed, live); differs {
 		return d
 	}
 	for i := range committed.Tables {
@@ -164,15 +164,24 @@ func catalogDifference(committed, live *cache.Catalog) string {
 	return "the catalog-level records differ"
 }
 
-// nullabilityRecordDifference names a difference of the nullability
-// record's version (cache.Catalog.Nullability): the committed catalog
-// was written under other snapshot rules, whatever else differs.
-func nullabilityRecordDifference(committed, live *cache.Catalog) (string, bool) {
-	if committed.Nullability == live.Nullability {
-		return "", false
+// recordDifference names a difference of a record's version
+// (cache.Catalog.Nullability, Inheritance, ViewReadsVersion): the committed
+// catalog was written under other snapshot rules, whatever else differs.
+func recordDifference(committed, live *cache.Catalog) (string, bool) {
+	for _, r := range []struct {
+		name            string
+		committed, live int
+	}{
+		{"nullability", committed.Nullability, live.Nullability},
+		{"relations (`inheritance`)", committed.Inheritance, live.Inheritance},
+		{"view reads", committed.ViewReadsVersion, live.ViewReadsVersion},
+	} {
+		if r.committed != r.live {
+			return fmt.Sprintf("the cache was written under %s record version %d, this sqletch reads the schema under version %d (the snapshot rules changed, the schema need not have)",
+				r.name, r.committed, r.live), true
+		}
 	}
-	return fmt.Sprintf("the cache was written under nullability record version %d, this sqletch reads the schema under version %d (the snapshot rules changed, the schema need not have)",
-		committed.Nullability, live.Nullability), true
+	return "", false
 }
 
 func describeColumn(c *cache.Column) string {

@@ -83,7 +83,9 @@ func checkRelationCoverage(t *testing.T, m relModel) relationOutcome {
 		for _, in := range again.Inherits {
 			direct[in.Child] = in.Parents
 		}
+		version := again.Inheritance
 		again.SetInherits(direct)
+		again.Inheritance = version
 		if after, _ := json.Marshal(again); string(before) != string(after) {
 			fail("recording the inheritance twice changes the catalog:\n%s\n%s", before, after)
 		}

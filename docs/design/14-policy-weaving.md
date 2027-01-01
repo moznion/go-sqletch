@@ -1332,9 +1332,9 @@ name can hold a line break. A list that cannot be read fails the
 snapshot. A MERGE table the server itself cannot open (ER_WRONG_MRG_TABLE)
 is left out, because no statement can read it.
 
-The record is made only when a MERGE table exists, so other MySQL catalogs
-keep their bytes, and a MySQL catalog without `Inheritance` is read as one
-without MERGE tables.
+A MySQL catalog without the current relations record (§17.2) can hold a
+MERGE table whose members it does not name, so every undesignated name is
+refused on it.
 
 Nullability does not read this record. MySQL opens no MERGE table with a
 member that allows NULL in a column the MERGE table declares `NOT NULL`,
@@ -2210,7 +2210,7 @@ relation T that P does not designate:
 | T and P | Result |
 |---|---|
 | T shares rows with a table P designates | `SQLETCH134` |
-| the catalog carries no inheritance record (§17.2) | `SQLETCH134` |
+| the catalog carries no relations record of the current version (§17.2) | `SQLETCH134` |
 | otherwise | nothing |
 
 T is any relation the inheritance record names, whether or not the
@@ -2244,21 +2244,32 @@ parents (`cache.Catalog.Inherits`, written by `Catalog.SetInherits`;
 `Catalog.InheritedFrom` gives the closure). The record covers every
 kind of table (ordinary, partitioned, foreign), also those the catalog's
 tables leave out; the edges `pg_inherits` holds between indexes are not
-recorded. It also
-records that it asked: `Catalog.Inheritance` holds the version of this
-record (`cache.InheritanceVersion`), in the catalog of a schema without
-inheritance too. MySQL partitions and SQLite have no separately named
-child relation; their profiles do not implement
-`dialect.TableInheritance`, and their catalogs carry neither field, except
-a MySQL catalog with a MERGE table (§11.51).
+recorded. The MySQL snapshot records the members of MERGE tables in the
+same fields (§11.51). MySQL partitions and SQLite have no separately named
+child relation.
 
-A PostgreSQL catalog without `Inheritance` was written before the
-record existed. Nothing in it tells whether two tables share rows (a
-partitioned parent carries no mark of its own), so the second row of
+Every snapshot also states the version of the rules under which it listed
+the relations and the edges (`Catalog.Inheritance`; the current version of
+a dialect is `dialect.RelationsVersion`), in the catalog of a schema
+without an edge too:
+
+| Dialect | Version | The snapshot holds |
+|---|---|---|
+| PostgreSQL | 1 | the edges of `pg_inherits` |
+| | 2 | also the relations without columns |
+| MySQL | 1 | the members of every MERGE table |
+| SQLite | 1 | every table and view but those named `sqlite_…` |
+
+A catalog without the field, or with an older version, was written under
+other rules. Nothing in it tells what it leaves out (a partitioned parent,
+a MERGE table and a missing view carry no mark), so the second row of
 §17.1 refuses every read of an undesignated relation by a query the
 policy governs. That includes a name the catalog's tables do not hold:
 a foreign table, and the name of a CTE, whose body can read the table
-that carries the same name.
+that carries the same name. The version of a dialect rises with every
+change that lets its snapshot list a relation or an edge it left out.
+The nullability analysis needs the edges of version 1 only, so an older
+version alone does not make it distrust a catalog.
 
 The closure and the relations behind each name depend on the snapshot
 alone. They are read once per snapshot (`policy.CatalogRelations`), at
@@ -2297,7 +2308,11 @@ cache does not make them need a database.
   `TestPolicyRelationCoverage_PostgresSnapshotLeavesIndexEdgesOut`
   (devdb): a partitioned table with an index, ordinary and multiple
   inheritance and a foreign child give table edges only.
-- `internal/cli`: which catalogs count as missing.
+- `internal/cli`: which catalogs count as missing;
+  `TestPolicy_OldRelationsRecord` (MySQL, PostgreSQL) and
+  `TestPolicy_SQLiteOldRelationsRecord`: `check` and the LSP refuse an
+  older version offline, `generate` connects, and without a policy the
+  cache stays warm.
 - `internal/e2e` (devdb): `TestPostgresPolicyViewCLI`, a child table, a
   view over it and a child of two parents through the CLI, and on a
   catalog stripped of a record `check` refuses and `generate` replaces

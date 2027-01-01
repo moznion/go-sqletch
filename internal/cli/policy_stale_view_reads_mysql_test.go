@@ -11,6 +11,7 @@ import (
 	"github.com/moznion/go-sqletch/internal/cache"
 	"github.com/moznion/go-sqletch/internal/config"
 	"github.com/moznion/go-sqletch/internal/diagnostics"
+	"github.com/moznion/go-sqletch/internal/dialect/mysql"
 )
 
 // A MySQL catalog of view-reads version 1 took a view whose usage rows
@@ -62,6 +63,7 @@ func TestPolicy_MySQLOldViewReadsRecord(t *testing.T) {
 		cat.Tables = append(cat.Tables, cache.Table{Schema: cat.Tables[0].Schema, Name: "secrets", OID: 999,
 			Cols: []cache.Column{{Name: "tenant_id", Att: 1, TypeOID: 8, TypeName: "bigint", NotNull: true}}})
 		cat.ViewReads, cat.ViewReadsVersion = true, version
+		cat.Inheritance = mysql.Profile{}.RelationsVersion()
 		b, err := cache.EncodeCatalog(&cat)
 		if err != nil {
 			t.Fatal(err)

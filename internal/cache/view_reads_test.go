@@ -153,7 +153,7 @@ func TestSetInherits_MarksTheRecordAlsoWithoutInheritance(t *testing.T) {
 	}
 	c.SetInherits(nil)
 	after, _ := json.Marshal(c)
-	want := `{"format":0,"schema_fp":"","inheritance":1,"tables":[{"schema":"public","name":"a","oid":1,"cols":[]}]}`
+	want := `{"format":0,"schema_fp":"","inheritance":2,"tables":[{"schema":"public","name":"a","oid":1,"cols":[]}]}`
 	if string(after) != want || c.Inheritance != InheritanceVersion {
 		t.Errorf("catalog after SetInherits(nil):\n%s\nwant\n%s", after, want)
 	}

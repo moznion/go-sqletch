@@ -118,6 +118,9 @@ func BuildCatalog(schema []cache.SchemaFile) (*cache.Catalog, error) {
 		t.OID = uint32(i + 1)
 		cat.Tables = append(cat.Tables, *t)
 	}
+	// A MERGE table is refused above, so no relation returns rows of
+	// another: the record the server backend makes of such a schema.
+	cat.Inheritance = Profile{}.RelationsVersion()
 	return cat, nil
 }
 
