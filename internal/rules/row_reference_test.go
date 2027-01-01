@@ -515,3 +515,35 @@ WHERE TRUE AND EXISTS (` + sub + `)
 		})
 	}
 }
+
+// An unqualified `orgs` in the subquery is a table of whatever schema the
+// search_path finds first. It takes `s.orgs.*` from an optional join of
+// `s.orgs` only when it states that schema.
+func TestCheckResolved_R3_SchemaQualifiedStarBesideQualifiedJoin(t *testing.T) {
+	for _, tt := range []struct {
+		join, sub string
+		refused   bool
+	}{
+		{"other.orgs", "SELECT row_to_json(other.orgs.*) FROM orgs", true},
+		{"other.orgs", "SELECT row_to_json(other.orgs.*) FROM orgs UNION ALL SELECT NULL", true},
+		{"other.orgs", "SELECT other.orgs.* FROM orgs, public.orgs", true},
+		{"other.orgs", "SELECT 1 FROM orgs WHERE EXISTS (SELECT other.orgs.* FROM audits AS a)", true},
+		{"public.orgs", "SELECT public.orgs.* FROM orgs", true},
+
+		{"other.orgs", "SELECT other.orgs.* FROM other.orgs", false},
+		{"other.orgs", "SELECT other.orgs.* FROM orgs, other.orgs", false},
+		{"other.orgs", "SELECT 1 FROM other.orgs WHERE EXISTS (SELECT other.orgs.* FROM orgs)", false},
+		{"other.orgs", "SELECT public.orgs.* FROM orgs", false},
+		{"other.orgs", "SELECT orgs.* FROM orgs", false},
+		// The same search_path finds both.
+		{"orgs", "SELECT public.orgs.* FROM orgs", false},
+		// Such a star reads no relation with an alias.
+		{"other.orgs AS orgs", "SELECT other.orgs.* FROM orgs", false},
+	} {
+		src := "-- name: Q :many\nSELECT u.id FROM users AS u\n@if-present(k)\nJOIN " + tt.join +
+			" ON orgs.id = u.org_id AND orgs.id = :k\n@endif\nWHERE TRUE AND EXISTS (" + tt.sub + ")\n;\n"
+		if got := scopeViolations(checkResolved(t, src)); (len(got) == 1) != tt.refused || len(got) > 1 {
+			t.Errorf("SQLETCH115 = %+v, want refused %v\n%s", got, tt.refused, src)
+		}
+	}
+}

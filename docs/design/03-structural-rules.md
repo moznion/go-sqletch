@@ -206,8 +206,11 @@ A schema-qualified star (`public.orgs.*`) binds only to a table without
 an alias and passes by an alias of that spelling (`FROM audits AS
 orgs`). The scope takes it only when a FROM item visible at the star
 reads a table of that name without an alias (`ColRef.ScopeTables`; an
-unqualified name that is also a CTE's does not count); otherwise it is
-judged against the statement's own relation.
+unqualified name that is also a CTE's does not count). That item has to
+state the star's schema when the statement's own relation states it
+(`JOIN other.orgs … EXISTS (SELECT other.orgs.* FROM orgs)`), because
+`search_path` can give the unqualified name another schema. Otherwise the
+star is judged against the statement's own relation.
 
 **USING and NATURAL.** A `USING (k)` or `NATURAL` join compares columns
 that no column reference names. Its left column comes from whatever

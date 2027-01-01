@@ -410,16 +410,22 @@ func (res *resolver) scopeContains(scope []string, qualifier string) bool {
 // An unqualified name binds to the nearest relation of that name. A
 // schema-qualified one (`public.orgs.*`) binds only to a table that has
 // no alias (ColRef.ScopeTables): it passes by an alias of that spelling
-// (`FROM audits AS orgs`).
+// (`FROM audits AS orgs`). A table that states no schema is one of a
+// schema that search_path decides, so it is no proof against an outer
+// relation that states the star's schema. An outer one that states none
+// is the same table, and then only both or neither can be meant.
 func (res *resolver) starInScope(cr dialect.ColRef) bool {
 	name := cr.Fields[len(cr.Fields)-1]
 	if len(cr.Fields) == 1 {
 		return res.scopeContains(cr.ScopeAliases, name)
 	}
 	schema := cr.Fields[len(cr.Fields)-2]
+	stated := slices.ContainsFunc(res.named(cr.Fields), func(rel *relInfo) bool {
+		return rel.Alias == "" && rel.Schema != ""
+	})
 	return slices.ContainsFunc(cr.ScopeTables, func(tr dialect.TableRef) bool {
 		return res.relMust(tr.Name) == res.relMust(name) &&
-			(tr.Schema == "" || res.relMust(tr.Schema) == res.relMust(schema))
+			(tr.Schema == "" && !stated || res.relMust(tr.Schema) == res.relMust(schema))
 	})
 }
 
