@@ -60,31 +60,41 @@ func joinsInWrittenOrder(sql string, stmts []ast.StmtNode) bool {
 	return len(v) >= len(words)
 }
 
-// rightJoinWords returns the offsets of the word RIGHT where it can be a join's;
-// ok is false when the text does not lex.
+// rightJoinWords returns the offsets of the word RIGHT where JOIN or OUTER JOIN
+// follows it: RIGHT(s, n) is a function and @right a variable. ok is false when
+// the text does not lex.
 func rightJoinWords(sql string) (words []int, ok bool) {
 	prof, src := Profile{}, []byte(sql)
-	right := -1  // where the token before starts, if it is the word RIGHT
-	dot := false // the token before is a dot: a name follows
+	right := -1    // where the word RIGHT starts that JOIN would complete
+	outer := false // OUTER stands after it
+	dot := false   // the token before is a dot: a name follows
 	for pos := 0; ; {
 		tok, err := prof.NextToken(src, pos)
 		if err != nil {
 			return nil, false
 		}
 		pos = tok.End
+		word := ""
 		switch tok.Kind {
 		case dialect.KindWhitespace, dialect.KindLineComment, dialect.KindBlockComment:
 			continue
-		}
-		if right >= 0 && tok.Kind != dialect.KindLParen { // RIGHT(s, n) is a function
-			words = append(words, right)
-		}
-		if tok.Kind == dialect.KindEOF {
+		case dialect.KindEOF:
 			return words, true
+		case dialect.KindIdent:
+			if !dot {
+				word = dialect.ASCIIUpper(tok.Text)
+			}
 		}
-		right = -1
-		if !dot && tok.Kind == dialect.KindIdent && dialect.ASCIIUpper(tok.Text) == "RIGHT" {
-			right = tok.Start
+		switch {
+		case word == "RIGHT":
+			right, outer = tok.Start, false
+		case word == "OUTER" && right >= 0 && !outer:
+			outer = true
+		default:
+			if word == "JOIN" && right >= 0 {
+				words = append(words, right)
+			}
+			right = -1
 		}
 		dot = tok.Text == "."
 	}

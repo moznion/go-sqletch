@@ -59,14 +59,25 @@ func TestStaleEntry(t *testing.T) {
 	}
 }
 
-// The word RIGHT as a function, a column or an alias is no join: taking it for
+// The word RIGHT as a function, a column or a variable is no join: taking it for
 // one would leave the order of a star's columns unknown to the analyzer.
 func TestRightJoinWords(t *testing.T) {
 	for sql, want := range map[string]int{
-		"SELECT * FROM a RIGHT JOIN b ON 1 = 1":                                1,
-		"SELECT * FROM a right/**/OUTER JOIN b ON 1 = 1 RIGHT JOIN c ON 1 = 1": 2,
-		"SELECT RIGHT('ab', 1), RIGHT ('ab', 1) FROM a":                        0,
-		"SELECT a.right, a . RIGHT, `right` FROM a -- RIGHT JOIN":              0,
+		"SELECT * FROM a RIGHT OUTER JOIN b ON 1 = 1":                                1,
+		"SELECT * FROM a RIGHT\n-- OUTER\nOUTER # x\n\tJOIN b ON 1 = 1":              1,
+		"SELECT * FROM a Right /* x */ /* y */ join b ON 1 = 1":                      1,
+		"SELECT * FROM a NATURAL RIGHT JOIN b NATURAL RIGHT OUTER/**/JOIN c":         2,
+		"SELECT * FROM (a RIGHT JOIN b ON 1 = 1.) RIGHT JOIN c ON 1 = 1.":            2,
+		"SELECT * FROM a LEFT JOIN b ON 1 = 1. RIGHT JOIN c ON .5 RIGHT JOIN d ON 1": 2,
+		"SELECT * FROM a LEFT JOIN b ON RIGHT('ab', 1) RIGHT JOIN c ON 1 = 1":        1,
+		"SELECT * FROM a LEFT JOIN b ON @right RIGHT JOIN c ON 1 = 1":                1,
+		"SELECT * FROM a LEFT JOIN b ON RIGHT('ab', 1) = 'b' JOIN c ON 1 = 1":        0,
+		"SELECT * FROM a LEFT JOIN b ON b.right JOIN c ON 1 = 1":                     0,
+		"SELECT @right, @RIGHT := 1 FROM a WHERE @right = 1 AND 1 = @right":          0,
+		"SELECT * FROM a RIGHT JOIN b ON 1 = 1":                                      1,
+		"SELECT * FROM a right/**/OUTER JOIN b ON 1 = 1 RIGHT JOIN c ON 1 = 1":       2,
+		"SELECT RIGHT('ab', 1), RIGHT ('ab', 1) FROM a":                              0,
+		"SELECT a.right, a . RIGHT, `right` FROM a -- RIGHT JOIN":                    0,
 	} {
 		if words, ok := rightJoinWords(sql); !ok || len(words) != want {
 			t.Errorf("%s: %v, %v, want %d words", sql, words, ok, want)

@@ -87,6 +87,7 @@ func TestStarMerges(t *testing.T) {
 		{"a CROSS JOIN (b RIGHT JOIN c ON 1 = 1) LEFT JOIN d ON 1 = 1", nil, false},
 		{"a CROSS JOIN (b RIGHT JOIN c USING (k)) LEFT JOIN d ON 1 = 1", nil, false},
 		{"a CROSS JOIN (b LEFT JOIN c ON 1 = 1) LEFT JOIN d ON 1 = 1", [][]string{nil, nil, nil, nil}, true},
+		{"(a LEFT JOIN b ON a.id = b.id) WHERE @right = 1", [][]string{nil, nil}, true},
 	} {
 		using, ok := mustParse(t, "SELECT * FROM "+tc.from).(dialect.StarMerger).StarMerges()
 		if ok != tc.ok || !reflect.DeepEqual(using, tc.using) {
