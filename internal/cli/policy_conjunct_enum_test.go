@@ -47,7 +47,7 @@ import (
 type conjExpr struct {
 	text, special string
 	size          int
-	uses          []string // what liveness counts: special, or the lead and the word
+	uses          []string // what liveness counts: each production in it, or the lead and the word
 }
 
 // conjProd is a production of the operator family: a text with an
@@ -218,10 +218,16 @@ func (g conjGrammar) operators(size int) []conjExpr {
 	}
 	for n := 1; n <= size; n++ {
 		by[n] = [2]set{{}, {}}
-		add := func(s int, text, special string) {
-			if _, ok := by[n][s][text]; !ok {
-				by[n][s][text] = conjExpr{text, special, n, []string{special}}
+		add := func(s int, text, special, prod string, parts ...conjExpr) {
+			if _, ok := by[n][s][text]; ok {
+				return
 			}
+			uses := []string{prod}
+			for _, p := range parts {
+				uses = append(uses, p.uses...)
+			}
+			slices.Sort(uses)
+			by[n][s][text] = conjExpr{text, special, n, slices.Compact(uses)}
 		}
 		for _, p := range g.prods {
 			ps, name := idx(p.special), ""
@@ -230,13 +236,13 @@ func (g conjGrammar) operators(size int) []conjExpr {
 			}
 			if !strings.Contains(p.text, "·") {
 				if n == 1 {
-					add(ps, p.text, name)
+					add(ps, p.text, name, p.text)
 				}
 				continue
 			}
 			for s := 0; n > 1 && s+ps <= 1; s++ {
 				for _, k := range slices.Sorted(maps.Keys(by[n-1][s])) {
-					add(s+ps, strings.Replace(p.text, "·", k, 1), cmp.Or(name, by[n-1][s][k].special))
+					add(s+ps, strings.Replace(p.text, "·", k, 1), cmp.Or(name, by[n-1][s][k].special), p.text, by[n-1][s][k])
 				}
 			}
 		}
@@ -250,7 +256,8 @@ func (g conjGrammar) operators(size int) []conjExpr {
 					for rs := 0; ls+rs+os <= 1; rs++ {
 						for _, a := range slices.Sorted(maps.Keys(by[l][ls])) {
 							for _, b := range slices.Sorted(maps.Keys(by[n-l][rs])) {
-								add(ls+rs+os, a+op.text+b, cmp.Or(name, by[l][ls][a].special, by[n-l][rs][b].special))
+								x, y := by[l][ls][a], by[n-l][rs][b]
+								add(ls+rs+os, a+op.text+b, cmp.Or(name, x.special, y.special), strings.TrimSpace(op.text), x, y)
 							}
 						}
 					}
@@ -897,6 +904,33 @@ func requireConjBatches(t *testing.T, d leakDialect, eng leakEngine) {
 	for i, c := range cs {
 		if one[2*i].rows == one[2*i+1].rows {
 			t.Errorf("%s: a change of the column ok alone is not seen", c.name)
+		}
+	}
+}
+
+// An ordinary production counts for liveness like a special one: a text
+// names each production that its spelling shows, and no other.
+func TestConjunctProductionsAreCounted(t *testing.T) {
+	spelled := map[string]string{conjV: conjV, conjT: conjT, "NOT ·": "NOT ", "(·)": "(", "AND": " AND ", "OR": " OR "}
+	for _, p := range slices.Concat(conjPlainProds, conjPlainOps) {
+		if spelled[strings.TrimSpace(p.text)] == "" {
+			t.Errorf("no spelling given for %q", p.text)
+		}
+	}
+	for _, d := range []leakDialect{sqliteLeakDialect, {name: "postgres"}, mysqlLeakDialect} {
+		g := conjGrammarFor(d)
+		for _, e := range g.operators(g.size) {
+			if e.special != "" {
+				if !slices.Contains(e.uses, e.special) {
+					t.Fatalf("%s: %q does not count %q: %q", d.name, e.text, e.special, e.uses)
+				}
+				continue
+			}
+			for p, s := range spelled {
+				if slices.Contains(e.uses, p) != strings.Contains(e.text, s) {
+					t.Fatalf("%s: %q counts %q", d.name, e.text, e.uses)
+				}
+			}
 		}
 	}
 }
