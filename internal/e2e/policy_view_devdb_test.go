@@ -160,22 +160,28 @@ func runPolicyViewCLI(t *testing.T, ctx context.Context, dialectName, serverVers
 	}
 
 	// 4. A committed catalog from before a record says nothing about
-	// its views (or, on PostgreSQL, about inheritance). check, which
+	// its views or about the relations it left out. check, which
 	// stays offline on a warm cache, refuses and tells the author to run
 	// generate; generate must then not stay offline too: it takes the
 	// snapshot again, and the record is back.
 	//
-	// A PostgreSQL catalog without the inheritance record is reported
+	// A PostgreSQL catalog without the relations record is reported
 	// once, as SQLETCH207: the nullability analysis reads that record
 	// too, so nothing the catalog says of the generated code holds.
 	type record struct{ json, code, refused string }
 	records := []record{{`"view_reads": ?true,`, "SQLETCH134", `"actor_names"`}}
+	relations := record{`"inheritance": ?[0-9]+,`, "SQLETCH134", "older sqletch"}
 	if dialectName == "postgres" {
-		records = append(records, record{`"inheritance": ?1,`, "SQLETCH207", "inheritance record"})
+		relations.code, relations.refused = "SQLETCH207", "inheritance record"
 	}
+	records = append(records, relations)
 	for _, rec := range records {
 		raw, err = os.ReadFile(catPath)
 		if err != nil {
+			t.Fatal(err)
+		}
+		var before cache.Catalog
+		if err := json.Unmarshal(raw, &before); err != nil {
 			t.Fatal(err)
 		}
 		stripped := regexp.MustCompile(`\s*`+rec.json).ReplaceAll(raw, nil)
@@ -203,7 +209,7 @@ func runPolicyViewCLI(t *testing.T, ctx context.Context, dialectName, serverVers
 		if err := json.Unmarshal(again, &got); err != nil {
 			t.Fatal(err)
 		}
-		if !got.ViewReads || (dialectName == "postgres" && got.Inheritance != cache.InheritanceVersion) {
+		if !got.ViewReads || got.Inheritance == 0 || got.Inheritance != before.Inheritance {
 			t.Errorf("generate did not restore %s:\n%s", rec.json, again)
 		}
 	}
