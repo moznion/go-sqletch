@@ -176,8 +176,8 @@ policies:                      # cross-query policies (see the policies chapter)
   surface) and dispatch via a precomposed table instead of composing
   at runtime. Refused for unbounded shape spaces (`@filter-tree`
   anywhere; `@in` on MySQL/SQLite) with SQLETCH302, and for a query that
-  reaches more than `static_expansion.max_shapes` shapes (a positive
-  number, SQLETCH301 otherwise).
+  reaches more than `static_expansion.max_shapes` shapes. Without the
+  key, or with `0`, the limit is 256; a negative number is SQLETCH301.
 - **`verification.max_shapes`** is how many shapes of one query
   `check --exhaustive` will prepare and plan. A query that reaches more
   fails the check (SQLETCH304, exit 1) rather than being verified
