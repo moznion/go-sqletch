@@ -384,6 +384,11 @@ func TestWeave_TailConstructPlacement(t *testing.T) {
 			want: "SELECT id FROM orders WHERE (orders.tenant_id = $1) \nORDER BY id",
 		},
 		{
+			name: "construct directly behind a number",
+			src:  "-- name: Q :many\nSELECT orders.id FROM orders JOIN u ON u.id = 1@order-by(s)@key(a)orders.id@end\n",
+			want: "SELECT orders.id FROM orders JOIN u ON u.id = 1 WHERE (orders.tenant_id = $1) \nORDER BY orders.id",
+		},
+		{
 			name: "construct directly behind a parenthesis",
 			src:  "-- name: Q :many\nSELECT orders.id FROM orders JOIN u ON (u.id = 1)@order-by(s)@key(a)orders.id@end\n",
 			want: "SELECT orders.id FROM orders JOIN u ON (u.id = 1)WHERE (orders.tenant_id = $1) \nORDER BY orders.id",

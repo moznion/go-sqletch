@@ -35,9 +35,25 @@ func TestScan_TokensJoinedAroundAConstructAreRefused(t *testing.T) {
 			"SELECT d.id FROM d WHERE d.s <> r@when(q = 1) AND d.t = 2 @endAND d.u = 1\n"},
 		"guard off, number": {allProfiles,
 			"SELECT d.id FROM d WHERE d.s <> 1@if-present(q) AND d.t = :q @endifAND d.u = 1\n"},
-		"guard off, number ending in a dot": {allProfiles,
+		"guard off, number ending in a dot": {[]dialect.LexerProfile{pgProfile, sqliteProfile},
 			"SELECT d.id FROM d WHERE d.s <> 1.@if-present(q) AND d.t = :q @endifAND d.u = 1\n"},
-		"guard off, placeholder": {[]dialect.LexerProfile{pgProfile},
+		"guard off, decimal": {[]dialect.LexerProfile{pgProfile, sqliteProfile},
+			"SELECT d.id FROM d WHERE d.s <> 1.5@if-present(q) AND d.t = :q @endifAND d.u = 1\n"},
+		"guard off, exponent": {[]dialect.LexerProfile{pgProfile, sqliteProfile},
+			"SELECT d.id FROM d WHERE d.s <> 1e5@if-present(q) AND d.t = :q @endifAND d.u = 1\n"},
+		"decimal before an E": {[]dialect.LexerProfile{mysqlProfile},
+			"SELECT @choose(m)@case(a)1.5@case(b)d.x@endELSE_ FROM d\n"},
+		"column named by digits": {[]dialect.LexerProfile{mysqlProfile},
+			"SELECT d.id FROM d WHERE d.s <> d.1@if-present(q) AND d.t = :q @endifAND d.u = 1\n"},
+		"name before a dot and a digit": {[]dialect.LexerProfile{mysqlProfile},
+			"SELECT @choose(m)@case(a)d@case(b)e@end.5 FROM d\n"},
+		"name that starts an exponent": {allProfiles,
+			"SELECT @choose(m)@case(a)1e@case(b)2@end+5 FROM d\n"},
+		"user variable before a dot": {[]dialect.LexerProfile{mysqlProfile},
+			"SELECT @choose(m)@case(a)@v@case(b)2@end.x FROM d\n"},
+		"exponent before a dollar quote": {[]dialect.LexerProfile{pgProfile},
+			"SELECT @choose(m)@case(a)1e5@case(b)2@end$x$a$x$ FROM d\n"},
+		"guard off, placeholder": {[]dialect.LexerProfile{pgProfile, mysqlProfile},
 			"SELECT d.id FROM d WHERE d.s <> :s@if-present(q) AND d.t = :q @endifAND d.u = 1\n"},
 		"string continued behind a newline": {[]dialect.LexerProfile{pgProfile},
 			"SELECT E'a'\n@choose(m)@case(a)'b'@case(b)'c'@end AS n FROM d\n"},
@@ -108,7 +124,17 @@ func TestScan_ConstructsTouchingTheirNeighboursAreAccepted(t *testing.T) {
 			"SELECT d.id FROM d WHERE d.s <> r/**/@if-present(q)AND d.t = :q@endifAND d.u = 1\n"},
 		"comment after": {allProfiles,
 			"SELECT d.id FROM d WHERE d.s <> r@if-present(q)AND d.t = :q@endif/**/AND d.u = 1\n"},
-		"placeholder before a word": {[]dialect.LexerProfile{mysqlProfile, sqliteProfile},
+		"decimal before a word": {[]dialect.LexerProfile{mysqlProfile},
+			"SELECT d.id FROM d WHERE d.s <> 1.5@if-present(q)AND d.t = :q@endifAND d.u = 1\n"},
+		"decimal that ends in a dot before a word": {[]dialect.LexerProfile{mysqlProfile},
+			"SELECT d.id FROM d WHERE d.s <> 1.@if-present(q)AND d.t = :q@endifAND d.u = 1\n"},
+		"exponent before a word": {[]dialect.LexerProfile{mysqlProfile},
+			"SELECT d.id FROM d WHERE d.s <> 1e5@if-present(q)AND d.t = :q@endifAND d.u = 1\n"},
+		"hex literal before a string": {[]dialect.LexerProfile{mysqlProfile},
+			"SELECT @choose(m)@case(a)x'41'@case(b)(d.x)@end'AB' FROM d\n"},
+		"table name before its column": {allProfiles,
+			"SELECT @choose(m)@case(a)d@case(b)e@end.x FROM d, e\n"},
+		"placeholder before a word": {[]dialect.LexerProfile{sqliteProfile},
 			"SELECT d.id FROM d WHERE d.s <> :s@if-present(q)AND d.t = :q@endifAND d.u = 1\n"},
 		"end of statement": {allProfiles,
 			"SELECT d.id FROM d WHERE d.s <> r@if-present(q)AND d.t = :q@endif;\n"},
@@ -143,6 +169,25 @@ func TestScan_ConstructsTouchingTheirNeighboursAreAccepted(t *testing.T) {
 			if diags := scanProfile(t, p, "-- name: Q :many\n"+tc.src); diagnostics.HasErrors(diags) {
 				t.Errorf("%s (%T): unexpected diagnostics %v:\n%s", name, p, diags, tc.src)
 			}
+		}
+	}
+}
+
+// The weaver writes a WHERE behind text that a clause construct followed.
+func TestWordWouldJoin(t *testing.T) {
+	for _, tc := range []struct {
+		profile dialect.LexerProfile
+		text    string
+		want    bool
+	}{
+		{pgProfile, "FROM orders", true}, {mysqlProfile, "FROM orders", true}, {sqliteProfile, "FROM orders", true},
+		{pgProfile, "FROM orders ", false}, {pgProfile, "ON (TRUE)", false}, {pgProfile, "", false},
+		{pgProfile, "ON u.id = :p", true}, {mysqlProfile, "ON u.id = :p", true}, {sqliteProfile, "ON u.id = :p", false},
+		{pgProfile, "ON u.id = 1.5", true}, {mysqlProfile, "ON u.id = 1.5", false}, {sqliteProfile, "ON u.id = 1.5", true},
+		{mysqlProfile, "ON u.id = u.1", true},
+	} {
+		if got := WordWouldJoin(tc.profile, tc.text); got != tc.want {
+			t.Errorf("%T: %q: got %v, want %v", tc.profile, tc.text, got, tc.want)
 		}
 	}
 }

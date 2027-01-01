@@ -55,6 +55,18 @@ func TestScan_ParamJoiningTheTokenBefore_Span(t *testing.T) {
 	t.Fatal("no diagnostic")
 }
 
+// MySQL takes `?` for a parameter only where no identifier character
+// follows, and `$` is one that a `:name` leaves behind.
+func TestScan_ParamInFrontOfADollarIsRefused_MySQL(t *testing.T) {
+	src := "-- name: Q :many\nSELECT :a$b FROM o\n"
+	if diags := scanProfile(t, mysql.Profile{}, src); !slices.ContainsFunc(diags, func(d diagnostics.Diagnostic) bool {
+		return d.Code == diagnostics.CodeConstructGrammar && strings.Contains(d.Message, "directly in front of") &&
+			src[d.Span.Start:d.Span.End] == ":a"
+	}) {
+		t.Errorf("want %s about the boundary, got %v", diagnostics.CodeConstructGrammar, diags)
+	}
+}
+
 // A parameter that touches anything else keeps its boundary, and so
 // does one behind a name on the dialects whose placeholder is `?`.
 func TestScan_ParamTouchingItsNeighboursIsAccepted(t *testing.T) {

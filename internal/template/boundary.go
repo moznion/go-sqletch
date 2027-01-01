@@ -13,13 +13,6 @@ import (
 // template text, while the engine reads the composed text. The two agree
 // only where composing joins no two tokens into one.
 
-// keepsBoundary reports whether left, one complete token, is still one
-// when right follows it directly.
-func (fs *fileScan) keepsBoundary(left, right string) bool {
-	tok, err := fs.profile.NextToken([]byte(left+right), 0)
-	return err == nil && tok.End == len(left)
-}
-
 // placeholderText is a placeholder as the composer writes it: the first
 // one, since no boundary depends on the number.
 func (fs *fileScan) placeholderText() string {
@@ -30,27 +23,39 @@ func (fs *fileScan) placeholderText() string {
 }
 
 // checkParamBoundaries reports each `:name` whose placeholder would join
-// the token before it. PostgreSQL's `$1` does behind a name (`AND:a` is
-// composed as the name `AND$1`) and behind a `$`, where it opens a
-// dollar quote and turns the text up to the next `$$` from SQL into a
-// string or from a string into SQL. The token behind a `:name` cannot
-// join: the name already took every identifier character.
+// the token before it or the text behind it. PostgreSQL's `$1` joins a
+// name (`AND:a` is composed as the name `AND$1`) and a `$`, where it
+// opens a dollar quote and turns the text up to the next `$$` from SQL
+// into a string or from a string into SQL. Behind it only a `$` can
+// follow directly, since the name took every other identifier character:
+// MySQL does not read the `?` of `?$x` as a parameter.
 func (fs *fileScan) checkParamBoundaries(q *QueryTemplate) {
 	check := func(text string, off int) {
 		src := []byte(text)
-		prev := ""
+		var prev composedTail
+		report := func(from, to int, format string, args ...any) {
+			fs.emit(diagnostics.Errorf(diagnostics.CodeConstructGrammar, fs.span(off+from, off+to),
+				format+"; the database would read other SQL than the template says", args...).
+				WithHint("put a space on both sides of the parameter"))
+		}
 		for pos := 0; ; {
 			tok, err := fs.profile.NextToken(src, pos)
 			if err != nil || tok.Kind == dialect.KindEOF {
 				return
 			}
-			if tok.Kind == dialect.KindParamRef && prev != "" && !fs.keepsBoundary(prev, fs.placeholderText()) {
-				fs.emit(diagnostics.Errorf(diagnostics.CodeConstructGrammar, fs.span(off+tok.Start, off+tok.End),
-					"parameter %q directly follows %q; its placeholder %s would join that token, and the database would read other SQL than the template says",
-					tok.Text, prev, fs.placeholderText()).
-					WithHint("put a space before %s", tok.Text))
+			cur := composedTail{tok: tok.Text, kind: tok.Kind}
+			if tok.Kind == dialect.KindParamRef {
+				cur = composedTail{tok: fs.placeholderText(), kind: dialect.KindPositionalParam}
+				if prev.tok != "" && fs.joins(prev, composedHead{rest: cur.tok}) {
+					report(tok.Start, tok.End, "parameter %q directly follows %q and its placeholder %s would join that token", tok.Text, prev.tok, cur.tok)
+				} else if fs.joins(cur, composedHead{rest: text[tok.End:min(tok.End+1, len(text))]}) {
+					report(tok.Start, tok.End, "parameter %q is directly in front of %q, which would join its placeholder %s", tok.Text, text[tok.End:tok.End+1], cur.tok)
+				}
 			}
-			prev = tok.Text
+			if tok.Kind != dialect.KindWhitespace {
+				cur.before = prev.tok
+			}
+			prev = cur
 			pos = tok.End
 		}
 	}
@@ -87,12 +92,10 @@ func (fs *fileScan) checkParamBoundaries(q *QueryTemplate) {
 // to what can still matter: nothing, a blank or a newline (PostgreSQL
 // joins an E'…' string with a quote on a later line).
 type composedTail struct {
-	tok  string
-	kind dialect.TokenKind
-	gap  string
-	// before is the token that touches tok when the two can open a
-	// literal together (the `u` of `u&`), else "".
-	before string
+	tok    string
+	kind   dialect.TokenKind
+	gap    string
+	before string      // the token that touches tok in front, if any
 	when   *guardState // when a composed text ends this way
 }
 
@@ -109,7 +112,7 @@ func (fs *fileScan) tailOf(text string) (t composedTail, ok bool) {
 			t.gap = joinGap(t.gap, tok.Text)
 		} else {
 			next := composedTail{tok: tok.Text, kind: tok.Kind}
-			if ok && t.gap == "" && fs.opensLiteral(t.tok+tok.Text) {
+			if ok && t.gap == "" {
 				next.before = t.tok
 			}
 			t, ok = next, true
@@ -119,9 +122,9 @@ func (fs *fileScan) tailOf(text string) (t composedTail, ok bool) {
 }
 
 // composedHead is the start of a composed text: the reduced white space
-// in front, the first other token, and the byte that follows it.
+// in front, and the text from its first other token on.
 type composedHead struct {
-	gap, first, after string
+	gap, rest string
 }
 
 func (fs *fileScan) headOf(text string) composedHead {
@@ -133,13 +136,18 @@ func (fs *fileScan) headOf(text string) composedHead {
 			return h
 		}
 		if tok.Kind != dialect.KindWhitespace {
-			h.first = tok.Text
-			h.after = string(src[tok.End:min(tok.End+1, len(src))])
+			h.rest = text[pos:]
 			return h
 		}
 		h.gap = joinGap(h.gap, tok.Text)
 		pos = tok.End
 	}
+}
+
+// firstToken is the token that h starts with.
+func (fs *fileScan) firstToken(h composedHead) string {
+	tok, _ := fs.profile.NextToken([]byte(h.rest), 0)
+	return tok.Text
 }
 
 // joinGap reduces two adjacent runs of white space. A run that holds a
@@ -159,54 +167,45 @@ func joinGap(a, b string) string {
 }
 
 // joins reports whether t and the text composed directly behind it are
-// read as other tokens than each on its own. A number or a numbered
-// placeholder ends before a letter to the profiles, but no engine reads
-// `1AND` as two tokens, and PostgreSQL refuses `$1AND`.
+// read as other tokens than each on its own, or are refused only because
+// they touch. The token before t counts too: `1e` is a number and a name
+// to some lexers, and `1e+5` one number to all.
 func (fs *fileScan) joins(t composedTail, h composedHead) bool {
-	if h.first == "" {
+	if h.rest == "" {
 		return false
 	}
-	if fs.joinsLiteral(t, h) {
-		return true
-	}
-	text := t.tok + joinGap(t.gap, h.gap) + h.first
-	tok, err := fs.profile.NextToken([]byte(text), 0)
-	if err != nil || tok.End != len(t.tok) {
-		return true
-	}
-	numeric := t.kind == dialect.KindNumber || t.kind == dialect.KindPositionalParam && t.tok != "?"
-	return numeric && fs.continuesWord(text[len(t.tok)])
-}
-
-// joinsLiteral reports whether a literal prefix and its quote
-// (dialect.LiteralPrefixes) stand on the two sides.
-func (fs *fileScan) joinsLiteral(t composedTail, h composedHead) bool {
-	if joinGap(t.gap, h.gap) != "" {
-		return false
-	}
-	left, right := dialect.ASCIILower(t.before+t.tok), dialect.ASCIILower(h.first+h.after)
-	for _, p := range dialect.LiteralPrefixesOf(fs.profile) {
-		if rest, ok := strings.CutPrefix(p, left); ok && rest != "" && strings.HasPrefix(right, rest) {
+	gap := joinGap(t.gap, h.gap)
+	if gap == "" {
+		if fs.isLiteralPrefix(t.tok, h.rest) || fs.isLiteralPrefix(t.before+t.tok, h.rest) {
 			return true
 		}
+		if b := dialect.ASCIILower(t.before); (b == "x" || b == "b") && t.tok[0] == '\'' && fs.isLiteralPrefix(b, t.tok) {
+			return false // a hex or bit literal ends at the first quote, doubled or not
+		}
 	}
-	return false
+	text := []byte(t.before + t.tok + gap + h.rest)
+	pos := 0
+	for _, want := range []string{t.before, t.tok} {
+		if want == "" {
+			continue
+		}
+		tok, err := fs.profile.NextToken(text, pos)
+		if err != nil || tok.Text != want {
+			return true
+		}
+		pos = tok.End
+	}
+	return dialect.TokenBrokenBy(fs.profile, t.before, t.tok, t.kind, gap+h.rest)
 }
 
-// opensLiteral reports whether s starts a literal prefix.
-func (fs *fileScan) opensLiteral(s string) bool {
+// isLiteralPrefix reports whether left and the start of right make a
+// prefix of dialect.LiteralPrefixes with its quote.
+func (fs *fileScan) isLiteralPrefix(left, right string) bool {
+	left = dialect.ASCIILower(left)
 	return slices.ContainsFunc(dialect.LiteralPrefixesOf(fs.profile), func(p string) bool {
-		return strings.HasPrefix(p, dialect.ASCIILower(s))
+		rest, ok := strings.CutPrefix(p, left)
+		return ok && left != "" && rest != "" && strings.HasPrefix(right, rest)
 	})
-}
-
-// continuesWord reports a byte that the engine reads as part of the word
-// before it. PostgreSQL's numbers end before a `$`.
-func (fs *fileScan) continuesWord(c byte) bool {
-	if c == '$' {
-		return dialect.StyleOf(fs.profile) != dialect.PlaceholderDollar
-	}
-	return c == '_' || c >= 0x80 || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 
 // composedTexts returns the texts that an item can contribute to a
@@ -310,7 +309,7 @@ func (fs *fileScan) checkConstructBoundaries(q *QueryTemplate) {
 					reported = true
 					fs.emit(diagnostics.Errorf(diagnostics.CodeConstructGrammar, at.Raw(),
 						"some shape of this query joins %q and %q around this construct: composed one behind the other, the database would read them as other tokens than the template has",
-						t.tok, head.first).
+						t.tok, fs.firstToken(head)).
 						WithHint("put white space before the construct and after its end marker"))
 				}
 			}
@@ -394,5 +393,5 @@ func (s *guardState) valuePossible(g GuardAtom) bool {
 func WordWouldJoin(profile dialect.LexerProfile, text string) bool {
 	fs := &fileScan{profile: profile}
 	t, ok := fs.tailOf(fs.withPlaceholders(text))
-	return ok && fs.joins(t, composedHead{first: "WHERE"})
+	return ok && fs.joins(t, composedHead{rest: "WHERE"})
 }

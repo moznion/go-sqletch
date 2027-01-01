@@ -77,19 +77,105 @@ func checkLiteralPrefixes(t *testing.T, p dialect.LexerProfile, read func(expr s
 	}))
 }
 
-// pg_query is PostgreSQL's own scanner.
-func TestScan_LiteralPrefixAcrossAConstruct_Postgres(t *testing.T) {
-	checkLiteralPrefixes(t, postgres.Profile{}, func(expr string) string {
-		res, err := pg_query.Scan(expr)
+// touchingLefts are expressions (and names, for what they can become) that
+// a @case body can end with; touchingRights are texts behind its @end.
+var (
+	touchingLefts = []string{"r", "R1", "r$", "_", "é", "d.x", "a.1", "`q`.1", "1", "1.", "1.5", ".5", "1e5", "1e+5", "1.e5", "1.5e5", "1e", "1.5e", "0", "0e",
+		"0x", "0x1F", "0b1", "0o7", "1_0", "1$", "(r)", "'s'", `"q"`, "$", "$$s$$", "$t$s$t$", "x'41'", "B'1'", "E's'", "a[1]", "@v", "@@v", "r/**/"}
+	touchingRights = []string{"AND", "END", "ELSE", "e5", "E5", "x", "_a", "é", "$b", "$1", "$$x$$", "1", "5x", ".5", ".x", "'t'", `"t"`, "`t`",
+		"[1]", "(1)", ",1", ";", "::text", "*1", "/1", "/**/", "--\n", "-1", "+1", "=1", "<1", "|1", "||1", "&1", "!=1", "#x", "@v", "%1", "^1", "0x1F",
+		"1e5", "->>'$'", "\ufeffAND", "\u00a0AND", "\fAND"}
+)
+
+// checkTouchingTexts compares, for every pair, whether the template is
+// refused with whether the engine reads the two texts differently
+// composed directly and with a blank in between.
+func checkTouchingTexts(t *testing.T, p dialect.LexerProfile, read func(expr string) string, exempt func(left, right string) bool) {
+	t.Helper()
+	judged, refusals := 0, 0
+	for _, l := range touchingLefts {
+		for _, r := range touchingRights {
+			src := "-- name: Q :many\nSELECT @choose(m)@case(a)" + l + " @case(b)(1)@end" + r + " FROM t\n"
+			_, diags := template.NewScanner(p).ScanFile("q.sql", []byte(src))
+			refused := slices.ContainsFunc(diags, func(d diagnostics.Diagnostic) bool {
+				return d.Code == diagnostics.CodeConstructGrammar && strings.Contains(d.Message, "some shape of this query joins")
+			})
+			if !refused && diagnostics.HasErrors(diags) || exempt != nil && exempt(l, r) {
+				continue
+			}
+			direct, apart := read(l+r), read(l+" "+r)
+			if direct == "refused" && apart == "refused" {
+				continue
+			}
+			judged++
+			if refused {
+				refusals++
+			}
+			if refused != (direct != apart) {
+				t.Errorf("%T: %q behind %q: refused = %v, but the engine reads\n%s\ndirectly and\n%s\nwith a blank", p, r, l, refused, direct, apart)
+			}
+		}
+	}
+	t.Logf("%T: %d pairs judged, %d refused", p, judged, refusals)
+	if judged < 200 || refusals < 50 {
+		t.Errorf("%T: only %d pairs were judged and %d refused", p, judged, refusals)
+	}
+}
+
+func TestScan_TouchingTexts_Postgres(t *testing.T) {
+	checkTouchingTexts(t, postgres.Profile{}, pgReading, nil)
+}
+
+func TestScan_TouchingTexts_MySQLParser(t *testing.T) {
+	checkTouchingTexts(t, mysql.Profile{}, tidbReading, nil)
+}
+
+func TestScan_TouchingTexts_SQLite(t *testing.T) {
+	conn, err := sqlite3.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if err := conn.Exec("CREATE TABLE t (r, R1, r$, _, é, x, q)"); err != nil {
+		t.Fatal(err)
+	}
+	// The byte code tells the two statements apart. `$…` and `@…` are
+	// engine variables, which no template may hold.
+	checkTouchingTexts(t, sqlite.Profile{}, func(expr string) string {
+		stmt, _, err := conn.Prepare("EXPLAIN SELECT " + expr + " FROM t AS d")
 		if err != nil {
 			return "refused"
 		}
+		defer func() { _ = stmt.Close() }()
 		var b strings.Builder
-		for _, tok := range res.Tokens {
-			fmt.Fprintf(&b, "%s %s|", tok.Token, expr[tok.Start:tok.End])
+		for stmt.Step() {
+			for i := 1; i < stmt.ColumnCount(); i++ {
+				b.WriteString(stmt.ColumnText(i) + " ")
+			}
+			b.WriteByte('\n')
+		}
+		if err := stmt.Err(); err != nil {
+			t.Fatal(err)
 		}
 		return b.String()
-	})
+	}, func(l, _ string) bool { return l[0] == '$' || l[0] == '@' })
+}
+
+// pgReading is the token list of PostgreSQL's own scanner.
+func pgReading(expr string) string {
+	res, err := pg_query.Scan(expr)
+	if err != nil {
+		return "refused"
+	}
+	var b strings.Builder
+	for _, tok := range res.Tokens {
+		fmt.Fprintf(&b, "%s %s|", tok.Token, expr[tok.Start:tok.End])
+	}
+	return b.String()
+}
+
+func TestScan_LiteralPrefixAcrossAConstruct_Postgres(t *testing.T) {
+	checkLiteralPrefixes(t, postgres.Profile{}, pgReading)
 }
 
 // tidbReading is what the parser that sqletch reads MySQL with makes of

@@ -198,6 +198,23 @@ func LiteralPrefixesOf(profile LexerProfile) []string {
 	return nil
 }
 
+// TokenTail is implemented by lexer profiles whose engine refuses, or
+// reads otherwise, some tokens when a certain byte follows directly
+// although NextToken ends the token before that byte (PostgreSQL's
+// trailing junk, MySQL's `?` in front of a letter).
+type TokenTail interface {
+	// BreaksToken reports whether next, the text directly behind tok,
+	// does that. before is the token that touches tok in front, if any.
+	BreaksToken(before, tok string, kind TokenKind, next string) bool
+}
+
+// TokenBrokenBy asks profile; without the interface nothing breaks a
+// token.
+func TokenBrokenBy(profile LexerProfile, before, tok string, kind TokenKind, next string) bool {
+	p, ok := profile.(TokenTail)
+	return ok && next != "" && p.BreaksToken(before, tok, kind, next)
+}
+
 // PipesOr is implemented by lexer profiles whose dialect parses the `||`
 // operator as logical OR — binding LOOSER than AND — under its default
 // configuration (MySQL: unless sql_mode has PIPES_AS_CONCAT). Clause

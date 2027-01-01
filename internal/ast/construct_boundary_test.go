@@ -1,7 +1,7 @@
 package ast
 
 import (
-	"slices"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -80,12 +80,32 @@ func boundaryShapes(t *testing.T, p dialect.LexerProfile, q *template.QueryTempl
 	return out
 }
 
+// seams are texts that an engine reads as other tokens than the profile,
+// or refuses, when the edge of a construct lies inside. Each states a rule
+// of the engine's lexer: what may follow a number or a placeholder, and
+// which letters open a literal with the quote behind them.
+var seams = map[string][]*regexp.Regexp{
+	"postgres": {
+		regexp.MustCompile(`[0-9]\.?[A-Za-z_\x{80}-\x{10FFFF}]`),
+		regexp.MustCompile(`[0-9][eE][0-9]+\$`),
+		regexp.MustCompile(`\b[bnxBNX]'`),
+	},
+	"mysql": {
+		regexp.MustCompile(`\?[0-9A-Za-z_$\x{80}-\x{10FFFF}]`),
+		regexp.MustCompile(`\.[0-9]*[eE][^-+0-9]`),
+		regexp.MustCompile("[A-Za-z_$`]\\.[0-9]+[.A-Za-z_$\\x{80}-\\x{10FFFF}]"),
+		regexp.MustCompile("[A-Za-z_$`]\\.[0-9]"),
+		regexp.MustCompile(`\b[bnxBNX]'`),
+	},
+	"sqlite": {
+		regexp.MustCompile(`[0-9]\.?[A-Za-z_$\x{80}-\x{10FFFF}]`),
+	},
+}
+
 // joinedTokens says where r holds a token that no piece of the template
 // holds: the rendering lexed whole against its segments lexed one by
-// one ("" when they agree), and a number or placeholder that a letter
-// follows, which is one (broken) token to the engines only, or a name
-// that the engines read as the prefix of the literal behind it.
-func joinedTokens(p dialect.LexerProfile, r Rendering) string {
+// one ("" when they agree), and the seams of the engine.
+func joinedTokens(engine string, p dialect.LexerProfile, r Rendering) string {
 	var pieces []string
 	for _, s := range r.Map.segs {
 		toks, ok := lexTexts(p, r.SQL[s.ROff:s.ROff+s.RLen])
@@ -106,20 +126,17 @@ func joinedTokens(p dialect.LexerProfile, r Rendering) string {
 	if strings.Join(whole, "\x00") != strings.Join(pieces, "\x00") {
 		return "tokens " + strings.Join(whole, "|") + ", want " + strings.Join(pieces, "|")
 	}
-	src := []byte(r.SQL)
-	for pos := 0; pos < len(src); {
-		tok, _ := p.NextToken(src, pos)
-		numeric := tok.Kind == dialect.KindNumber || tok.Kind == dialect.KindPositionalParam && tok.Text != "?"
-		if numeric && tok.End < len(src) {
-			if c := src[tok.End]; c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= 0x80 {
-				return "a letter behind " + tok.Text
+	for _, s := range r.Map.segs {
+		if s.ROff == 0 || s.ROff >= len(r.SQL) || strings.ContainsAny(r.SQL[s.ROff-1:s.ROff+1], " \n") {
+			continue // no seam holds white space
+		}
+		for _, re := range seams[engine] {
+			for from := max(0, s.ROff-8); from < s.ROff; from++ {
+				if m := re.FindStringIndex(r.SQL[from:min(s.ROff+3, len(r.SQL))]); m != nil && from+m[0] < s.ROff && s.ROff < from+m[1] {
+					return "the engine joins " + r.SQL[from+m[0]:from+m[1]]
+				}
 			}
 		}
-		if tok.Kind == dialect.KindIdent && tok.End < len(src) && src[tok.End] == '\'' &&
-			slices.Contains([]string{"b", "n", "x"}, strings.ToLower(tok.Text)) {
-			return "a literal that starts with " + tok.Text
-		}
-		pos = tok.End
 	}
 	return ""
 }
@@ -137,11 +154,11 @@ func boundaryOnly(diags []diagnostics.Diagnostic) bool {
 // tokens of its pieces: no token is made of the text on both sides of a
 // construct. Judged over the texts that can touch each construct.
 func TestRender_ConstructsMoveNoTokenBoundary(t *testing.T) {
-	lefts := []string{"r", "1", "1.", ":s", "'s'", "E's'", "E's'\n", "x", "$", "-", "/", "<", "(r)", "\"q\"", "r ", "r/**/", "r--\n", "a.", "r AND"}
-	rights := []string{"", ";", "AND d.u = 1", " AND d.u = 1", "/**/AND d.u = 1", "LEFT JOIN u ON u.id = 1", "ORDER BY d.id",
+	lefts := []string{"r", "1", "1.", "1.5", "1e5", "d.1", "1e", ":s", "'s'", "E's'", "E's'\n", "x", "$", "-", "/", "<", "(r)", "\"q\"", "r ", "r/**/", "r--\n", "a.", "r AND"}
+	rights := []string{"", ";", "AND d.u = 1", " AND d.u = 1", "END", "+1", "$b", "/**/AND d.u = 1", "LEFT JOIN u ON u.id = 1", "ORDER BY d.id",
 		"\nORDER BY d.id", "\ufeffAND d.u = 1", "\ufeffORDER BY d.id", "LIMIT 5", " LIMIT 5", ",d.z", "AS n FROM d", " AS n FROM d", "- 1 FROM d", "-1 FROM d", "* 2 FROM d", "1 FROM d",
 		"'t' FROM d", "\n'\\' FROM d", ".5 FROM d", "$x$ FROM d", "(1) FROM d", "::text FROM d", ":s FROM d"}
-	bodies := []string{"d.x", "1 -", "(d.x)", "1", ":q", "'b'", "E'b'", "d.x -- c\n"}
+	bodies := []string{"d.x", "1.5", "d.1", "1 -", "(d.x)", "1", ":q", "'b'", "E'b'", "d.x -- c\n"}
 	const b, l, r = "<B>", "<L>", "<R>"
 	guards := []string{
 		"@if-present(q)AND d.t = " + b + "@endif",
@@ -174,50 +191,53 @@ func TestRender_ConstructsMoveNoTokenBoundary(t *testing.T) {
 		"UPDATE d SET a = "+l+"@if-present(q), b = "+b+"@endif"+r,
 		"INSERT INTO d (a@if-present(q), b@endif) VALUES ("+l+"@if-present(q), "+b+"@endif)"+r,
 	)
-	for _, p := range []dialect.LexerProfile{postgres.Profile{}, mysql.Profile{}, sqlite.Profile{}} {
-		accepted, refused, failures := 0, 0, 0
-		for _, form := range forms {
-			for _, left := range lefts {
-				for _, right := range rights {
-					for _, body := range bodies {
-						src := "-- name: Q :many\n" + strings.NewReplacer(l, left, r, right, b, body).Replace(form)
-						f, diags := template.NewScanner(p).ScanFile("q.sql", []byte(src))
-						if len(f.Queries) != 1 {
-							continue
-						}
-						if diagnostics.HasErrors(diags) {
-							// Refused for a boundary alone: some shape
-							// must have a joined token.
-							if boundaryOnly(diags) {
-								refused++
-								joined := false
-								for _, rend := range boundaryShapes(t, p, f.Queries[0]) {
-									joined = joined || joinedTokens(p, rend) != ""
-								}
-								if !joined {
-									if failures++; failures <= 5 {
-										t.Errorf("%T: refused although no shape joins a token: %s\n%s", p, diags[0].Message, src)
+	for engine, p := range map[string]dialect.LexerProfile{"postgres": postgres.Profile{}, "mysql": mysql.Profile{}, "sqlite": sqlite.Profile{}} {
+		t.Run(engine, func(t *testing.T) {
+			t.Parallel()
+			accepted, refused, failures := 0, 0, 0
+			for _, form := range forms {
+				for _, left := range lefts {
+					for _, right := range rights {
+						for _, body := range bodies {
+							src := "-- name: Q :many\n" + strings.NewReplacer(l, left, r, right, b, body).Replace(form)
+							f, diags := template.NewScanner(p).ScanFile("q.sql", []byte(src))
+							if len(f.Queries) != 1 {
+								continue
+							}
+							if diagnostics.HasErrors(diags) {
+								// Refused for a boundary alone: some shape
+								// must have a joined token.
+								if boundaryOnly(diags) {
+									refused++
+									joined := false
+									for _, rend := range boundaryShapes(t, p, f.Queries[0]) {
+										joined = joined || joinedTokens(engine, p, rend) != ""
+									}
+									if !joined {
+										if failures++; failures <= 5 {
+											t.Errorf("%T: refused although no shape joins a token: %s\n%s", p, diags[0].Message, src)
+										}
 									}
 								}
+								continue
 							}
-							continue
-						}
-						accepted++
-						for _, rend := range boundaryShapes(t, p, f.Queries[0]) {
-							if why := joinedTokens(p, rend); why != "" {
-								if failures++; failures <= 5 {
-									t.Errorf("%T: %s\ntemplate:\n%s\nrendered:\n%s", p, why, src, rend.SQL)
+							accepted++
+							for _, rend := range boundaryShapes(t, p, f.Queries[0]) {
+								if why := joinedTokens(engine, p, rend); why != "" {
+									if failures++; failures <= 5 {
+										t.Errorf("%T: %s\ntemplate:\n%s\nrendered:\n%s", p, why, src, rend.SQL)
+									}
+									break
 								}
-								break
 							}
 						}
 					}
 				}
 			}
-		}
-		t.Logf("%T: %d accepted, %d refused for a boundary, %d failures", p, accepted, refused, failures)
-		if accepted < 5000 || refused < 1000 {
-			t.Errorf("%T: only %d templates were accepted and %d refused", p, accepted, refused)
-		}
+			t.Logf("%T: %d accepted, %d refused for a boundary, %d failures", p, accepted, refused, failures)
+			if accepted < 5000 || refused < 1000 {
+				t.Errorf("%T: only %d templates were accepted and %d refused", p, accepted, refused)
+			}
+		})
 	}
 }

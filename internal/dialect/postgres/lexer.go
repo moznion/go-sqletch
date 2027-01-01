@@ -4,6 +4,7 @@ package postgres
 
 import (
 	"bytes"
+	"strings"
 
 	"github.com/moznion/go-sqletch/internal/dialect"
 )
@@ -34,6 +35,21 @@ func (Profile) PlaceholderStyle() dialect.PlaceholderStyle { return dialect.Plac
 // LiteralPrefixes are scan.l's xbstart, xhstart, xnstart, xusstart and
 // xuistart. NextToken reads an E'…' string as one token.
 func (Profile) LiteralPrefixes() []string { return []string{"b'", "x'", "n'", "u&'", "u&\""} }
+
+// BreaksToken is scan.l's integer_junk, numeric_junk, real_junk and
+// param_junk: a number or `$1` directly in front of a letter is an error.
+// A `$` continues a name, so behind a number that ends in letters and
+// digits it is one too: `1e5$` is the number 1 and the junk `e5$`.
+func (Profile) BreaksToken(_, tok string, kind dialect.TokenKind, next string) bool {
+	switch {
+	case kind != dialect.KindNumber && kind != dialect.KindPositionalParam:
+		return false
+	case next[0] == '$' && kind == dialect.KindNumber:
+		word := tok[strings.LastIndexAny(tok, ".+-")+1:]
+		return strings.ContainsFunc(word, func(r rune) bool { return r < '0' || r > '9' })
+	}
+	return isIdentStart(next[0])
+}
 
 // TableInheritance reports that PostgreSQL has inheritance children and
 // partitions (dialect.TableInheritance).
