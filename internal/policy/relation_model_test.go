@@ -371,6 +371,23 @@ func (m relModel) rowSources() []uint16 {
 	return src
 }
 
+// usedBy lists what the engine reports view i to use: the relations its
+// body names, and on MySQL also the members of a MERGE table among them.
+func (m relModel) usedBy(i int) []int {
+	out := slices.Clone(m.rels[i].reads)
+	if !m.mysql {
+		return out
+	}
+	for _, d := range m.rels[i].reads {
+		for j, r := range m.rels {
+			if slices.Contains(r.parents, d) && !slices.Contains(out, j) {
+				out = append(out, j)
+			}
+		}
+	}
+	return out
+}
+
 // viewDeps gives, per view, every relation its rows can come through
 // (the relations it names, and what the views among them name), and
 // whether any of them is unknown. Same method: hand over until nothing
@@ -382,8 +399,8 @@ func (m relModel) viewDeps() (deps []uint16, unknown []bool) {
 	}
 	for changed := true; changed; {
 		changed = false
-		for i, r := range m.rels {
-			for _, d := range r.reads {
+		for i := range m.rels {
+			for _, d := range m.usedBy(i) {
 				want := deps[i] | 1<<d | deps[d]
 				if want != deps[i] || (unknown[d] && !unknown[i]) {
 					deps[i], unknown[i] = want, unknown[i] || unknown[d]
@@ -674,7 +691,7 @@ func (m relModel) catalog(shuffled bool) *cache.Catalog {
 	reads, unknown := map[uint32][]cache.RelName{}, map[uint32]bool{}
 	inherits := map[cache.RelName][]cache.RelName{}
 	for i, r := range m.rels {
-		for _, d := range order(r.reads) {
+		for _, d := range order(m.usedBy(i)) {
 			reads[oid(i)] = append(reads[oid(i)], m.relName(d))
 		}
 		if r.unknown {

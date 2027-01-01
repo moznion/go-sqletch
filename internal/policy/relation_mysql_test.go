@@ -52,7 +52,7 @@ func (s *modelServer) answer(query string) (*gomysql.Resultset, error) {
 		return rows([]string{"table_name", "ordinal_position", "column_name", "column_type", "not_null", "has_default", "is_view"}, out)
 	case strings.Contains(query, "FROM information_schema.view_table_usage"):
 		for _, i := range byName {
-			for _, d := range m.rels[i].reads {
+			for _, d := range m.usedBy(i) {
 				out = append(out, []any{m.rels[i].name, "public", m.rels[d].name, 1})
 			}
 		}
