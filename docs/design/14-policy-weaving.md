@@ -1293,6 +1293,55 @@ Pinned by `bracket_nesting_test.go` and, on real servers,
 `TestPolicyWeaveNoLeak_Brackets_Postgres` and
 `TestPolicyWeaveNoLeak_Braces_MySQL`.
 
+### 11.14 `@in` is an operator, not a conjunct boundary
+
+A construct in a conjunct slot brings its own `AND`, so the WHERE reader
+(`exprScan`) ends the conjunct before it. `@in(:param)` is an infix
+operator: the text before it is its left operand, and the text after it
+(`IS NOT TRUE`, `= …`) continues the same expression. The reader keeps
+all of it in one segment, with a token for the construct that matches
+nothing. In `(o.tenant_id = :tenant_id) @in(:flags)` the policy text is
+therefore not credited: a list that holds `0` selects the rows of every
+other tenant. Weave weaves the query and Enforce reports SQLETCH124.
+A conjunct of its own beside an `@in` one stays credited.
+
+Pinned by `in_operand_conjunct_test.go` and, by execution on SQLite and
+MySQL, by the `@in` entries of `ineffectiveConjuncts`
+(`TestPolicyWeaveNoLeak_Statements_*`).
+
+### 11.19 Text behind a clause construct that can emit nothing
+
+A `@choose` over whole ORDER BY/GROUP BY clauses and an `@order-by` end
+the WHERE, like the keyword they emit. If one can emit nothing (an empty
+`@default`, an `@order-by` without one), the text behind it follows the
+WHERE expression in that shape: the `OR TRUE` in
+`WHERE o.paid @order-by(sort) … @end OR TRUE` belongs to the sort key in
+one shape and to the WHERE in the other. Parentheses cannot scope both.
+The WHERE reader therefore requires that the next token behind such a
+construct ends a WHERE (a clause keyword, LOCK, a further clause
+construct, `;`, or the end of the statement or branch). Otherwise the
+clause is unreadable: Weave refuses the query (SQLETCH125) and Enforce
+credits nothing (SQLETCH124). The same holds for a statement or branch
+without a WHERE, since the one that weaving adds stands in front of the
+construct. Behind a construct that always emits its
+clause, text such as `, o.k` stays legal. The ON reader applies the same
+rule to every construct (`onEndsBefore`).
+
+Pinned by `omissible_clause_test.go` and, by execution, by the last
+entries of `constructCases`.
+
+### 11.20 An `@in` in an ON makes the ON unreadable
+
+The template scanner accepts `@in` in a WHERE or HAVING only. It follows
+the clauses by keyword, so the ON reader does not rely on it: an `@in`
+that stands in an ON all the same is part of the expression (§11.14), not
+its end. A conjunct woven in front of it would become its left operand,
+`… AND o.v AND (o.tenant_id = ?) IN (…)`, and a list that holds `0`
+would select every other tenant's rows. The ON is unreadable then: Weave refuses
+the query (SQLETCH125) and Enforce credits nothing (SQLETCH124).
+
+Pinned by `TestInOperandConjunct_On`.
+
 ## 12. Mandatory acknowledgment (`require_annotation`)
 
 **Status: settled 2026-09-16 (D7).** §6.2 made *disabling* a policy

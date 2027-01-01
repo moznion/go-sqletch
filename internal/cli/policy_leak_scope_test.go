@@ -443,6 +443,8 @@ var hiddenReadsPostgres = []string{
 
 // hiddenReadsMySQL adds MySQL-only positions and spellings.
 var hiddenReadsMySQL = []string{
+	"SELECT h.secret AS s0 FROM (SELECT 1 AS `having`) AS q LEFT JOIN orders AS h ON q.having = 1 AND h.v @in(:ks)",
+	"SELECT h.secret AS s0 FROM (SELECT 1 AS `having`) AS q LEFT JOIN orders AS h ON q.having = 1 AND (h.tenant_id = :tid) @in(:ks)",
 	"SELECT h.secret AS s0 FROM orders AS h USE INDEX (PRIMARY)",
 	"SELECT h.secret AS s0 FROM orders AS h FORCE INDEX FOR ORDER BY (PRIMARY) WHERE h.k = 1 OR h.v = 1",
 	"SELECT h.secret AS s0 FROM orders h IGNORE INDEX (PRIMARY), acc AS a",
@@ -623,6 +625,8 @@ var ineffectiveConjuncts = []string{
 	"SELECT h.secret AS s0 FROM orders AS h WHERE h.tenant_id = :tid::bigint + 1",
 	"SELECT h.secret AS s0 FROM orders AS h WHERE h.tenant_id = :tid COLLATE \"C\"",
 	"SELECT h.secret AS s0 FROM orders AS h WHERE h.tenant_id = :tid IN (FALSE)",
+	"SELECT h.secret AS s0 FROM orders AS h WHERE (h.tenant_id = :tid) @in(:ks) IS NOT TRUE",
+	"SELECT h.secret AS s0 FROM orders AS h WHERE h.v = 1 AND (h.tenant_id = :tid) @in(:ks) IS NOT TRUE",
 	"SELECT h.secret AS s0 FROM orders AS h WHERE h.tenant_id = :tid BETWEEN FALSE AND FALSE",
 	"SELECT h.secret AS s0 FROM orders AS h WHERE h.tenant_id = :tid LIKE '0'",
 	"SELECT h.secret AS s0 FROM orders AS h WHERE h.tenant_id = :tid -> 0",
@@ -716,4 +720,13 @@ var constructCases = []string{
 	"DELETE FROM orders\n@choose(m)\n@case(a) WHERE v = 1\n@case(b) WHERE k = 1 OR v = 0\n@end",
 	"UPDATE orders SET v = 9\n@if-present(f)\n WHERE k = :f\n@endif",
 	"DELETE FROM orders WHERE k = 1\n@when(f = 1)\n OR v = 0\n@end",
+	"SELECT h.secret AS s0 FROM orders AS h WHERE h.v = 1\n@choose(m)\n@case(a) ORDER BY h.v\n@default\n@end\nOR TRUE",
+	"SELECT h.secret AS s0 FROM orders AS h WHERE h.v = 1\n@order-by(s)\n@key(a) h.v\n@end\nOR TRUE",
+	"SELECT h.secret AS s0 FROM orders AS h WHERE h.tenant_id = :tid\n@order-by(s)\n@key(a) h.v\n@end\nIS NOT TRUE",
+	"SELECT count(*) AS n FROM orders AS h WHERE h.v = 1\n@choose(m)\n@case(a) GROUP BY h.v\n@default\n@end\nOR TRUE",
+	"SELECT h.secret AS s0 FROM orders AS h WHERE h.k = 0 UNION ALL SELECT g.secret AS s0 FROM orders AS g WHERE g.v = 1\n@choose(m)\n@case(a) GROUP BY g.secret\n@default\n@end\nOR TRUE",
+	"SELECT count(*) AS n FROM orders AS h WHERE h.v = 1\n@choose(m)\n@case(a) GROUP BY h.v\n@default\n@end\nHAVING count(*) > 0\n@order-by(s)\n@key(a) count(*)\n@end",
+	"DELETE FROM orders WHERE v = 1\n@choose(m)\n@case(a) ORDER BY v\n@default\n@end\nOR TRUE",
+	"SELECT h.secret AS s0 FROM orders AS h JOIN acc AS a ON a.id = h.acc_id\n@order-by(s)\n@key(a) h.v\n@end\nOR TRUE",
+	"UPDATE orders SET v = 9\n@choose(m)\n@case(a) ORDER BY id\n@default\n@end\nOR TRUE",
 }
