@@ -6,13 +6,11 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/moznion/go-sqletch/internal/devdb"
-	"github.com/moznion/go-sqletch/internal/diagnostics"
 	"github.com/moznion/go-sqletch/internal/dialect/mysql"
 	"github.com/moznion/go-sqletch/internal/template"
 )
@@ -43,8 +41,8 @@ func TestScan_LiteralPrefixAcrossAConstruct_MySQLServer(t *testing.T) {
 }
 
 // What may follow a number, a name and a `?` is the server's lexer's to
-// say. Each text is prepared as a shape composes it and with a blank at
-// the edge of the construct (the `~`).
+// say. Each text is prepared without the `~`, as a shape could
+// compose it, and with a blank there.
 func TestScan_TouchingTexts_MySQLServer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -107,11 +105,8 @@ func TestScan_TouchingTexts_MySQLServer(t *testing.T) {
 		if (direct == apart) != tc.same {
 			t.Errorf("%s: the server makes %s of it directly and %s with a blank; want the same: %v", tc.expr, direct, apart, tc.same)
 		}
-		src := "-- name: Q :many\nSELECT " + strings.Replace(strings.Replace(tc.expr, "?", ":p", 1), "~", "@if-present(q)AND :q@endif", 1) + " FROM d\n"
-		_, diags := template.NewScanner(mysql.Profile{}).ScanFile("q.sql", []byte(src))
-		joined := slices.ContainsFunc(diags, func(d diagnostics.Diagnostic) bool {
-			return strings.Contains(d.Message, "some shape of this query joins")
-		})
+		left, right, _ := strings.Cut(strings.Replace(tc.expr, "?", ":p", 1), "~")
+		joined := template.Joins(mysql.Profile{}, left, right)
 		if joined == tc.same {
 			t.Errorf("%s: refused = %v, but the server reads both texts the same: %v", tc.expr, joined, tc.same)
 		}

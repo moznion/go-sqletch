@@ -39,8 +39,7 @@ func prefixWords() []string {
 var quotedTexts = []string{"'41'", "'11'", `"41"`, `"11"`, "&'41'", `&"41"`, "& '41'"}
 
 // checkLiteralPrefixes compares, for every word and quoted text, whether
-// a template in which only a construct's edge separates the two is
-// refused with whether the engine reads the two texts differently
+// the scanner refuses to compose one directly behind the other with whether the engine reads the two texts differently
 // composed directly and with a blank in between. read returns what the
 // engine makes of an expression.
 func checkLiteralPrefixes(t *testing.T, p dialect.LexerProfile, read func(expr string) string) {
@@ -51,11 +50,7 @@ func checkLiteralPrefixes(t *testing.T, p dialect.LexerProfile, read func(expr s
 			if strings.HasSuffix(w, "&") && strings.HasPrefix(quoted, "&") {
 				continue // two operators, no literal
 			}
-			src := "-- name: Q :many\nSELECT @choose(m)@case(a)" + w + " @case(b)(1)@end" + quoted + " FROM t\n"
-			_, diags := template.NewScanner(p).ScanFile("q.sql", []byte(src))
-			refused := slices.ContainsFunc(diags, func(d diagnostics.Diagnostic) bool {
-				return d.Code == diagnostics.CodeConstructGrammar && strings.Contains(d.Message, "some shape of this query joins")
-			})
+			refused := template.Joins(p, w, quoted)
 			direct, apart := read(w+quoted), read(w+" "+quoted)
 			if direct != apart {
 				joined[strings.ToLower(w)+quoted[:strings.IndexAny(quoted, `'"`)+1]] = true
@@ -78,7 +73,7 @@ func checkLiteralPrefixes(t *testing.T, p dialect.LexerProfile, read func(expr s
 }
 
 // touchingLefts are expressions (and names, for what they can become) that
-// a @case body can end with; touchingRights are texts behind its @end.
+// a @case body can end with; touchingRights are texts behind it.
 var (
 	touchingLefts = []string{"r", "R1", "r$", "_", "é", "d.x", "a.1", "`q`.1", "1", "1.", "1.5", ".5", "1e5", "1e+5", "1.e5", "1.5e5", "1e", "1.5e", "0", "0e",
 		"0x", "0x1F", "0b1", "0o7", "1_0", "1$", "(r)", "'s'", `"q"`, "$", "$$s$$", "$t$s$t$", "x'41'", "B'1'", "E's'", "a[1]", "@v", "@@v", "r/**/"}
@@ -87,19 +82,16 @@ var (
 		"1e5", "->>'$'", "\ufeffAND", "\u00a0AND", "\fAND"}
 )
 
-// checkTouchingTexts compares, for every pair, whether the template is
-// refused with whether the engine reads the two texts differently
+// checkTouchingTexts compares, for every pair, whether the scanner
+// refuses to compose the two without a blank with whether the engine reads the two texts differently
 // composed directly and with a blank in between.
 func checkTouchingTexts(t *testing.T, p dialect.LexerProfile, read func(expr string) string, exempt func(left, right string) bool) {
 	t.Helper()
 	judged, refusals := 0, 0
 	for _, l := range touchingLefts {
 		for _, r := range touchingRights {
-			src := "-- name: Q :many\nSELECT @choose(m)@case(a)" + l + " @case(b)(1)@end" + r + " FROM t\n"
-			_, diags := template.NewScanner(p).ScanFile("q.sql", []byte(src))
-			refused := slices.ContainsFunc(diags, func(d diagnostics.Diagnostic) bool {
-				return d.Code == diagnostics.CodeConstructGrammar && strings.Contains(d.Message, "some shape of this query joins")
-			})
+			refused := template.Joins(p, l, r)
+			_, diags := template.NewScanner(p).ScanFile("q.sql", []byte("-- name: Q :many\nSELECT "+l+" "+r+" FROM t\n"))
 			if !refused && diagnostics.HasErrors(diags) || exempt != nil && exempt(l, r) {
 				continue
 			}

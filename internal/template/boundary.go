@@ -53,7 +53,7 @@ func (fs *fileScan) checkParamBoundaries(q *QueryTemplate) {
 				}
 			}
 			if tok.Kind != dialect.KindWhitespace {
-				cur.before = prev.tok
+				cur.before = prev.touching()
 			}
 			prev = cur
 			pos = tok.End
@@ -95,8 +95,18 @@ type composedTail struct {
 	tok    string
 	kind   dialect.TokenKind
 	gap    string
-	before string      // the token that touches tok in front, if any
+	before string      // what touches tok in front: the token there, or the whole qualified name
 	when   *guardState // when a composed text ends this way
+}
+
+// touching returns what the token directly behind t has in front of it. A
+// qualified name stays whole: what a lexer makes of the `1` in `o.1` or
+// `db.o.1` depends on the parts before it.
+func (t composedTail) touching() string {
+	if t.tok == "." || strings.HasSuffix(t.before, ".") {
+		return t.before + t.tok
+	}
+	return t.tok
 }
 
 // tailOf returns the end of text, or ok=false when it holds only white
@@ -113,7 +123,7 @@ func (fs *fileScan) tailOf(text string) (t composedTail, ok bool) {
 		} else {
 			next := composedTail{tok: tok.Text, kind: tok.Kind}
 			if ok && t.gap == "" {
-				next.before = t.tok
+				next.before = t.touching()
 			}
 			t, ok = next, true
 		}
@@ -184,13 +194,9 @@ func (fs *fileScan) joins(t composedTail, h composedHead) bool {
 		}
 	}
 	text := []byte(t.before + t.tok + gap + h.rest)
-	pos := 0
-	for _, want := range []string{t.before, t.tok} {
-		if want == "" {
-			continue
-		}
+	for pos := 0; pos < len(t.before)+len(t.tok); {
 		tok, err := fs.profile.NextToken(text, pos)
-		if err != nil || tok.Text != want {
+		if err != nil || pos < len(t.before) && tok.End > len(t.before) || pos == len(t.before) && tok.Text != t.tok {
 			return true
 		}
 		pos = tok.End

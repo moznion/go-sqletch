@@ -410,7 +410,7 @@ The same holds around a construct. An inactive fragment emits nothing,
 so the text before it and the text after it touch, and a body is
 trimmed, so the text after the end marker touches the body's last word:
 `r@if-present(q) AND … @endifAND (…)` would be composed as `rAND (…)`
-when `q` is absent, which MySQL reads as the function `RAND`.
+when `q` is absent, a function call.
 `checkConstructBoundaries` walks the items with every way the text so
 far can end (each case, sort key with and without `DESC`, default, the
 empty fragment) and lexes that end together with the start of each text
