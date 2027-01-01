@@ -92,6 +92,7 @@ type refsReader struct {
 	src    []byte
 	toks   []dialect.Token // significant tokens
 	closer []int           // index of the ')' of the '(' at the same index
+	query  []bool          // whether the '(' at the same index encloses a query
 	refs   []tableRef
 }
 
@@ -124,7 +125,14 @@ func newRefsReader(sql string) (*refsReader, bool) {
 		r.toks = append(r.toks, tok)
 		r.closer = append(r.closer, -1)
 	}
-	return r, len(open) == 0
+	if len(open) > 0 {
+		return nil, false
+	}
+	r.query = make([]bool, len(r.toks))
+	for i := len(r.toks) - 1; i >= 0; i-- {
+		r.query[i] = r.kind(i) == dialect.KindLParen && r.opensQuery(i)
+	}
+	return r, true
 }
 
 func (r *refsReader) kind(i int) dialect.TokenKind {
@@ -300,7 +308,7 @@ func (r *refsReader) references(i int) (int, bool) {
 		tok := r.toks[i]
 		if expectRef {
 			switch {
-			case tok.Kind == dialect.KindLParen && !r.opensQuery(i):
+			case tok.Kind == dialect.KindLParen && !r.query[i]:
 				groups++
 				i++
 			case tok.Text == "{": // the ODBC join `{ OJ refs }`
@@ -335,7 +343,8 @@ func (r *refsReader) references(i int) (int, bool) {
 
 // opensQuery reports whether the '(' at i encloses a query, not a group of
 // table references. Both can start with further parentheses:
-// `((SELECT …) UNION …) AS d` and `((SELECT …) AS d JOIN t)`.
+// `((SELECT …) UNION …) AS d` and `((SELECT …) AS d JOIN t)`. It reads the
+// answer for the next '(' from r.query, which is filled from the end.
 func (r *refsReader) opensQuery(i int) bool {
 	if r.kind(i+1) != dialect.KindLParen {
 		switch r.word(i + 1) {
@@ -344,7 +353,7 @@ func (r *refsReader) opensQuery(i int) bool {
 		}
 		return false
 	}
-	if !r.opensQuery(i + 1) {
+	if !r.query[i+1] {
 		return false
 	}
 	after := r.closer[i+1] + 1

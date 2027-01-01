@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/moznion/go-sqletch/internal/dialect"
 )
@@ -281,5 +282,22 @@ func TestLocateRelations_RandomReferences(t *testing.T) {
 	}
 	if parsed < 2500 {
 		t.Errorf("only %d statements parsed", parsed)
+	}
+}
+
+// A '(' asks what the next one encloses, so each is classified once:
+// 30,000 of them take milliseconds, and took many seconds when each one
+// walked to the innermost.
+func TestLocateRelations_NestedGroupsAreLinear(t *testing.T) {
+	const n = 30_000
+	sql := "SELECT 1 FROM " + strings.Repeat("(", n) + "orders" + strings.Repeat(")", n)
+	rels := []dialect.RelRef{{Table: "orders", Loc: -1}}
+	start := time.Now()
+	locateRelations(sql, refsAfterFrom, rels)
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("locating took %v", d)
+	}
+	if want := strings.Index(sql, "orders"); rels[0].Loc != want {
+		t.Errorf("located at %d, want %d", rels[0].Loc, want)
 	}
 }
