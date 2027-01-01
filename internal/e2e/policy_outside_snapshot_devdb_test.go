@@ -12,6 +12,7 @@ import (
 
 	gomysql "github.com/go-mysql-org/go-mysql/client"
 	sqldriver "github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5"
 	"github.com/ncruces/go-sqlite3"
 
 	"github.com/moznion/go-sqletch/internal/cli"
@@ -94,10 +95,11 @@ func TestMySQLPolicyOutsideSnapshotCLI(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
 	conn, dsn, user, db := rootMySQLDSN(t, ctx)
-	schema := policyViewSchema("BIGINT", "VARCHAR(64)")
+	schema := policyViewSchema("BIGINT", "VARCHAR(64)") + "CREATE TABLE copies (id BIGINT PRIMARY KEY);\n"
 	for _, s := range []string{
 		"CREATE TABLE audit_logs (id BIGINT PRIMARY KEY, tenant_id BIGINT NOT NULL, action VARCHAR(64) NOT NULL)", outsideData,
 		"CREATE DATABASE reporting",
+		"CREATE TABLE reporting.copies (id BIGINT PRIMARY KEY)",
 		"CREATE VIEW reporting.all_audit AS SELECT id, action AS name FROM " + db + ".audit_logs",
 		"CREATE VIEW reporting.actors AS SELECT id, action AS name FROM " + db + ".audit_logs",
 		"GRANT ALL ON *.* TO '" + user + "'@'%'",
@@ -118,6 +120,7 @@ func TestMySQLPolicyOutsideSnapshotCLI(t *testing.T) {
 		{"same name as a local table", "SELECT v.id, v.name FROM reporting.actors AS v ORDER BY v.id LIMIT 10;", true},
 		{"in a subquery", "SELECT a.id FROM actors AS a WHERE a.id IN (SELECT v.id FROM reporting.all_audit AS v) ORDER BY a.id LIMIT 10;", true},
 		{"own database by name", "SELECT a.id FROM " + db + ".actors AS a ORDER BY a.id LIMIT 10;", false},
+		{"INSERT beside a same-named read", "INSERT INTO reporting.copies (id) SELECT a.id FROM " + db + ".copies AS a;", false},
 		{"system relation", "SELECT t.TABLE_NAME FROM information_schema.TABLES AS t LIMIT 10;", false},
 		{"CTE", "WITH c AS (SELECT id FROM actors) SELECT c.id FROM c ORDER BY c.id LIMIT 10;", false},
 	})
@@ -165,12 +168,15 @@ func TestPostgresPolicyOutsideSnapshotCLI(t *testing.T) {
 CREATE SERVER elsewhere FOREIGN DATA WRAPPER postgres_fdw;
 CREATE FOREIGN TABLE remote_audit (id BIGINT NOT NULL, name TEXT) SERVER elsewhere;
 CREATE VIEW remote_view AS SELECT id, name FROM remote_audit;
+CREATE VIEW information_schema.custom_view AS SELECT id, action AS name FROM audit_logs;
+CREATE VIEW report AS SELECT id, name FROM information_schema.custom_view;
 CREATE VIEW class_view AS SELECT relname FROM pg_class;
 CREATE VIEW schema_view AS SELECT table_name FROM information_schema.tables;
 `
 	runOutsideSnapshot(t, ctx, "postgres", "16", dsn, schema, []outsideCase{
 		{"foreign table", "SELECT r.id, r.name FROM remote_audit AS r ORDER BY r.id LIMIT 10;", true},
 		{"view over a foreign table", "SELECT r.id, r.name FROM remote_view AS r ORDER BY r.id LIMIT 10;", true},
+		{"view over a user's view in information_schema", "SELECT r.id, r.name FROM report AS r ORDER BY r.id LIMIT 10;", true},
 		{"system relation", "SELECT c.relname FROM pg_class AS c ORDER BY c.relname LIMIT 10;", false},
 		{"system relation, qualified", "SELECT c.relname FROM pg_catalog.pg_class AS c ORDER BY c.relname LIMIT 10;", false},
 		{"system view", "SELECT t.table_name FROM information_schema.tables AS t LIMIT 10;", false},
@@ -178,4 +184,69 @@ CREATE VIEW schema_view AS SELECT table_name FROM information_schema.tables;
 		{"view over a system view", "SELECT c.table_name FROM schema_view AS c LIMIT 10;", false},
 		{"CTE", "WITH c AS (SELECT id FROM actors) SELECT c.id FROM c ORDER BY c.id LIMIT 10;", false},
 	})
+}
+
+// A read of a partitioned table returns the rows of its foreign
+// partitions, here the designated table's own through a loopback server.
+// That alone refuses nothing (design 14 §20.4); designating the parent
+// scopes the read, and designating the partition refuses it.
+func TestPostgresPolicyForeignPartitionCLI(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	dsn, cleanup, err := devdb.AcquireDSN(ctx, devdb.Config{AllowDestructive: true, ServerVersion: "16"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	// The credentials stay out of the schema file: the server keeps them
+	// across the reset of the public schema.
+	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+	c := conn.Config()
+	if _, err := conn.Exec(ctx, `CREATE SCHEMA fdw; CREATE EXTENSION postgres_fdw SCHEMA fdw;
+CREATE SERVER loopback FOREIGN DATA WRAPPER postgres_fdw OPTIONS (host 'localhost', port '5432', dbname `+quote(c.Database)+`);
+CREATE USER MAPPING FOR CURRENT_USER SERVER loopback OPTIONS (user `+quote(c.User)+`, password `+quote(c.Password)+`)`); err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	writeFile(t, dir, "db/schema.sql", policyViewSchema("BIGINT", "TEXT")+`CREATE TABLE archive (id BIGINT NOT NULL, tenant_id BIGINT NOT NULL, action TEXT NOT NULL) PARTITION BY RANGE (id);
+CREATE FOREIGN TABLE archive_far PARTITION OF archive FOR VALUES FROM (0) TO (100) SERVER loopback OPTIONS (table_name 'audit_logs');
+`)
+	writeFile(t, dir, "queries/q.sql", "-- name: Q :many\nSELECT a.id FROM archive AS a ORDER BY a.id LIMIT 10;\n")
+	for _, tc := range []struct{ tables, want string }{
+		{"audit_logs", ""},
+		{"audit_logs, archive", ""},
+		{"audit_logs, archive_far", "SQLETCH134"},
+	} {
+		writeFile(t, dir, "sqletch.yaml", policyViewConfig("postgres", "16", dsn, "bigint", tc.tables))
+		var out, errW bytes.Buffer
+		code := cli.Generate(ctx, filepath.Join(dir, "sqletch.yaml"), false, cli.RunOptions{AllowDestructive: true}, &out, &errW)
+		text := out.String() + errW.String()
+		if (code == cli.ExitOK) != (tc.want == "") || !strings.Contains(text, tc.want) {
+			t.Errorf("tables [%s]: exit %d, want %q\n%s", tc.tables, code, tc.want, text)
+			continue
+		}
+		if code == cli.ExitOK {
+			woven := strings.Contains(readFile(t, dir, "gen/q.sql.gen.go"), "(a.tenant_id = :tenant_id)")
+			if want := strings.Contains(tc.tables, "archive"); woven != want {
+				t.Errorf("tables [%s]: woven = %v, want %v", tc.tables, woven, want)
+			}
+		}
+	}
+
+	if _, err := conn.Exec(ctx, outsideData); err != nil {
+		t.Fatal(err)
+	}
+	var all, own int
+	if err := conn.QueryRow(ctx, "SELECT count(*), count(*) FILTER (WHERE a.tenant_id = 1) FROM archive AS a").Scan(&all, &own); err != nil {
+		t.Fatal(err)
+	}
+	if all != 2 || own != 1 {
+		t.Errorf("archive returns %d rows, %d of tenant 1; want 2 and 1", all, own)
+	}
 }

@@ -379,6 +379,12 @@ refuses all three with `SQLETCH134`. List every table of the hierarchy
 that queries name in the policy's `tables:`, read the designated table,
 or opt out.
 
+sqletch does not warn about a table that has a **foreign table** among
+its children or partitions. If that foreign table can return rows of a
+designated table, list the parent in `tables:`: the predicate then
+applies to the foreign rows too. Listing only the foreign table makes
+a query on the parent `SQLETCH134`.
+
 The schema snapshot records which tables inherit from which. A
 committed catalog written before sqletch took that record is refused
 for every table the policy does not designate in the editor, and an

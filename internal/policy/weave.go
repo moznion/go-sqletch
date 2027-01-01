@@ -625,9 +625,10 @@ func analyzeApplicability(p *Policy, may func(string) string, kind dialect.StmtK
 // only in a non-first @choose alternative must be refused like one in
 // the maximal rendering (finding F9).
 //
-// The third is every relation those renderings name: one can name another
-// schema's relation under a name the maximal rendering also has.
-func overreadDeep(profile dialect.LexerProfile, fe dialect.Frontend, q *template.QueryTemplate, maxDeep []dialect.TableRef) (map[string]bool, []dialect.NestedDML, []dialect.TableRef) {
+// The third is every relation those renderings name, one list for each:
+// one can name another schema's relation under a name the maximal
+// rendering also has.
+func overreadDeep(profile dialect.LexerProfile, fe dialect.Frontend, q *template.QueryTemplate, maxDeep []dialect.TableRef) (map[string]bool, []dialect.NestedDML, [][]dialect.TableRef) {
 	may, _ := dialect.RelationFolds(profile)
 	base := map[string]int{}
 	for _, tr := range maxDeep {
@@ -635,7 +636,7 @@ func overreadDeep(profile dialect.LexerProfile, fe dialect.Frontend, q *template
 	}
 	over := map[string]bool{}
 	var nested []dialect.NestedDML
-	var refs []dialect.TableRef
+	var refs [][]dialect.TableRef
 	note := func(r ast.Rendering, err error) {
 		if err != nil {
 			return
@@ -646,8 +647,9 @@ func overreadDeep(profile dialect.LexerProfile, fe dialect.Frontend, q *template
 		}
 		nested = append(nested, t.NestedDML()...)
 		cur := map[string]int{}
-		for _, tr := range t.DeepTables() {
-			refs = append(refs, tr)
+		deep := t.DeepTables()
+		refs = append(refs, deep)
+		for _, tr := range deep {
 			cur[may(tr.Name)]++
 		}
 		for name, cnt := range cur {

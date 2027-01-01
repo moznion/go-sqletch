@@ -2027,7 +2027,7 @@ view V:
 |---|---|
 | P designates V | V is a designated relation: woven and enforced like a table (§D1–§D6) |
 | V reads a table P designates, directly or through other views | `SQLETCH134` |
-| V reads a PostgreSQL foreign table, directly or through other views | `SQLETCH134` (§20) |
+| V reads a relation the snapshot does not hold, directly or through other views | `SQLETCH134` (§20) |
 | the snapshot does not say what V reads | `SQLETCH134` |
 | otherwise | nothing |
 
@@ -2319,8 +2319,15 @@ The snapshot holds a name when one of its tables or views shares the
 unqualified PostgreSQL name that both a foreign table and another
 relation carry can be either, and is refused; a qualified one is not.
 
-A view of the snapshot that reads a foreign table is refused for the
-same reason. A MySQL view that reads another database is
+Occurrences are told apart by schema and name: `INSERT INTO reporting.t
+SELECT … FROM app.t` only writes `reporting.t`, which no policy governs
+without a row-modifying conflict arm, and passes when `app.t` is held.
+
+A view of the snapshot that reads such a relation is refused for the
+same reason: a PostgreSQL view over a foreign table, or over a user's
+view in `information_schema`, which the snapshot leaves out. A
+sequence is no table of the snapshot either, so a view that calls
+`nextval` on one is refused. A MySQL view that reads another database is
 `ReadsUnknown` (§16.2), and a view in SQLite's `main` cannot read a
 TEMP relation.
 
@@ -2353,8 +2360,15 @@ engine's, so the names are listed.
 
 A SQLite TEMP view that has the name of a table or view of `main` hides
 it, and the snapshot does not show that: a query that reads the name is
-accepted. A PostgreSQL table with a foreign table among its children or
-partitions is not refused for that reason alone.
+accepted.
+
+A read of a PostgreSQL table returns the rows of its children and
+partitions, and a foreign one among them can return the rows of a
+designated table. An undesignated parent is accepted all the same: the
+rule looks at the names a query writes and at what views read. Listing
+the parent in `tables:` scopes the read, the foreign rows included.
+Listing only the foreign child makes the read of the parent
+`SQLETCH134` (§17.1).
 
 ### 20.5 Tests
 

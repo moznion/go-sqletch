@@ -216,7 +216,7 @@ func EnforceWithRelations(profile dialect.LexerProfile, fe dialect.Frontend, pol
 			if vr.outside {
 				what := fmt.Sprintf("%q, which the schema snapshot does not hold", vr.view)
 				if vr.throughView {
-					what = fmt.Sprintf("view %q, which reads foreign table %q", vr.view, vr.dep)
+					what = fmt.Sprintf("view %q, which reads %q, which the schema snapshot does not hold", vr.view, vr.dep)
 				}
 				diags = append(diags, diagnostics.Errorf(diagnostics.CodePolicyViewRead, q.HeaderSpan,
 					"query reads %s: policy %q cannot rule out a designated table behind it", what, p.Name).
@@ -456,9 +456,8 @@ type CatalogRelations struct {
 	// foreign table as child or partition; tbl is nil).
 	named map[string][]relCandidate
 	known map[string]bool // the "may" keys of the catalog's tables
-	// foreign: the foreign tables, which the catalog's tables leave out;
-	// foreignKeys: their "may" keys.
-	foreign     map[cache.RelName]bool
+	// foreignKeys: the "may" keys of the foreign tables, which the
+	// catalog's tables leave out.
 	foreignKeys map[string]bool
 }
 
@@ -500,9 +499,9 @@ func (rel *CatalogRelations) compute() {
 		rel.known[may(t.Name)] = true
 		rel.named[may(t.Name)] = append(rel.named[may(t.Name)], relCandidate{n, t})
 	}
-	rel.foreign, rel.foreignKeys = map[cache.RelName]bool{}, map[string]bool{}
+	rel.foreignKeys = map[string]bool{}
 	for _, n := range cat.ForeignTables {
-		rel.foreign[n], rel.foreignKeys[may(n.Name)] = true, true
+		rel.foreignKeys[may(n.Name)] = true
 	}
 	outside := map[cache.RelName]bool{}
 	for _, in := range cat.Inherits { // sorted by child: a stable order
@@ -562,10 +561,10 @@ func (rel *CatalogRelations) Catalog() *cache.Catalog {
 // matched to every catalog view sharing its "may" key, whatever its
 // schema, and a CTE of the same name does not hide the view: both err
 // towards refusing. A governed name the snapshot does not hold is
-// reported too (outside); overRefs are the relations the non-maximal
-// renderings name.
+// reported too (outside); overRefs are the relations each non-maximal
+// rendering names.
 func viewReadFor(p *Policy, may func(string) string, inherits bool, rel *CatalogRelations, kind dialect.StmtKind,
-	rels []topRel, deep []dialect.TableRef, over map[string]bool, overRefs []dialect.TableRef, conflict conflictArm, nested []dialect.NestedDML) (viewRead, bool) {
+	rels []topRel, deep []dialect.TableRef, over map[string]bool, overRefs [][]dialect.TableRef, conflict conflictArm, nested []dialect.NestedDML) (viewRead, bool) {
 
 	if rel == nil {
 		return viewRead{}, false
@@ -623,18 +622,16 @@ func viewReadFor(p *Policy, may func(string) string, inherits bool, rel *Catalog
 	// A data-modifying CTE writes under its own kind, whatever the
 	// outer statement is.
 	nestedWrite := map[string]bool{}
+	nestedRel := map[cache.RelName]bool{} // the same, as the query writes them
 	for _, d := range nested {
 		if d.Table != "" && p.coversNested(d) {
 			nestedWrite[may(d.Table)] = true
+			nestedRel[cache.RelName{Schema: d.Schema, Name: d.Table}] = true
 		}
 	}
 	reads := p.governsReads(kind)
 	total := map[string]int{}
 	spelled := map[string]string{} // a key's name as the query writes it
-	refs := map[string][]dialect.TableRef{}
-	for _, tr := range slices.Concat(deep, overRefs) {
-		refs[may(tr.Name)] = append(refs[may(tr.Name)], tr)
-	}
 	var order []string
 	for _, tr := range deep {
 		k := may(tr.Name)
@@ -686,8 +683,11 @@ func viewReadFor(p *Policy, may func(string) string, inherits bool, rel *Catalog
 					vr.throughView, vr.dep, vr.view = true, r.Name, v.Name
 					return vr, true
 				}
-				if rel.foreign[r] {
-					return viewRead{view: v.Name, name: v.Name, outside: true, throughView: true, dep: r.Name}, true
+				// Every read PostgreSQL and MySQL record has a schema; a
+				// SQLite name without one is a WITH entry of the body or
+				// a relation of main.
+				if r.Schema != "" && rel.outside(dialect.TableRef{Schema: r.Schema, Name: r.Name}) {
+					return viewRead{view: v.Name, name: v.Name, outside: true, throughView: true, dep: r.Schema + "." + r.Name}, true
 				}
 			}
 		}
@@ -697,14 +697,32 @@ func viewReadFor(p *Policy, may func(string) string, inherits bool, rel *Catalog
 		if name := cmp.Or(spelled[k], k); unrecorded && !rel.known[k] && !p.designates(may, name) {
 			return viewRead{view: name, unrecorded: true}, true
 		}
-		for _, r := range refs[k] {
-			if rel.outside(r) && !p.designates(may, r.Name) {
-				name := r.Name
-				if r.Schema != "" {
-					name = r.Schema + "." + name
-				}
-				return viewRead{view: name, name: r.Name, outside: true}, true
+	}
+	// Names the snapshot does not hold. Here the schema is part of the
+	// name, so what is only written is told from what is read: `INSERT
+	// INTO reporting.t SELECT … FROM app.t` reads app.t alone.
+	target := map[cache.RelName]int{}
+	for _, r := range rels {
+		if r.Table != "" && (r.DMLTarget || kind == dialect.StmtInsert) {
+			target[cache.RelName{Schema: r.Schema, Name: r.Table}]++
+		}
+	}
+	for _, named := range append([][]dialect.TableRef{deep}, overRefs...) {
+		count := map[cache.RelName]int{}
+		for _, r := range named {
+			count[cache.RelName{Schema: r.Schema, Name: r.Name}]++
+		}
+		for _, r := range named {
+			n := cache.RelName{Schema: r.Schema, Name: r.Name}
+			governed := (target[n] > 0 && writes) || (count[n] > target[n] && reads) || nestedRel[n]
+			if !governed || !rel.outside(r) || p.designates(may, r.Name) {
+				continue
 			}
+			name := r.Name
+			if r.Schema != "" {
+				name = r.Schema + "." + name
+			}
+			return viewRead{view: name, name: r.Name, outside: true}, true
 		}
 	}
 	return viewRead{}, false

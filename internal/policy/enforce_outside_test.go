@@ -22,8 +22,15 @@ func outsideCatalog(schema string) *cache.Catalog {
 			cache.Table{Schema: "public", Name: "far_view", OID: 3, IsView: true, Reads: []cache.RelName{{Schema: "public", Name: "far"}}},
 			cache.Table{Schema: "public", Name: "pg_view", OID: 4, IsView: true, Reads: []cache.RelName{{Schema: "information_schema", Name: "tables"}}},
 			cache.Table{Schema: "public", Name: "twice", OID: 5},
+			cache.Table{Schema: "public", Name: "report", OID: 6, IsView: true, Reads: []cache.RelName{{Schema: "information_schema", Name: "custom_view"}}},
+			cache.Table{Schema: "public", Name: "report_view", OID: 7, IsView: true, Reads: []cache.RelName{{Schema: "information_schema", Name: "custom_view"}, {Schema: "public", Name: "report"}}},
 		)
 		cat.ForeignTables = []cache.RelName{{Schema: "ext", Name: "twice"}, {Schema: "public", Name: "far"}}
+	}
+	if schema == "main" {
+		// The SQLite record also lists the WITH entries of a view's body.
+		cat.Tables = append(cat.Tables, cache.Table{Schema: "main", Name: "with_view", OID: 3, IsView: true,
+			Reads: []cache.RelName{{Name: "c"}, {Name: "sqlite_master"}, {Schema: "main", Name: "accounts"}}})
 	}
 	return cat
 }
@@ -45,6 +52,8 @@ func TestEnforceOutside_Refused(t *testing.T) {
 	all := Policy{Name: "tenant_scope", Tables: []string{"orders"}, Predicate: "{}.tenant_id = 1"}
 	updateOnly := all
 	updateOnly.Kinds = []dialect.StmtKind{dialect.StmtUpdate}
+	deleteOnly := all
+	deleteOnly.Kinds = []dialect.StmtKind{dialect.StmtDelete}
 	for _, tc := range []struct {
 		dialect, sql, name string
 		pol                Policy
@@ -68,6 +77,13 @@ func TestEnforceOutside_Refused(t *testing.T) {
 		{"postgres", "SELECT f.id FROM far AS f", "far", all},
 		{"postgres", "SELECT f.id FROM public.far AS f", "public.far", all},
 		{"postgres", "SELECT f.id FROM far_view AS f", "far_view", all},
+		{"postgres", "SELECT r.id FROM report AS r", "report", all}, // a user's view in a schema the snapshot leaves out
+		{"postgres", "SELECT r.id FROM report_view AS r", "report_view", all},
+		{"mysql", "INSERT INTO app.accounts (id) SELECT a.id FROM reporting.accounts AS a", "reporting.accounts", all},
+		{"mysql", "INSERT INTO reporting.log (id) SELECT l.id FROM reporting.log AS l", "reporting.log", all},
+		{"mysql", "INSERT INTO reporting.accounts (id) SELECT a.id FROM app.accounts AS a ON DUPLICATE KEY UPDATE id = 1", "reporting.accounts", all},
+		{"mysql", "UPDATE reporting.accounts AS r JOIN app.accounts AS a ON a.id = r.id SET r.id = 1", "reporting.accounts", updateOnly},
+		{"postgres", "WITH d AS (DELETE FROM public.far RETURNING id) INSERT INTO ext.far (id) SELECT d.id FROM d", "public.far", deleteOnly},
 		{"postgres", "SELECT f.id FROM twice AS f", "twice", all}, // either of two relations
 		{"postgres", "SELECT f.id FROM ext.twice AS f", "ext.twice", all},
 		{"postgres", "WITH far AS (SELECT 1 AS id) UPDATE far SET id = 2", "far", updateOnly}, // a target is never the WITH entry
@@ -101,6 +117,12 @@ func TestEnforceOutside_Accepted(t *testing.T) {
 		{"mysql", "SELECT v.id FROM reporting.v_orders AS v WHERE v.tenant_id = 1 LIMIT 1", far},
 		{"mysql", "SELECT v.id FROM reporting.v_orders AS v LIMIT 1", deleteOnly},
 		{"mysql", "INSERT INTO reporting.log (id) VALUES (1)", all},
+		{"mysql", "INSERT INTO reporting.accounts (id) SELECT a.id FROM app.accounts AS a", all}, // the unknown one is only written
+		{"mysql", "INSERT INTO reporting.accounts (id) SELECT a.id FROM app.accounts AS a\n@choose(sort)\n@case(up)\nORDER BY a.id\n@default\nORDER BY a.id DESC\n@end", all},
+		{"sqlite", `INSERT INTO "temp".accounts (id) SELECT a.id FROM main.accounts AS a`, all},
+		{"sqlite", "SELECT v.id FROM with_view AS v LIMIT 1", all},
+		{"postgres", "INSERT INTO ext.twice (id) SELECT a.id FROM public.twice AS a", all},
+		{"postgres", "WITH d AS (DELETE FROM public.twice RETURNING id) INSERT INTO ext.twice (id) SELECT d.id FROM d", deleteOnly},
 		{"mysql", "WITH c AS (SELECT a.id FROM accounts AS a) SELECT c.id FROM c LIMIT 1", all},
 		{"mysql", "WITH c AS (SELECT 1 AS id), d AS (SELECT c.id FROM c) SELECT d.id FROM d WHERE d.id IN (SELECT c.id FROM c) LIMIT 1", all},
 		{"mysql", "WITH RECURSIVE c AS (SELECT 1 AS id UNION ALL SELECT c.id + 1 FROM c WHERE c.id < 3) SELECT c.id FROM c LIMIT 1", all},
