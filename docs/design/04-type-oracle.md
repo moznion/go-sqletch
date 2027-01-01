@@ -140,13 +140,14 @@ line per run, which never changes the exit code: a disposable server,
 in CI for example, commonly has no lesser account.
 
 - PostgreSQL: the session user is a superuser, or a direct or indirect
-  member of `pg_execute_server_program`, `pg_read_server_files` or
-  `pg_write_server_files`, inherited or not (a schema file can
-  `SET ROLE`).
+  member of a superuser role, `pg_execute_server_program`,
+  `pg_read_server_files` or `pg_write_server_files`, inherited or not (a
+  schema file can `SET ROLE`).
 - MySQL: `SHOW GRANTS` states a privilege on `*.*` other than `USAGE`,
   or any right on another database than the DSN's. Granted roles count,
-  active or not. A database pattern with an unescaped `%` counts as
-  other databases; an unescaped `_` is read as part of the name.
+  active or not, and so do the server's `mandatory_roles`. A database
+  pattern with an unescaped `%` counts as other databases; an unescaped
+  `_` is read as part of the name.
 - Rights that cannot be read, a row of an unknown form included, are
   reported as unreadable, without the server's error text.
 

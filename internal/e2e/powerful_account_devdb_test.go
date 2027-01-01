@@ -130,6 +130,8 @@ func TestPowerfulAccountWarning_Postgres(t *testing.T) {
 	for _, r := range []struct{ name, grant, want string }{
 		{"plain", "", ""},
 		{"writer", "GRANT pg_write_server_files TO writer WITH INHERIT FALSE", "pg_write_server_files"},
+		// The superuser attribute is not inherited: SET ROLE takes it.
+		{"switcher", "CREATE ROLE boss SUPERUSER; CREATE ROLE mid; GRANT boss TO mid; GRANT mid TO switcher", "is a member of a superuser role"},
 		{"runner", "CREATE ROLE ops; GRANT pg_execute_server_program TO ops; GRANT ops TO runner", "pg_execute_server_program"},
 	} {
 		for _, stmt := range []string{"CREATE ROLE " + r.name + " LOGIN PASSWORD '" + password + "'", r.grant, "CREATE DATABASE db_" + r.name + " OWNER " + r.name} {
@@ -183,4 +185,14 @@ func TestPowerfulAccountWarning_MySQL(t *testing.T) {
 		cases = append(cases, accountCase{r.name, as(r.name, password), password, r.want})
 	}
 	runAccountCases(t, ctx, "mysql", "8.4", cases)
+
+	// A mandatory role is granted to every account, and SHOW GRANTS FOR
+	// does not list it. One that does not exist changes nothing. Last: it
+	// changes the server.
+	for _, stmt := range []string{"CREATE ROLE must", "GRANT SELECT ON mysql.user TO must", "SET GLOBAL mandatory_roles = 'must,no_such_role'"} {
+		if _, err := root.ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	runAccountCases(t, ctx, "mysql", "8.4", []accountCase{{"mandatory role", dsn, parsed.Passwd, "has rights on other databases"}})
 }
