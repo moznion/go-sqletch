@@ -71,7 +71,9 @@ TiDB frontend (= the server's `MY_LEX_NUMBER_IDENT`): a digit run
 continued by an identifier character is ONE identifier (`1abc`,
 `1_000`, `1e`), `0x…`/`0b…` are numbers only when no identifier
 character continues them, an exponent ends the number (`1e5abc` =
-`1e5` + `abc`), and at most one `.`. No number form on either dialect
+`1e5` + `abc`), and at most one `.`. A dot directly after a name
+separates a qualified name, and what follows it is a name whatever it
+looks like (`o.1limit`, `o.1e5`); after white space, `.1` is a number. No number form on either dialect
 moves a literal/comment boundary (none of them opens with a digit
 character), so these are token-boundary fidelity fixes, not class
 fixes.

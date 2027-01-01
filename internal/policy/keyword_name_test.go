@@ -64,6 +64,31 @@ func TestKeywordInName_DoesNotEndTheClause(t *testing.T) {
 			"SELECT o.id FROM acc `group` LEFT JOIN orders o ON (group.id = o.acc_id OR o.w = 0) AND (o.tenant_id = ?)",
 		},
 		{
+			"column with a leading digit in WHERE", my, myFE,
+			"SELECT o.id FROM orders o WHERE o.1limit = 1 OR o.w = 0",
+			"SELECT o.id FROM orders o WHERE (o.tenant_id = ?) AND (o.1limit = 1 OR o.w = 0)",
+		},
+		{
+			"CASE … END spelled by columns with a leading digit", my, myFE,
+			"SELECT o.id FROM orders o WHERE o.1case = 1 OR o.1end = 1",
+			"SELECT o.id FROM orders o WHERE (o.tenant_id = ?) AND (o.1case = 1 OR o.1end = 1)",
+		},
+		{
+			"column with a leading digit after a reserved qualifier", my, myFE,
+			"SELECT o.id FROM orders o JOIN acc `group` ON group.1id = o.acc_id WHERE group.1 = 1 OR o.w = 0",
+			"SELECT o.id FROM orders o JOIN acc `group` ON group.1id = o.acc_id WHERE (o.tenant_id = ?) AND (group.1 = 1 OR o.w = 0)",
+		},
+		{
+			"column with a leading digit compared with a variable named like a construct", my, myFE,
+			"SELECT o.id FROM orders o JOIN acc `group` ON group.1id = o.acc_id WHERE group.1col = @end_date OR o.w = 0",
+			"SELECT o.id FROM orders o JOIN acc `group` ON group.1id = o.acc_id WHERE (o.tenant_id = ?) AND (group.1col = @end_date OR o.w = 0)",
+		},
+		{
+			"column with a leading digit in ON", my, myFE,
+			"SELECT o.id FROM acc a LEFT JOIN orders o ON o.acc_id = a.1where OR o.w = 0",
+			"SELECT o.id FROM acc a LEFT JOIN orders o ON (o.acc_id = a.1where OR o.w = 0) AND (o.tenant_id = ?)",
+		},
+		{
 			"WITHIN GROUP in a sublink's WHERE", pg, pgFE,
 			"SELECT count(*) FROM acc a HAVING EXISTS (SELECT 1 FROM orders o WHERE o.tenant_id = :tenant_id AND o.v > percentile_cont(0.5) WITHIN GROUP (ORDER BY a.id) OR o.w = 0)",
 			"SELECT count(*) FROM acc a HAVING EXISTS (SELECT 1 FROM orders o WHERE (o.tenant_id = $1) AND (o.tenant_id = $1 AND o.v > percentile_cont(0.5) WITHIN GROUP (ORDER BY a.id) OR o.w = 0))",
