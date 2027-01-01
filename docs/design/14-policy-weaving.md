@@ -1054,14 +1054,23 @@ WHERE (or D2a `ON`) receives `(<predicate>) AND <clause>` unwrapped when
 the clause has no depth-0 OR, and is wrapped as `(<predicate>) AND
 (<clause>)` otherwise. "OR" there must mean every boolean operator that
 binds looser than AND, or the appended conjunct binds below it. MySQL
-has two besides `OR` (TiDB grammar: `pipes`/`or` < `xor` < `and`):
+has three besides `OR` (TiDB grammar: `:=` < `pipes`/`or` < `xor` <
+`and`):
 
 - `XOR` — `WHERE a XOR b` woven unwrapped is `((tenant) AND a) XOR b`,
   which returns every tenant's `b` rows (security finding F2/F3).
 - `||` — logical OR under the default `sql_mode` (without
   `PIPES_AS_CONCAT`).
+- `:=` — assignment to a user variable, whose right side takes every AND
+  and OR behind it. `WHERE NOT @v := 0 AND o.tenant_id = :t` is
+  `NOT (@v := (0 AND o.tenant_id = :t))`, true for every row, and a
+  conjunct appended to an ON that ends in `NOT @v := 0` is taken in the
+  same way. MySQL also reads `0 = @v := 0 AND p` so, although the TiDB
+  parser ends that assignment before the AND; any depth-0 `:=` counts.
+  Inside parentheses, a CASE or a guarded fragment (which is rendered in
+  parentheses) it takes nothing from outside.
 
-Both set the clause scanners' OR flag (`policy.looseOrOperator`, used by
+All of them set the clause scanners' OR flag (`policy.looseOrOperator`, used by
 the one WHERE reader `exprScan` and by `joinOn`), so they wrap, poison
 idempotence matching, and are not credited by enforcement — exactly
 like OR. `XOR` is recognized on every dialect, regardless of operand
