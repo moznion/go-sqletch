@@ -123,3 +123,33 @@ func TestRelations_DeleteUsing(t *testing.T) {
 		}
 	}
 }
+
+// DEFAULT(col) and MATCH (a, b) hold column names for which the parser
+// keeps no offset of their own; each is reported where it is written.
+func TestColumnRefs_NamesInsideDefaultAndMatch(t *testing.T) {
+	for _, sql := range []string{
+		"SELECT 1 FROM n WHERE DEFAULT(^body) IS NULL",
+		"SELECT 1 FROM n WHERE default /* ( */ ( ^n.body ) = ^id",
+		"SELECT 1 FROM n WHERE 'é' <> DEFAULT(^`db`.`n` . `body`)",
+		"SELECT 1 FROM n WHERE MATCH(^n.title, ^n.body) AGAINST ('x, (y')",
+		"SELECT 1 FROM n WHERE MATCH /* a, b */ (^title /* , */ ,^`a,b`, -- )\n ^db.n.body) AGAINST ('x' IN BOOLEAN MODE)",
+		"SELECT 1 FROM n WHERE (MATCH(^a) AGAINST ('x')) AND (MATCH(^b, ^a) AGAINST ('y'))",
+		"SELECT 1 FROM n WHERE COALESCE(DEFAULT(^a), DEFAULT(^b)) = 1",
+		"UPDATE n SET a = DEFAULT(^b) WHERE ^c = DEFAULT(^a)",
+		"INSERT INTO n (a) VALUES (1) ON DUPLICATE KEY UPDATE a = DEFAULT(^b)",
+	} {
+		var want, got []int
+		plain := sql
+		for i := strings.IndexByte(plain, '^'); i >= 0; i = strings.IndexByte(plain, '^') {
+			want = append(want, i)
+			plain = plain[:i] + plain[i+1:]
+		}
+		for _, cr := range parse(t, plain).ColumnRefs() {
+			got = append(got, cr.Loc)
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: columns at %v, want %v", plain, got, want)
+		}
+	}
+}

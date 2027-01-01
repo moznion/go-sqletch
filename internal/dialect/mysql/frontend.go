@@ -1161,7 +1161,7 @@ func (t *tree) ColumnRefs() []dialect.ColRef {
 	if n == nil {
 		return nil
 	}
-	v := &colRefVisitor{root: n}
+	v := &colRefVisitor{sql: t.sql, root: n}
 	n.Accept(v)
 	return slices.Concat(v.out, t.lockedRelations(), t.deletedRelations())
 }
@@ -1293,6 +1293,7 @@ func nameListLocs(toks []dialect.Token, i int) []int {
 }
 
 type colRefVisitor struct {
+	sql      string
 	root     ast.Node
 	subDepth int
 	out      []dialect.ColRef
@@ -1338,15 +1339,19 @@ func (v *colRefVisitor) Enter(n ast.Node) (ast.Node, bool) {
 		v.column(x.Name, x.OriginTextPosition())
 	case *ast.DefaultExpr: // DEFAULT(col); Accept does not visit the name
 		if x.Name != nil {
-			v.column(x.Name, x.OriginTextPosition())
+			v.column(x.Name, v.argumentLocs(x.OriginTextPosition(), 1)[0])
 		}
 	case *ast.MatchAgainst:
-		for _, c := range x.ColumnNames {
-			v.column(c, x.OriginTextPosition())
+		locs := v.argumentLocs(x.OriginTextPosition(), len(x.ColumnNames))
+		for i, c := range x.ColumnNames {
+			v.column(c, locs[i])
 		}
 	case *ast.SelectField:
 		if x.WildCard != nil && v.subDepth == 0 {
 			cr := dialect.ColRef{Star: true, Loc: x.Offset}
+			if x.WildCard.Schema.O != "" {
+				cr.Fields = append(cr.Fields, x.WildCard.Schema.O)
+			}
 			if x.WildCard.Table.O != "" {
 				cr.Fields = append(cr.Fields, x.WildCard.Table.O)
 			}
@@ -1354,6 +1359,36 @@ func (v *colRefVisitor) Enter(n ast.Node) (ast.Node, bool) {
 		}
 	}
 	return n, false
+}
+
+// argumentLocs returns the offsets of the n column names in the
+// parentheses behind the function word at loc, whose names the parser
+// gives no offset. All are loc when the text does not hold n of them.
+func (v *colRefVisitor) argumentLocs(loc, n int) []int {
+	src := []byte(v.sql)
+	var locs []int
+	for pos, inside, next := loc, false, true; loc >= 0; {
+		tok, err := Profile{}.NextToken(src, pos)
+		if err != nil || tok.Kind == dialect.KindEOF || inside && tok.Kind == dialect.KindRParen {
+			break
+		}
+		pos = tok.End
+		switch tok.Kind {
+		case dialect.KindWhitespace, dialect.KindLineComment, dialect.KindBlockComment:
+		case dialect.KindLParen:
+			inside = true
+		case dialect.KindComma:
+			next = true
+		default:
+			if inside && next {
+				locs, next = append(locs, tok.Start), false
+			}
+		}
+	}
+	if len(locs) != n {
+		return slices.Repeat([]int{loc}, n)
+	}
+	return locs
 }
 
 func (v *colRefVisitor) column(name *ast.ColumnName, loc int) {

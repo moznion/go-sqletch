@@ -552,3 +552,62 @@ func TestR3_MySQLDeleteListNamesTheOptionalRelation(t *testing.T) {
 		}
 	}
 }
+
+// A name that states a schema does not name an optional relation that
+// states another one. A relation without a schema, and a name without
+// one, keep the finding.
+func TestR2R3_SchemaQualifiedNames(t *testing.T) {
+	my, pg, sq := "mysql", "postgres", "sqlite"
+	const (
+		r2 = diagnostics.CodeStarExpansion
+		r3 = diagnostics.CodeScopeViolation
+	)
+	src := func(head, opt, tail string) string {
+		return "-- name: Q :many\n-- @param x: bigint\n" + head + "\n@if-present(x)\nJOIN " + opt + " ON u.id = :x\n@endif\nWHERE TRUE" + tail + ";\n"
+	}
+	for _, tt := range []struct {
+		dialects []string
+		src      string
+		code     diagnostics.Code
+	}{
+		{[]string{my}, src("DELETE db1.orgs FROM db1.orgs JOIN users AS u", "db2.orgs", ""), ""},
+		{[]string{my}, src("DELETE FROM db1.orgs.* USING db1.orgs JOIN users AS u", "db2.orgs", ""), ""},
+		{[]string{my}, src("DELETE db2.orgs FROM db1.orgs JOIN users AS u", "db2.orgs", ""), r3},
+		{[]string{my}, src("DELETE DB2.orgs FROM db1.orgs JOIN users AS u", "db2.orgs", ""), r3},
+		{[]string{my}, src("DELETE db1.orgs FROM users AS u", "orgs", ""), r3},
+		{[]string{my}, src("DELETE orgs FROM db1.orgs JOIN users AS u", "db2.orgs", ""), r3},
+
+		{[]string{my, pg, sq}, src("SELECT db1.orgs.id FROM db1.orgs JOIN users AS u ON TRUE", "db2.orgs", ""), ""},
+		{[]string{my, pg, sq}, src("SELECT u.id FROM db1.orgs JOIN users AS u ON TRUE", "db2.orgs", " AND db1.orgs.id = 1"), ""},
+		{[]string{my, pg, sq}, src("SELECT u.id FROM db1.orgs JOIN users AS u ON TRUE", "db2.orgs", " AND db2.orgs.id = 1"), r3},
+		{[]string{my, pg, sq}, src("SELECT u.id FROM users AS u", "orgs", " AND db1.orgs.id = 1"), r3},
+		{[]string{my, pg, sq}, src("SELECT u.id FROM db1.orgs JOIN users AS u ON TRUE", "db2.orgs", " AND orgs.id = 1"), r3},
+
+		{[]string{my, pg}, src("SELECT db1.orgs.* FROM db1.orgs JOIN users AS u ON TRUE", "db2.orgs", ""), ""},
+		{[]string{my, pg}, src("SELECT db2.orgs.* FROM db1.orgs JOIN users AS u ON TRUE", "db2.orgs", ""), r2},
+		{[]string{my, pg}, src("SELECT orgs.* FROM db1.orgs JOIN users AS u ON TRUE", "db2.orgs", ""), r2},
+		{[]string{my, pg}, src("SELECT db1.orgs.* FROM users AS u", "orgs", ""), r2},
+		{[]string{pg}, src("SELECT row_to_json(db1.orgs.*) FROM db1.orgs JOIN users AS u ON TRUE", "db2.orgs", ""), ""},
+		{[]string{pg}, src("SELECT row_to_json(db2.orgs.*) FROM db1.orgs JOIN users AS u ON TRUE", "db2.orgs", ""), r3},
+	} {
+		for _, d := range tt.dialects {
+			var profile dialect.LexerProfile
+			var fe dialect.Frontend
+			switch d {
+			case my:
+				profile, fe = mysql.Profile{}, mysql.Frontend{}
+			case pg:
+				profile, fe = postgres.Profile{}, postgres.Frontend{}
+			default:
+				profile, fe = sqlite.Profile{}, sqlite.Frontend{}
+			}
+			diags := checkResolvedDialect(t, profile, fe, tt.src)
+			if tt.code == "" && len(diags) != 0 {
+				t.Errorf("%s: unexpected %+v\n%s", d, diags, tt.src)
+			}
+			if tt.code != "" && (len(diags) != 1 || diags[0].Code != tt.code) {
+				t.Errorf("%s: want one %s, got %+v\n%s", d, tt.code, diags, tt.src)
+			}
+		}
+	}
+}

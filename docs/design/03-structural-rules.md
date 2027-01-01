@@ -151,6 +151,11 @@ report them in `ColumnRefs` and the same R3 check judges them.
 | Locking clause table list: `FOR UPDATE OF ou` | PostgreSQL, MySQL | a `ColRef` with `Relation` | the relation of that name in the statement's own FROM |
 | Table list of a multi-table DELETE: `DELETE ou, u FROM …` | MySQL | a `ColRef` with `Relation` | the same |
 
+A name that states a schema (`public.orgs.id`, `DELETE db1.orgs`,
+`db1.orgs.*`) is not judged against a relation that states another one,
+in R2 and R3 alike. When only one side states a schema, the relation
+stays a candidate.
+
 A top-level `ou.*` select item stays R2's finding and is not reported a
 second time. A locking clause inside a subquery names only that
 subquery's relations and is not reported.
@@ -281,7 +286,9 @@ offsets. `lockedNameLocs` reads them from the token stream (the names
 after the last depth-0 `FOR UPDATE OF` / `FOR SHARE OF`), and
 `deletedNameLocs` those of a DELETE list; the tree decides which names
 are listed. When the two disagree on the count, the
-references are reported at the query header.
+references are reported at the query header. The columns of
+`DEFAULT(col)` and `MATCH (a, b)` have no offsets either and are read
+from the parentheses behind the function word.
 
 Also here: `FOR UPDATE`/`FOR SHARE` (Tree.HasLockingClause) combined
 with any guarded LEFT join → `SQLETCH116` (planner-sensitive

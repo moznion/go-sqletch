@@ -55,17 +55,17 @@ func CheckResolved(profile dialect.LexerProfile, q *template.QueryTemplate, maxR
 			// A locking clause or a DELETE list names relations of the statement's own
 			// FROM clause, by alias when there is one — the key byMay
 			// has. Every relation the name MAY be must cover it.
-			cands = res.byMay[res.relMay(field)]
+			cands = res.named(cr.Fields)
 		case cr.Star:
 			// A top-level `alias.*` select item is R2's finding.
-			if res.starItems[cr.Loc] {
+			if _, ok := res.starItems[cr.Loc]; ok {
 				continue
 			}
 			// Innermost-first, like a qualified column below.
 			if res.starInScope(cr) {
 				continue
 			}
-			cands = res.byMay[res.relMay(field)]
+			cands = res.named(cr.Fields)
 		case len(cr.Fields) >= 2:
 			qualifier := cr.Fields[len(cr.Fields)-2]
 			// Innermost-first resolution: a qualifier introduced by a
@@ -90,7 +90,7 @@ func CheckResolved(profile dialect.LexerProfile, q *template.QueryTemplate, maxR
 			if len(cr.Fields) == 2 && res.scopeContains(cr.ScopeAliases, qualifier) {
 				continue
 			}
-			cands = res.byMay[res.relMay(qualifier)]
+			cands = res.named(cr.Fields[:len(cr.Fields)-1])
 		default:
 			if cr.InSubquery {
 				continue // conservative skip; see doc comment
@@ -161,7 +161,7 @@ func CheckResolved(profile dialect.LexerProfile, q *template.QueryTemplate, maxR
 			}
 			continue
 		}
-		for _, rel := range res.byMay[res.relMay(ti.Qualifier)] {
+		for _, rel := range res.named(res.starPath(ti)) {
 			if len(rel.guards) > 0 {
 				diags = append(diags, diagnostics.Errorf(diagnostics.CodeStarExpansion,
 					res.spanAt(ti.Loc, len(ti.Qualifier)),
@@ -281,8 +281,9 @@ type resolver struct {
 	// gets no exemption.
 	orderByNames, groupByNames map[int]bool
 	// starItems holds the parsed-SQL byte offset of every top-level
-	// `qualifier.*` select item: R2 judges those, so R3 leaves them.
-	starItems map[int]bool
+	// `qualifier.*` select item, with its qualifier as written: R2 judges
+	// those, so R3 leaves them.
+	starItems map[int][]string
 	// deepTables is every base-table reference of the statement, at any
 	// depth (Tree.DeepTables).
 	deepTables []dialect.TableRef
@@ -304,7 +305,7 @@ func newResolver(profile dialect.LexerProfile, q *template.QueryTemplate, maxR a
 		outputAliases: map[string]bool{},
 		orderByNames:  map[int]bool{},
 		groupByNames:  map[int]bool{},
-		starItems:     map[int]bool{},
+		starItems:     map[int][]string{},
 		colFold:       dialect.ColumnFold(profile),
 		mergesFirst:   dialect.MergesFirstColumn(profile),
 		partialLists:  dialect.ColumnListIsPartial(profile),
@@ -344,7 +345,12 @@ func newResolver(profile dialect.LexerProfile, q *template.QueryTemplate, maxR a
 			res.outputAliases[res.colFold(ti.Name)] = true
 		}
 		if ti.Star && ti.Qualifier != "" && ti.Loc >= 0 {
-			res.starItems[ti.Loc] = true
+			res.starItems[ti.Loc] = nil
+		}
+	}
+	for _, cr := range maxTree.ColumnRefs() {
+		if _, ok := res.starItems[cr.Loc]; ok && cr.Star {
+			res.starItems[cr.Loc] = cr.Fields
 		}
 	}
 	for _, loc := range maxTree.OrderByNameLocs() {
@@ -358,6 +364,34 @@ func newResolver(profile dialect.LexerProfile, q *template.QueryTemplate, maxR a
 		}
 	}
 	return res
+}
+
+// named returns every relation that a name as written (`orgs`,
+// `db.orgs`) MAY denote. Two stated schemas that differ under every
+// server configuration rule a relation out, whether it has an alias or
+// not; a schema that only one side states does not.
+func (res *resolver) named(path []string) []*relInfo {
+	rels := res.byMay[res.relMay(path[len(path)-1])]
+	if len(path) < 2 {
+		return rels
+	}
+	schema := res.relMay(path[len(path)-2])
+	var out []*relInfo
+	for _, rel := range rels {
+		if rel.Schema == "" || res.relMay(rel.Schema) == schema {
+			out = append(out, rel)
+		}
+	}
+	return out
+}
+
+// starPath returns the relation name of a `qualifier.*` select item as
+// written.
+func (res *resolver) starPath(ti dialect.TargetItem) []string {
+	if path := res.starItems[ti.Loc]; len(path) > 0 {
+		return path
+	}
+	return []string{ti.Qualifier}
 }
 
 // scopeContains reports whether qualifier certainly names one of the
