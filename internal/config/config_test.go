@@ -525,6 +525,27 @@ func TestNullOverridesFor(t *testing.T) {
 	}
 }
 
+// Two overrides entries that force one column both ways are refused;
+// entries that agree, or that name different columns, still load.
+func TestLoad_ConflictingOverrides(t *testing.T) {
+	for _, tc := range []struct {
+		name, entries string
+		want          bool
+	}{
+		{"opposite", "  - {query: Q, column: c, nullable: true}\n  - {query: Q, column: c, nullable: false}\n", true},
+		{"agreeing", "  - {query: Q, column: c, nullable: true}\n  - {query: Q, column: c, nullable: true}\n", false},
+		{"other column", "  - {query: Q, column: c, nullable: true}\n  - {query: Q, column: d, nullable: false}\n", false},
+		{"other query", "  - {query: Q, column: c, nullable: true}\n  - {query: R, column: c, nullable: false}\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, diags := Load(write(t, t.TempDir(), "sqletch.yaml", validYAML+"overrides:\n"+tc.entries))
+			if got := hasCode(diags, diagnostics.CodeConfigInvalid); got != tc.want {
+				t.Errorf("SQLETCH301 = %v, want %v: %+v", got, tc.want, diags)
+			}
+		})
+	}
+}
+
 func TestLoad_OracleBackend(t *testing.T) {
 	mysqlYAML := strings.Replace(strings.Replace(validYAML,
 		"dialect: postgres", "dialect: mysql", 1),

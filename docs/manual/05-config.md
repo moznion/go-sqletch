@@ -170,7 +170,8 @@ policies:                      # cross-query policies (see the policies chapter)
   fragments by design — see [Nullability](15-nullability.md#overriding-a-verdict)).
   The same declaration can live in the template instead, as
   [`-- @nullable column: true|false`](03-annotations.md); a column
-  declared in both places is SQLETCH319.
+  declared in both places is SQLETCH319, and two entries that
+  force one column to opposite values are SQLETCH301.
 - **`static_expansion`**: listed queries are materialized
   shape-by-shape into `.sqletch/expanded/<query>/*.sql` (an audit
   surface) and dispatch via a precomposed table instead of composing
