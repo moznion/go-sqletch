@@ -1062,6 +1062,15 @@ func (t *tree) ColumnRefs() []dialect.ColRef {
 	}
 	var out []dialect.ColRef
 	collectColRefs(n.ProtoReflect(), nil, false, &out)
+	// An unqualified name can be a CTE's, which has no schema. Whether that
+	// WITH is visible there is not judged: too few tables only keep a check.
+	ctes := map[string]bool{}
+	collectCTENames(n.ProtoReflect(), ctes)
+	for i := range out {
+		out[i].ScopeTables = slices.DeleteFunc(out[i].ScopeTables, func(tr dialect.TableRef) bool {
+			return tr.Schema == "" && ctes[tr.Name]
+		})
+	}
 	return append(out, t.lockedRelations()...)
 }
 
@@ -1097,19 +1106,33 @@ func (t *tree) lockedRelations() []dialect.ColRef {
 	return out
 }
 
+// scopeName is an effective relation name of a subquery's FROM clause.
+// table is the table it names when there is no alias.
+type scopeName struct {
+	name  string
+	table *dialect.TableRef
+}
+
+func collectCTENames(m protoreflect.Message, out map[string]bool) {
+	if c, ok := m.Interface().(*pgquery.CommonTableExpr); ok {
+		out[c.Ctename] = true
+	}
+	eachChild(m, func(_ string, child protoreflect.Message) { collectCTENames(child, out) })
+}
+
 // collectColRefs walks the statement collecting every ColumnRef.
 // InSubquery is set (coarsely) for every descendant of a SubLink /
 // derived table / CTE body. scopes carries the effective FROM names of
 // the enclosing subquery scopes (ScopeAliases) that are visible at m. A
 // SubLink's test expression belongs to the enclosing scope: it is a
 // sibling of the subquery's body, so it gets neither.
-func collectColRefs(m protoreflect.Message, scopes []string, inSub bool, out *[]dialect.ColRef) {
+func collectColRefs(m protoreflect.Message, scopes []scopeName, inSub bool, out *[]dialect.ColRef) {
 	var body *pgquery.Node
 	switch v := m.Interface().(type) {
 	case *pgquery.ColumnRef:
 		cr := dialect.ColRef{Loc: int(v.Location), InSubquery: inSub}
-		if len(scopes) > 0 {
-			cr.ScopeAliases = append([]string(nil), scopes...)
+		for _, s := range scopes {
+			cr.ScopeAliases = append(cr.ScopeAliases, s.name)
 		}
 		for _, f := range v.Fields {
 			if s := f.GetString_(); s != nil {
@@ -1117,6 +1140,11 @@ func collectColRefs(m protoreflect.Message, scopes []string, inSub bool, out *[]
 			}
 			if f.GetAStar() != nil {
 				cr.Star = true
+			}
+		}
+		for _, s := range scopes {
+			if cr.Star && s.table != nil {
+				cr.ScopeTables = append(cr.ScopeTables, *s.table)
 			}
 		}
 		*out = append(*out, cr)
@@ -1144,8 +1172,8 @@ func collectColRefs(m protoreflect.Message, scopes []string, inSub bool, out *[]
 // they are visible: not in its WITH bodies, and in its FROM items only as
 // collectFromRefs says. (A set operation has no FROM of its own; each
 // operand is a SELECT with its own names.)
-func collectSelectRefs(sel *pgquery.SelectStmt, scopes []string, out *[]dialect.ColRef) {
-	var names []string
+func collectSelectRefs(sel *pgquery.SelectStmt, scopes []scopeName, out *[]dialect.ColRef) {
+	var names []scopeName
 	for _, item := range sel.FromClause {
 		collectFromRefs(item, scopes, names, out)
 		fromNames(item, &names)
@@ -1167,11 +1195,11 @@ func collectSelectRefs(sel *pgquery.SelectStmt, scopes []string, out *[]dialect.
 // them to a function call and to a LATERAL subquery only, and a join's ON
 // reads that join's two sides and nothing beside it. Anywhere else such a
 // name is looked up in the enclosing query.
-func collectFromRefs(item *pgquery.Node, scopes, left []string, out *[]dialect.ColRef) {
+func collectFromRefs(item *pgquery.Node, scopes, left []scopeName, out *[]dialect.ColRef) {
 	switch {
 	case item.GetJoinExpr() != nil:
 		je := item.GetJoinExpr()
-		var sides []string
+		var sides []scopeName
 		collectFromRefs(je.Larg, scopes, left, out)
 		fromNames(je.Larg, &sides)
 		collectFromRefs(je.Rarg, scopes, slices.Concat(left, sides), out)
@@ -1205,14 +1233,16 @@ func eachChild(m protoreflect.Message, fn func(field string, child protoreflect.
 	})
 }
 
-func fromNames(node *pgquery.Node, out *[]string) {
+func fromNames(node *pgquery.Node, out *[]scopeName) {
 	switch {
 	case node.GetRangeVar() != nil:
 		rv := node.GetRangeVar()
 		if rv.Alias != nil && rv.Alias.Aliasname != "" {
-			*out = append(*out, rv.Alias.Aliasname)
+			*out = append(*out, scopeName{name: rv.Alias.Aliasname})
 		} else if rv.Relname != "" {
-			*out = append(*out, rv.Relname)
+			*out = append(*out, scopeName{name: rv.Relname, table: &dialect.TableRef{
+				Name: rv.Relname, Schema: rv.Schemaname, Loc: int(rv.Location),
+			}})
 		}
 	case node.GetJoinExpr() != nil:
 		je := node.GetJoinExpr()
@@ -1223,26 +1253,26 @@ func fromNames(node *pgquery.Node, out *[]string) {
 		// the inner names here would over-collect and wrongly suppress the
 		// R3 guard for a same-named top-level relation.
 		if je.Alias != nil && je.Alias.Aliasname != "" {
-			*out = append(*out, je.Alias.Aliasname)
+			*out = append(*out, scopeName{name: je.Alias.Aliasname})
 			return
 		}
 		fromNames(je.Larg, out)
 		fromNames(je.Rarg, out)
 	case node.GetRangeSubselect() != nil:
 		if a := node.GetRangeSubselect().Alias; a != nil && a.Aliasname != "" {
-			*out = append(*out, a.Aliasname)
+			*out = append(*out, scopeName{name: a.Aliasname})
 		}
 	case node.GetRangeFunction() != nil:
 		if a := node.GetRangeFunction().Alias; a != nil && a.Aliasname != "" {
-			*out = append(*out, a.Aliasname)
+			*out = append(*out, scopeName{name: a.Aliasname})
 		}
 	case node.GetRangeTableFunc() != nil:
 		if a := node.GetRangeTableFunc().Alias; a != nil && a.Aliasname != "" {
-			*out = append(*out, a.Aliasname)
+			*out = append(*out, scopeName{name: a.Aliasname})
 		}
 	case node.GetJsonTable() != nil:
 		if a := node.GetJsonTable().Alias; a != nil && a.Aliasname != "" {
-			*out = append(*out, a.Aliasname)
+			*out = append(*out, scopeName{name: a.Aliasname})
 		}
 	case node.GetRangeTableSample() != nil:
 		fromNames(node.GetRangeTableSample().Relation, out)

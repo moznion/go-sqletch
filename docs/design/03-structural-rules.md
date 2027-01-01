@@ -204,9 +204,10 @@ prepare, and only `check --exhaustive` reports it.
 relation of that name, so a subquery scope that has the name takes it.
 A schema-qualified star (`public.orgs.*`) binds only to a table without
 an alias and passes by an alias of that spelling (`FROM audits AS
-orgs`). The scope takes it only when the statement also references a
-table of that name beyond its own FROM clause (`Tree.DeepTables`);
-otherwise it is judged against the statement's own relation.
+orgs`). The scope takes it only when a FROM item visible at the star
+reads a table of that name without an alias (`ColRef.ScopeTables`; an
+unqualified name that is also a CTE's does not count); otherwise it is
+judged against the statement's own relation.
 
 **USING and NATURAL.** A `USING (k)` or `NATURAL` join compares columns
 that no column reference names. Its left column comes from whatever

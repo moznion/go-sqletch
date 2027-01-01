@@ -289,6 +289,12 @@ type ColRef struct {
 	// missing name only preserves the pre-existing (sound) check, an
 	// extra name would wrongly suppress one.
 	ScopeAliases []string
+	// ScopeTables are the tables that those scopes read without an alias,
+	// as written: the only ones a schema-qualified star (`public.o.*`)
+	// binds to. Set for a star only, and only by the PostgreSQL facade:
+	// the other engines have no such star in a subquery that the facade
+	// reports.
+	ScopeTables []TableRef
 }
 
 // ColumnOrigin is one reading of a select item as a column (TargetItem.Origins).

@@ -284,9 +284,6 @@ type resolver struct {
 	// `qualifier.*` select item, with its qualifier as written: R2 judges
 	// those, so R3 leaves them.
 	starItems map[int][]string
-	// deepTables is every base-table reference of the statement, at any
-	// depth (Tree.DeepTables).
-	deepTables []dialect.TableRef
 	// readsRow reports whether the engine can read an unqualified name
 	// that is no column as a relation's row (dialect.RowReferences).
 	readsRow func(string) bool
@@ -312,7 +309,6 @@ func newResolver(profile dialect.LexerProfile, q *template.QueryTemplate, maxR a
 		readsRow:      func(name string) bool { return dialect.NameReadsRow(profile, name) },
 	}
 	res.relMay, res.relMust = dialect.RelationFolds(profile)
-	res.deepTables = maxTree.DeepTables()
 	derived := maxTree.DerivedRels()
 	for _, rr := range maxTree.Relations() {
 		ri := &relInfo{RelRef: rr}
@@ -413,35 +409,18 @@ func (res *resolver) scopeContains(scope []string, qualifier string) bool {
 //
 // An unqualified name binds to the nearest relation of that name. A
 // schema-qualified one (`public.orgs.*`) binds only to a table that has
-// no alias, so a scope name of that spelling is not enough: it may be an
-// alias of another table (`FROM audits AS orgs`), which the star passes
-// by. It is taken as the scope's only when the statement also references
-// a table of that name beyond its own FROM clause.
+// no alias (ColRef.ScopeTables): it passes by an alias of that spelling
+// (`FROM audits AS orgs`).
 func (res *resolver) starInScope(cr dialect.ColRef) bool {
 	name := cr.Fields[len(cr.Fields)-1]
-	if !res.scopeContains(cr.ScopeAliases, name) {
-		return false
-	}
 	if len(cr.Fields) == 1 {
-		return true
+		return res.scopeContains(cr.ScopeAliases, name)
 	}
 	schema := cr.Fields[len(cr.Fields)-2]
-	named := func(table, tableSchema string) bool {
-		return res.relMust(table) == res.relMust(name) &&
-			(tableSchema == "" || res.relMust(tableSchema) == res.relMust(schema))
-	}
-	deep, own := 0, 0
-	for _, tr := range res.deepTables {
-		if named(tr.Name, tr.Schema) {
-			deep++
-		}
-	}
-	for _, rel := range res.rels {
-		if rel.Table != "" && named(rel.Table, rel.Schema) {
-			own++
-		}
-	}
-	return deep > own
+	return slices.ContainsFunc(cr.ScopeTables, func(tr dialect.TableRef) bool {
+		return res.relMust(tr.Name) == res.relMust(name) &&
+			(tr.Schema == "" || res.relMust(tr.Schema) == res.relMust(schema))
+	})
 }
 
 // outputNames returns the column-folded output column names of a derived

@@ -487,6 +487,9 @@ WHERE TRUE AND EXISTS (` + sub + `)
 		"SELECT public.orgs.* FROM orgs",
 		"SELECT public.orgs.* FROM public.orgs",
 		"SELECT row_to_json(public.orgs.*) FROM orgs",
+		"SELECT public.orgs.* FROM orgs UNION ALL SELECT a.* FROM audits AS a",
+		"SELECT 1 FROM orgs WHERE EXISTS (SELECT public.orgs.* FROM audits AS orgs)",
+		"SELECT public.orgs.* FROM audits AS a JOIN orgs TABLESAMPLE SYSTEM (1) ON TRUE",
 	} {
 		t.Run("accepted "+sub, func(t *testing.T) {
 			if got := scopeViolations(checkResolved(t, tmpl(sub))); len(got) != 0 {
@@ -498,6 +501,12 @@ WHERE TRUE AND EXISTS (` + sub + `)
 		"SELECT orgs.* FROM audits AS a",
 		"SELECT public.orgs.* FROM audits AS a",
 		"SELECT public.orgs.* FROM audits AS orgs",
+		// Another place of the subquery reads the table.
+		"SELECT public.orgs.* FROM audits AS orgs UNION ALL SELECT * FROM orgs",
+		"SELECT public.orgs.* FROM audits AS orgs WHERE EXISTS (SELECT 1 FROM orgs)",
+		"SELECT public.orgs.* FROM (SELECT * FROM orgs) AS orgs",
+		"SELECT public.orgs.* FROM other.orgs",
+		"WITH orgs AS (SELECT 1 AS id) SELECT public.orgs.* FROM orgs",
 	} {
 		t.Run("rejected "+sub, func(t *testing.T) {
 			if got := scopeViolations(checkResolved(t, tmpl(sub))); len(got) != 1 {
