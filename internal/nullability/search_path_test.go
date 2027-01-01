@@ -24,6 +24,7 @@ func TestAnalyze_TableNameInTwoSchemas(t *testing.T) {
 		table("app", "squads", view, false), table("public", "squads", 5, true),
 		table("public", "teams", teams, true),
 	}}
+	cat.Tables[0].Cols = append(cat.Tables[0].Cols, cache.Column{Name: "extra", Att: 3, TypeOID: 20})
 	cat.Tables[2].IsView = true
 	cat.Tables[2].Cols[0].NotNull = false
 	from := func(oid uint32, att int16) dialect.ColumnDesc {
@@ -43,6 +44,10 @@ func TestAnalyze_TableNameInTwoSchemas(t *testing.T) {
 		{"strict aggregate over a qualified table", "SELECT max(u.n) FROM public.users AS u GROUP BY u.id", []dialect.ColumnDesc{expr}, []bool{false}},
 		{"filter", "SELECT p.n FROM teams AS t LEFT JOIN public.users AS p ON p.id = t.id JOIN users AS u ON u.id = t.id WHERE u.n IS NOT NULL",
 			[]dialect.ColumnDesc{from(public, 2)}, []bool{true}},
+		{"strict aggregate over a column NOT NULL in both", "SELECT max(u.id) FROM users AS u GROUP BY u.n", []dialect.ColumnDesc{expr}, []bool{false}},
+		{"strict aggregate over a bare name", "SELECT max(n) FROM users AS u GROUP BY u.id", []dialect.ColumnDesc{expr}, []bool{true}},
+		{"filter on the only instance", "SELECT u.n FROM users AS u WHERE u.n IS NOT NULL", []dialect.ColumnDesc{from(app, 2)}, []bool{false}},
+		{"filter on a column that one table lacks", "SELECT u.extra FROM users AS u WHERE extra IS NOT NULL", []dialect.ColumnDesc{from(app, 3)}, []bool{true}},
 		{"null extension", "SELECT a.id, u.id FROM app.users AS a LEFT JOIN users AS u ON u.id = 9",
 			[]dialect.ColumnDesc{from(app, 1), from(app, 1)}, []bool{true, true}},
 		{"a null-extended LATERAL body returns a column both have", "SELECT d.id FROM users AS u LEFT JOIN LATERAL (SELECT u.id) AS d ON false",

@@ -914,6 +914,24 @@ SELECT p.score FROM users AS u JOIN teams AS t ON t.id = u.team LEFT JOIN public
 			null: "score",
 		},
 		{
+			name: "filter_on_the_only_instance",
+			src: `-- name: FilteredOne :many
+SELECT u.team, u.id, NULLIF(1, 1) AS n FROM teams AS t LEFT JOIN users AS u ON u.id = t.id WHERE u.team IS NOT NULL;
+`,
+			note:    "positive: the filter is on whichever users the name reads",
+			null:    "n",
+			notNull: "team",
+		},
+		{
+			name: "aggregate_of_a_column_not_null_in_both",
+			src: `-- name: TopID :many
+SELECT max(u.id) AS top, NULLIF(1, 1) AS n FROM users AS u GROUP BY u.team;
+`,
+			note:    "positive: id is NOT NULL in both tables",
+			null:    "n",
+			notNull: "top",
+		},
+		{
 			name: "poisoned_through_the_unqualified_name",
 			src: `-- name: Poisoned :many
 SELECT a.id AS aid, d.id AS did FROM app.users AS a CROSS JOIN (SELECT u.id FROM users AS u GROUP BY GROUPING SETS ((u.id), ())) AS d;

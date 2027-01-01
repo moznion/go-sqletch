@@ -170,8 +170,9 @@ an unqualified name reads, and the catalog does not hold that path. So
 - A hazard lands on each of them.
 - A column that reports one of them as its source narrows by that table: the
   report settles which one the name denotes.
-- A verdict by name alone (a strict aggregate's argument, an `IS NOT NULL`
-  filter) needs a single table, so the name must have its schema.
+- A verdict by name alone must hold for each of them: a strict aggregate's
+  argument must be NOT NULL in all, and an `IS NOT NULL` filter needs the
+  column in all and counts for a table that the query reads only there.
 - A view that shares its name with a table of another schema does not disable
   the statement: PostgreSQL reports a view's columns as the view's own.
 
