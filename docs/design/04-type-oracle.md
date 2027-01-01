@@ -67,7 +67,7 @@ func Acquire(ctx context.Context, cfg config.Database)
 `Acquire` is called lazily: only when a cache miss occurs (see §4
 flow). `check` on a warm cache never calls it.
 
-### 2.0 SQLite file-access restriction (`SQLETCH322`)
+### 2.0 SQLite schema restrictions: files and temp (`SQLETCH322`)
 
 The SQLite engine runs in-process over the host filesystem, so a
 repo-controlled schema statement naming a database file (`ATTACH`,
@@ -85,6 +85,17 @@ installs it before any repo SQL runs and applies schema inputs through
 `sqlite.NewOracle` re-installs it, so a template doing the same fails
 its prepare as SQLETCH202. Loadable extensions and fileio functions do
 not exist in the engine build (pinned by `TestRestrict_NoFileFunctions`).
+
+`Guard.Exec`, which runs schema scripts only, also refuses every
+statement that creates something in the temp schema, with the same code.
+A temp relation hides a table, view or table function of its name from
+every query on the connection, the catalog snapshot reads `main` alone,
+and a policy would judge the hidden relation. The authorizer denies the
+create actions of the temp schema (`SQLITE_CREATE_TEMP_*`, and the plain
+ones with the schema name `temp`). SQLite reports `CREATE TRIGGER temp.x
+ON t` as a trigger of `main`, so `sqlite_temp_master` must also be empty
+after each statement. `ALTER TABLE` cannot move a relation to another
+schema.
 
 A `file:` DSN's `_pragma` parameters are repo SQL too, and the driver
 runs them inside `Open`. `AcquireSQLite` therefore takes them out of

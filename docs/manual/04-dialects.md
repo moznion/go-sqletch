@@ -136,7 +136,10 @@ EXPLAIN-grade exhaustive pass) against one committed cache.
   `DETACH`, `VACUUM` (including `VACUUM INTO`), and the
   `temp_store_directory`/`data_store_directory` pragmas are refused
   (SQLETCH322 in a schema file; SQLETCH202 in a query). Declare every
-  table in the main database.
+  table in the main database: a schema file may not create anything in
+  the temp schema either (`CREATE TEMP TABLE`, `CREATE VIEW temp.x`;
+  SQLETCH322). Such a relation exists only on the connection that
+  created it, and it hides a table or table function of the same name.
 - Prepare compiles through SQLite's planner, so prepare alone is the
   full validity check; errors carry exact byte offsets.
 - Types follow the declared-type affinity rules with two deliberate

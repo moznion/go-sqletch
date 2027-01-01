@@ -424,6 +424,11 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 		}
 		if ok {
 			res.Diags = append(res.Diags, d)
+			for _, f := range schemaAcq { // the line and excerpt of a schema statement
+				if f.Path == d.Span.File {
+					res.Sources[f.Path] = f.Content
+				}
+			}
 			return nil, false, nil
 		}
 		return nil, false, err
@@ -750,7 +755,8 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 // statement that names a database file into SQLETCH322 with a span on
 // the statement. The in-process engine would otherwise create or
 // overwrite that file wherever the repo-controlled path points — a
-// path escape SQLETCH306 cannot see (security audit F15).
+// path escape SQLETCH306 cannot see (security audit F15). A statement
+// that creates something in the temp schema has the same code.
 func sqliteFileAccessDiag(err error) (diagnostics.Diagnostic, bool) {
 	fae, ok := errors.AsType[*devdb.SQLiteFileAccessError](err)
 	if !ok {
@@ -759,6 +765,12 @@ func sqliteFileAccessDiag(err error) (diagnostics.Diagnostic, bool) {
 	span := diagnostics.Span{File: fae.File}
 	if fae.Pos >= 0 {
 		span.Start, span.End = fae.Pos, fae.Pos+1
+	}
+	if fae.Temp {
+		return diagnostics.Errorf(diagnostics.CodeSQLiteFileAccess, span,
+			"%q is created in the temp schema: it would hide a table, view or table function of the same name from every query, the schema snapshot does not show it, and no other connection has it",
+			fae.Target).
+			WithHint("create it in the main database: drop TEMP/TEMPORARY and the `temp.` prefix, or remove the statement from the schema files"), true
 	}
 	d := diagnostics.Errorf(diagnostics.CodeSQLiteFileAccess, span,
 		"%s is refused in a SQLite schema: the engine runs in-process with filesystem access, so a statement naming a database file would read or write outside the project, bypassing the path-escape policy (SQLETCH306)",

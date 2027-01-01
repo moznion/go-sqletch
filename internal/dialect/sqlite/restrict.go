@@ -23,16 +23,28 @@ import (
 // links no fileio extension, so load_extension/readfile/writefile do
 // not exist) — TestRestrict_NoFileFunctions pins their absence.
 
+// A schema script (Guard.Exec) may not create anything in the temp
+// schema either. A temp relation hides a table, a view or a table
+// function of the same name from every later query, and the catalog
+// snapshot, which reads main, does not show it: a policy would judge the
+// hidden relation. An application never has it, because the temp schema
+// belongs to the one connection that ran the script.
+
 // FileAccessError reports a statement refused because it names a
-// database file or redirects where the engine writes files.
+// database file, redirects where the engine writes files, or, in a
+// schema script, creates something in the temp schema.
 type FileAccessError struct {
 	// Action is the refused operation: "ATTACH", "DETACH", "VACUUM"
 	// (VACUUM attaches its output database internally), or "PRAGMA
-	// <name>" for the directory-redirecting pragmas.
+	// <name>" for the directory-redirecting pragmas, or "CREATE in the
+	// temp schema".
 	Action string
 	// Target is the file or directory the statement named, when SQLite
 	// reported it as a literal ("" for a computed filename).
+	// For Temp it is the name of what was created.
 	Target string
+	// Temp: the statement creates something in the temp schema.
+	Temp bool
 	// Pos is the byte offset of the refused statement in the script
 	// passed to Guard.Exec (-1 when unknown).
 	Pos int
@@ -43,6 +55,9 @@ func (e *FileAccessError) Error() string {
 	if e.Target != "" {
 		target = fmt.Sprintf(" (%q)", e.Target)
 	}
+	if e.Temp {
+		return fmt.Sprintf("%s%s refused: a relation in the temp schema hides one of the same name from every query, and the schema snapshot does not show it", e.Action, target)
+	}
 	return fmt.Sprintf("%s%s refused: the SQLite engine runs in-process with filesystem access, so a statement naming a database file could read or write outside the project", e.Action, target)
 }
 
@@ -52,6 +67,7 @@ func (e *FileAccessError) Error() string {
 type Guard struct {
 	conn     *sqlite3.Conn
 	stepping bool
+	script   bool // Exec runs a schema script
 	refused  *FileAccessError
 }
 
@@ -69,7 +85,13 @@ func Restrict(conn *sqlite3.Conn) (*Guard, error) {
 	return g, nil
 }
 
-func (g *Guard) authorize(action sqlite3.AuthorizerActionCode, name3rd, name4th, _, _ string) sqlite3.AuthorizerReturnCode {
+func (g *Guard) authorize(action sqlite3.AuthorizerActionCode, name3rd, name4th, schema, _ string) sqlite3.AuthorizerReturnCode {
+	if g.script && createsTemp(action, schema) {
+		// The first refusal of a statement names what it creates; a
+		// virtual table's own tables come later.
+		g.refused = &FileAccessError{Action: tempAction, Target: name3rd, Temp: true, Pos: -1}
+		return sqlite3.AUTH_DENY
+	}
 	switch action {
 	case sqlite3.AUTH_ATTACH:
 		// An ATTACH statement is authorized while it is PREPARED; an
@@ -94,6 +116,38 @@ func (g *Guard) authorize(action sqlite3.AuthorizerActionCode, name3rd, name4th,
 	return sqlite3.AUTH_OK
 }
 
+const tempAction = "CREATE in the temp schema"
+
+// createsTemp reports an action that creates something in the temp
+// schema. SQLite has actions of its own for TEMP and reports the plain
+// ones with the schema's name for `temp.x`.
+func createsTemp(action sqlite3.AuthorizerActionCode, schema string) bool {
+	switch action {
+	case sqlite3.AUTH_CREATE_TEMP_INDEX, sqlite3.AUTH_CREATE_TEMP_TABLE,
+		sqlite3.AUTH_CREATE_TEMP_TRIGGER, sqlite3.AUTH_CREATE_TEMP_VIEW:
+		return true
+	case sqlite3.AUTH_CREATE_INDEX, sqlite3.AUTH_CREATE_TABLE, sqlite3.AUTH_CREATE_TRIGGER,
+		sqlite3.AUTH_CREATE_VIEW, sqlite3.AUTH_CREATE_VTABLE:
+		return dialect.ASCIILower(schema) == "temp"
+	}
+	return false
+}
+
+// leftInTemp returns a refusal when the temp schema holds anything: what
+// createsTemp does not recognize, such as `CREATE TRIGGER temp.x ON t`,
+// which SQLite reports as a trigger of main.
+func (g *Guard) leftInTemp() error {
+	stmt, _, err := g.conn.Prepare("SELECT name FROM sqlite_temp_master LIMIT 1")
+	if err != nil {
+		return fmt.Errorf("read the temp schema: %w", err)
+	}
+	defer func() { _ = stmt.Close() }()
+	if stmt.Step() {
+		return &FileAccessError{Action: tempAction, Target: stmt.ColumnText(0), Temp: true}
+	}
+	return stmt.Err()
+}
+
 // reset forgets any refusal recorded by an earlier statement.
 func (g *Guard) reset() { g.refused = nil }
 
@@ -104,12 +158,14 @@ func (g *Guard) take() *FileAccessError {
 	return r
 }
 
-// Exec runs a multi-statement script like sqlite3_exec, one statement
+// Exec runs a multi-statement schema script like sqlite3_exec, one statement
 // at a time so a refusal can be attributed to its statement. A refusal
 // returns *FileAccessError with Pos at the refused statement's first
 // token; any other failure returns SQLite's error unchanged.
 func (g *Guard) Exec(script string) error {
 	g.reset()
+	g.script = true
+	defer func() { g.script = false }()
 	rest := script
 	for {
 		start := skipTrivia(script, len(script)-len(rest))
@@ -134,6 +190,12 @@ func (g *Guard) Exec(script string) error {
 		_ = stmt.Close()
 		if err != nil {
 			return g.refusalOr(err, start)
+		}
+		if err := g.leftInTemp(); err != nil {
+			if r, ok := err.(*FileAccessError); ok {
+				r.Pos = start
+			}
+			return err
 		}
 		if tail == "" {
 			return nil
