@@ -181,3 +181,36 @@ func TestSetForeignTables(t *testing.T) {
 		t.Errorf("ForeignTables = %v, want %v", c.ForeignTables, want)
 	}
 }
+
+// Version 1 and a catalog without views state no version: both keep the
+// bytes they had before the record was versioned.
+func TestSetViewReadsVersion(t *testing.T) {
+	view := []Table{{Schema: "main", Name: "v", OID: 1, IsView: true}}
+	for _, tc := range []struct {
+		name    string
+		tables  []Table
+		version int
+		stated  bool
+	}{
+		{"first rules", view, 1, false},
+		{"second rules", view, 2, true},
+		{"no view", []Table{{Schema: "main", Name: "t", OID: 1}}, 2, false},
+	} {
+		c := &Catalog{SchemaFP: "fp", Tables: tc.tables}
+		c.SetViewReads(nil, nil)
+		c.SetViewReadsVersion(tc.version)
+		b, err := EncodeCatalog(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(string(b), "view_reads_version"); got != tc.stated {
+			t.Errorf("%s: version stated %v, want %v:\n%s", tc.name, got, tc.stated, b)
+		}
+		if c.ViewReads && (!c.HasViewReads(tc.version) || c.HasViewReads(tc.version+1)) {
+			t.Errorf("%s: HasViewReads does not answer for version %d", tc.name, tc.version)
+		}
+		if !c.ViewReads && c.HasViewReads(1) {
+			t.Errorf("%s: HasViewReads without a record", tc.name)
+		}
+	}
+}

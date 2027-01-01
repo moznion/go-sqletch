@@ -2066,6 +2066,13 @@ relation of another database, which the snapshot does not hold) and a
 catalog that holds views without `ViewReads` (written before the record
 existed). The next run replaces such a catalog (§17.3).
 
+A dialect whose snapshot changed how it determines the reads states the
+version of its rules (`dialect.ViewReadsRecord`,
+`Catalog.ViewReadsVersion`). A record of an older version can leave out a
+relation, so it counts as no record: the view is refused until the
+snapshot is taken again. A dialect with its first rules states no version,
+and its catalogs keep their bytes.
+
 All three fields are `omitempty` and set only when the schema has a
 view, so the catalog of a view-free schema keeps its bytes. The native
 MySQL oracle refuses `CREATE VIEW`, so its catalogs hold no view.
@@ -2173,7 +2180,7 @@ again. A project without policies never computes them.
 The refusals for a missing record (§16.2, §17.2) tell the author to run
 `sqletch generate` against the dev database. A run whose cache is warm
 does not connect, so `generate` treats a committed catalog that lacks a
-record the declared policies read as missing
+record the declared policies read, or has it in an older version, as missing
 (`cli.catalogPredatesPolicyRecords`): it connects, takes the snapshot
 again and re-describes every rendering. Without policies the catalog is
 used as it is. `check` and the LSP report the refusal: an old committed

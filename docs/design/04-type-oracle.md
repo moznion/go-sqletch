@@ -387,7 +387,8 @@ For `generate`, two kinds of committed catalog count as missing in the
 flow below, so that the run connects and takes the snapshot again:
 
 - one that lacks a record the declared policies read (`ViewReads` with
-  views present, `Inheritance` on PostgreSQL; design 14 §17.3);
+  views present and in the version of the dialect's current rules,
+  `Inheritance` on PostgreSQL; design 14 §17.3);
 - a PostgreSQL catalog whose `Nullability` is below the current version,
   or that has no inheritance record, which the nullability analysis
   reads too (`cli.catalogPredatesNullabilityRecord`).

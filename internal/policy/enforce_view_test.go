@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -138,6 +139,35 @@ func TestEnforceViews_UnknownReadsRefused(t *testing.T) {
 	}
 	src = "-- name: Q :many\nSELECT v.id FROM account_names AS v\n"
 	wantCodes(t, src, enforceViews(t, src, old, tenantPolicy()), diagnostics.CodePolicyViewRead)
+}
+
+// secondViewReads is a dialect under its second rules for what a view
+// reads (dialect.ViewReadsRecord).
+type secondViewReads struct{ postgres.Profile }
+
+func (secondViewReads) ViewReadsVersion() int { return 2 }
+
+// A record made under older rules can leave out what the current ones
+// find: a view it calls harmless is refused like one without a record.
+func TestEnforceViews_OlderRecordRefused(t *testing.T) {
+	prof := secondViewReads{}
+	src := "-- name: Q :many\nSELECT v.id FROM account_names AS v\n"
+	res := weaveOne(t, src, tenantPolicy())
+	noDiags(t, res)
+	r, err := ast.Render(prof, res.Query, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, err := postgres.Frontend{}.Parse(r.SQL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for version, want := range map[int][]diagnostics.Code{0: {diagnostics.CodePolicyViewRead}, 1: {diagnostics.CodePolicyViewRead}, 2: nil, 3: nil} {
+		cat := viewCatalog()
+		cat.ViewReadsVersion = version
+		wantCodes(t, fmt.Sprintf("version %d: %s", version, src),
+			EnforceWithCatalog(prof, postgres.Frontend{}, []Policy{tenantPolicy()}, res.Query, tree, r, cat), want...)
+	}
 }
 
 // The kinds a policy covers decide, as for a designated table.

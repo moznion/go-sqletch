@@ -233,6 +233,27 @@ func RecordsNullability(profile LexerProfile) bool {
 	return ok && p.NullabilityRecord()
 }
 
+// ViewReadsRecord is implemented by lexer profiles whose snapshot changed
+// how it determines what a view reads (cache.Table.Reads) after catalogs
+// with that record were released. ViewReadsVersion is the version of the
+// current rules, 2 or higher; raise it with every change that lets the
+// record name a relation it left out before, or call a view unknown it
+// did not. A catalog of a lower version is not trusted by the policy
+// check, and generate takes the snapshot again (design 14 §17.3). A
+// dialect with its first rules leaves it unimplemented.
+type ViewReadsRecord interface {
+	ViewReadsVersion() int
+}
+
+// ViewReadsVersion returns the version of the rules under which profile's
+// snapshot records what a view reads.
+func ViewReadsVersion(profile LexerProfile) int {
+	if p, ok := profile.(ViewReadsRecord); ok {
+		return p.ViewReadsVersion()
+	}
+	return 1
+}
+
 // TrailingJoinQual is implemented by lexer profiles whose dialect allows
 // a join qualification (ON/USING) only directly after the join's right
 // operand, and allows EVERY join to have none — an outer join included

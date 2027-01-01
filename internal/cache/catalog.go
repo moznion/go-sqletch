@@ -21,6 +21,12 @@ type Catalog struct {
 	// the record, and what its views read is unknown. omitempty, and set
 	// only when a view exists, keeps view-free catalogs byte-identical.
 	ViewReads bool `json:"view_reads,omitempty"`
+	// ViewReadsVersion is the version of the rules under which the
+	// snapshot determined what the views read, where its dialect has more
+	// than one (dialect.ViewReadsVersion). Absent means version 1, so a
+	// dialect that never changed its rules, and every catalog without
+	// views, keeps its bytes. Read it through HasViewReads.
+	ViewReadsVersion int `json:"view_reads_version,omitempty"`
 	// Inheritance is the version of the inheritance record (Inherits)
 	// this snapshot carries: InheritanceVersion when the engine was
 	// asked which relations inherit from which, also when the answer was
@@ -330,6 +336,21 @@ func (c *Catalog) ForeignDescendants() map[RelName]bool {
 		}
 	}
 	return out
+}
+
+// HasViewReads reports whether the catalog records what every view reads
+// under the rules of the given version or later ones.
+func (c *Catalog) HasViewReads(version int) bool {
+	return c.ViewReads && max(c.ViewReadsVersion, 1) >= version
+}
+
+// SetViewReadsVersion states the version of the rules behind the record
+// that SetViewReads made. Without views there is no record to state.
+func (c *Catalog) SetViewReadsVersion(version int) {
+	c.ViewReadsVersion = 0
+	if c.ViewReads && version > 1 {
+		c.ViewReadsVersion = version
+	}
 }
 
 // SetViewReads records what the views read. direct maps a view's OID to

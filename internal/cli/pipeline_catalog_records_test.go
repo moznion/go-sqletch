@@ -19,6 +19,12 @@ import (
 	"github.com/moznion/go-sqletch/internal/policy"
 )
 
+// secondViewReads is a dialect under its second rules for what a view
+// reads (dialect.ViewReadsRecord).
+type secondViewReads struct{ postgres.Profile }
+
+func (secondViewReads) ViewReadsVersion() int { return 2 }
+
 // A committed catalog that lacks a record the policy checks read is
 // treated as missing, so that a run on a warm cache connects and takes
 // the snapshot again. Without policies, and on a dialect that has no
@@ -42,6 +48,10 @@ func TestCatalogPredatesPolicyRecords(t *testing.T) {
 		{"mysql has no inheritance record", mysql.Profile{}, pols, cache.Catalog{Tables: plain}, false},
 		{"sqlite has no inheritance record", sqlite.Profile{}, pols, cache.Catalog{Tables: plain}, false},
 		{"mysql, views without their reads", mysql.Profile{}, pols, cache.Catalog{Tables: withView}, true},
+		{"views with their reads of an older version", secondViewReads{postgres.Profile{}}, pols, cache.Catalog{Inheritance: cache.InheritanceVersion, ViewReads: true, Tables: withView}, true},
+		{"the same without policies", secondViewReads{postgres.Profile{}}, nil, cache.Catalog{Inheritance: cache.InheritanceVersion, ViewReads: true, Tables: withView}, false},
+		{"views with their reads of the current version", secondViewReads{postgres.Profile{}}, pols, cache.Catalog{Inheritance: cache.InheritanceVersion, ViewReads: true, ViewReadsVersion: 2, Tables: withView}, false},
+		{"an older version and no view", secondViewReads{postgres.Profile{}}, pols, cache.Catalog{Inheritance: cache.InheritanceVersion, Tables: plain}, false},
 		{"sqlite, views without their reads, no policies", sqlite.Profile{}, nil, cache.Catalog{Tables: withView}, false},
 	} {
 		if got := catalogPredatesPolicyRecords(tc.prof, tc.pols, &tc.cat); got != tc.want {

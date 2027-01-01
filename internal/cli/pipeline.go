@@ -1209,7 +1209,7 @@ func staleCatalogDiag(cfg config.Config, profile dialect.LexerProfile, cat *cach
 
 // catalogPredatesPolicyRecords reports whether a committed catalog lacks
 // a record the policy checks read (design 14 §16, §17): what its views
-// read, or, on a dialect whose tables can inherit, which tables inherit
+// read under the current rules of the dialect, or, on a dialect whose tables can inherit, which tables inherit
 // from which. Such a catalog was written by a release that did not take
 // the record. This function speaks for the policy checks alone: the
 // nullability analyzer reads the inheritance record too (foreign
@@ -1222,7 +1222,7 @@ func catalogPredatesPolicyRecords(profile dialect.LexerProfile, pols []policy.Po
 	if dialect.TablesInherit(profile) && cat.Inheritance < cache.InheritanceVersion {
 		return true
 	}
-	if !cat.ViewReads {
+	if !cat.HasViewReads(dialect.ViewReadsVersion(profile)) {
 		for i := range cat.Tables {
 			if cat.Tables[i].IsView {
 				return true
