@@ -284,3 +284,31 @@ func TestMySQLPolicyViewCLI(t *testing.T) {
 	defer cleanup()
 	runPolicyViewCLI(t, ctx, "mysql", "8.4", dsn, "bigint", policyViewSchema("BIGINT", "VARCHAR(64)"))
 }
+
+// A MERGE table returns the rows of its members (design 14 §11.51). The
+// schema is the one above with MyISAM tables, a MERGE table over
+// audit_logs and a view over that.
+func TestMySQLPolicyMergeTableCLI(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	dsn, cleanup, err := devdb.AcquireMySQLDSN(ctx, devdb.Config{
+		DSN:              os.Getenv("SQLETCH_TEST_MYSQL_DSN"),
+		AllowDestructive: true,
+		ServerVersion:    "8.4",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	schema := strings.ReplaceAll(policyViewSchema("BIGINT", "VARCHAR(64)"), " NOT NULL);", " NOT NULL) ENGINE=MyISAM;") + `
+CREATE TABLE archived_audit LIKE audit_logs;
+CREATE TABLE all_audit (id BIGINT NOT NULL, tenant_id BIGINT NOT NULL, action VARCHAR(64) NOT NULL, KEY (id))
+  ENGINE=MERGE UNION=(audit_logs, archived_audit) COMMENT='x
+) UNION=(actors)';
+CREATE VIEW all_audit_v AS SELECT id, action FROM all_audit;
+`
+	// MERGE needs the same keys in every table: audit_logs has a PRIMARY
+	// KEY, which a MERGE table cannot have.
+	schema = strings.Replace(schema, "id BIGINT PRIMARY KEY, tenant_id", "id BIGINT NOT NULL, KEY (id), tenant_id", 1)
+	runPolicyViewCLI(t, ctx, "mysql", "8.4", dsn, "bigint", schema, "all_audit", "all_audit_v")
+}

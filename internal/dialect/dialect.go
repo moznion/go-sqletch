@@ -203,8 +203,10 @@ func PipesAreOr(profile LexerProfile) bool {
 // children and partitions). A catalog of such a dialect says which
 // relations inherit from which (cache.Catalog.Inherits) and that it was asked
 // (cache.Catalog.Inheritance); without that mark, nothing rules out that
-// two of its tables share rows. MySQL and SQLite have no such tables and
-// leave it unimplemented.
+// two of its tables share rows. MySQL leaves it unimplemented although its
+// MERGE tables return the rows of their members: its snapshot fills
+// Inherits (mysql.Oracle.Snapshot) when such a table exists, and a catalog
+// without the record is read as one without MERGE tables.
 type TableInheritance interface {
 	TableInheritance() bool
 }

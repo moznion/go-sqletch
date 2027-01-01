@@ -201,7 +201,149 @@ func (o *Oracle) Snapshot(ctx context.Context) (*cache.Catalog, error) {
 	if err := o.viewReads(cat); err != nil {
 		return nil, err
 	}
+	if err := o.mergeMembers(cat, schema); err != nil {
+		return nil, err
+	}
 	return cat, nil
+}
+
+// mergeTablesQuery lists the MERGE tables of the current database.
+const mergeTablesQuery = `
+SELECT table_name
+FROM information_schema.tables
+WHERE table_schema = DATABASE() AND engine = 'MRG_MYISAM'
+ORDER BY BINARY table_name`
+
+// erWrongMRGTable (ER_WRONG_MRG_TABLE) says that a MERGE table cannot be
+// opened because of a member; no statement can read it either.
+const erWrongMRGTable = 1168
+
+// mergeMembers records the members of each MERGE table. A MERGE table
+// stores nothing: it returns, and writes, the rows of the tables in its
+// UNION list, as a PostgreSQL parent returns its children's rows, so each
+// member is recorded as inheriting from it (cache.Catalog.Inherits). Only
+// SHOW CREATE TABLE prints the list. A catalog without MERGE tables is
+// left untouched.
+func (o *Oracle) mergeMembers(cat *cache.Catalog, schema string) error {
+	res, err := o.conn.Execute(mergeTablesQuery)
+	if err != nil {
+		return toOracleError(err)
+	}
+	var names []string
+	for i := range res.Values {
+		name, err := res.GetString(i, 0)
+		if err != nil {
+			res.Close()
+			return fmt.Errorf("MERGE tables row %d: %w", i, err)
+		}
+		names = append(names, strings.Clone(name)) // GetString aliases pooled buffers
+	}
+	res.Close()
+	direct := map[cache.RelName][]cache.RelName{}
+	for _, name := range names {
+		ddl, err := o.showCreateTable(name)
+		if me, ok := errors.AsType[*gomysql.MyError](err); ok && me.Code == erWrongMRGTable {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("read the members of MERGE table %q: %w", name, toOracleError(err))
+		}
+		members, err := mergeUnion(ddl, schema)
+		if err != nil {
+			return fmt.Errorf("read the members of MERGE table %q: %w", name, err)
+		}
+		for _, m := range members {
+			direct[m] = append(direct[m], cache.RelName{Schema: schema, Name: name})
+		}
+	}
+	if len(direct) > 0 {
+		cat.SetInherits(direct)
+	}
+	return nil
+}
+
+func (o *Oracle) showCreateTable(name string) (string, error) {
+	res, err := o.conn.Execute("SHOW CREATE TABLE `" + strings.ReplaceAll(name, "`", "``") + "`")
+	if err != nil {
+		return "", err
+	}
+	defer res.Close()
+	ddl, err := res.GetString(0, 1)
+	return strings.Clone(ddl), err
+}
+
+// mergeUnion returns the tables of the UNION option in a MERGE table's
+// SHOW CREATE TABLE text. The server prints the table options on the last
+// line (a line break in a comment is escaped), and an unqualified member
+// belongs to schema. Anything else after UNION than the printed form is an
+// error: a member that is not recorded would be read unscoped.
+func mergeUnion(ddl, schema string) ([]cache.RelName, error) {
+	opts := []byte(ddl[strings.LastIndexByte(ddl, '\n')+1:])
+	prof := Profile{}
+	var toks []string
+	union := -1
+	for pos := 0; ; {
+		tok, err := prof.NextToken(opts, pos)
+		if err != nil {
+			return nil, fmt.Errorf("table options %q: %w", opts, err)
+		}
+		if tok.Kind == dialect.KindEOF {
+			break
+		}
+		text := string(opts[tok.Start:tok.End])
+		pos = tok.End
+		switch tok.Kind {
+		case dialect.KindWhitespace:
+			continue
+		case dialect.KindQuotedIdent:
+			text = "`" + strings.ReplaceAll(text[1:len(text)-1], "``", "`")
+		case dialect.KindIdent:
+			if union < 0 && dialect.ASCIIEqualFold(text, "UNION") {
+				union = len(toks)
+			}
+			text = "`" + text
+		}
+		toks = append(toks, text)
+	}
+	if union < 0 {
+		return nil, nil // no member
+	}
+	bad := fmt.Errorf("unexpected UNION option in %q", opts)
+	rest := toks[union+1:]
+	next := func() string {
+		if len(rest) == 0 {
+			return ""
+		}
+		t := rest[0]
+		rest = rest[1:]
+		return t
+	}
+	if next() != "=" || next() != "(" {
+		return nil, bad
+	}
+	var out []cache.RelName
+	for {
+		name, ok := strings.CutPrefix(next(), "`")
+		if !ok {
+			return nil, bad
+		}
+		m := cache.RelName{Schema: schema, Name: name}
+		sep := next()
+		if sep == "." {
+			if m.Name, ok = strings.CutPrefix(next(), "`"); !ok {
+				return nil, bad
+			}
+			m.Schema, sep = name, next()
+		}
+		out = append(out, m)
+		switch sep {
+		case ",":
+		case ")":
+			return out, nil
+		default:
+			return nil, bad
+		}
+	}
 }
 
 // viewReadsQuery lists the tables and views each view of the current

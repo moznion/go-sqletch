@@ -138,6 +138,9 @@ func buildTable(file string, pos int, s *ast.CreateTableStmt) (*cache.Table, err
 	if s.TemporaryKeyword != ast.TemporaryNone {
 		return reject("CREATE TEMPORARY TABLE")
 	}
+	if what := foreignRowsOption(s.Options); what != "" {
+		return reject(what)
+	}
 
 	// PRIMARY KEY columns are implicitly NOT NULL in MySQL.
 	pkCols := map[string]bool{}
@@ -200,6 +203,33 @@ func buildTable(file string, pos int, s *ast.CreateTableStmt) (*cache.Table, err
 		t.Cols = append(t.Cols, col)
 	}
 	return t, nil
+}
+
+// ownRowsEngines are the storage engines whose tables hold their own rows.
+var ownRowsEngines = map[string]bool{
+	"innodb": true, "myisam": true, "memory": true, "heap": true,
+	"archive": true, "csv": true, "blackhole": true,
+	"ndb": true, "ndbcluster": true, "rocksdb": true,
+}
+
+// foreignRowsOption names the table option that says the table does not
+// hold its own rows, or "". A MERGE table returns the rows of the tables
+// in its UNION list, a FEDERATED one those of another server: the catalog
+// would call it an unrelated table, and a policy on the table behind it
+// would not see the read (design 14 §17). UNION counts without an ENGINE
+// too: the session's default engine can be MERGE.
+func foreignRowsOption(opts []*ast.TableOption) string {
+	for _, o := range opts {
+		switch o.Tp {
+		case ast.TableOptionEngine:
+			if !ownRowsEngines[dialect.ASCIILower(o.StrValue)] {
+				return fmt.Sprintf("a table with ENGINE=%s", o.StrValue)
+			}
+		case ast.TableOptionUnion:
+			return "a table with a UNION option"
+		}
+	}
+	return ""
 }
 
 // columnTypeStr renders a parsed column type the way
