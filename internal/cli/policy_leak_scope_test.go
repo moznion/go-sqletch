@@ -358,6 +358,7 @@ var hiddenReadsCommon = []string{
 
 // hiddenReadsPostgres adds PostgreSQL-only positions and spellings.
 var hiddenReadsPostgres = []string{
+	"SELECT count(*) AS n FROM acc AS a HAVING EXISTS (SELECT 1 FROM orders AS h WHERE h.tenant_id = :tid AND h.v > percentile_cont(0.5) WITHIN GROUP (ORDER BY a.id) OR h.secret = 'T2')",
 	"SELECT a.id AS n FROM acc AS a ORDER BY a.id LIMIT " + hiddenCount + " - 17",
 	"SELECT a.id AS n FROM acc AS a ORDER BY a.id OFFSET " + hiddenCount + " - 18",
 	"SELECT a.id AS n FROM acc AS a ORDER BY a.id FETCH FIRST (" + hiddenCount + " - 17) ROWS ONLY",
@@ -439,12 +440,26 @@ var hiddenReadsPostgres = []string{
 	"EXPLAIN SELECT h.secret FROM orders AS h",
 	"SELECT h.secret AS s0 FROM orders AS h; SELECT h.secret AS s0 FROM orders AS h",
 	"TRUNCATE orders",
+	"SELECT h.secret AS s0 FROM acc AS a LEFT JOIN orders AS h ON h.tenant_id = :tid AND timestamp '2026-01-01' AT TIME ZONE left('UTC', 3) IS NULL OR h.v = 0",
+	"SELECT h.secret AS s0 FROM acc AS a LEFT JOIN orders AS h ON h.tenant_id = :tid AND '5' BETWEEN SYMMETRIC right('9', 1) AND '0' OR h.v = 0",
+	"SELECT h.secret AS s0 FROM acc AS a LEFT JOIN orders AS h ON h.tenant_id = :tid AND 'x' OPERATOR(pg_catalog.=) left('xy', 1) OR h.v = 0",
+	"SELECT h.secret AS s0 FROM (SELECT 'UTC'::text AS set) AS x LEFT JOIN orders AS h ON h.tenant_id = :tid AND timestamp '2026-01-01' AT TIME ZONE set IS NULL OR h.v = 0",
+	"SELECT count(*) AS n FROM orders AS h, (SELECT 'x'::text AS within) AS x WHERE h.secret OPERATOR(pg_catalog.<>) within GROUP BY h.v > 0 AND h.tenant_id = :tid AND true",
 }
 
 // hiddenReadsMySQL adds MySQL-only positions and spellings.
 var hiddenReadsMySQL = []string{
 	"SELECT h.secret AS s0 FROM (SELECT 1 AS `having`) AS q LEFT JOIN orders AS h ON q.having = 1 AND h.v @in(:ks)",
 	"SELECT h.secret AS s0 FROM (SELECT 1 AS `having`) AS q LEFT JOIN orders AS h ON q.having = 1 AND (h.tenant_id = :tid) @in(:ks)",
+	"SELECT h.secret AS s0 FROM orders AS h WHERE h.v = @limit OR h.v = 0",
+	"SELECT h.secret AS s0 FROM orders AS h WHERE h.v = 1 + @a.group OR h.v = 0",
+	"SELECT h.secret AS s0 FROM orders AS h WHERE h.tenant_id = :tid AND h.v = @order OR h.v = 0",
+	"SELECT h.secret AS s0 FROM orders AS h JOIN acc AS `group` ON group.id = h.acc_id WHERE group.k = 1 OR h.v = 0",
+	"SELECT h.secret AS s0 FROM orders AS h JOIN acc AS `group` ON group.id = h.acc_id WHERE h.tenant_id = :tid AND group.k = 1 OR h.v = 0",
+	"SELECT h.secret AS s0 FROM acc AS a LEFT JOIN orders AS h ON h.acc_id = @limit OR h.v = 0",
+	"SELECT h.secret AS s0 FROM acc AS `group` LEFT JOIN orders AS h ON h.tenant_id = :tid AND group.id = h.acc_id OR h.v = 0",
+	"UPDATE orders SET v = 9 WHERE v = @limit OR v = 0",
+	"DELETE FROM orders WHERE v = @limit OR v = 0",
 	"SELECT h.secret AS s0 FROM orders AS h USE INDEX (PRIMARY)",
 	"SELECT h.secret AS s0 FROM orders AS h FORCE INDEX FOR ORDER BY (PRIMARY) WHERE h.k = 1 OR h.v = 1",
 	"SELECT h.secret AS s0 FROM orders h IGNORE INDEX (PRIMARY), acc AS a",
@@ -524,6 +539,11 @@ var hiddenReadsMySQL = []string{
 	"DO " + hiddenCount,
 	"HANDLER orders OPEN",
 	"TRUNCATE orders",
+	"SELECT h.secret AS s0 FROM orders AS h WHERE '2020-01-01' < NOW() - INTERVAL 1 AND h.tenant_id = :tid AND 1 DAY",
+	"SELECT h.secret AS s0 FROM acc AS a LEFT JOIN orders AS h ON '2020-01-01' < NOW() - INTERVAL 1 AND h.tenant_id = :tid AND 1 DAY",
+	"SELECT h.secret AS s0 FROM orders AS h WHERE '2020-01-01' < NOW() - INTERVAL 1 OR h.v = 1 DAY",
+	"SELECT h.secret AS s0 FROM orders AS h WHERE '2020-01-01' < NOW() - INTERVAL h.v DAY AND h.tenant_id = :tid",
+	"DELETE FROM orders WHERE '2020-01-01' < NOW() - INTERVAL 1 AND orders.tenant_id = :tid AND 1 DAY",
 }
 
 // hiddenReadsSQLite adds SQLite-only positions and spellings.

@@ -21,6 +21,7 @@ const (
 	KindParamRef        // :name (Text includes the colon)
 	KindPositionalParam // $1, $2, …
 	KindCast            // ::
+	KindVariable        // an engine variable: MySQL @name, @@name
 	KindOperator
 	KindLParen
 	KindRParen
@@ -196,6 +197,17 @@ type PipesOr interface {
 func PipesAreOr(profile LexerProfile) bool {
 	p, ok := profile.(PipesOr)
 	return ok && p.PipesOr()
+}
+
+// IntervalQuantity is implemented by lexer profiles whose dialect takes a
+// whole expression, AND and OR included, between INTERVAL and a unit
+// keyword (MySQL: `INTERVAL a AND b DAY`). A clause reader must not take
+// such an AND for one between two conjuncts. PostgreSQL accepts only a
+// string constant there and SQLite has no intervals, so they leave it
+// unimplemented.
+type IntervalQuantity interface {
+	// IntervalUnit reports whether up (ASCII upper case) is a unit.
+	IntervalUnit(up string) bool
 }
 
 // TableInheritance is implemented by lexer profiles whose engine lets a

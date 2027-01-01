@@ -328,7 +328,7 @@ func (s *Scanner) ScanFileFrom(path string, src []byte, start int) (*QueryFile, 
 //
 // It is a separate pass over the profile's token stream from pos, so
 // string/identifier quoting is the profile's own; constructs lex as
-// ordinary tokens here ('@' is an operator byte), which never changes
+// ordinary tokens here (an operator or a variable), which never changes
 // where a quoted token starts. A lex error ends the pass — the main
 // scan reports it.
 func (fs *fileScan) checkLoneCR(pos int) {
@@ -338,7 +338,9 @@ func (fs *fileScan) checkLoneCR(pos int) {
 		if err != nil || tok.Kind == dialect.KindEOF || tok.End <= pos {
 			return
 		}
-		if tok.Kind != dialect.KindString && tok.Kind != dialect.KindQuotedIdent {
+		quoted := tok.Kind == dialect.KindString || tok.Kind == dialect.KindQuotedIdent ||
+			tok.Kind == dialect.KindVariable // a CR can only stand in its quoted name
+		if !quoted {
 			for i := tok.Start; i < tok.End; i++ {
 				if src[i] == '\r' && (i+1 >= len(src) || src[i+1] != '\n') {
 					fs.emit(diagnostics.Errorf(diagnostics.CodeLoneCR, fs.span(i, i+1),
@@ -923,17 +925,25 @@ var constructVocab = map[string]bool{
 }
 
 // matchConstruct reports whether src[pos:] starts a template construct.
-// Returns the construct name and the offset just past it.
+// Returns the construct name and the offset just past it. A construct
+// name that goes on as an identifier (`@end_date`, `@in1`, `@end.x`) is
+// none: it names a MySQL variable, which the lexer profile reads.
 func matchConstruct(src []byte, pos int) (string, int) {
 	i := pos + 1
 	for i < len(src) && ((src[i] >= 'a' && src[i] <= 'z') || src[i] == '-') {
 		i++
 	}
 	name := string(src[pos+1 : i])
-	if !constructVocab[name] {
+	if !constructVocab[name] || i < len(src) && continuesName(src[i]) {
 		return "", pos
 	}
 	return name, i
+}
+
+// continuesName reports whether c can go on a name in a lexer profile.
+func continuesName(c byte) bool {
+	return c == '_' || c == '$' || c == '.' || c >= 0x80 ||
+		(c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }
 
 func (fs *fileScan) handleConstruct(name string, pos, nameEnd int) int {

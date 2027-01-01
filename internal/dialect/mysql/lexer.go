@@ -7,6 +7,7 @@ package mysql
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/moznion/go-sqletch/internal/dialect"
 )
@@ -19,6 +20,7 @@ var (
 	_ dialect.InEmpty                = Profile{}
 	_ dialect.CaseInsensitiveIdents  = Profile{}
 	_ dialect.PipesOr                = Profile{}
+	_ dialect.IntervalQuantity       = Profile{}
 	_ dialect.ReservedClauseKeywords = Profile{}
 	_ dialect.CTEReferenceScope      = Profile{}
 	_ dialect.NamedProvenance        = Profile{}
@@ -47,6 +49,19 @@ func (Profile) CaseInsensitiveIdents() bool { return true }
 // looser than AND. With PIPES_AS_CONCAT it is concatenation instead;
 // treating it as OR-class then costs only a redundant wrap.
 func (Profile) PipesOr() bool { return true }
+
+// IntervalUnit reports the keywords that end the quantity of an INTERVAL
+// (TiDB grammar: `INTERVAL Expression TimeUnit`).
+func (Profile) IntervalUnit(up string) bool {
+	switch strings.TrimPrefix(up, "SQL_TSI_") {
+	case "MICROSECOND", "SECOND", "MINUTE", "HOUR", "DAY", "WEEK", "MONTH", "QUARTER", "YEAR",
+		"SECOND_MICROSECOND", "MINUTE_MICROSECOND", "MINUTE_SECOND",
+		"HOUR_MICROSECOND", "HOUR_SECOND", "HOUR_MINUTE",
+		"DAY_MICROSECOND", "DAY_SECOND", "DAY_MINUTE", "DAY_HOUR", "YEAR_MONTH":
+		return true
+	}
+	return false
+}
 
 // CTEReferenceScope reports that MySQL resolves a CTE's body in the scope
 // of each reference (TestNullabilityNameFold_MySQL*).
@@ -104,12 +119,12 @@ func isIdentStart(c byte) bool {
 func isIdentCont(c byte) bool { return isIdentStart(c) || isDigit(c) }
 
 // MySQL operator characters, minus paren/comma handled separately.
-// '@' is included: template constructs are matched by the scanner
-// *before* this profile ever sees the '@'; user/system variables lex
-// as operator + ident, which is fine for boundary purposes.
+// '@' is not among them: it starts a variable (variableEnd) and ends
+// an operator run. Template constructs are matched by the scanner
+// *before* this profile ever sees their '@'.
 func isOpChar(c byte) bool {
 	switch c {
-	case '+', '-', '*', '/', '<', '>', '=', '~', '!', '@', '%', '^', '&', '|':
+	case '+', '-', '*', '/', '<', '>', '=', '~', '!', '%', '^', '&', '|':
 		return true
 	}
 	return false
@@ -185,20 +200,21 @@ func (Profile) NextToken(src []byte, pos int) (dialect.Token, error) {
 		return mk(dialect.KindString, end)
 
 	case c == '`':
-		// Backtick identifier: doubled backticks escape; backslash is
-		// literal inside backticks.
-		i := pos + 1
-		for i < len(src) {
-			if src[i] == '`' {
-				if i+1 < len(src) && src[i+1] == '`' {
-					i += 2
-					continue
-				}
-				return mk(dialect.KindQuotedIdent, i+1)
-			}
-			i++
+		end, err := lexBacktick(src, pos)
+		if err != nil {
+			return dialect.Token{}, err
 		}
-		return dialect.Token{}, &dialect.LexError{Pos: pos, Msg: "unterminated quoted identifier"}
+		return mk(dialect.KindQuotedIdent, end)
+
+	case c == '@':
+		end, err := variableEnd(src, pos)
+		if err != nil {
+			return dialect.Token{}, err
+		}
+		if end == pos+1 {
+			return mk(dialect.KindOperator, end) // no name follows
+		}
+		return mk(dialect.KindVariable, end)
 
 	case c == '?':
 		return mk(dialect.KindPositionalParam, pos+1)
@@ -259,6 +275,56 @@ func (Profile) NextToken(src []byte, pos int) (dialect.Token, error) {
 	default:
 		return mk(dialect.KindOther, pos+1)
 	}
+}
+
+// isVarChar reports the characters of an unquoted variable name: those of
+// an identifier and the dot (`@a.b` is one user variable).
+func isVarChar(c byte) bool { return isIdentCont(c) || c == '.' }
+
+// variableEnd returns the end of the user or system variable that starts
+// at the '@' at pos, or pos+1 when no name follows it. The name belongs
+// to the variable's token on the server and in TiDB, so a clause keyword
+// (`@limit`, `@@session.group`) is no keyword there. Forms: `@name`,
+// `@'name'`, `@"name"`, @ and a backtick-quoted name, and the same after
+// `@@`, whose optional scope (`@@session.`) can stand before a quoted name.
+func variableEnd(src []byte, pos int) (int, error) {
+	i := pos + 1
+	system := i < len(src) && src[i] == '@'
+	if system {
+		i++
+	}
+	start := i
+	for i < len(src) && isVarChar(src[i]) {
+		i++
+	}
+	if i < len(src) && (i == start || system && src[i-1] == '.') {
+		switch src[i] {
+		case '\'', '"':
+			return lexQuoted(src, i+1, src[i])
+		case '`':
+			return lexBacktick(src, i)
+		}
+	}
+	if i == start {
+		return pos + 1, nil
+	}
+	return i, nil
+}
+
+// lexBacktick returns the end of the backtick identifier that opens at
+// pos. Doubled backticks escape; a backslash is literal.
+func lexBacktick(src []byte, pos int) (int, error) {
+	for i := pos + 1; i < len(src); i++ {
+		if src[i] != '`' {
+			continue
+		}
+		if i+1 < len(src) && src[i+1] == '`' {
+			i++
+			continue
+		}
+		return i + 1, nil
+	}
+	return 0, &dialect.LexError{Pos: pos, Msg: "unterminated quoted identifier"}
 }
 
 // lexNumberOrIdent lexes the token starting at a digit (or a `.`

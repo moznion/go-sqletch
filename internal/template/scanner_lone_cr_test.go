@@ -104,8 +104,9 @@ func TestScan_LoneCRAcceptedNeighbors(t *testing.T) {
 	}
 	perDialect := map[string][]tc{
 		"postgres": {{"cr in quoted ident", "-- name: A :one\nSELECT 1 AS \"a\rb\";\n"}, {"cr in dollar string", "-- name: A :one\nSELECT $$a\rb$$;\n"}},
-		"mysql":    {{"cr in backtick ident", "-- name: A :one\nSELECT 1 AS `a\rb`;\n"}, {"cr in double-quoted string", "-- name: A :one\nSELECT \"a\rb\";\n"}},
-		"sqlite":   {{"cr in quoted ident", "-- name: A :one\nSELECT 1 AS \"a\rb\";\n"}, {"cr in bracket ident", "-- name: A :one\nSELECT 1 AS [a\rb];\n"}},
+		"mysql": {{"cr in backtick ident", "-- name: A :one\nSELECT 1 AS `a\rb`;\n"}, {"cr in double-quoted string", "-- name: A :one\nSELECT \"a\rb\";\n"},
+			{"cr in quoted variable", "-- name: A :one\nSELECT @'a\rb', @\"a\rb\", @`a\rb`, @@session.`a\rb`;\n"}},
+		"sqlite": {{"cr in quoted ident", "-- name: A :one\nSELECT 1 AS \"a\rb\";\n"}, {"cr in bracket ident", "-- name: A :one\nSELECT 1 AS [a\rb];\n"}},
 	}
 	for _, p := range loneCRProfiles {
 		for _, c := range append(append([]tc{}, common...), perDialect[p.name]...) {

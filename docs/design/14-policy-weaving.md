@@ -1309,6 +1309,60 @@ Pinned by `in_operand_conjunct_test.go` and, by execution on SQLite and
 MySQL, by the `@in` entries of `ineffectiveConjuncts`
 (`TestPolicyWeaveNoLeak_Statements_*`).
 
+### 11.15 A keyword that is part of a name ends no clause
+
+The clause scanners end a WHERE or ON at a reserved clause word. Such a
+word is not a keyword in three places, and a scan that stops there does
+not see an OR behind it:
+
+| Form | Dialect | Rule |
+|---|---|---|
+| `@limit`, `@a.order`, `@@session.x` | MySQL | The lexer returns the variable with its name as one token (`dialect.KindVariable`). |
+| `group.status` | MySQL | A word directly before a dot is a qualifier (`qualifies`). With white space before the dot the server reads a keyword. The dot of a number (`OR.5` on PostgreSQL and SQLite) does not count. |
+| `f(…) WITHIN GROUP (…)` | PostgreSQL | GROUP between WITHIN and `(` belongs to the aggregate (`withinGroup`). GROUP BY after a column named `within` ends the clause. PostgreSQL accepts one in the WHERE of a sublink in a HAVING, over the outer query's columns. |
+
+Pinned by `keyword_name_test.go` and, by execution, by the entries for
+these forms in `hiddenReadsMySQL` and `hiddenReadsPostgres`
+(`TestPolicyWeaveNoLeak_Statements_*`).
+
+### 11.17 A join word ends an ON only where a join follows
+
+PostgreSQL accepts LEFT, RIGHT, FULL, INNER, CROSS and NATURAL as
+function names, and SET as a column name. The operand position does not
+always tell such a name from the keyword: the reader does not know every
+form that expects an operand (`x AT TIME ZONE left(…)`, `BETWEEN
+SYMMETRIC right(…)`, `x OPERATOR(s.=) left(…)`). A scan that ends the ON
+there does not see an OR behind it.
+
+- A join modifier ends the ON only if another word of a join
+  introduction follows it (`startsJoin`): `LEFT JOIN`, `FULL OUTER JOIN`,
+  `NATURAL LEFT JOIN`. Otherwise it is part of the expression. If a join
+  was missed that way, its JOIN makes the ON unreadable.
+- SET ends the ON only where the dialect reserves it. It follows an ON in
+  MySQL's multi-table UPDATE alone.
+
+Pinned by `join_word_call_test.go` and, by execution, by the entries for
+these forms in `hiddenReadsPostgres`.
+
+### 11.18 An AND inside an INTERVAL's quantity is no conjunct boundary
+
+MySQL takes a whole expression between INTERVAL and its unit:
+`t < NOW() - INTERVAL 1 AND o.tenant_id = :t AND 1 DAY` is one
+comparison, and the tenant comparison in it scopes nothing. The clause
+readers count the INTERVALs whose unit has not been read yet
+(`segCollector.intervals`; the units come from
+`dialect.IntervalQuantity`, which only the MySQL profile implements). An
+AND read while one is open sets the OR flag of §11.7: nothing in the
+clause is credited and it is wrapped when it is woven. An interval that is
+wrongly counted as open, such as MySQL's function `INTERVAL(a, b, c)`,
+costs a redundant conjunct.
+
+A unit closes the interval only in operator position: in `INTERVAL day
+DAY` the first word is a column.
+
+Pinned by `interval_quantity_test.go` and, by execution, by the INTERVAL
+entries of `hiddenReadsMySQL`.
+
 ### 11.19 Text behind a clause construct that can emit nothing
 
 A `@choose` over whole ORDER BY/GROUP BY clauses and an `@order-by` end

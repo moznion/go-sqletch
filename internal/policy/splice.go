@@ -31,9 +31,50 @@ var joinKeywords = map[string]bool{
 // lets it be one (`name LIKE offset`); a reserved word cannot be, so it
 // ends the clause there too: the word before it was a complete operand
 // that reads like an operator (`ON o.k = mod ORDER BY …`).
+//
+// SET follows an ON in MySQL's multi-table UPDATE only, where it is
+// reserved. PostgreSQL lets a column have the name, and the operand
+// position is not proof against it there (`AT TIME ZONE set`).
 func endsClause(profile dialect.LexerProfile, up string, expectOperand bool) bool {
-	return (tailKeywords[up] || up == "SET") &&
-		(!expectOperand || dialect.ClauseKeywordIsReserved(profile, up))
+	reserved := dialect.ClauseKeywordIsReserved(profile, up)
+	return up == "SET" && reserved || tailKeywords[up] && (!expectOperand || reserved)
+}
+
+// startsJoin reports whether the join keyword up, which ends at
+// src[end], introduces a join: it is JOIN or STRAIGHT_JOIN itself, or
+// another word of the introduction follows (`LEFT JOIN`, `FULL OUTER
+// JOIN`, `NATURAL LEFT JOIN`). PostgreSQL accepts every other join
+// keyword as a function name (`left(o.s, 1)`), and the operand position
+// does not tell the two apart after an operator that the reader does not
+// know (`AT TIME ZONE`, `BETWEEN SYMMETRIC`, `OPERATOR(s.=)`).
+func startsJoin(profile dialect.LexerProfile, up string, src []byte, end int) bool {
+	if !joinKeywords[up] || up == "JOIN" || up == "STRAIGHT_JOIN" {
+		return joinKeywords[up]
+	}
+	next := nextSignificant(profile, src, end)
+	if next.Kind != dialect.KindIdent {
+		return false
+	}
+	nu := dialect.ASCIIUpper(next.Text)
+	return joinKeywords[nu] || nu == "OUTER"
+}
+
+// nextSignificant returns the first token from src[pos] on that is no
+// white space and no comment; KindEOF when there is none or the text
+// does not lex.
+func nextSignificant(profile dialect.LexerProfile, src []byte, pos int) dialect.Token {
+	for {
+		tok, err := profile.NextToken(src, pos)
+		if err != nil {
+			return dialect.Token{Kind: dialect.KindEOF}
+		}
+		switch tok.Kind {
+		case dialect.KindWhitespace, dialect.KindLineComment, dialect.KindBlockComment:
+			pos = tok.End
+			continue
+		}
+		return tok
+	}
 }
 
 // infixOperandKeywords are word-form binary/prefix operators after which
@@ -61,6 +102,42 @@ var infixOperandKeywords = map[string]bool{
 	// (`end` on SQLite) would sit in operator position and could be read
 	// as a CASE-closing END (F14) or a clause terminator.
 	"FROM": true, "TO": true,
+}
+
+// qualifies reports whether the word that ends at src[end] is directly
+// followed by a dot: it is then the first part of a qualified name
+// (`group.status`), which MySQL accepts for a reserved word too, and
+// never a keyword. White space between the two makes it a keyword there.
+// The dot of a number (`OR.5` on PostgreSQL and SQLite) is part of the
+// number's token and does not count.
+func qualifies(profile dialect.LexerProfile, src []byte, end int) bool {
+	if end >= len(src) || src[end] != '.' {
+		return false
+	}
+	tok, err := profile.NextToken(src, end)
+	return err == nil && tok.Kind == dialect.KindOther && tok.Text == "."
+}
+
+// withinGroup recognizes the GROUP of an ordered-set aggregate,
+// `f(…) WITHIN GROUP (ORDER BY …)`, which ends no clause. PostgreSQL
+// accepts one in the WHERE of a sublink in a HAVING, over the outer
+// query's columns. A column named within stands in operand position; the
+// scan does not see that behind every operator (`AT TIME ZONE within
+// GROUP BY …`), so the parenthesis behind GROUP decides.
+type withinGroup struct{ after bool }
+
+// isGroup consumes one identifier and reports whether it is that GROUP;
+// paren is groupOpensParen of the identifier.
+func (w *withinGroup) isGroup(up string, expectOperand, dotted, paren bool) bool {
+	was := w.after
+	w.after = up == "WITHIN" && !expectOperand && !dotted
+	return was && up == "GROUP" && paren
+}
+
+// groupOpensParen reports whether the word up, which ends at src[end],
+// is GROUP directly before an opening parenthesis.
+func groupOpensParen(profile dialect.LexerProfile, src []byte, up string, end int) bool {
+	return up == "GROUP" && nextSignificant(profile, src, end).Kind == dialect.KindLParen
 }
 
 // caseNest tracks CASE … END nesting at a clause's own paren depth
@@ -160,7 +237,7 @@ func nesting(tok dialect.Token) int {
 func afterOperand(tok dialect.Token, up string, cur bool) bool {
 	switch tok.Kind {
 	case dialect.KindNumber, dialect.KindString, dialect.KindQuotedIdent,
-		dialect.KindParamRef, dialect.KindPositionalParam, dialect.KindRParen:
+		dialect.KindVariable, dialect.KindParamRef, dialect.KindPositionalParam, dialect.KindRParen:
 		return false // an operand just completed
 	case dialect.KindLParen, dialect.KindComma, dialect.KindOperator, dialect.KindCast:
 		return true // an operand is expected next
@@ -229,7 +306,8 @@ func looseOrOperator(tok dialect.Token, up string, dotted, pipesOr bool) bool {
 // region (a WHERE clause or one join's ON expression) of a template's
 // item stream: its depth-0 AND-separated conjunct segments in
 // normalized token form, whether a depth-0 OR-class operator (OR, XOR,
-// MySQL's `||` — see looseOrOperator) is present (segment
+// MySQL's `||` — see looseOrOperator — or an AND that an INTERVAL's
+// quantity may own, see andSplits) is present (segment
 // matching would mis-model precedence, and an appended conjunct would
 // bind below the OR — the caller must wrap), and the clause's extent.
 // "Depth 0" means outside every parenthesis AND every CASE … END
@@ -255,6 +333,31 @@ type segCollector struct {
 	cur []conjTok
 	// between counts the BETWEENs whose own AND has not been read yet.
 	between int
+	// intervals counts the INTERVALs whose unit has not been read yet, on
+	// a dialect with an interval profile (nil elsewhere).
+	intervals int
+	interval  dialect.IntervalQuantity
+}
+
+func newSegCollector(profile dialect.LexerProfile) *segCollector {
+	c := &segCollector{cs: clauseScan{lexOK: true, start: -1, end: -1}}
+	c.interval, _ = profile.(dialect.IntervalQuantity)
+	return c
+}
+
+// operand records an undotted depth-0 identifier, outside every CASE,
+// that changes what a following AND means. A unit in operand position is
+// a column (`INTERVAL day DAY`).
+func (c *segCollector) operand(up string, expectOperand bool) {
+	switch {
+	case up == "BETWEEN":
+		c.between++
+	case c.interval == nil:
+	case up == "INTERVAL":
+		c.intervals++
+	case c.intervals > 0 && !expectOperand && c.interval.IntervalUnit(up):
+		c.intervals--
+	}
 }
 
 // andSplits reports whether a depth-0 AND separates two conjuncts. The
@@ -263,7 +366,16 @@ type segCollector struct {
 // segment split off there would be credited as a conjunct it is not. A
 // count that is too high (a PostgreSQL column named between) only joins
 // segments, which credits less.
+//
+// An AND before the unit of an INTERVAL can belong to the quantity:
+// `t < n - INTERVAL 1 AND o.t = :t AND 1 DAY` is one comparison. It is
+// then no boundary either, and since an interval that is thought open can
+// be a closed one (MySQL's function INTERVAL(…)), the clause is treated
+// like one with an OR: nothing in it is credited and it gets wrapped.
 func (c *segCollector) andSplits() bool {
+	if c.intervals > 0 {
+		c.cs.hasOR = true
+	}
 	if c.between > 0 {
 		c.between--
 		return false
@@ -343,13 +455,15 @@ type exprScan struct {
 	// was read. In the shapes where it does, the text behind it follows
 	// the WHERE expression.
 	omissible bool
+	// within tells an aggregate's WITHIN GROUP from a GROUP BY.
+	within withinGroup
 }
 
 // newExprScan starts a WHERE expression (the WHERE keyword itself is
 // not fed): an operand is expected first.
 func newExprScan(profile dialect.LexerProfile) *exprScan {
 	return &exprScan{
-		col:           &segCollector{cs: clauseScan{lexOK: true, start: -1, end: -1}},
+		col:           newSegCollector(profile),
 		expectOperand: true,
 		pipesOr:       dialect.PipesAreOr(profile),
 		profile:       profile,
@@ -371,10 +485,11 @@ func omissibleScan(profile dialect.LexerProfile, it template.Item) *exprScan {
 
 // step consumes one significant token of the expression. depth0 reports
 // whether the token sits at the clause's own paren depth, dotted whether
-// it follows a qualifier `.`. It returns true when the token ENDS the
-// clause (a tail keyword in operator position); such a token is not
-// collected.
-func (e *exprScan) step(tok dialect.Token, up string, abs int, depth0, dotted bool) bool {
+// it is part of a qualified name (it follows a `.` or stands before
+// one), paren what groupOpensParen says of it. It returns true when the
+// token ENDS the clause (a tail keyword in operator position); such a
+// token is not collected.
+func (e *exprScan) step(tok dialect.Token, up string, abs int, depth0, dotted, paren bool) bool {
 	if e.omissible {
 		if !depth0 || dotted || !endsWhereText(up) {
 			e.goesOn()
@@ -402,13 +517,15 @@ func (e *exprScan) step(tok dialect.Token, up string, abs int, depth0, dotted bo
 			e.expectOperand = true
 			return false
 		}
+		if e.within.isGroup(up, e.expectOperand, dotted, paren) {
+			e.col.content(tok, abs)
+			return false
+		}
 		if tailKeywords[up] && endsClause(e.profile, up, e.expectOperand) {
 			e.col.flush()
 			return true
 		}
-		if up == "BETWEEN" {
-			e.col.between++
-		}
+		e.col.operand(up, e.expectOperand)
 	}
 	if depth0 && !e.cases.inCase() && looseOrOperator(tok, up, dotted, e.pipesOr) {
 		e.col.cs.hasOR = true
@@ -532,6 +649,7 @@ func whereClause(profile dialect.LexerProfile, q *template.QueryTemplate) clause
 			var up string
 			if tok.Kind == dialect.KindIdent {
 				up = dialect.ASCIIUpper(tok.Text)
+				dotted = dotted || qualifies(profile, src, tok.End)
 			}
 			if depth == 0 && tok.Kind == dialect.KindSemicolon {
 				return result()
@@ -542,7 +660,7 @@ func whereClause(profile dialect.LexerProfile, q *template.QueryTemplate) clause
 				}
 				continue
 			}
-			if ex.step(tok, up, abs, depth == 0, dotted) {
+			if ex.step(tok, up, abs, depth == 0, dotted, groupOpensParen(profile, src, up, tok.End)) {
 				return ex.result()
 			}
 		}
@@ -630,7 +748,8 @@ type joinOnResult struct {
 //     with swapped operands, which can exchange the locations of two
 //     occurrences of one table).
 func joinOn(profile dialect.LexerProfile, q *template.QueryTemplate, relOff int, ownJoin dialect.JoinType) joinOnResult {
-	res := joinOnResult{cs: clauseScan{lexOK: true, start: -1, end: -1}}
+	col := newSegCollector(profile)
+	res := joinOnResult{cs: col.cs}
 	startItem := -1
 	for i, it := range q.Items {
 		if s, ok := it.(*template.Skeleton); ok &&
@@ -644,7 +763,6 @@ func joinOn(profile dialect.LexerProfile, q *template.QueryTemplate, relOff int,
 		return res
 	}
 
-	col := &segCollector{cs: res.cs}
 	depth := 0
 	inOn := false
 	// crossedJoin records the first join keyword crossed before the ON
@@ -686,6 +804,7 @@ func joinOn(profile dialect.LexerProfile, q *template.QueryTemplate, relOff int,
 	// cases: CASE … END nesting inside the ON expression, as in exprScan
 	// (F14) — inside a CASE nothing splits, flags OR, or ends the ON.
 	var cases caseNest
+	var within withinGroup
 	finish := func() joinOnResult {
 		col.flush()
 		res.cs = col.cs
@@ -753,6 +872,7 @@ func joinOn(profile dialect.LexerProfile, q *template.QueryTemplate, relOff int,
 			var up string
 			if tok.Kind == dialect.KindIdent {
 				up = dialect.ASCIIUpper(tok.Text)
+				dotted = dotted || qualifies(profile, src, tok.End)
 			}
 			if tok.Kind == dialect.KindOther {
 				// Square brackets and braces nest like parentheses.
@@ -879,17 +999,19 @@ func joinOn(profile dialect.LexerProfile, q *template.QueryTemplate, relOff int,
 						expectOperand = true
 						continue
 					}
+					if within.isGroup(up, expectOperand, dotted, groupOpensParen(profile, src, up, tok.End)) {
+						col.content(tok, abs)
+						continue
+					}
 					// A join modifier ends the ON only in OPERATOR position;
 					// in operand position it is a column (see afterOperand,
-					// audit-15/16). SET ends a MySQL multi-table UPDATE's
-					// join list, the ON being followed by SET not WHERE
-					// (audit-14).
-					if !expectOperand && joinKeywords[up] || endsClause(profile, up, expectOperand) {
+					// audit-15/16), and only where a join follows it. SET
+					// ends a MySQL multi-table UPDATE's join list, the ON
+					// being followed by SET not WHERE (audit-14).
+					if !expectOperand && startsJoin(profile, up, src, tok.End) || endsClause(profile, up, expectOperand) {
 						return finish()
 					}
-					if up == "BETWEEN" {
-						col.between++
-					}
+					col.operand(up, expectOperand)
 				}
 			}
 			if inOn {
@@ -934,7 +1056,7 @@ func onEndsBefore(profile dialect.LexerProfile, rest []template.Item) bool {
 				return true
 			case dialect.KindIdent:
 				up := dialect.ASCIIUpper(tok.Text)
-				return joinKeywords[up] || up == "ON" || up == "USING" || up == "WHERE" ||
+				return startsJoin(profile, up, src, tok.End) || up == "ON" || up == "USING" || up == "WHERE" ||
 					endsClause(profile, up, false)
 			}
 			return false
