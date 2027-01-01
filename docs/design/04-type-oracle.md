@@ -244,7 +244,12 @@ against `config.Path`.
 
 A PostgreSQL session starts in the encoding of its database, and every
 server encoding keeps ASCII bytes ASCII; the same is true of the other
-MySQL client character sets, `binary` included. `search_path` is not
+MySQL client character sets, `binary` included. MySQL's
+`character_set_results` decides only how the server writes its answers:
+the check sets it to `utf8mb4`, so that the check, the snapshot and the
+descriptions read UTF-8 whatever a schema file set. On PostgreSQL the
+check uses no prepared statement of the session, which a `DISCARD ALL` or
+`DEALLOCATE ALL` in a schema file removes. `search_path` is not
 checked, because it resolves names and does not change the parse, and a
 `pg_dump` file sets it; `backslash_quote` is not, because it only turns a
 statement into an error. `TestSchemaFileSession_*` (e2e, devdb) execute a

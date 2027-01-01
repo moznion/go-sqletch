@@ -49,7 +49,9 @@ var postgresSession = []struct{ setting, want, why string }{
 func checkPostgresSession(ctx context.Context, conn *pgx.Conn) error {
 	read := func(setting string) (v string, err error) {
 		// Qualified: a schema file can have put its own functions first.
-		if err = conn.QueryRow(ctx, "SELECT pg_catalog.current_setting($1)", setting).Scan(&v); err != nil {
+		// Not from pgx's statement cache: DISCARD ALL or DEALLOCATE ALL in
+		// a schema file removes what the first check prepared.
+		if err = conn.QueryRow(ctx, "SELECT pg_catalog.current_setting($1)", pgx.QueryExecModeExec, setting).Scan(&v); err != nil {
 			err = fmt.Errorf("read the dev database session's %s: %w", setting, err)
 		}
 		return v, err
@@ -85,11 +87,20 @@ func checkPostgresSession(ctx context.Context, conn *pgx.Conn) error {
 // has the same tokens; TestMySQLClientCharsets asks the server.
 var mysqlUnsafeCharsets = []string{"big5", "cp932", "gb18030", "gbk", "sjis"}
 
-// checkMySQLSession refuses a client character set of that list and
-// returns the selected database. acquireMySQL compares it with the one
-// before the schema files: the snapshot and every description read
-// DATABASE().
+// checkMySQLSession refuses a parse-changing sql_mode and a client
+// character set of that list, and returns the selected database.
+// character_set_results is only how the server writes its answers, and
+// sqletch reads UTF-8: it is set here, for this check and for the snapshot
+// and the descriptions after it. acquireMySQL compares the database with
+// the one before the schema files: the snapshot and every description
+// read DATABASE().
 func checkMySQLSession(conn *gomysqlclient.Conn) (database string, err error) {
+	if _, err := conn.Execute("SET character_set_results = utf8mb4"); err != nil {
+		return "", fmt.Errorf("prepare the dev database session: %w", err)
+	}
+	if err := checkMySQLSQLMode(conn); err != nil {
+		return "", err
+	}
 	r, err := conn.Execute("SELECT DATABASE(), @@SESSION.character_set_client")
 	if err != nil {
 		return "", fmt.Errorf("read the dev database session: %w", err)

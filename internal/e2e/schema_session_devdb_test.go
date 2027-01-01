@@ -27,17 +27,24 @@ import (
 // file must work).
 type sessionCase struct{ name, schema, want string }
 
+// nextFile divides a case's schema into files: PostgreSQL runs DISCARD ALL
+// only alone.
+const nextFile = "\n-- next file\n"
+
 // runSessionCases runs generate and explain --analyze per case. A refusal
-// is one SQLETCH208 at the config file, and nothing is written.
+// is one SQLETCH208 (SQLETCH206 for sql_mode) at the config file, and
+// nothing is written.
 func runSessionCases(t *testing.T, ctx context.Context, dialect, version, dsn string, cases []sessionCase) {
 	t.Helper()
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			writeFile(t, dir, "db/schema.sql", tc.schema)
+			for i, file := range strings.Split(tc.schema, nextFile) {
+				writeFile(t, dir, fmt.Sprintf("db/%d.sql", i), file)
+			}
 			writeFile(t, dir, "queries/q.sql", "-- name: GetUser :one\n-- @param id: bigint\nSELECT u.id FROM users AS u WHERE u.id = :id;\n")
 			writeFile(t, dir, "sqletch.yaml", "version: 1\ndialect: "+dialect+"\nserver_version: \""+version+"\"\ndatabase:\n  dsn: \""+dsn+
-				"\"\nschema:\n  files: [db/schema.sql]\ntargets:\n  - queries: [queries/*.sql]\n    output: {package: gen, path: gen}\n")
+				"\"\nschema:\n  files: [db/*.sql]\ntargets:\n  - queries: [queries/*.sql]\n    output: {package: gen, path: gen}\n")
 			configPath := filepath.Join(dir, "sqletch.yaml")
 			var out, errW bytes.Buffer
 			code := cli.Generate(ctx, configPath, true, cli.RunOptions{AllowDestructive: true}, &out, &errW)
@@ -45,7 +52,19 @@ func runSessionCases(t *testing.T, ctx context.Context, dialect, version, dsn st
 				if code != cli.ExitOK {
 					t.Fatalf("exit %d, want %d\n%s%s", code, cli.ExitOK, out.String(), errW.String())
 				}
+				// What the session left does not change what is recorded.
+				catalog, err := os.ReadFile(filepath.Join(dir, ".sqletch", "cache", "catalog.json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Contains(catalog, []byte(`"users"`)) || !bytes.Contains(catalog, []byte(`"id"`)) {
+					t.Errorf("the catalog does not name the table and its column:\n%s", catalog)
+				}
 				return
+			}
+			diagCode := "SQLETCH208"
+			if tc.want == "sql_mode" {
+				diagCode = "SQLETCH206"
 			}
 			if code != cli.ExitDiagnostics {
 				t.Fatalf("exit %d, want %d\n%s%s", code, cli.ExitDiagnostics, out.String(), errW.String())
@@ -60,8 +79,8 @@ func runSessionCases(t *testing.T, ctx context.Context, dialect, version, dsn st
 					continue
 				}
 				found++
-				if d.Code != "SQLETCH208" || d.File != configPath || !strings.Contains(d.Message, tc.want+" = ") {
-					t.Errorf("diagnostic %+v, want SQLETCH208 at the config file naming %s", d, tc.want)
+				if d.Code != diagCode || d.File != configPath || !strings.Contains(d.Message, tc.want+" ") {
+					t.Errorf("diagnostic %+v, want %s at the config file naming %s", d, diagCode, tc.want)
 				}
 			}
 			if found != 1 {
@@ -76,7 +95,7 @@ func runSessionCases(t *testing.T, ctx context.Context, dialect, version, dsn st
 			out.Reset()
 			errW.Reset()
 			code = cli.Explain(ctx, configPath, nil, cli.ExplainOptions{Analyze: true, AllowDestructive: true}, &out, &errW)
-			if code != cli.ExitDiagnostics || !strings.Contains(errW.String(), "SQLETCH208") {
+			if code != cli.ExitDiagnostics || !strings.Contains(errW.String(), diagCode) {
 				t.Errorf("explain --analyze: exit %d\n%s%s", code, out.String(), errW.String())
 			}
 		})
@@ -144,6 +163,10 @@ func TestSchemaFileSession_Postgres(t *testing.T) {
 		{"another encoding", "SET client_encoding = 'LATIN1';\n" + table, "client_encoding"},
 		{"set by a function", table + "DO $$ BEGIN PERFORM set_config('standard_conforming_strings', 'off', false); END $$;\n", "standard_conforming_strings"},
 		{"set and put back", "SET standard_conforming_strings = off;\n" + table + "RESET standard_conforming_strings;\n", ""},
+		// Both remove the prepared statements of the session, which is no
+		// setting. DISCARD ALL runs alone only.
+		{"DEALLOCATE ALL", table + "DEALLOCATE ALL;\n", ""},
+		{"DISCARD ALL", table + nextFile + "DISCARD ALL;\n", ""},
 		// The head of a pg_dump file. The query names no schema, so the
 		// path is put back.
 		{"pg_dump", "SET statement_timeout = 0;\nSET client_encoding = 'UTF8';\nSET standard_conforming_strings = on;\n" +
@@ -257,6 +280,12 @@ func TestSchemaFileSession_MySQL(t *testing.T) {
 		{"gb18030", table + "SET NAMES gb18030;\n", "character_set_client"},
 		{"gbk", table + "SET character_set_client = gbk;\n", "character_set_client"},
 		{"sjis", table + "SET NAMES sjis;\n", "character_set_client"},
+		// The results' character set is not how a statement is read, and it
+		// hides nothing of what is.
+		{"results in utf16", table + "SET character_set_results = utf16;\n", ""},
+		{"results in utf16, gbk", table + "SET character_set_client = gbk;\nSET character_set_results = utf16;\n", "character_set_client"},
+		{"results in utf16, sql_mode", table + "SET sql_mode = 'ANSI_QUOTES';\nSET character_set_results = utf16;\n", "sql_mode"},
+		{"results in utf16, another database", table + "SET character_set_results = utf16;\nUSE information_schema;\n", "DATABASE()"},
 		{"away and back", "USE information_schema;\nUSE sqletch;\nSET NAMES gbk;\nSET NAMES utf8mb4;\n" + table, ""},
 		// What mysqldump and mydumper set, without the version comments
 		// around it, which sqletch does not read.
