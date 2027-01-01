@@ -215,6 +215,18 @@ func TablesInherit(profile LexerProfile) bool {
 	return ok && p.TableInheritance()
 }
 
+// SystemRelations is implemented by lexer profiles whose engine has
+// relations of its own (pg_catalog.pg_class, information_schema.tables,
+// sqlite_master), which the catalog snapshot leaves out.
+type SystemRelations interface {
+	// SystemRelation reports whether the name, as a query writes it
+	// (schema "" when unqualified), certainly is a relation of the engine
+	// whenever the snapshot holds no relation it can stand for. It must
+	// under-report: a user's view mistaken for a system relation is read
+	// outside every policy (design 14 §20).
+	SystemRelation(schema, name string) bool
+}
+
 // NullabilityRecord is implemented by lexer profiles whose catalog
 // snapshot states under which rules it read the facts the nullability
 // analyzer narrows from (cache.Catalog.Nullability, PostgreSQL). A

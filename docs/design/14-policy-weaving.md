@@ -2027,6 +2027,7 @@ view V:
 |---|---|
 | P designates V | V is a designated relation: woven and enforced like a table (§D1–§D6) |
 | V reads a table P designates, directly or through other views | `SQLETCH134` |
+| V reads a PostgreSQL foreign table, directly or through other views | `SQLETCH134` (§20) |
 | the snapshot does not say what V reads | `SQLETCH134` |
 | otherwise | nothing |
 
@@ -2188,8 +2189,8 @@ cache does not make them need a database.
   partition, view over a child, parent of a designated child, a child
   shared by two parents, a foreign-table child, designated hierarchy,
   opt-out, a catalog without the record (table, view, partitioned
-  parent, designated child, a name outside its tables), an unrelated
-  name outside the tables, a dialect without inheritance.
+  parent, designated child, a name outside its tables), a dialect
+  without inheritance.
 - `internal/policy` (`FuzzPolicyRelationCoverage`, testing.md §7.5):
   generated schemas, policies and queries against a model that hands
   rows to direct parents; `TestPolicyRelationCoverage_Postgres` (devdb)
@@ -2288,3 +2289,80 @@ before the check.
   standalone PostgreSQL foreign table is woven, in `generate` and in
   the editor; a misspelled name beside it and a foreign table no query
   reads are refused.
+
+## 20. Relations the snapshot does not hold
+
+The snapshot holds the tables and views of one MySQL database, of
+SQLite's `main` database, and of a PostgreSQL database without its
+foreign tables. A query can name more: a view of another MySQL
+database, a SQLite TEMP view, a foreign table. Each can return the rows
+of a designated table, and nothing in the snapshot says whether it
+does.
+
+### 20.1 The rule
+
+A governed occurrence (§16.1) of such a name is `SQLETCH134`, unless
+one of these holds:
+
+| The name | Why it passes |
+|---|---|
+| is designated by P | it is scoped like a table |
+| stands for something the statement defines (`TableRef.Local`) | a WITH entry in scope, whose body is judged itself; an item of the FROM clause that `FOR UPDATE OF` or the list of a multi-table `DELETE` names |
+| certainly is a relation of the engine (`dialect.SystemRelations`) | it holds no table of the schema |
+
+The opt-out works as in §16.1. Every rendering is read, so a name that
+only one `@choose` case has counts.
+
+The snapshot holds a name when one of its tables or views shares the
+"may" key and, if the query writes a schema, has that schema under the
+"must" key: on MySQL `reporting.users` is not the local `users`. An
+unqualified PostgreSQL name that both a foreign table and another
+relation carry can be either, and is refused; a qualified one is not.
+
+A view of the snapshot that reads a foreign table is refused for the
+same reason. A MySQL view that reads another database is
+`ReadsUnknown` (§16.2), and a view in SQLite's `main` cannot read a
+TEMP relation.
+
+### 20.2 Names in scope
+
+The facades follow the WITH clauses by each engine's rule:
+
+| Dialect | An entry is visible to |
+|---|---|
+| PostgreSQL | the statement and the later entries; with `RECURSIVE`, every entry |
+| MySQL | the statement and the later entries; with `RECURSIVE`, itself too |
+| SQLite | the statement and every entry |
+
+The target of a PostgreSQL or SQLite `INSERT`, `UPDATE` or `DELETE` is
+never a WITH entry.
+
+### 20.3 System relations
+
+| Dialect | Names |
+|---|---|
+| PostgreSQL | every name in `pg_catalog`; the listed names of `information_schema`; unqualified, the listed names of `pg_catalog` |
+| MySQL | every name in `information_schema` and `performance_schema`; the listed names of `mysql` and `sys` |
+| SQLite | `sqlite_master`, `sqlite_schema`, their `temp` forms, `sqlite_sequence`, `sqlite_stat1` to `sqlite_stat4` |
+
+A schema counts as a whole where the server lets no user create a
+relation in it. In the others a user's view can stand beside the
+engine's, so the names are listed.
+
+### 20.4 Limits
+
+A SQLite TEMP view that has the name of a table or view of `main` hides
+it, and the snapshot does not show that: a query that reads the name is
+accepted. A PostgreSQL table with a foreign table among its children or
+partitions is not refused for that reason alone.
+
+### 20.5 Tests
+
+- `internal/dialect/*/table_ref_local_test.go`: the names in scope.
+- `internal/policy/enforce_outside_test.go`: refused and accepted names
+  per dialect, and a name only another rendering has.
+- `internal/policy` (`FuzzPolicyRelationCoverage`): a name outside the
+  generated schema.
+- `internal/e2e` (devdb): `Test*PolicyOutsideSnapshotCLI`, the CLI on
+  each dialect; `Test*SystemRelations_MatchServer`, the lists against
+  the servers.

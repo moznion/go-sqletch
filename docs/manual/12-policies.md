@@ -345,6 +345,27 @@ committed catalog written before sqletch recorded views (run `sqletch
 generate` once against the dev database). A function called by a view
 is not followed: if it reads a designated table, nothing reports it.
 
+### Relations outside the schema snapshot
+
+The snapshot holds the tables and views of the dev database: on MySQL
+of that one database, on SQLite of `main`, on PostgreSQL without foreign
+tables. A view of another MySQL database, a SQLite TEMP view and a
+foreign table can show a designated table's rows as well, and sqletch
+cannot look into them. A query that reads one is refused
+(`SQLETCH134`), and so is a query that reads a view over a foreign
+table:
+
+```sql
+-- name: Report :many
+SELECT v.id FROM reporting.all_orders AS v;   -- SQLETCH134
+```
+
+Designate the name in the policy's `tables:` without its schema
+(`all_orders`), which scopes it like a table, or opt out. The engine's
+own relations (`information_schema.tables`, `pg_class`,
+`sqlite_master`) are not refused. The snapshot does not show a SQLite
+TEMP view that has the name of a table in `main`: do not create one.
+
 ### Child tables and partitions (PostgreSQL)
 
 A child table (table inheritance) and a partition hold rows that a read

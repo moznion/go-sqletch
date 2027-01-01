@@ -93,7 +93,7 @@ func Weave(profile dialect.LexerProfile, fe dialect.Frontend, pols []Policy, q *
 		nBranches: nBranches,
 	}
 	var overNested []dialect.NestedDML
-	w.overread, overNested = overreadDeep(profile, fe, q, w.deep)
+	w.overread, overNested, _ = overreadDeep(profile, fe, q, w.deep)
 	w.nested = append(tree.NestedDML(), overNested...)
 	if nBranches > 0 {
 		so := scanSetOp(profile, q)
@@ -624,7 +624,10 @@ func analyzeApplicability(p *Policy, may func(string) string, kind dialect.StmtK
 // renderings carry (Tree.NestedDML, in rendering order): a wCTE living
 // only in a non-first @choose alternative must be refused like one in
 // the maximal rendering (finding F9).
-func overreadDeep(profile dialect.LexerProfile, fe dialect.Frontend, q *template.QueryTemplate, maxDeep []dialect.TableRef) (map[string]bool, []dialect.NestedDML) {
+//
+// The third is every relation those renderings name: one can name another
+// schema's relation under a name the maximal rendering also has.
+func overreadDeep(profile dialect.LexerProfile, fe dialect.Frontend, q *template.QueryTemplate, maxDeep []dialect.TableRef) (map[string]bool, []dialect.NestedDML, []dialect.TableRef) {
 	may, _ := dialect.RelationFolds(profile)
 	base := map[string]int{}
 	for _, tr := range maxDeep {
@@ -632,6 +635,7 @@ func overreadDeep(profile dialect.LexerProfile, fe dialect.Frontend, q *template
 	}
 	over := map[string]bool{}
 	var nested []dialect.NestedDML
+	var refs []dialect.TableRef
 	note := func(r ast.Rendering, err error) {
 		if err != nil {
 			return
@@ -643,6 +647,7 @@ func overreadDeep(profile dialect.LexerProfile, fe dialect.Frontend, q *template
 		nested = append(nested, t.NestedDML()...)
 		cur := map[string]int{}
 		for _, tr := range t.DeepTables() {
+			refs = append(refs, tr)
 			cur[may(tr.Name)]++
 		}
 		for name, cnt := range cur {
@@ -686,9 +691,9 @@ func overreadDeep(profile dialect.LexerProfile, fe dialect.Frontend, q *template
 		}
 	}
 	if len(over) == 0 {
-		return nil, nested
+		return nil, nested, refs
 	}
-	return over, nested
+	return over, nested, refs
 }
 
 // designatedOverread returns, in sorted order, the overread table names
