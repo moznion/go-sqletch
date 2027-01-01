@@ -50,6 +50,7 @@ func joinsInWrittenOrder(sql string, stmts []ast.StmtNode) bool {
 	prof, src := Profile{}, []byte(sql)
 	n := 0
 	right := false // the token before is the word RIGHT
+	dot := false   // the token before is a dot: a name follows
 	for pos := 0; ; {
 		tok, err := prof.NextToken(src, pos)
 		if err != nil {
@@ -66,27 +67,30 @@ func joinsInWrittenOrder(sql string, stmts []ast.StmtNode) bool {
 		if tok.Kind == dialect.KindEOF {
 			break
 		}
-		right = tok.Kind == dialect.KindIdent && dialect.ASCIIUpper(tok.Text) == "RIGHT"
+		right = !dot && tok.Kind == dialect.KindIdent && dialect.ASCIIUpper(tok.Text) == "RIGHT"
+		dot = tok.Text == "."
 	}
-	v := &rightJoinCounter{}
+	v := rightJoins{}
 	if n > 0 {
 		for _, s := range stmts {
 			s.Accept(v)
 		}
 	}
-	return v.n >= n
+	return len(v) >= n
 }
 
-type rightJoinCounter struct{ n int }
+// rightJoins collects the right joins of a tree, each once however often a
+// visit reaches it.
+type rightJoins map[*ast.Join]bool
 
-func (v *rightJoinCounter) Enter(n ast.Node) (ast.Node, bool) {
+func (v rightJoins) Enter(n ast.Node) (ast.Node, bool) {
 	if j, ok := n.(*ast.Join); ok && j.Tp == ast.RightJoin {
-		v.n++
+		v[j] = true
 	}
 	return n, false
 }
 
-func (v *rightJoinCounter) Leave(n ast.Node) (ast.Node, bool) { return n, true }
+func (v rightJoins) Leave(n ast.Node) (ast.Node, bool) { return n, true }
 
 // hasParenthesizedLeftJoin reports whether a FROM clause has a join that the
 // parser may have made from a right join (joinsInWrittenOrder).

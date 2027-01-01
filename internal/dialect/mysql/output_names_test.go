@@ -95,7 +95,6 @@ func TestStarMerges(t *testing.T) {
 	}
 }
 
-// Only a SELECT has a star to expand; other statements also have relations.
 // A nested query knows from the statement's text whether its joins are as
 // written.
 func TestStarMerges_NestedQueries(t *testing.T) {
@@ -108,12 +107,13 @@ func TestStarMerges_NestedQueries(t *testing.T) {
 		branch := mustParse(t, body+" UNION "+body).SetOpBranches()[1]
 		for name, sub := range map[string]dialect.Tree{"derived table": derived, "nested derived table": nested, "CTE": cte, "branch": branch} {
 			if _, ok := sub.(dialect.StarMerger).StarMerges(); ok != want {
-				t.Errorf("%s in a %s: ok = %v, want %v", body, name, ok, want)
+				t.Errorf("%s as a %s: ok = %v, want %v", body, name, ok, want)
 			}
 		}
 	}
 }
 
+// Only a SELECT has a star to expand; other statements also have relations.
 func TestStarMerges_NotASelect(t *testing.T) {
 	for _, sql := range []string{"UPDATE a JOIN b USING (k) SET a.p = 1", "SELECT 1", "SELECT 1 UNION SELECT 2"} {
 		if using, ok := mustParse(t, sql).(dialect.StarMerger).StarMerges(); ok || using != nil {

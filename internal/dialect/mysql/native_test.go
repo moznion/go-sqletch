@@ -24,6 +24,9 @@ CREATE TABLE orgs (
 CREATE TABLE dupes (
     email VARCHAR(255) NOT NULL
 );
+CREATE TABLE zones (
+    ` + "`right`" + ` BIGINT NOT NULL
+);
 CREATE TABLE wirey (
     y  YEAR,
     b  BIT(5),
@@ -216,6 +219,8 @@ func TestNativeDescribeStarOverTurnedRightJoin(t *testing.T) {
 		// One right join is as written, the other is not.
 		{"SELECT * FROM dupes AS d CROSS JOIN (orgs RIGHT JOIN dupes ON 1 = 1) RIGHT JOIN orgs AS o ON 1 = 1", ""},
 		{"SELECT * FROM dupes AS d CROSS JOIN (orgs LEFT JOIN dupes ON RIGHT('ab', 1) = 'b') LEFT JOIN orgs AS o ON 1 = 1", "email id name email id name"},
+		// A column of that name is no join.
+		{"SELECT * FROM dupes AS d CROSS JOIN (zones LEFT JOIN dupes ON zones.right = 1 AND zones.RIGHT = 1) LEFT JOIN orgs AS o ON 1 = 1", "email right email id name"},
 		{"SELECT * FROM dupes AS d CROSS JOIN (orgs RIGHT JOIN dupes ON 1 = 1)", "email id name email"},
 		{"SELECT * FROM (orgs RIGHT JOIN dupes ON 1 = 1) LEFT JOIN orgs AS o ON 1 = 1", "id name email id name"},
 	} {
