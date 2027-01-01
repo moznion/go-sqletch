@@ -363,7 +363,8 @@ type TargetItem struct {
 	// to the base column, so the analyzer must not trust that provenance
 	// for a Sublink item (audit-19).
 	Sublink bool
-	Loc     int
+	// Loc of a qualified star is that of its ColRef.
+	Loc int
 }
 
 // AggregateCall is one aggregate call (see Tree.Aggregates).

@@ -1268,6 +1268,7 @@ func (t *tree) TargetItems() []dialect.TargetItem {
 			}
 			if item.Star && len(quals) > 0 {
 				item.Qualifier = quals[len(quals)-1]
+				item.Loc = int(cr.Location) // not its parentheses: the ColRef's
 			}
 			if !item.Star {
 				item.Column = quals

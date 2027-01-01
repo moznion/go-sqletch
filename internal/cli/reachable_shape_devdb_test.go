@@ -32,7 +32,7 @@ func TestReachableShapes_Postgres(t *testing.T) {
 	rename := func(s string) string {
 		return shapeSchemaRe.ReplaceAllString(s, fmt.Sprintf("${0}_p%d", os.Getpid()))
 	}
-	t.Cleanup(func() { _ = eng.exec(rename("DROP SCHEMA IF EXISTS "+schema+", sh_archive CASCADE"), nil) })
+	t.Cleanup(func() { _ = eng.exec(rename("DROP SCHEMA IF EXISTS "+schema+", sh_archive, sh_store CASCADE"), nil) })
 	for _, s := range append([]string{
 		"DROP SCHEMA IF EXISTS " + schema + " CASCADE",
 		"CREATE SCHEMA " + schema,

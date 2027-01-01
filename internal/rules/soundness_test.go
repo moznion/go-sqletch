@@ -587,6 +587,11 @@ func TestR2R3_SchemaQualifiedNames(t *testing.T) {
 		{[]string{my, pg}, src("SELECT db2.orgs.* FROM db1.orgs JOIN users AS u ON TRUE", "db2.orgs", ""), r2},
 		{[]string{my, pg}, src("SELECT orgs.* FROM db1.orgs JOIN users AS u ON TRUE", "db2.orgs", ""), r2},
 		{[]string{my, pg}, src("SELECT db1.orgs.* FROM users AS u", "orgs", ""), r2},
+		{[]string{pg}, src("SELECT (db1.orgs.*) FROM db1.orgs JOIN users AS u ON TRUE", "db2.orgs", ""), ""},
+		{[]string{pg}, src("SELECT u.id, ((db1.orgs.*)) FROM db1.orgs JOIN users AS u ON TRUE", "db2.orgs", ""), ""},
+		{[]string{pg}, src("SELECT (db2.orgs.*) FROM db1.orgs JOIN users AS u ON TRUE", "db2.orgs", ""), r2},
+		{[]string{pg}, src("SELECT (orgs.*) FROM db1.orgs JOIN users AS u ON TRUE", "db2.orgs", ""), r2},
+		{[]string{pg}, src("SELECT (o.*) FROM users AS u", "orgs AS o", ""), r2},
 		{[]string{pg}, src("SELECT row_to_json(db1.orgs.*) FROM db1.orgs JOIN users AS u ON TRUE", "db2.orgs", ""), ""},
 		{[]string{pg}, src("SELECT row_to_json(db2.orgs.*) FROM db1.orgs JOIN users AS u ON TRUE", "db2.orgs", ""), r3},
 	} {

@@ -70,8 +70,10 @@ func shapeSchema(d string) []string {
 	}
 	if d == "postgres" {
 		out = append(out,
-			"DROP SCHEMA IF EXISTS sh_archive CASCADE",
+			"DROP SCHEMA IF EXISTS sh_archive, sh_store CASCADE",
 			"CREATE SCHEMA sh_archive",
+			"CREATE SCHEMA sh_store",
+			"CREATE TABLE sh_store.sh_plain (id INTEGER NOT NULL)",
 			"CREATE TABLE sh_plain (id INTEGER NOT NULL)",
 			"CREATE TABLE sh_archive.sh_plain (id INTEGER NOT NULL, tenant_id INTEGER NOT NULL)",
 			"CREATE TABLE sh_notes (nid INTEGER NOT NULL, tenant_id INTEGER NOT NULL)",
@@ -97,7 +99,7 @@ type shapeLab struct {
 var (
 	shapeTableRe = regexp.MustCompile(`\bsh_[a-z]+`)
 	// shapeSchemaRe matches the schemas of shapeSchema.
-	shapeSchemaRe = regexp.MustCompile(`\bsh_archive\b`)
+	shapeSchemaRe = regexp.MustCompile(`\bsh_(archive|store)\b`)
 	shapeParamRe  = regexp.MustCompile(`:([a-z_]+)`)
 )
 
@@ -334,6 +336,10 @@ var shapeCases = []shapeCase{
 	{
 		name: "USING a generated column beside an optional view", dialects: []string{"sqlite"},
 		src: "SELECT z.zid FROM sh_gen AS g\n@if-present(tag)\nJOIN sh_tag_view AS t ON t.label = :tag\n@endif\nJOIN sh_zones AS z USING (zone)\nORDER BY z.zid",
+	},
+	{
+		name: "a parenthesized star over a table name in two schemas", dialects: []string{"postgres"},
+		src: "SELECT (sh_archive.sh_plain.*) FROM sh_archive.sh_plain\n@if-present(id)\nJOIN sh_store.sh_plain ON sh_archive.sh_plain.id = :id\n@endif\nORDER BY sh_archive.sh_plain.id",
 	},
 	// Names spelled like a join keyword, and every form of a guarded join.
 	{
