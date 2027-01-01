@@ -158,9 +158,9 @@ For each result column, in order:
      sets, `FILTER`, or `OVER` (every group is non-empty, so the
      aggregate has an input). As in 3, a column that an alias list renames
      does not count. On SQLite this holds for `min` and `max` only: `sum` and
-     `avg` are NULL when the group holds both `+Inf` and `-Inf`. Every column
-     can store them, except an `INTEGER` one of a `STRICT` table, and sqletch
-     does not tell that one apart. Write `coalesce(sum(x), 0)` there.
+     `avg` are NULL when the group holds both `+Inf` and `-Inf`, and
+     sqletch does not judge whether a column can store them. Write
+     `coalesce(sum(x), 0)` there.
 
    Anything else — any other function call, arithmetic, `CASE`, a
    scalar subquery — is nullable. Add a `coalesce` or an override
