@@ -1334,7 +1334,8 @@ is left out, because no statement can read it.
 
 A MySQL catalog without the current relations record (§17.2) can hold a
 MERGE table whose members it does not name, so every undesignated name is
-refused on it.
+refused on it, and every designated one, which can be a MERGE table that
+gives a column another name.
 
 MySQL maps the columns of a MERGE table to a member's by position and
 compares their types alone. With a member `(tenant_id, account_id)` and a

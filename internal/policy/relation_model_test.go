@@ -630,6 +630,8 @@ func (m relModel) verdict(p modelPolicy) modelVerdict {
 		name := m.relName(u.rel).Name
 		if m.designatedName(p, name) {
 			v.applies = true
+			// On MySQL it can be a MERGE table that mixes columns.
+			v.refuse = v.refuse || m.mysql && m.age == ageNoInheritance
 			for i, r := range m.rels {
 				if r.name == name && mixed(i) {
 					v.refuse = true

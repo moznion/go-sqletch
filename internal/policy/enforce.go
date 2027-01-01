@@ -212,6 +212,11 @@ func EnforceWithRelations(profile dialect.LexerProfile, fe dialect.Frontend, pol
 					"query reads %s, and table %q inherits from both %q and policy-designated table %q: reading %[3]q returns rows of %[4]q, which policy %[5]q cannot scope there",
 					what, vr.via, name, vr.table, p.Name).
 					WithHint("add %q to the policy's `tables:`, or opt out with `-- @policy-optout: %s (reason)`", vr.view, p.Name)
+			case vr.unrecorded && vr.designated:
+				d = diagnostics.Errorf(diagnostics.CodePolicyViewRead, q.HeaderSpan,
+					"query reads %s, and the schema snapshot was taken by an older sqletch, which did not record MERGE tables: a condition of policy %q on a MERGE table can test another column of its members",
+					what, p.Name).
+					WithHint("run `sqletch generate` against the dev database to take the snapshot again; or opt out with `-- @policy-optout: %s (reason)`", p.Name)
 			case vr.unrecorded:
 				d = diagnostics.Errorf(diagnostics.CodePolicyViewRead, q.HeaderSpan,
 					"query reads %s, and the schema snapshot was taken by an older sqletch, which did not record every relation that returns rows of another: %q may return rows of a table policy %q designates",
@@ -427,6 +432,9 @@ type viewRead struct {
 	via                               string
 	throughView                       bool
 	dep                               string
+	// designated (with unrecorded): the policy designates view, which can
+	// be a MERGE table whose columns are not its members'.
+	designated bool
 	// columns: view is designated, but it is a MERGE table, or reads one
 	// (dep), whose columns are not its members' for this reason.
 	columns string
@@ -656,6 +664,10 @@ func viewReadFor(p *Policy, may func(string) string, relationsVersion, readsVers
 		if !governed {
 			continue
 		}
+		name := cmp.Or(spelled[k], k)
+		if unrecorded && p.designates(may, name) && dialect.HasMergeTables(rel.profile) {
+			return viewRead{view: name, unrecorded: true, designated: true}, true
+		}
 		for _, c := range rel.named[k] {
 			if p.designates(may, c.name.Name) {
 				if vr, ok := rel.mergeColumnsRead(c); ok {
@@ -693,7 +705,7 @@ func viewReadFor(p *Policy, may func(string) string, relationsVersion, readsVers
 		// An outdated record can leave out the relation the query reads,
 		// also when it holds one of that name in another schema: nothing
 		// says what the query reads.
-		if name := cmp.Or(spelled[k], k); unrecorded && !p.designates(may, name) {
+		if unrecorded && !p.designates(may, name) {
 			return viewRead{view: name, unrecorded: true}, true
 		}
 	}

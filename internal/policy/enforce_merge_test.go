@@ -183,6 +183,33 @@ func TestEnforceMergeTables_ColumnPositions(t *testing.T) {
 	}
 }
 
+// A catalog of an older relations version does not say which tables are
+// MERGE tables, so a designated name can be one that mixes columns.
+func TestEnforceMergeTables_OutdatedRecord(t *testing.T) {
+	for _, tc := range []struct {
+		src     string
+		refused bool
+	}{
+		{"-- name: Q :many\nSELECT a.id FROM all_orders AS a\n", true},
+		{"-- name: Q :exec\nDELETE FROM all_orders\n", true},
+		{"-- name: Q :many\nSELECT v.id FROM all_view AS v\n", true},
+		{"-- name: Q :exec\nINSERT INTO all_orders (id) VALUES (1)\n", false},
+		{"-- name: Q :many\n-- @policy-optout: tenant_scope (report)\nSELECT a.id FROM all_orders AS a\n", false},
+	} {
+		cat := mergeCatalog()
+		cat.Inheritance, cat.Inherits = mysql.Profile{}.RelationsVersion()-1, nil
+		diags := enforceMergeIn(t, cat, tc.src, "orders", "orders_2026", "all_orders", "all_view")
+		if !tc.refused {
+			wantCodes(t, tc.src, diags)
+			continue
+		}
+		wantCodes(t, tc.src, diags, diagnostics.CodePolicyViewRead)
+		if len(diags) == 1 && (!strings.Contains(diags[0].Message, "older sqletch") || !strings.Contains(diags[0].Hint, "sqletch generate")) {
+			t.Errorf("%+v", diags[0])
+		}
+	}
+}
+
 // The remedy for an undesignated MERGE table names the condition under
 // which designating it helps.
 func TestEnforceMergeTables_HintNamesTheColumns(t *testing.T) {

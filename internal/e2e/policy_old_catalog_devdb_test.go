@@ -23,11 +23,11 @@ import (
 // returns rows of audit_logs. old turns the current catalog into that one.
 // Neither the schema nor a query changes: check refuses offline, and
 // generate connects and names the reason (design 14 §17.3).
-func runPolicyOldCatalog(t *testing.T, ctx context.Context, dialectName, serverVersion, dsn, schema, query, reason string, old func(*cache.Catalog)) {
+func runPolicyOldCatalog(t *testing.T, ctx context.Context, dialectName, serverVersion, dsn, tables, schema, query, reason string, old func(*cache.Catalog)) {
 	t.Helper()
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "sqletch.yaml")
-	config := policyViewConfig(dialectName, serverVersion, dsn, "bigint", "audit_logs")
+	config := policyViewConfig(dialectName, serverVersion, dsn, "bigint", tables)
 	writeFile(t, dir, "db/schema.sql", schema)
 	writeFile(t, dir, "queries/q.sql", query)
 	opts := cli.RunOptions{AllowDestructive: true}
@@ -83,7 +83,15 @@ func TestMySQLPolicyMergeTable_OldCatalog(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cleanup()
-	runPolicyOldCatalog(t, ctx, "mysql", "8.4", dsn, `
+	// Both tables are designated here, and the columns mix: the old record
+	// does not say that all_audit is a MERGE table.
+	runPolicyOldCatalog(t, ctx, "mysql", "8.4", dsn, "audit_logs, all_audit", `
+CREATE TABLE audit_logs (tenant_id BIGINT NOT NULL, account_id BIGINT NOT NULL) ENGINE=MyISAM;
+CREATE TABLE all_audit (account_id BIGINT NOT NULL, tenant_id BIGINT NOT NULL) ENGINE=MERGE UNION=(audit_logs);
+`, "-- name: All :many\nSELECT a.account_id FROM all_audit AS a LIMIT 10;\n", "by position", func(cat *cache.Catalog) {
+		cat.Inheritance, cat.Inherits = 0, nil
+	})
+	runPolicyOldCatalog(t, ctx, "mysql", "8.4", dsn, "audit_logs", `
 CREATE TABLE audit_logs (id BIGINT NOT NULL, tenant_id BIGINT NOT NULL, KEY (id)) ENGINE=MyISAM;
 CREATE TABLE all_audit (id BIGINT NOT NULL, tenant_id BIGINT NOT NULL, KEY (id)) ENGINE=MERGE UNION=(audit_logs);
 `, "-- name: All :many\nSELECT a.id FROM all_audit AS a LIMIT 10;\n", "MERGE table", func(cat *cache.Catalog) {
@@ -114,7 +122,7 @@ CREATE VIEW audit_rows AS SELECT FROM audit_logs;
 		"same name": "CREATE VIEW old_catalog.audit_rows AS SELECT 1 AS one;\n",
 	} {
 		t.Run(name, func(t *testing.T) {
-			runPolicyOldCatalog(t, ctx, "postgres", "16", dsn, tables+more,
+			runPolicyOldCatalog(t, ctx, "postgres", "16", dsn, "audit_logs", tables+more,
 				"-- name: Count :one\nSELECT count(*) AS n FROM public.audit_rows;\n", `"audit_logs"`, func(cat *cache.Catalog) {
 					cat.Inheritance = 1
 					cat.Tables = slices.DeleteFunc(cat.Tables, func(tbl cache.Table) bool { return len(tbl.Cols) == 0 })
