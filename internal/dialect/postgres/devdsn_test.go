@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -88,6 +89,87 @@ func TestDevConnConfig_ForbiddenKeysRejected(t *testing.T) {
 		if pe.Key != tc.key {
 			t.Errorf("%s: Key = %q, want %q", tc.dsn, pe.Key, tc.key)
 		}
+	}
+}
+
+// A refusal names the key only when it is a known one: an unquoted
+// password with a blank and a `=` in it reads as a key.
+func TestDevConnConfig_UnknownKeyIsNotShown(t *testing.T) {
+	isolatePGEnv(t)
+	for _, dsn := range []string{
+		"host=h password=two hunter2=x",
+		"postgres://h/db?hunter2=x",
+	} {
+		_, _, err := DevConnConfig(dsn)
+		var pe *DSNPolicyError
+		if !errors.As(err, &pe) {
+			t.Fatalf("%s: err = %v, want *DSNPolicyError", dsn, err)
+		}
+		if text := pe.Key + pe.Error() + pe.Hint(); strings.Contains(text, "hunter2") {
+			t.Errorf("%s: the refusal shows the key: %s", dsn, text)
+		}
+		if !strings.Contains(pe.Hint(), "password='two words'") {
+			t.Errorf("%s: the hint does not say how to quote: %s", dsn, pe.Hint())
+		}
+	}
+}
+
+// A DSN that does not parse is reported by the setting at fault.
+func TestDevConnConfig_ParseErrorNamesTheSetting(t *testing.T) {
+	isolatePGEnv(t)
+	for dsn, setting := range map[string]string{
+		"postgres://h/db?sslmode=requird":      "sslmode",
+		"host=h port=54x32":                    "port",
+		"postgres://h:99999/db":                "port",
+		"postgres://h/db?connect_timeout=soon": "connect_timeout",
+		"host=h dbname":                        "",
+		"postgres://u:p%zz@h/db":               "",
+	} {
+		_, _, err := DevConnConfig(dsn)
+		var pe *DSNParseError
+		if !errors.As(err, &pe) {
+			t.Errorf("%s: err = %v, want *DSNParseError", dsn, err)
+			continue
+		}
+		if pe.Setting != setting {
+			t.Errorf("%s: Setting = %q, want %q", dsn, pe.Setting, setting)
+		}
+	}
+}
+
+// A broken setting of the environment is not blamed on the DSN's form.
+func TestDevConnConfig_ParseErrorNamesTheEnvironment(t *testing.T) {
+	for env, tc := range map[string]struct{ value, setting string }{
+		"PGSERVICE":            {"no-such-service", "service"},
+		"PGSSLMODE":            {"requird", "sslmode"},
+		"PGSSLROOTCERT":        {"/no/such/file", "TLS setting"},
+		"PGTARGETSESSIONATTRS": {"some", "target_session_attrs"},
+		"PGCHANNELBINDING":     {"maybe", "channel_binding"},
+		"PGREQUIREAUTH":        {"nothing", "require_auth"},
+		"PGMINPROTOCOLVERSION": {"9", "min_protocol_version"},
+		"PGMAXPROTOCOLVERSION": {"9", "max_protocol_version"},
+	} {
+		t.Run(env, func(t *testing.T) {
+			isolatePGEnv(t)
+			// An empty value is a value to some of these settings.
+			for _, k := range []string{"PGTARGETSESSIONATTRS", "PGCHANNELBINDING", "PGREQUIREAUTH", "PGMINPROTOCOLVERSION", "PGMAXPROTOCOLVERSION"} {
+				if err := os.Unsetenv(k); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv(env, tc.value)
+			_, _, err := DevConnConfig("postgres://u@h/db?sslmode=verify-full")
+			if env == "PGSSLMODE" {
+				_, _, err = DevConnConfig("postgres://u@h/db")
+			}
+			var pe *DSNParseError
+			if !errors.As(err, &pe) {
+				t.Fatalf("err = %v, want *DSNParseError", err)
+			}
+			if !strings.HasPrefix(pe.Setting, tc.setting) {
+				t.Errorf("Setting = %q, want %q", pe.Setting, tc.setting)
+			}
+		})
 	}
 }
 

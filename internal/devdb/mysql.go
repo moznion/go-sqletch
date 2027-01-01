@@ -37,6 +37,9 @@ func AcquireMySQL(ctx context.Context, cfg Config) (*gomysqlclient.Conn, func(),
 	return conn, cleanup, err
 }
 
+// errMySQLDSN is the whole report of a DSN that does not parse.
+var errMySQLDSN = errors.New("database.dsn is not a MySQL DSN that sqletch can read (its text is not repeated here, because it can hold a password): the form is user:password@tcp(host:port)/dbname?param=value, and tls takes true, false, skip-verify or preferred")
+
 func acquireMySQL(ctx context.Context, cfg Config) (*gomysqlclient.Conn, string, func(), error) {
 	if cfg.guardReset() {
 		// Before the DSN is parsed or dialed: nothing of it is used.
@@ -83,7 +86,9 @@ func acquireMySQL(ctx context.Context, cfg Config) (*gomysqlclient.Conn, string,
 	parsed, err := sqldriver.ParseDSN(dsn)
 	if err != nil {
 		stopContainer()
-		return nil, "", func() {}, fmt.Errorf("parse MySQL DSN: %w", err)
+		// The driver's error quotes what it could not read, and in a
+		// malformed DSN that can be the password.
+		return nil, "", func() {}, errMySQLDSN
 	}
 	conn, err := dialMySQL(ctx, parsed)
 	if err != nil {
