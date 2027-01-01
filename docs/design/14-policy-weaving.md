@@ -2148,7 +2148,8 @@ qualified name, a CTE of the body, a subquery or `JSON_TABLE`, and no
 other place may name a relation of the database; otherwise the view is
 unknown. So is a view whose body has a bare name that is no CTE of it.
 For an account that sees everything, both sources name the same
-relations. A name of the body that
+relations, and the usage rows also the members of a MERGE table (§11.51).
+A name of the body that
 differs from a relation of the snapshot in case alone is that relation
 only on a server that compares table names without case
 (`lower_case_table_names` 1 or 2); elsewhere the view is unknown. MySQL
