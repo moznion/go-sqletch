@@ -29,7 +29,7 @@ func TestReachableShapes_Postgres(t *testing.T) {
 	t.Cleanup(cleanup)
 	eng := pgLeakEngine{ctx: ctx, conn: conn}
 	schema := fmt.Sprintf("reachable_%d", os.Getpid())
-	t.Cleanup(func() { _ = eng.exec("DROP SCHEMA IF EXISTS "+schema+" CASCADE", nil) })
+	t.Cleanup(func() { _ = eng.exec("DROP SCHEMA IF EXISTS "+schema+", sh_archive CASCADE", nil) })
 	for _, s := range append([]string{
 		"DROP SCHEMA IF EXISTS " + schema + " CASCADE",
 		"CREATE SCHEMA " + schema,

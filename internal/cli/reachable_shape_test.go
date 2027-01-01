@@ -64,10 +64,17 @@ func shapeSchema(d string) []string {
 	if d == "sqlite" {
 		out = append(out, `ALTER TABLE sh_kw ADD COLUMN "like" INTEGER`)
 		out = append(out, "CREATE INDEX "+left+" ON sh_docs (org_id)")
-		out = append(out, "CREATE TABLE sh_gen (gid INTEGER NOT NULL, zone INTEGER GENERATED ALWAYS AS (gid) VIRTUAL)")
+		out = append(out, "CREATE TABLE sh_gen (gid INTEGER NOT NULL, zone INTEGER GENERATED ALWAYS AS (gid) VIRTUAL)",
+			"CREATE VIEW sh_tag_view AS SELECT label FROM sh_tags")
 	}
 	if d == "postgres" {
 		out = append(out,
+			"DROP SCHEMA IF EXISTS sh_archive CASCADE",
+			"CREATE SCHEMA sh_archive",
+			"CREATE TABLE sh_plain (id INTEGER NOT NULL)",
+			"CREATE TABLE sh_archive.sh_plain (id INTEGER NOT NULL, tenant_id INTEGER NOT NULL)",
+			"CREATE TABLE sh_notes (nid INTEGER NOT NULL, tenant_id INTEGER NOT NULL)",
+			"CREATE TABLE sh_archive.sh_notes (nid INTEGER NOT NULL)",
 			"CREATE TABLE sh_func (id INTEGER NOT NULL)",
 			"INSERT INTO sh_func (id) VALUES (1), (2)",
 			"CREATE FUNCTION sh_func(integer) RETURNS SETOF integer LANGUAGE sql AS 'SELECT 1'")
@@ -307,6 +314,22 @@ var shapeCases = []shapeCase{
 		name: "USING and NATURAL inside the block", dialects: []string{"sqlite"},
 		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nJOIN sh_tags AS t USING (id)\n@endif\n@if-present(tag_b)\nNATURAL JOIN sh_docs AS d2\n@endif\n" +
 			"WHERE TRUE\n@if-present(tag)\nAND t.label = :tag\n@endif\n@if-present(tag_b)\nAND d2.org_id = :tag_b\n@endif\nORDER BY d.id",
+	},
+	{
+		name: "USING over a table name in two schemas", dialects: []string{"postgres"}, code: diagnostics.CodeScopeViolation,
+		src: "SELECT f.fid FROM sh_plain AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = :org\n@endif\nJOIN sh_files AS f USING (tenant_id)\nORDER BY f.fid",
+	},
+	{
+		name: "USING over a table name in two schemas beside an optional table without the column", dialects: []string{"postgres"},
+		src: "SELECT f.fid FROM sh_notes AS d\n@if-present(tag)\nJOIN sh_tags AS t ON t.label = :tag\n@endif\nJOIN sh_files AS f USING (tenant_id)\nORDER BY f.fid",
+	},
+	{
+		name: "USING a generated column beside an optional CTE", dialects: []string{"sqlite"},
+		src: "WITH c AS (SELECT oid FROM sh_orgs)\nSELECT z.zid FROM sh_gen AS g\n@if-present(org)\nJOIN c ON c.oid = :org\n@endif\nJOIN sh_zones AS z USING (zone)\nORDER BY z.zid",
+	},
+	{
+		name: "USING a generated column beside an optional view", dialects: []string{"sqlite"},
+		src: "SELECT z.zid FROM sh_gen AS g\n@if-present(tag)\nJOIN sh_tag_view AS t ON t.label = :tag\n@endif\nJOIN sh_zones AS z USING (zone)\nORDER BY z.zid",
 	},
 	// Names spelled like a join keyword, and every form of a guarded join.
 	{

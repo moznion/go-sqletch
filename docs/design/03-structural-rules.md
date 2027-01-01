@@ -225,8 +225,14 @@ report these joins with the relations on their two sides
 - the columns of a `NATURAL` join's right side are not known, and an
   uncovered optional join is on its left;
 - the catalog lists a `USING` column in no relation on the left (a
-  SQLite generated column), and an uncovered optional join is among
-  them.
+  SQLite generated column), and the table of an uncovered optional join
+  is among them. A view, CTE or derived table whose column names are
+  known cannot be the one that has it.
+
+An unqualified table name can mean a table of any schema. When only some
+of the tables with that name have the column, it is not known whether the
+relation has it: a relation in every shape then settles nothing, and
+stating the schema (`public.docs`) does.
 
 On PostgreSQL the column list of a CTE can name only its first columns
 (`dialect.PartialColumnLists`): the select list gives the others.

@@ -561,7 +561,7 @@ func (res *resolver) checkMergingJoins(joins []dialect.MergingJoin) []diagnostic
 		if name != "" {
 			what = fmt.Sprintf("this %s join compares column %q", kind, name)
 			if has, _ := res.hasColumn(rel, name); !has {
-				what = fmt.Sprintf("this %s join can compare a column %q that the catalog does not list (a SQLite generated column, or a relation whose column names are not known)", kind, name)
+				what = fmt.Sprintf("this %s join can compare a column %q that the catalog does not list (a SQLite generated column, a relation whose column names are not known, or a table name that several schemas have)", kind, name)
 			}
 		}
 		diags = append(diags, diagnostics.Errorf(diagnostics.CodeScopeViolation,
@@ -649,11 +649,11 @@ func (res *resolver) mergedFrom(left []*relInfo, name string, must bool, uncover
 			if !known && unknown == nil {
 				unknown = rel
 			}
-			if optional == nil {
+			if optional == nil && rel.canGenerate() {
 				optional = rel
-			}
-			if generated == nil && res.mergesFirst && rel.canGenerate() {
-				generated = rel
+				if res.mergesFirst {
+					generated = rel
+				}
 			}
 		case has:
 			return generated // an unknown one before it has no such column either
@@ -668,8 +668,8 @@ func (res *resolver) mergedFrom(left []*relInfo, name string, must bool, uncover
 	if !must {
 		return front
 	}
-	// The catalog lists the column in no relation (a SQLite generated
-	// column).
+	// The catalog lists the column in no relation: a table has it as a
+	// SQLite generated column.
 	return optional
 }
 
@@ -680,7 +680,8 @@ func (r *relInfo) canGenerate() bool {
 }
 
 // hasColumn reports whether rel has a column of that name, and whether
-// its column names are known at all.
+// that is known. It is not when rel's name can mean several tables (an
+// unqualified name of two schemas) and only some of them have the column.
 func (res *resolver) hasColumn(rel *relInfo, name string) (has, known bool) {
 	if rel.merged.defined {
 		return rel.merged.names[res.colFold(name)], rel.merged.names != nil
@@ -688,7 +689,13 @@ func (res *resolver) hasColumn(rel *relInfo, name string) (has, known bool) {
 	if rel.columnsUnknown() {
 		return false, false
 	}
-	return slices.ContainsFunc(rel.mayTables, func(t *cache.Table) bool { return res.col(t, name) != nil }), true
+	n := 0
+	for _, t := range rel.mayTables {
+		if res.col(t, name) != nil {
+			n++
+		}
+	}
+	return n == len(rel.mayTables), n == 0 || n == len(rel.mayTables)
 }
 
 // columnNames returns every column name of rels; ok is false when one of

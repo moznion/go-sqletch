@@ -448,7 +448,15 @@ func TestMergingJoins_PartlyKnownColumns(t *testing.T) {
 		{Name: "tags", Cols: []cache.Column{{Name: "label"}}},
 		{Name: "tag_view", IsView: true, Cols: []cache.Column{{Name: "label"}}},
 		{Name: "files", Cols: []cache.Column{{Name: "fid"}, {Name: "tenant_id"}}},
+		{Schema: "public", Name: "plain", Cols: []cache.Column{{Name: "id"}}},
+		{Schema: "archive", Name: "plain", Cols: []cache.Column{{Name: "id"}, {Name: "tenant_id"}}},
+		{Schema: "public", Name: "notes", Cols: []cache.Column{{Name: "nid"}, {Name: "tenant_id"}}},
+		{Schema: "archive", Name: "notes", Cols: []cache.Column{{Name: "nid"}, {Name: "tenant_id"}}},
 	}}
+	from := func(rel, optional, between string) string {
+		return "-- name: Q :many\n-- @param x: integer\nSELECT 1 AS n FROM " + rel + " AS d\n@if-present(x)\nJOIN " + optional + " AS g ON 1 = :x\n@endif\n" +
+			between + "JOIN files USING (tenant_id);\n"
+	}
 	cte := func(def, join string) string {
 		return "-- name: Q :many\n-- @param x: integer\nWITH " + def + " SELECT docs.id FROM docs\n@if-present(x)\nJOIN c ON c.k = :x\n@endif\n" + join + ";\n"
 	}
@@ -481,6 +489,26 @@ func TestMergingJoins_PartlyKnownColumns(t *testing.T) {
 		{"a generated column in front of unknown columns, NATURAL", strings.Replace(opt2("tags", "CROSS JOIN (SELECT * FROM orgs) AS e"), "JOIN files USING (tenant_id)", natural, 1), []string{"sqlite"}},
 		{"a view in front of unknown columns", opt2("tag_view", "CROSS JOIN (SELECT * FROM orgs) AS e"), nil},
 		{"unknown columns in front of the optional table", strings.Replace(opt2("tags", ""), "FROM docs", "FROM (SELECT * FROM orgs) AS docs", 1), nil},
+
+		// The catalog lists the column in no relation: on SQLite one has it
+		// as a generated column, and a relation that the statement or a view
+		// defines has none.
+		{"USING a generated column beside a CTE", "-- name: Q :many\n-- @param x: integer\nWITH g AS (SELECT 1 AS label) " + strings.SplitN(strings.Replace(from("docs", "g", ""), "tenant_id", "zone", 1), "\n", 3)[2], nil},
+		{"USING a generated column beside a view", strings.Replace(from("docs", "tag_view", ""), "tenant_id", "zone", 1), nil},
+		{"USING a generated column beside a table", strings.Replace(from("docs", "tags", ""), "tenant_id", "zone", 1), []string{"postgres", "mysql", "sqlite"}},
+		{"USING a generated column beside a CTE and a table", "-- name: Q :many\n-- @param x: integer\nWITH c AS (SELECT 1 AS label) " +
+			strings.SplitN(strings.Replace(from("docs", "c", "@if-present(x)\nJOIN tags AS t ON t.label = :x\n@endif\n"), "tenant_id", "zone", 1), "\n", 3)[2], []string{"postgres", "mysql", "sqlite"}},
+		{"USING a generated column beside a CTE of unknown names", "-- name: Q :many\n-- @param x: integer\nWITH c AS (SELECT * FROM tags) " +
+			strings.SplitN(strings.Replace(from("docs", "c", ""), "tenant_id", "zone", 1), "\n", 3)[2], []string{"postgres", "mysql", "sqlite"}},
+
+		// One name, two tables: only what both have is certain.
+		{"a name in two schemas, one with the column", from("plain", "orgs", ""), []string{"postgres", "mysql", "sqlite"}},
+		{"a name in two schemas, both with the column", from("notes", "orgs", ""), nil},
+		{"a stated schema with the column", from("archive.plain", "orgs", ""), nil},
+		{"a stated schema without the column", from("public.plain", "orgs", ""), []string{"postgres", "mysql", "sqlite"}},
+		{"a name in two schemas beside an optional table without the column", from("plain", "tag_view", ""), nil},
+		{"an optional name in two schemas", from("docs", "plain", ""), []string{"postgres", "mysql", "sqlite"}},
+		{"an optional name in two schemas, settled by a later table", from("docs", "plain", "CROSS JOIN orgs "), []string{"sqlite"}},
 
 		// SQLite renames the second one to "k:1".
 		{"a repeated output name", cte("c AS (SELECT 1 AS k, 2 AS K)", natural), []string{"sqlite"}},
