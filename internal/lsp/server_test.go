@@ -99,6 +99,18 @@ func (tc *testClient) request(method string, params any) (json.RawMessage, []*Me
 	}
 }
 
+// ping is a request that changes nothing: a definition in a document the
+// server does not know. Its response proves that the server serves and
+// has handled every message before it; what those emitted is returned.
+func (tc *testClient) ping() []*Message {
+	tc.t.Helper()
+	_, notes := tc.request("textDocument/definition", map[string]any{
+		"textDocument": map[string]any{"uri": pathToURI("/no/such.sql")},
+		"position":     map[string]any{"line": 0, "character": 0},
+	})
+	return notes
+}
+
 // readNotification reads the next server→client message.
 func (tc *testClient) readNotification() *Message {
 	tc.t.Helper()
@@ -374,11 +386,8 @@ func TestServer_PanicIsolation(t *testing.T) {
 	}
 
 	// The server survived the request-path panic: a well-formed follow-up
-	// request is still served (request() fails the test if the response
-	// never arrives, so reaching it proves survival).
-	if result, _ := tc.request("initialize", map[string]any{}); len(result) == 0 {
-		t.Fatal("server must keep serving after a panicking request")
-	}
+	// request is still served.
+	tc.ping()
 
 	// Notification path: didChange the doc to a buffer whose analysis
 	// panics (check → Check → panic). A notification has no reply, so it
@@ -387,9 +396,7 @@ func TestServer_PanicIsolation(t *testing.T) {
 		"textDocument":   map[string]any{"uri": uri, "version": 2},
 		"contentChanges": []map[string]any{{"text": "PANIC here"}},
 	})
-	if result, _ := tc.request("initialize", map[string]any{}); len(result) == 0 {
-		t.Fatal("server must keep serving after a panicking notification")
-	}
+	tc.ping()
 	tc.shutdownExit(0)
 }
 

@@ -108,7 +108,7 @@ func TestServer_OpenDocumentCapRefusesAndStaysResponsive(t *testing.T) {
 	// handled (single goroutine, strict order); anything they emitted
 	// would arrive before it. Refusals must emit nothing further — no
 	// second warning, no publish for a refused URI.
-	if _, notes := tc.request("initialize", map[string]any{}); len(notes) != 0 {
+	if notes := tc.ping(); len(notes) != 0 {
 		t.Errorf("refused documents must emit nothing, got %d notifications: %+v", len(notes), notes)
 	}
 	if got := ws.checks.Load(); got != checksAtCap {

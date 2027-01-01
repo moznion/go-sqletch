@@ -36,9 +36,13 @@ type ResponseError struct {
 // JSON-RPC 2.0 error codes (the ones this server emits).
 const (
 	codeParseError     = -32700
+	codeInvalidRequest = -32600
 	codeMethodNotFound = -32601
 	codeInvalidParams  = -32602
 	codeInternalError  = -32603
+
+	// codeServerNotInitialized is LSP's own.
+	codeServerNotInitialized = -32002
 )
 
 // errMalformedBody marks a framed body that failed to decode as a
