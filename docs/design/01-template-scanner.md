@@ -235,9 +235,12 @@ the profile (PostgreSQL operators; later, MySQL variables — hyphenated
 construct names are invalid variable syntax there, per the spec).
 
 Matching rule: `@` followed immediately by a known keyword followed by
-`(` or a token boundary. `@if-presentx` is not a construct, nor is
-`@end_date`, `@in1` or `@end.x`, which name MySQL variables (falls
-through); `@if-present (` with a space is diagnostic `SQLETCH001`
+`(` or a token boundary. `@if-presentx` is not a construct (falls
+through). Where the engine reads `@name` as a variable
+(`dialect.AtVariables`), a word that goes on as such a name is none
+either: `@end_date` and `@in1` on MySQL and SQLite, `@end.x` on MySQL.
+Elsewhere `@default.5` is the construct with the body `.5`.
+`@if-present (` with a space is diagnostic `SQLETCH001`
 ("construct arguments must follow immediately") — strictness keeps the
 grammar unambiguous and formattable.
 

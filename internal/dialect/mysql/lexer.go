@@ -19,6 +19,7 @@ var (
 	_ dialect.InEmpty                = Profile{}
 	_ dialect.CaseInsensitiveIdents  = Profile{}
 	_ dialect.PipesOr                = Profile{}
+	_ dialect.AtVariables            = Profile{}
 	_ dialect.ReservedClauseKeywords = Profile{}
 	_ dialect.CTEReferenceScope      = Profile{}
 	_ dialect.NamedProvenance        = Profile{}
@@ -47,6 +48,9 @@ func (Profile) CaseInsensitiveIdents() bool { return true }
 // looser than AND. With PIPES_AS_CONCAT it is concatenation instead;
 // treating it as OR-class then costs only a redundant wrap.
 func (Profile) PipesOr() bool { return true }
+
+// AtVariableByte reports the characters of an unquoted variable name.
+func (Profile) AtVariableByte(c byte) bool { return isVarChar(c) }
 
 // CTEReferenceScope reports that MySQL resolves a CTE's body in the scope
 // of each reference (TestNullabilityNameFold_MySQL*).

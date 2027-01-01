@@ -274,6 +274,10 @@ and to the conjunct before it when it is absent.
 | `SET` item | `,`, `WHERE`, `FROM`, `RETURNING`, `ORDER BY`, `LIMIT`, `;` |
 | `INSERT` column or value | `)` |
 
+Put white space between a construct's word and a name or number that
+follows it (`@endif AND`, `@default 1`). MySQL and SQLite read `@name`
+as one variable, so `@endifAND` or `@end_date` is not a construct there.
+
 Another construct may follow directly, except an inline `@in`. After
 an optional join that has no `ON`/`USING` (`CROSS JOIN v`), a keyword
 the dialect does not reserve (such as `OFFSET` on MySQL and SQLite)
