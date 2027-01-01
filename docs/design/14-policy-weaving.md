@@ -1311,7 +1311,7 @@ so a `NOT NULL` of the MERGE table holds for the members' rows too.
 
 The native catalog builder refuses such a table in the schema files
 (`SQLETCH215`): it accepts only the engines that store their own rows, and
-no `UNION` option.
+no `UNION` or `CONNECTION` option.
 
 Pinned by `merge_table_test.go`, `enforce_merge_test.go` and, on a real
 server, `TestMySQLPolicyMergeTableCLI`.

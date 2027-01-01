@@ -216,8 +216,9 @@ var ownRowsEngines = map[string]bool{
 // hold its own rows, or "". A MERGE table returns the rows of the tables
 // in its UNION list, a FEDERATED one those of another server: the catalog
 // would call it an unrelated table, and a policy on the table behind it
-// would not see the read (design 14 §17). UNION counts without an ENGINE
-// too: the session's default engine can be MERGE.
+// would not see the read (design 14 §17). UNION and CONNECTION count
+// without an ENGINE too: the session's default engine can be MERGE or
+// FEDERATED.
 func foreignRowsOption(opts []*ast.TableOption) string {
 	for _, o := range opts {
 		switch o.Tp {
@@ -227,6 +228,8 @@ func foreignRowsOption(opts []*ast.TableOption) string {
 			}
 		case ast.TableOptionUnion:
 			return "a table with a UNION option"
+		case ast.TableOptionConnection:
+			return "a table with a CONNECTION option"
 		}
 	}
 	return ""

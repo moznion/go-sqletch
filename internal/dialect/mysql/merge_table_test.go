@@ -52,6 +52,8 @@ func TestBuildCatalog_RefusesTablesOfOtherRows(t *testing.T) {
 	for _, opt := range []string{
 		"ENGINE=MERGE UNION=(a)", "ENGINE=MRG_MyISAM UNION=(a)", "engine = merge", "ENGINE='MERGE'",
 		"UNION=(a)", "ENGINE=FEDERATED CONNECTION='mysql://h/d/t'", "ENGINE=InnoDB UNION=(a)", "ENGINE=EXAMPLE",
+		"CONNECTION='mysql://h/d/t'", "CONNECTION 'srv/t'", "COMMENT='x', CONNECTION='mysql://h/d/t'", "ENGINE=InnoDB CONNECTION='srv'",
+		"/*!50100 UNION=(a) */", "/*!50100 CONNECTION='srv/t' */", "/*!50100 ENGINE=MERGE */",
 	} {
 		_, err := BuildCatalog([]cache.SchemaFile{{Path: "s.sql", Content: []byte(cols + opt + ";")}})
 		var ue *UnsupportedDDLError
