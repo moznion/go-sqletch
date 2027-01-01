@@ -32,7 +32,8 @@ type shapeCase struct {
 	// code is the one diagnostic code of a refused template; empty for
 	// an accepted one.
 	code diagnostics.Code
-	// means is what the shape without any optional part has to return,
+	// means is what the shape without any optional part (and with the
+	// @default of each @choose that has one) has to return,
 	// for a refused template whose shapes all prepare: the case is dead
 	// unless that shape returns other rows.
 	means string
@@ -217,7 +218,16 @@ func checkShapeCases(t *testing.T, l *shapeLab) {
 			case tc.means != "" && err != nil:
 				t.Errorf("a shape does not prepare, so the case needs no expected rows: %v\n%s", err, sql)
 			case tc.means != "":
-				r, err := ast.RenderShape(l.drv.profile, q, 0, nil, nil, nil)
+				sel, blocks := ast.CaseSelection{}, 0
+				for _, it := range q.Items {
+					if c, ok := it.(*template.Choose); ok {
+						if c.Default != nil {
+							sel[blocks] = len(c.Cases)
+						}
+						blocks++
+					}
+				}
+				r, err := ast.RenderShape(l.drv.profile, q, 0, sel, nil, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -747,5 +757,62 @@ var shapeCases = []shapeCase{
 		name: "a reference beside the cases is reported once", dialects: shapeAll, code: diagnostics.CodeScopeViolation,
 		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\n" +
 			"WHERE t.id > 0\n@choose(sort)\n@case(id)\nORDER BY d.id\n@case(org)\nORDER BY d.org_id\n@end",
+	},
+	// Text behind a construct that can emit nothing: it belongs to the last
+	// sort key, or to the clause in front.
+	{
+		name: "OR behind an @order-by", dialects: shapeAll, code: diagnostics.CodeConjunctNeedsAnd,
+		src: "SELECT d.id FROM sh_docs AS d WHERE d.id = :id\n@order-by(sort)\n@key(org) d.org_id = 1\n@end OR TRUE",
+	},
+	{
+		name: "a direction behind an @order-by", dialects: shapeAll, code: diagnostics.CodeConjunctNeedsAnd,
+		src: "SELECT d.id FROM sh_docs AS d WHERE d.id = :id\n@order-by(sort)\n@key(org) d.org_id = 1\n@end ASC",
+	},
+	{
+		name: "a direction behind an @order-by with a @default", dialects: shapeAll, code: diagnostics.CodeConjunctNeedsAnd,
+		src: "SELECT d.id FROM sh_docs AS d WHERE d.id = :id\n@order-by(sort)\n@key(org) d.org_id\n@default ORDER BY d.id\n@end ASC",
+	},
+	{
+		name: "OR behind a @choose with an empty @default", dialects: shapeAll, code: diagnostics.CodeConjunctNeedsAnd,
+		src:   "SELECT d.id FROM sh_docs AS d WHERE d.id = :id\n@choose(sort)\n@case(org)\nORDER BY d.org_id = 1\n@default\n@end OR TRUE",
+		means: "SELECT id FROM sh_docs WHERE id = 1",
+	},
+	{
+		name: "OR behind a GROUP BY @choose with an empty @default", dialects: shapeAll, code: diagnostics.CodeConjunctNeedsAnd,
+		src:   "SELECT d.id FROM sh_docs AS d WHERE d.id = :id\n@choose(grp)\n@case(org)\nGROUP BY d.id, d.org_id = 1\n@default\n@end OR TRUE",
+		means: "SELECT id FROM sh_docs WHERE id = 1",
+	},
+	{
+		name: "a clause behind constructs that can be empty", dialects: []string{"postgres", "mysql"},
+		src: "SELECT count(*) AS n FROM sh_docs AS d WHERE d.id = :id\n@choose(grp)\n@case(org)\nGROUP BY d.org_id\n@default\n@end\n" +
+			"HAVING count(*) > 0\n@order-by(sort)\n@key(n) count(*)\n@end\nLIMIT 1 OFFSET 0",
+	},
+	{
+		name: "LIMIT behind an @order-by", dialects: shapeAll,
+		src: "SELECT d.id FROM sh_docs AS d WHERE d.id = :id\n@order-by(sort)\n@key(org) d.org_id = 1\n@end LIMIT 1",
+	},
+	{
+		name: "LIMIT behind an ORDER BY @choose", dialects: shapeAll,
+		src: "SELECT d.id FROM sh_docs AS d WHERE d.id = :id\n@choose(sort)\n@case(org)\nORDER BY d.org_id = 1\n@default\n@end -- note\nLIMIT 1",
+	},
+	{
+		name: "FOR UPDATE behind an @order-by", dialects: []string{"postgres", "mysql"},
+		src: "SELECT d.id FROM sh_docs AS d WHERE d.id = :id\n@order-by(sort)\n@key(org) d.org_id = 1\n@end\nFOR UPDATE",
+	},
+	{
+		name: "LOCK IN SHARE MODE behind an @order-by", dialects: []string{"mysql"},
+		src: "SELECT d.id FROM sh_docs AS d WHERE d.id = :id\n@order-by(sort)\n@key(org) d.org_id = 1\n@end\nLOCK IN SHARE MODE",
+	},
+	{
+		name: "FETCH FIRST behind an @order-by", dialects: []string{"postgres"},
+		src: "SELECT d.id FROM sh_docs AS d WHERE d.id = :id\n@order-by(sort)\n@key(org) d.org_id = 1\n@end\nFETCH FIRST 1 ROW ONLY",
+	},
+	{
+		name: "a direction behind a @choose whose cases all sort", dialects: shapeAll,
+		src: "SELECT d.id FROM sh_docs AS d WHERE d.id = :id\n@choose(sort)\n@case(org)\nORDER BY d.org_id\n@default\nORDER BY d.id\n@end DESC",
+	},
+	{
+		name: "an INSERT … SELECT with an @order-by", dialects: []string{"mysql"},
+		src: "INSERT INTO sh_members (org_id, user_id) SELECT d.id, d.org_id FROM sh_docs AS d WHERE d.id = :id\n@order-by(sort)\n@key(org) d.org_id = 1\n@end\nON DUPLICATE KEY UPDATE user_id = 1",
 	},
 }

@@ -2105,6 +2105,7 @@ func (fs *fileScan) finalize(file *QueryFile, upTo int) {
 	fs.checkFilterTreeTail(qb.q)
 	fs.checkJoinFront(qb.q)
 	fs.checkGuardTail(qb.q)
+	fs.checkSortTail(qb.q)
 	fs.checkEncodingLimits(qb.q)
 	fs.assignGuardBits(qb.q)
 	file.Queries = append(file.Queries, qb.q)
@@ -2490,6 +2491,38 @@ func (fs *fileScan) checkGuardTail(q *QueryTemplate) {
 		fs.emit(diagnostics.Errorf(diagnostics.CodeConjunctNeedsAnd, g.Span,
 			"%s but is followed by %q; the text after the end marker would attach to the fragment when its guard is on and to the item before it when the guard is off (R1)", what, first).
 			WithHint("%s", hint))
+	}
+}
+
+// checkSortTail anchors the end of an @order-by, and of a whole-clause
+// @choose whose @default is empty: both have a shape in which they emit
+// nothing. The text behind one must start a clause of its own. Anything
+// else continues the last sort key or group item in some shapes and the
+// clause in front of the construct in the others (`WHERE p @order-by …
+// @end OR q`). An @order-by with a @default is no exception: a key can
+// carry its own DESC, which nothing may follow.
+func (fs *fileScan) checkSortTail(q *QueryTemplate) {
+	for i, it := range q.Items {
+		var what string
+		var span diagnostics.Span
+		switch v := it.(type) {
+		case *OrderBy:
+			what, span = "@order-by", v.Span
+		case *Choose:
+			if v.Slot != SlotOrderBy && v.Slot != SlotGroupBy || v.Default == nil || v.Default.Body != "" {
+				continue
+			}
+			what, span = "a @choose with an empty @default", v.Span
+		default:
+			continue
+		}
+		first := fs.tailAfter(q, i)
+		if first == "" || first != "AND" && conjunctTailTokens[first] {
+			continue
+		}
+		fs.emit(diagnostics.Errorf(diagnostics.CodeConjunctNeedsAnd, span,
+			"%s must end its clause but is followed by %q; the text after @end would attach to the clause in front of the construct when it emits nothing (R1)", what, first).
+			WithHint("continue with a clause keyword or `;` after @end, and move the rest into the sort key or clause it belongs to"))
 	}
 }
 

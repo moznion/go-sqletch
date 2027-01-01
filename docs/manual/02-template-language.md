@@ -959,6 +959,10 @@ state — stays a `[]<Query><Param>Key` slice.
 - Statement-level `ORDER BY` only.
 - Key expressions have an empty guard set (rule R3).
 - Without `@default`, an empty list omits the clause entirely.
+- After `@end` only a clause keyword (`LIMIT`, `FOR UPDATE`, …) or `;` may
+  follow (`SQLETCH008`). Other text, such as `@end OR …`, would continue
+  the `WHERE` clause when the list is empty. The same holds for a
+  `@choose` over `ORDER BY` or `GROUP BY` with an empty `@default`.
 - Forbidden under PostgreSQL's `DISTINCT ON` (`SQLETCH122`): that makes
   `ORDER BY` validity prefix-order-sensitive, breaking the
   subset/permutation argument. Use `@choose` there — every case is

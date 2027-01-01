@@ -356,6 +356,14 @@ the token behind them is judged as well, as if the construct were not
 there. A following inline `@in` is refused,
 because it renders an operator applied to the fragment's last operand.
 
+`checkSortTail` anchors the end of these constructs themselves
+(`SQLETCH008`). After an `@order-by`, and after an `ORDER BY` or
+`GROUP BY` `@choose` with an empty `@default`, the next token must be a
+clause keyword, `;` or the end: in the shape where the construct emits
+nothing, other text continues the clause in front of it
+(`WHERE p @order-by … @end OR q`). An `@order-by` with a `@default` is
+held to it too, because a selected key can carry its own `DESC`.
+
 None of the conjunct and SET tokens is an operator in any dialect, so
 after a complete expression none of them continues it, reserved or
 not. A join item can end in a relation name (`CROSS JOIN v`), where a
