@@ -198,8 +198,8 @@ func (o *Oracle) Snapshot(ctx context.Context) (*cache.Catalog, error) {
 			return nil, err
 		}
 		switch rel.kind {
-		case relView, relVirtual, relShadow:
-		case relTable:
+		case relView, relVirtual:
+		case relTable, relShadow: // a user's own table can have a shadow table's name
 			replaces, known := replacesOnConflict(rel.sql)
 			tbl.ConflictReplace, tbl.ConflictUnknown = replaces, !known
 		default:

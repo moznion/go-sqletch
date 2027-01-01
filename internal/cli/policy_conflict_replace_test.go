@@ -3,11 +3,13 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
 
 	sqlite3 "github.com/ncruces/go-sqlite3"
+	"github.com/ncruces/go-sqlite3/ext/fts5"
 
 	"github.com/moznion/go-sqletch/internal/cache"
 	"github.com/moznion/go-sqletch/internal/diagnostics"
@@ -147,6 +149,76 @@ func TestPolicy_SQLiteConstraintReplace(t *testing.T) {
 			})
 			if err != nil || checked == 0 {
 				t.Errorf("%d statements checked, %v", checked, err)
+			}
+		})
+	}
+}
+
+// SQLite takes a user's own table for a shadow table when its name is that
+// of an FTS5 table plus a suffix the module uses, here the one a contentless
+// table leaves free. Its constraints act like those of any other table.
+func TestPolicy_SQLiteConstraintReplace_ShadowTable(t *testing.T) {
+	const schema = `CREATE VIRTUAL TABLE f USING fts5(body, content='');
+CREATE TABLE f_content (id INTEGER PRIMARY KEY, tenant_id TEXT NOT NULL, slug TEXT NOT NULL UNIQUE%s);
+`
+	for _, tc := range []struct {
+		name, clause, sql string
+		refused           bool
+	}{
+		{"insert", " ON CONFLICT REPLACE", "INSERT INTO f_content (id, tenant_id, slug) VALUES (9, 't1', 'taken')", true},
+		{"update", " ON CONFLICT REPLACE", "UPDATE f_content SET slug = 'taken' WHERE id = 1", true},
+		{"insert or abort", " ON CONFLICT REPLACE", "INSERT OR ABORT INTO f_content (id, tenant_id, slug) VALUES (9, 't1', 'taken')", false},
+		{"insert, no clause", "", "INSERT INTO f_content (id, tenant_id, slug) VALUES (9, 't1', 'taken')", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ddl := fmt.Sprintf(schema, tc.clause)
+			conn, err := sqlite3.Open(":memory:")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = conn.Close() }()
+			if err := fts5.Register(conn); err != nil {
+				t.Fatal(err)
+			}
+			if err := conn.Exec(ddl + "INSERT INTO f_content (id, tenant_id, slug) VALUES (1, 't1', 'own'), (2, 't2', 'taken');"); err != nil {
+				t.Fatal(err)
+			}
+			_ = conn.Exec(tc.sql) // a constraint may refuse it, which keeps the row
+			one := func(sql string) string {
+				stmt, _, err := conn.Prepare(sql)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = stmt.Close() }()
+				if !stmt.Step() {
+					t.Fatal(stmt.Err())
+				}
+				return stmt.ColumnText(0)
+			}
+			if kind := one("SELECT type FROM pragma_table_list WHERE name = 'f_content'"); kind != "shadow" {
+				t.Fatalf("the engine calls the table %q; the case shows nothing", kind)
+			}
+			if kept := one("SELECT count(*) FROM f_content WHERE id = 2 AND tenant_id = 't2'") == "1"; kept == tc.refused {
+				t.Fatalf("the engine kept tenant 2's row: %v; the case shows nothing", kept)
+			}
+			cfg := writeOfflineProject(t, map[string]string{
+				"sqletch.yaml":  sqliteDollarYAML + "policies:\n  - name: tenant_scope\n    tables: [f_content]\n    predicate: \"{}.tenant_id = 't1'\"\n",
+				"db/schema.sql": ddl, "queries/q.sql": "-- name: Write :exec\n" + tc.sql + ";\n",
+			})
+			res, err := Run(context.Background(), cfg, ModeGenerate, RunOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			refused := false
+			for _, d := range res.Diags {
+				if d.Code == diagnostics.CodePolicyUnweavable {
+					refused = true
+				} else if d.Severity == diagnostics.Error {
+					t.Errorf("unexpected: %+v", d)
+				}
+			}
+			if refused != tc.refused {
+				t.Errorf("refused %v, want %v: %+v", refused, tc.refused, res.Diags)
 			}
 		})
 	}

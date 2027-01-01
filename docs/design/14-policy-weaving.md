@@ -1450,6 +1450,8 @@ no conjunct reaches that row.
 
 The snapshot records per table whether such a constraint exists
 (`cache.Table.ConflictReplace`), from the stored `CREATE TABLE` statement.
+Shadow tables are read too: the engine gives that type to a user's own table
+whose name fits, such as `f_content` beside a contentless FTS5 table `f`.
 A statement without the words `CONFLICT REPLACE` has none. Unknown
 (`ConflictUnknown`), and treated as having one, is a statement that has them
 and that the SQLite frontend cannot parse, one that the lexer cannot read,
@@ -1467,8 +1469,8 @@ of an older relations version (§17.2) did not look: every such statement on
 a designated table is refused until `generate` takes the snapshot again.
 
 Pinned by `conflict_constraint_test.go` and
-`TestPolicy_SQLiteConstraintReplace`, where the engine shows for every case
-whether the other tenant's row is deleted.
+`TestPolicy_SQLiteConstraintReplace` (`_ShadowTable`), where the engine shows
+for every case whether the other tenant's row is deleted.
 
 ## 12. Mandatory acknowledgment (`require_annotation`)
 
