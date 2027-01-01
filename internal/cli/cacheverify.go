@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/moznion/go-sqletch/internal/ast"
@@ -166,15 +167,21 @@ func catalogDifference(committed, live *cache.Catalog) string {
 
 // recordDifference names a difference of a record's version
 // (cache.Catalog.Nullability, Inheritance, ViewReadsVersion): the committed
-// catalog was written under other snapshot rules, whatever else differs.
+// catalog was written under other snapshot rules, whatever else differs. A
+// catalog without views states no ViewReadsVersion, so that one counts only
+// between two catalogs that hold views: otherwise the schema differs.
 func recordDifference(committed, live *cache.Catalog) (string, bool) {
+	committedViews, liveViews := committed.ViewReadsVersion, live.ViewReadsVersion
+	if isView := func(t cache.Table) bool { return t.IsView }; !slices.ContainsFunc(committed.Tables, isView) || !slices.ContainsFunc(live.Tables, isView) {
+		committedViews, liveViews = 0, 0
+	}
 	for _, r := range []struct {
 		name            string
 		committed, live int
 	}{
 		{"nullability", committed.Nullability, live.Nullability},
 		{"relations (`inheritance`)", committed.Inheritance, live.Inheritance},
-		{"view reads", committed.ViewReadsVersion, live.ViewReadsVersion},
+		{"view reads", committedViews, liveViews},
 	} {
 		if r.committed != r.live {
 			return fmt.Sprintf("the cache was written under %s record version %d, this sqletch reads the schema under version %d (the snapshot rules changed, the schema need not have)",

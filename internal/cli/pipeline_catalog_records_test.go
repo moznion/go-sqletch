@@ -256,3 +256,31 @@ func TestCatalogDifference_NullabilityRecordVersion(t *testing.T) {
 		t.Errorf("with equal versions the column is the difference: %q", got)
 	}
 }
+
+// A catalog without views states no version of the view record, so the
+// first view added to a schema, or the last one dropped, differs in that
+// version too: SQLETCH205 names the view. With views on both sides the
+// version says the snapshot rules changed.
+func TestCatalogDifference_ViewRecordVersion(t *testing.T) {
+	catalog := func(version int, view bool) *cache.Catalog {
+		c := &cache.Catalog{SchemaFP: "fp", Inheritance: 1, Tables: []cache.Table{{Schema: "app", Name: "t", OID: 1}}}
+		if view {
+			c.Tables = append(c.Tables, cache.Table{Schema: "app", Name: "v", OID: 2, IsView: true})
+			c.ViewReads, c.ViewReadsVersion = true, version
+		}
+		return c
+	}
+	for _, tc := range []struct {
+		name            string
+		committed, live *cache.Catalog
+		want            string
+	}{
+		{"first view", catalog(0, false), catalog(2, true), "the database has relation app.v, the cache does not"},
+		{"last view", catalog(2, true), catalog(0, false), "the cache lists relation app.v, the database does not"},
+		{"older rules", catalog(0, true), catalog(2, true), "view reads record version 0"},
+	} {
+		if got := catalogDifference(tc.committed, tc.live); !strings.Contains(got, tc.want) {
+			t.Errorf("%s: difference %q does not say %q", tc.name, got, tc.want)
+		}
+	}
+}
