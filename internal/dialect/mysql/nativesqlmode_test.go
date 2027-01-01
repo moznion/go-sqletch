@@ -24,7 +24,9 @@ func TestBuildCatalogSQLMode(t *testing.T) {
 		"SET @@sql_mode = DEFAULT",
 		"SET sql_mode = @@GLOBAL.sql_mode",
 		"SET @OLD_SQL_MODE=@@SQL_MODE, SQL_MODE='NO_AUTO_VALUE_ON_ZERO'; SET SQL_MODE=@old_sql_mode",
-		"SET @a = @@sql_mode; SET @b = @a; SET sql_mode = @b",
+		"SET @a = @@SESSION.sql_mode; SET sql_mode = ''; SET sql_mode = @a; SET @A = @@sql_mode; SET sql_mode = @a",
+		// The server skips the save, and refuses the NULL it then restores.
+		"/*!90000 SET @a = @@sql_mode */; SET sql_mode = @a",
 		"/*!40101 SET @OLD_SQL_MODE=@@SQL_MODE */; /*!40101 SET SQL_MODE=IFNULL(@OLD_SQL_MODE, '') */",
 		"SET @mode = 'ANSI'",
 		"SET @sql_mode = 'ANSI'",
@@ -48,11 +50,25 @@ func TestBuildCatalogSQLMode(t *testing.T) {
 		"SET sql_mode = IFNULL(@@sql_mode, 'ANSI')",
 		"SET @a = 'ANSI'; SET sql_mode = @a",
 		"SET @a = @@sql_mode; SET @A = 'ANSI'; SET sql_mode = @a",
+		"SET @a = ''; SET sql_mode = @a",
+		"SET @a = ''; SET @b = (@a := 'NO_BACKSLASH_ESCAPES'), sql_mode = @a",
+		"SET @a = @@sql_mode; SET @b = (@a := 'ANSI'); SET sql_mode = @a",
+		"SET @a = @@sql_mode; SET FOREIGN_KEY_CHECKS = (@a := 'ANSI'); SET sql_mode = @a",
+		// The server skips a comment for a later version.
+		"SET @a = 'ANSI'; /*!90000 SET @a = '' */; SET sql_mode = @a",
+		"SET @a = 'ANSI'; /*!90000 SET @a = @@sql_mode */; SET sql_mode = @a",
+		// SET NAMES assigns no user variable.
+		"SET @SetNAMES = 'ANSI'; SET NAMES utf8mb4; SET sql_mode = @SetNAMES",
+		"SET @SetCharset = 'ANSI'; SET CHARACTER SET utf8mb4; SET sql_mode = @SetCharset",
+		"SET sql_mode = @a; SET @a = 'ANSI'",
+		"SET @a = @@sql_mode; SET @b = @a; SET sql_mode = @b",
+		"SET @a = @@character_set_client; SET sql_mode = @a",
+		"SET @a = @@sql_mode; SET sql_mode = IFNULL(@a, @b)",
 		// The second assignment reads the variable of before the statement.
 		"SET @a = 'ANSI'; SET @a = '', sql_mode = @a",
 		"SET @a = ''; SET @b = (@a := 'ANSI'); SET sql_mode = @a",
 		"SET @a = ''; SET sql_mode = (@a := 'ANSI')",
-		"SET @a = ''; SET @é = 'ANSI'; SET sql_mode = @a",
+		"SET @a = @@sql_mode; SET @é = 'ANSI'; SET sql_mode = @a",
 	}
 	for _, mode := range runtime.MySQLParseModes() {
 		refused = append(refused, "SET sql_mode = '"+mode+"'")

@@ -9,99 +9,125 @@ import (
 	"github.com/moznion/go-sqletch/runtime"
 )
 
-// schemaModes follows the SET statements of the schema inputs, which run on
-// one session. The builder parses every statement under the default sql_mode,
-// and a server with a mode of runtime.MySQLParseModes reads the statements
-// after the SET differently, so sql_mode may only get a value that certainly
-// has none of them.
-type schemaModes struct {
-	// saved holds the ASCII-lowered names of the user variables that certainly
-	// have such a value: a dump saves sql_mode in one and restores it.
-	saved map[string]bool
+// savedModes holds the ASCII-lowered names of the user variables that a schema
+// uses for one thing only: every assignment to one, anywhere in the inputs, is
+// `@v = @@sql_mode`, the way a dump saves the mode it restores later.
+//
+// Whatever runs before a restore, such a variable is then NULL, which the
+// server refuses as a sql_mode, or a mode the session had. So the order of the
+// statements, and whether the server skips one in a version-gated comment,
+// decide nothing, and no value is followed.
+type savedModes map[string]bool
+
+func findSavedModes(stmts []ast.StmtNode) savedModes {
+	saved := savedModes{}
+	assign := func(name string, save bool) {
+		name = dialect.ASCIILower(name)
+		if before, seen := saved[name]; seen {
+			save = save && before
+		}
+		saved[name] = save
+	}
+	for _, stmt := range stmts {
+		s, ok := stmt.(*ast.SetStmt)
+		if !ok {
+			continue
+		}
+		for _, v := range s.Variables {
+			// SET NAMES arrives as an assignment to SetNAMES: that only
+			// takes a name away.
+			if !v.IsSystem {
+				assign(v.Name, isSystemSQLMode(v.Value))
+			}
+		}
+		nested := nestedAssignments{}
+		s.Accept(&nested)
+		for _, name := range nested.names {
+			assign(name, false)
+		}
+	}
+	for name := range saved {
+		// The server compares the names by a collation, in which a letter
+		// outside ASCII can equal one inside: no name is certain then.
+		if !isASCII(name) {
+			return nil
+		}
+	}
+	return saved
 }
 
-// apply takes the effect of one SET statement and reports whether sql_mode
-// certainly keeps the parse of the statements after it.
-func (m *schemaModes) apply(s *ast.SetStmt) bool {
-	ok := true
-	assigned := map[string]bool{}
-	// The server evaluates a variable before the statement assigns it.
+// keepsParse reports whether sql_mode certainly has no mode of
+// runtime.MySQLParseModes after a SET statement. The builder parses every
+// statement under the default sql_mode, and a server with such a mode reads the
+// statements after the SET differently.
+//
+// The accepted values are a closed list: a constant without such a mode, the
+// session's or the server's own sql_mode, and a saved one.
+func (saved savedModes) keepsParse(s *ast.SetStmt) bool {
 	for _, v := range s.Variables {
-		safe := m.safe(v.Value)
-		switch {
-		case !v.IsSystem:
-			assigned[v.Name] = safe
-		case dialect.ASCIILower(v.Name) == "sql_mode":
-			// GLOBAL too: DEFAULT and @@GLOBAL.sql_mode read it later.
-			ok = ok && safe
+		// GLOBAL too: DEFAULT and @@GLOBAL.sql_mode read it later.
+		if v.IsSystem && dialect.ASCIILower(v.Name) == "sql_mode" &&
+			!isConstantMode(v.Value) && !isSystemSQLMode(v.Value) && !saved.restores(v.Value) {
+			return false
 		}
 	}
-	nested := nestedAssignments{}
-	s.Accept(&nested)
-	for _, name := range nested.names {
-		m.assign(name, false)
-	}
-	for _, v := range s.Variables {
-		if !v.IsSystem {
-			m.assign(v.Name, assigned[v.Name])
-		}
-	}
-	return ok
+	return true
 }
 
-// assign records a user variable's value. The server compares the names
-// without case, by a collation: a name outside ASCII can be any saved one.
-func (m *schemaModes) assign(name string, safe bool) {
-	for i := range len(name) {
-		if name[i] >= 0x80 {
-			m.saved = nil
-			return
+// restores reports `@v`, or `IFNULL(@v, 'constant')` as some tools write it.
+func (saved savedModes) restores(e ast.ExprNode) bool {
+	if f, ok := e.(*ast.FuncCallExpr); ok {
+		if f.Schema.O != "" || dialect.ASCIILower(f.FnName.O) != "ifnull" || len(f.Args) != 2 || !isConstantMode(f.Args[1]) {
+			return false
 		}
+		e = f.Args[0]
 	}
-	if m.saved == nil {
-		m.saved = map[string]bool{}
-	}
-	m.saved[dialect.ASCIILower(name)] = safe
+	v, ok := e.(*ast.VariableExpr)
+	return ok && !v.IsSystem && v.Value == nil && saved[dialect.ASCIILower(v.Name)]
 }
 
-// safe reports whether an assigned value, taken as a sql_mode, certainly has
-// no mode that changes the parse.
-func (m *schemaModes) safe(e ast.ExprNode) bool {
+func isSystemSQLMode(e ast.ExprNode) bool {
+	v, ok := e.(*ast.VariableExpr)
+	return ok && v.IsSystem && v.Value == nil && dialect.ASCIILower(v.Name) == "sql_mode"
+}
+
+// isConstantMode reports DEFAULT, 0, and a name or string that has no mode
+// changing the parse.
+func isConstantMode(e ast.ExprNode) bool {
 	switch v := e.(type) {
 	case *ast.DefaultExpr:
 		return true
-	case *ast.VariableExpr:
-		name := dialect.ASCIILower(v.Name)
-		if v.Value != nil {
-			return false
-		}
-		return v.IsSystem && name == "sql_mode" || !v.IsSystem && m.saved[name]
-	case *ast.FuncCallExpr: // some dumps restore IFNULL(@OLD_SQL_MODE, '')
-		return v.Schema.O == "" && dialect.ASCIILower(v.FnName.O) == "ifnull" &&
-			len(v.Args) == 2 && m.safe(v.Args[0]) && m.safe(v.Args[1])
 	case *ast.ColumnNameExpr: // SET sql_mode = ansi
-		return v.Name.Table.O == "" && safeModes(v.Name.Name.O)
+		return v.Name.Table.O == "" && keepingModes(v.Name.Name.O)
 	case ast.ValueExpr:
-		s, ok := v.GetValue().(string)
-		return ok && safeModes(s) || v.GetValue() == int64(0) || v.GetValue() == uint64(0)
+		switch value := v.GetValue().(type) {
+		case string:
+			return keepingModes(value)
+		case int64:
+			return value == 0
+		case uint64:
+			return value == 0
+		}
 	}
 	return false
 }
 
-func safeModes(value string) bool {
+func keepingModes(value string) bool {
+	if !isASCII(value) { // can equal an ASCII name in the server's collation
+		return false
+	}
 	for _, mode := range strings.Split(dialect.ASCIIUpper(value), ",") {
 		// The server ignores trailing spaces. ANSI has four of the modes.
 		mode = strings.TrimRight(mode, " ")
 		if mode == "ANSI" || len(runtime.MySQLParseModesIn(mode)) > 0 {
 			return false
 		}
-		for i := range len(mode) {
-			if mode[i] >= 0x80 { // can equal an ASCII letter in the server's collation
-				return false
-			}
-		}
 	}
 	return true
+}
+
+func isASCII(s string) bool {
+	return !strings.ContainsFunc(s, func(r rune) bool { return r >= 0x80 })
 }
 
 // nestedAssignments collects the variables that := assigns in an expression.
