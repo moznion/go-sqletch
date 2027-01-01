@@ -1299,7 +1299,9 @@ facade assigns locations only when two readings agree:
    `{ OJ … }`, and after a name its partitions and index hints. A word
    that is part of a name (`m.from`, `group.id`, `@from`) or quoted is no
    keyword. A derived table can start with further parentheses
-   (`((SELECT …) UNION …) AS d`) and is skipped whole.
+   (`((SELECT …) UNION …) AS d`) and is skipped whole. In a set
+   operation, the `FROM` of every operand is read, and the name in an
+   operand `TABLE t`.
 2. The result must hold the same table references as the tree: as many of
    them, each with the same qualifier, name and alias. The order is the
    same too, except below a parenthesized `RIGHT JOIN` that TiDB turned

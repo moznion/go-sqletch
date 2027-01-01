@@ -21,7 +21,7 @@ const (
 	refsAfterUsing                   // DELETE FROM t, … USING refs
 	refsAfterUpdate                  // UPDATE refs SET …
 	refsAfterInsert                  // INSERT / REPLACE [INTO] table
-	refsOfSetOp                      // the FROM of every operand
+	refsOfSetOp                      // the FROM of every operand, or its TABLE t
 )
 
 // tableRef is one table reference as the text spells it; name is "" for a
@@ -239,9 +239,10 @@ func (r *refsReader) read(start refsStart) bool {
 	return ok
 }
 
-// setOperation reads the FROM clause of every operand. A '(' where an
-// operand can start opens a parenthesized operand, which the scan enters;
-// any other one is skipped whole, a quantified `> ALL (SELECT …)` too.
+// setOperation reads the FROM clause of every operand, or its `TABLE t`.
+// A '(' where an operand can start opens a parenthesized operand, which
+// the scan enters; any other one is skipped whole, a quantified
+// `> ALL (SELECT …)` too.
 func (r *refsReader) setOperation() bool {
 	operand := true // at the start, after a set operator, inside an operand's '('
 	for i := 0; i < len(r.toks); i++ {
@@ -263,6 +264,17 @@ func (r *refsReader) setOperation() bool {
 			// operand is false already.
 		case "FROM":
 			next, ok := r.references(i + 1)
+			if !ok {
+				return false
+			}
+			operand = false
+			i = next - 1
+		case "TABLE":
+			// The operand `TABLE t`, which has no FROM and no alias.
+			if !operand {
+				continue
+			}
+			next, ok := r.tableName(i + 1)
 			if !ok {
 				return false
 			}
