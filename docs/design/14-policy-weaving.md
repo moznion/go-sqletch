@@ -1300,6 +1300,27 @@ Pinned by `in_operand_conjunct_test.go` and, by execution on SQLite and
 MySQL, by the `@in` entries of `ineffectiveConjuncts`
 (`TestPolicyWeaveNoLeak_Statements_*`).
 
+### 11.19 Text behind a clause construct that can emit nothing
+
+A `@choose` over whole ORDER BY/GROUP BY clauses and an `@order-by` end
+the WHERE, like the keyword they emit. If one can emit nothing (an empty
+`@default`, an `@order-by` without one), the text behind it follows the
+WHERE expression in that shape: the `OR TRUE` in
+`WHERE o.paid @order-by(sort) … @end OR TRUE` belongs to the sort key in
+one shape and to the WHERE in the other. Parentheses cannot scope both.
+The WHERE reader therefore requires that the next token behind such a
+construct ends a WHERE (a clause keyword, LOCK, a further clause
+construct, `;`, or the end of the statement or branch). Otherwise the
+clause is unreadable: Weave refuses the query (SQLETCH125) and Enforce
+credits nothing (SQLETCH124). The same holds for a statement or branch
+without a WHERE, since the one that weaving adds stands in front of the
+construct. Behind a construct that always emits its
+clause, text such as `, o.k` stays legal. The ON reader applies the same
+rule to every construct (`onEndsBefore`).
+
+Pinned by `omissible_clause_test.go` and, by execution, by the last
+entries of `constructCases`.
+
 ## 12. Mandatory acknowledgment (`require_annotation`)
 
 **Status: settled 2026-09-16 (D7).** §6.2 made *disabling* a policy

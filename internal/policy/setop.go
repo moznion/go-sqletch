@@ -388,6 +388,7 @@ func (p *setOpParser) core(d int) {
 			}
 			if ex == nil && e.depth == d && sawFrom && b.whereKwEnd < 0 && b.tailStart < 0 && whereBoundary(e.item) {
 				b.tailStart = e.item.Raw().Start
+				ex = omissibleScan(p.profile, e.item)
 			}
 			b.end = e.item.Raw().End
 			continue

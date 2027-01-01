@@ -235,6 +235,9 @@ type clauseScan struct {
 	segs  [][]conjTok
 	hasOR bool
 	lexOK bool
+	// unreadable says why lexOK is false; empty for a lexing or CASE
+	// problem.
+	unreadable string
 	// start is the absolute offset of the clause's first token; end is
 	// just past its last content token (constructs included). Offsets
 	// are meaningful only on scanned (pre-weave) templates — woven
@@ -294,6 +297,24 @@ func whereBoundary(it template.Item) bool {
 	return false
 }
 
+// canEmitNothing reports whether an ORDER BY/GROUP BY replacement has a
+// shape without text: an @order-by with no key selected and no default
+// clause, or a @choose with an empty @default.
+func canEmitNothing(it template.Item) bool {
+	switch v := it.(type) {
+	case *template.OrderBy:
+		return v.Default == nil || v.Default.Body == ""
+	case *template.Choose:
+		return v.Default != nil && v.Default.Body == ""
+	}
+	return false
+}
+
+// endsWhereText reports whether an undotted keyword directly behind a
+// complete WHERE expression cannot continue it: the clause vocabulary,
+// and MySQL's LOCK IN SHARE MODE.
+func endsWhereText(up string) bool { return tailKeywords[up] || up == "LOCK" }
+
 // exprScan is the depth-aware state machine that collects one WHERE
 // expression into conjunct segments. It is shared by whereClause and the
 // set-operation branch scan (setop.go), so a statement's WHERE and a
@@ -314,6 +335,10 @@ type exprScan struct {
 	// cases tracks CASE … END nesting: inside a CASE nothing splits,
 	// flags OR, or ends the clause (F14).
 	cases caseNest
+	// omissible: an ORDER BY/GROUP BY replacement that can emit nothing
+	// was read. In the shapes where it does, the text behind it follows
+	// the WHERE expression.
+	omissible bool
 }
 
 // newExprScan starts a WHERE expression (the WHERE keyword itself is
@@ -327,12 +352,31 @@ func newExprScan(profile dialect.LexerProfile) *exprScan {
 	}
 }
 
+// omissibleScan starts behind an omissible construct of a statement or
+// core without a WHERE: the one that weaving adds goes in front of the
+// construct, so the text behind it is judged the same way. nil when the
+// item is no such construct.
+func omissibleScan(profile dialect.LexerProfile, it template.Item) *exprScan {
+	if !whereBoundary(it) || !canEmitNothing(it) {
+		return nil
+	}
+	e := newExprScan(profile)
+	e.construct(it)
+	return e
+}
+
 // step consumes one significant token of the expression. depth0 reports
 // whether the token sits at the clause's own paren depth, dotted whether
 // it follows a qualifier `.`. It returns true when the token ENDS the
 // clause (a tail keyword in operator position); such a token is not
 // collected.
 func (e *exprScan) step(tok dialect.Token, up string, abs int, depth0, dotted bool) bool {
+	if e.omissible {
+		if !depth0 || dotted || !endsWhereText(up) {
+			e.goesOn()
+		}
+		return true
+	}
 	if depth0 && tok.Kind == dialect.KindIdent && !dotted {
 		e.cases.ident(up, e.expectOperand)
 	}
@@ -370,14 +414,27 @@ func (e *exprScan) step(tok dialect.Token, up string, abs int, depth0, dotted bo
 	return false
 }
 
+// goesOn records that the text behind an omissible construct continues
+// the WHERE expression: an `OR TRUE` there belongs to the ORDER BY in one
+// shape and to the WHERE in another, and no conjunct can scope both.
+func (e *exprScan) goesOn() {
+	e.col.cs.lexOK = false
+	e.col.cs.unreadable = "it goes on after a @choose or @order-by that can emit nothing"
+}
+
 // construct consumes a construct item met inside the expression. It
-// returns true when the item ends the clause (an ORDER BY/GROUP BY
-// replacement); a conjunct-slot construct is clause content and brings
-// its own AND, so the segment before it is complete. `@in` is neither:
+// returns true when the item ends the clause: an ORDER BY/GROUP BY
+// replacement does, but the text behind one that can emit nothing has to
+// be looked at first. A conjunct-slot construct is clause content and
+// brings its own AND, so the segment before it is complete. `@in` is neither:
 // it is an infix operator, whose left operand is the text before it and
 // whose expression the text after it continues. It joins the segment as
 // a token without text, which no token of a policy conjunct equals.
 func (e *exprScan) construct(it template.Item) bool {
+	if e.omissible && !whereBoundary(it) {
+		e.goesOn()
+		return true
+	}
 	if e.cases.inCase() {
 		// A construct inside a CASE arm: the arm's extent is no longer
 		// lexically knowable — fail closed.
@@ -390,7 +447,8 @@ func (e *exprScan) construct(it template.Item) bool {
 	}
 	e.expectOperand = false
 	if whereBoundary(it) {
-		return true
+		e.omissible = canEmitNothing(it)
+		return !e.omissible
 	}
 	e.col.cs.end = it.Raw().End
 	return false
@@ -428,7 +486,13 @@ func whereClause(profile dialect.LexerProfile, q *template.QueryTemplate) clause
 		s, isSkel := it.(*template.Skeleton)
 		if !isSkel {
 			prevDot = false
-			if ex != nil && ex.construct(it) {
+			if ex == nil {
+				// Only where the woven WHERE lands: behind a GROUP BY or
+				// HAVING the text joins that clause instead.
+				if it.Raw().Start == q.TailStart {
+					ex = omissibleScan(profile, it)
+				}
+			} else if ex.construct(it) {
 				return ex.result()
 			}
 			continue

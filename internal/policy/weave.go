@@ -975,7 +975,12 @@ func (w *weaver) applyActive(p *Policy, a applicability, over []string) (*WovenP
 		whereTargets = a.topOcc
 	}
 	for _, r := range whereTargets {
-		if !w.whereScan(r.branch).lexOK {
+		where := w.whereScan(r.branch)
+		if where.unreadable != "" {
+			return fail(w.unweavable(p, w.relSpan(r.RelRef),
+				fmt.Sprintf("the end of the WHERE clause cannot be determined: %s, so the text there can undo the policy's conjunct", where.unreadable)))
+		}
+		if !where.lexOK {
 			return fail(w.unweavable(p, w.relSpan(r.RelRef),
 				"the WHERE clause's CASE … END nesting could not be read (an unbalanced CASE, a CASE arm keyword outside a CASE, or a construct inside a CASE arm), so its top-level conjuncts are unknown"))
 		}
