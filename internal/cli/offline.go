@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 
 	"github.com/moznion/go-sqletch/internal/ast"
@@ -580,6 +581,32 @@ func loadDescs(drv driver, store *cache.Store, fp, slug, query string, rs []ast.
 	return descs, true
 }
 
+// appendOtherBodies adds R3's and R2's findings in the @choose cases and
+// @default bodies that the maximal rendering does not hold. Each is in
+// one other rendering, which is checked whole, so what it shares with the
+// maximal one is found again and dropped. The other rules of
+// CheckResolved do not ask for a guard: the oracle has accepted the
+// rendering with every guard on, and that answers them.
+func appendOtherBodies(diags []diagnostics.Diagnostic, drv driver, q *template.QueryTemplate, rs []ast.Rendering,
+	cat *cache.Catalog) ([]diagnostics.Diagnostic, error) {
+
+	for _, r := range rs[1:] {
+		if r.Kind != ast.RenderCase && r.Kind != ast.RenderOrderDefault {
+			continue
+		}
+		tree, err := drv.frontend.Parse(r.SQL)
+		if err != nil {
+			return nil, fmt.Errorf("internal: rendering re-parse: %w", err)
+		}
+		for _, d := range rules.CheckResolved(drv.profile, q, r, tree, cat) {
+			if (d.Code == diagnostics.CodeScopeViolation || d.Code == diagnostics.CodeStarExpansion) && !slices.Contains(diags, d) {
+				diags = append(diags, d)
+			}
+		}
+	}
+	return diags, nil
+}
+
 // resolvedChecks is the catalog-dependent pass shared by pipeline.Run
 // and the OfflineChecker: R3/R2/planner-sensitivity (CheckResolved),
 // policy enforcement (SQLETCH124/126 — so violations appear live in
@@ -599,6 +626,9 @@ func resolvedChecks(drv driver, dialectName string, pols []policy.Policy, q *tem
 	}
 	var diags []diagnostics.Diagnostic
 	diags = append(diags, rules.CheckResolved(drv.profile, q, rs[0], tree, cat)...)
+	if diags, err = appendOtherBodies(diags, drv, q, rs, cat); err != nil {
+		return nil, nil, err
+	}
 	diags = append(diags, policy.EnforceWithRelations(drv.profile, drv.frontend, pols, q, tree, rs[0], rel)...)
 	diags = append(diags, directiveHygieneDiags(q, descs[0])...)
 	paramTypes := map[string]dialect.TypeRef{}

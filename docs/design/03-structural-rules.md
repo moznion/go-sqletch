@@ -90,7 +90,12 @@ documented in 08.
 
 ## 6. R3 — resolution-based guarded scope (catalog-dependent)
 
-The heart of this phase. Needs a *reference resolver* over the maximal
+The maximal rendering holds the first case of each `@choose` and the keys
+of each `@order-by`. The other cases and the `@default` bodies are in one
+other rendering each, so `cli.resolvedChecks` runs R3 and R2's star check
+on those too (`appendOtherBodies`) and drops what it has reported already.
+
+The heart of this phase. Needs a *reference resolver* over a rendering's
 tree:
 
 ```go

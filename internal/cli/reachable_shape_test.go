@@ -229,6 +229,11 @@ func checkShapeCases(t *testing.T, l *shapeLab) {
 			if len(diags) == 0 || slices.ContainsFunc(diags, func(d diagnostics.Diagnostic) bool { return d.Code != tc.code }) {
 				t.Errorf("want only %s, got %+v\n%s", tc.code, diags, src)
 			}
+			for i, d := range diags {
+				if slices.Contains(diags[:i], d) {
+					t.Errorf("reported twice: %+v\n%s", d, src)
+				}
+			}
 		})
 	}
 }
@@ -708,5 +713,39 @@ var shapeCases = []shapeCase{
 	{
 		name: "UPDATE without an optional relation, RETURNING *", dialects: []string{"postgres", "sqlite"},
 		src: "UPDATE sh_docs AS d SET org_id = 1 FROM sh_members AS m WHERE d.id = :id RETURNING *",
+	},
+	// Bodies that only another rendering than the maximal one has.
+	{
+		name: "a later @choose case reads the optional relation", dialects: shapeAll, code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\n@choose(sort)\n@case(id)\nORDER BY d.id\n@case(tag)\nORDER BY t.label\n@end",
+	},
+	{
+		name: "the @default of a @choose reads the optional relation", dialects: shapeAll, code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\n@choose(sort)\n@case(id)\nORDER BY d.id\n@default\nORDER BY t.label\n@end",
+	},
+	{
+		name: "the @default of an @order-by reads the optional relation", dialects: shapeAll, code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\n@order-by(sort)\n@key(id) d.id\n@default ORDER BY t.label\n@end",
+	},
+	{
+		name: "a later projection case reads the optional relation", dialects: shapeAll, code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id,\n@choose(pick)\n@case(org)\nd.org_id\n@case(tag)\nt.label\n@end AS v\nFROM sh_docs AS d\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nORDER BY d.id",
+	},
+	{
+		name: "two cases and the @default read the optional relation", dialects: shapeAll, code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\n@choose(sort)\n@case(a)\nORDER BY t.label\n@case(b)\nORDER BY t.label, d.id\n@default\nORDER BY t.id\n@end",
+	},
+	{
+		name: "every case reads the skeleton", dialects: shapeAll,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\n@choose(sort)\n@case(id)\nORDER BY d.id\n@case(org)\nORDER BY d.org_id\n@default\nORDER BY org_id, d.id\n@end",
+	},
+	{
+		name: "a later case orders by a merged column", dialects: shapeAll,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nLEFT JOIN sh_members AS m USING (org_id)\n@endif\nWHERE TRUE\n@if-present(tag)\nAND m.user_id = :tag\n@endif\n@choose(sort)\n@case(id)\nORDER BY d.id\n@case(org)\nORDER BY org_id\n@end",
+	},
+	{
+		name: "a reference beside the cases is reported once", dialects: shapeAll, code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\n" +
+			"WHERE t.id > 0\n@choose(sort)\n@case(id)\nORDER BY d.id\n@case(org)\nORDER BY d.org_id\n@end",
 	},
 }
