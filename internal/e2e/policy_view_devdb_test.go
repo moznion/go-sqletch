@@ -326,7 +326,8 @@ CREATE VIEW all_audit_v AS SELECT id, action FROM all_audit;
 func TestMySQLPolicyMergeTableColumns(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
-	conn, _ := acquireMySQL(t)
+	// A schema without the tables below: the common one has an audit_logs.
+	conn, _ := acquireMySQLWithSchema(t, "CREATE TABLE unrelated (id BIGINT);")
 	dsn, cleanup, err := devdb.AcquireMySQLDSN(ctx, devdb.Config{
 		DSN: os.Getenv("SQLETCH_TEST_MYSQL_DSN"), AllowDestructive: true, ServerVersion: "8.4",
 	})
@@ -344,12 +345,15 @@ func TestMySQLPolicyMergeTableColumns(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			merge := "CREATE TABLE all_audit (" + tc.columns + ") ENGINE=MERGE UNION=(audit_logs)"
-			for _, s := range []string{member, merge, "INSERT INTO audit_logs (tenant_id, account_id) VALUES (1, 2), (2, 1)"} {
+			for _, s := range []string{
+				// What a generate run before left in a shared database.
+				"DROP VIEW IF EXISTS audit_v", "DROP TABLE IF EXISTS all_audit, audit_logs",
+				member, merge, "INSERT INTO audit_logs (tenant_id, account_id) VALUES (1, 2), (2, 1)",
+			} {
 				if _, err := conn.Execute(s); err != nil {
 					t.Fatalf("%s: %v", s, err)
 				}
 			}
-			defer func() { _, _ = conn.Execute("DROP TABLE all_audit, audit_logs") }()
 			deleted, err := conn.Execute("DELETE FROM all_audit WHERE tenant_id = 1")
 			if err != nil {
 				t.Fatal(err)
@@ -362,6 +366,9 @@ func TestMySQLPolicyMergeTableColumns(t *testing.T) {
 			defer left.Close()
 			kept, err := left.GetInt(0, 0)
 			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := conn.Execute("DROP TABLE all_audit, audit_logs"); err != nil {
 				t.Fatal(err)
 			}
 			if leaks := kept != 2; leaks != tc.leaks {
