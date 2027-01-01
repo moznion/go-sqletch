@@ -25,8 +25,8 @@ func TestBuildCatalogSQLMode(t *testing.T) {
 		"SET sql_mode = @@GLOBAL.sql_mode",
 		"SET @OLD_SQL_MODE=@@SQL_MODE, SQL_MODE='NO_AUTO_VALUE_ON_ZERO'; SET SQL_MODE=@old_sql_mode",
 		"SET @a = @@SESSION.sql_mode; SET sql_mode = ''; SET sql_mode = @a; SET @A = @@sql_mode; SET sql_mode = @a",
-		// The server skips the save, and refuses the NULL it then restores.
-		"/*!90000 SET @a = @@sql_mode */; SET sql_mode = @a",
+		"SET sql_mode = '' /*!90000 'NO_BACKSLASH_ESCAPES' */",
+		"SET @a = @@sql_mode /*!90000 , @a = 'ANSI' */; SET sql_mode = @a",
 		"/*!40101 SET @OLD_SQL_MODE=@@SQL_MODE */; /*!40101 SET SQL_MODE=IFNULL(@OLD_SQL_MODE, '') */",
 		"SET @mode = 'ANSI'",
 		"SET @sql_mode = 'ANSI'",
@@ -55,6 +55,11 @@ func TestBuildCatalogSQLMode(t *testing.T) {
 		"SET @a = @@sql_mode; SET @b = (@a := 'ANSI'); SET sql_mode = @a",
 		"SET @a = @@sql_mode; SET FOREIGN_KEY_CHECKS = (@a := 'ANSI'); SET sql_mode = @a",
 		// The server skips a comment for a later version.
+		"SET sql_mode='NO_BACKSLASH_ESCAPES' /*!90000 'X' */",
+		"SET sql_mode='NO_BACKSLASH_ESCAPES' /*T! 'X' */",
+		"SET sql_mode='NO_BACKSLASH' /*!80000 '_ESCAPES' */",
+		"SET @a = @@sql_mode /*!80000 , @a = 'ANSI' */; SET sql_mode = @a",
+		"/*!90000 SET @a = @@sql_mode */; SET sql_mode = @a",
 		"SET @a = 'ANSI'; /*!90000 SET @a = '' */; SET sql_mode = @a",
 		"SET @a = 'ANSI'; /*!90000 SET @a = @@sql_mode */; SET sql_mode = @a",
 		// SET NAMES assigns no user variable.
@@ -78,7 +83,7 @@ func TestBuildCatalogSQLMode(t *testing.T) {
 		_, err := BuildCatalog([]cache.SchemaFile{
 			{Path: "a.sql", Content: []byte("CREATE TABLE t (a INT);\n" + set + ";")},
 			{Path: "b.sql", Content: []byte(modeDependentDDL)},
-		})
+		}, "8.4")
 		ue, ok := errors.AsType[*UnsupportedDDLError](err)
 		if !ok || !strings.Contains(ue.Msg, "sql_mode") || ue.File != "a.sql" || ue.Pos == 0 {
 			t.Errorf("%s: error = %v, want a refusal of the SET", set, err)

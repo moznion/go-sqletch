@@ -106,6 +106,9 @@ Rules:
 - SQL comments are legal anywhere the dialect allows them and are
   **preserved verbatim** in the composed SQL — including the `-- @param`
   and `-- @column` directives ([type annotations](03-annotations.md)).
+  On MySQL, `/*! … */` and `/*T! … */` are refused (`SQLETCH001`): the
+  server executes the content of the first, and the parser sqletch uses
+  reads the content of the second as SQL, which the server does not.
 
 ---
 

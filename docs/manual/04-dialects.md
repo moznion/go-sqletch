@@ -105,6 +105,10 @@ The discipline, relative to the server backend:
   refused (`SQLETCH215`), and so is a `SET sql_mode` that changes how MySQL
   parses (`ANSI_QUOTES`, `NO_BACKSLASH_ESCAPES`, …) or that is computed or taken from a variable other than a saved `@@sql_mode` — consolidate migrations into a
   dump, or use the server backend.
+  A comment `/*!NNNNN … */` takes effect
+  when `server_version` has reached that version; when a short
+  `server_version` leaves it open (`80410` against `"8.4"`), it is
+  refused too.
 - **Expression result columns** (`count(*)`, arithmetic, `concat`)
   need an `AS` alias *and* a `-- @column alias: type` annotation
   (`SQLETCH214` otherwise). Direct column references are typed from

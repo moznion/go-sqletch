@@ -56,22 +56,31 @@ func (e *UnsupportedDDLError) Error() string {
 //
 // v1 subset: CREATE TABLE, DROP TABLE, and SET statements that do not change
 // how the server parses the others (savedModes).
-func BuildCatalog(schema []cache.SchemaFile) (*cache.Catalog, error) {
+//
+// serverVersion is the pinned version: it decides which executable
+// comments (`/*!NNNNN … */`) take effect.
+func BuildCatalog(schema []cache.SchemaFile, serverVersion string) (*cache.Catalog, error) {
 	tables := map[string]*cache.Table{}
 	var database oneDatabase
 	type parsed struct {
-		stmts []ast.StmtNode
-		err   error
+		content string
+		stmts   []ast.StmtNode
+		err     error
 	}
 	files := make([]parsed, len(schema))
 	var all []ast.StmtNode
 	for i, f := range schema {
-		files[i].stmts, files[i].err = parseSQL(string(f.Content))
+		content, err := serverComments(f.Path, string(f.Content), serverVersion)
+		if err != nil {
+			return nil, err
+		}
+		files[i].content = content
+		files[i].stmts, files[i].err = parseSQL(content)
 		all = append(all, files[i].stmts...)
 	}
 	saved := findSavedModes(all)
 	for i, f := range schema {
-		content := string(f.Content)
+		content := files[i].content
 		stmts, err := files[i].stmts, files[i].err
 		if err != nil {
 			pos := 0

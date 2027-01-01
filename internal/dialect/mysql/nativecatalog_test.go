@@ -10,7 +10,7 @@ import (
 
 func buildOne(t *testing.T, ddl string) *cache.Catalog {
 	t.Helper()
-	cat, err := BuildCatalog([]cache.SchemaFile{{Path: "s.sql", Content: []byte(ddl)}})
+	cat, err := BuildCatalog([]cache.SchemaFile{{Path: "s.sql", Content: []byte(ddl)}}, "8.4")
 	if err != nil {
 		t.Fatalf("BuildCatalog: %v", err)
 	}
@@ -136,7 +136,7 @@ func TestBuildCatalogOtherTablesOfOneName(t *testing.T) {
 		"CREATE TABLE archive.users (email VARCHAR(255) NOT NULL);",
 		"DROP TEMPORARY TABLE users;",
 	} {
-		_, err := BuildCatalog([]cache.SchemaFile{{Path: "s.sql", Content: []byte(users + ddl)}})
+		_, err := BuildCatalog([]cache.SchemaFile{{Path: "s.sql", Content: []byte(users + ddl)}}, "8.4")
 		if ue, ok := errors.AsType[*UnsupportedDDLError](err); !ok || ue.Pos < len(users)-1 {
 			t.Errorf("%s: error = %v, want a refusal of the later statement", ddl, err)
 		}
@@ -161,7 +161,7 @@ func TestBuildCatalogRejections(t *testing.T) {
 		{"unparsable", "CREATE TABLE t (id BIGINT;", "unparsable"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := BuildCatalog([]cache.SchemaFile{{Path: "s.sql", Content: []byte(tt.ddl)}})
+			_, err := BuildCatalog([]cache.SchemaFile{{Path: "s.sql", Content: []byte(tt.ddl)}}, "8.4")
 			if err == nil {
 				t.Fatal("want an UnsupportedDDLError")
 			}

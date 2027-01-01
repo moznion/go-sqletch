@@ -443,6 +443,11 @@ var hiddenReadsPostgres = []string{
 
 // hiddenReadsMySQL adds MySQL-only positions and spellings.
 var hiddenReadsMySQL = []string{
+	// The TiDB parser reads the content of /*T! … */ as SQL, where it can
+	// open a string over the text that the server executes.
+	"SELECT a.id AS n, 'x' AS s0 FROM acc AS a /*T! WHERE ' */ UNION ALL SELECT h.id, h.secret FROM orders AS h /* ' */",
+	"SELECT h.id AS n, h.secret AS s0 FROM orders AS h WHERE h.v = 1 /*T! AND ' */ UNION ALL SELECT h.id, h.secret FROM orders AS h /* ' */",
+	"SELECT a.id AS n, 'x' AS s0 FROM acc AS a /*T![clustered_index] WHERE ' */ UNION ALL SELECT h.id, h.secret FROM orders AS h /* ' */",
 	"SELECT h.secret AS s0 FROM orders AS h USE INDEX (PRIMARY)",
 	"SELECT h.secret AS s0 FROM orders AS h FORCE INDEX FOR ORDER BY (PRIMARY) WHERE h.k = 1 OR h.v = 1",
 	"SELECT h.secret AS s0 FROM orders h IGNORE INDEX (PRIMARY), acc AS a",
