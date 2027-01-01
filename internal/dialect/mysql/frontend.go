@@ -662,34 +662,55 @@ func collectDerived(node ast.ResultSetNode, nullable bool, out *[]dialect.SubRel
 }
 
 func (t *tree) MergedColumns() (using []string, natural bool) {
-	var walk func(ast.ResultSetNode)
-	walk = func(node ast.ResultSetNode) {
+	return dialect.MergedNames(t.MergingJoins())
+}
+
+func (t *tree) MergingJoins() []dialect.MergingJoin {
+	var out []dialect.MergingJoin
+	count := func(node ast.ResultSetNode) int {
+		var rels []dialect.RelRef
+		collectJoin(node, dialect.JoinBase, false, &rels)
+		return len(rels)
+	}
+	var walk func(node ast.ResultSetNode, from int)
+	walk = func(node ast.ResultSetNode, from int) {
+		if ts, ok := node.(*ast.TableSource); ok {
+			node, _ = ts.Source.(*ast.Join)
+		}
 		j, ok := node.(*ast.Join) // parenthesized or not
-		if !ok {
+		if !ok || j == nil {
 			return
 		}
-		natural = natural || j.NaturalJoin
-		for _, c := range j.Using {
-			using = append(using, c.Name.O)
+		left := count(j.Left)
+		if j.NaturalJoin || len(j.Using) > 0 {
+			mj := dialect.MergingJoin{
+				Natural: j.NaturalJoin,
+				Left:    dialect.IndexRange(from, left),
+				Right:   dialect.IndexRange(from+left, count(j.Right)),
+			}
+			for _, c := range j.Using {
+				mj.Using = append(mj.Using, c.Name.O)
+			}
+			out = append(out, mj)
 		}
-		walk(j.Left)
-		walk(j.Right)
+		walk(j.Left, from)
+		walk(j.Right, from+left)
 	}
 	switch s := t.first().(type) {
 	case *ast.SelectStmt:
 		if s.From != nil {
-			walk(s.From.TableRefs)
+			walk(s.From.TableRefs, 0)
 		}
 	case *ast.UpdateStmt:
 		if s.TableRefs != nil {
-			walk(s.TableRefs.TableRefs)
+			walk(s.TableRefs.TableRefs, 0)
 		}
 	case *ast.DeleteStmt:
 		if s.TableRefs != nil {
-			walk(s.TableRefs.TableRefs)
+			walk(s.TableRefs.TableRefs, 0)
 		}
 	}
-	return using, natural
+	return out
 }
 
 // StarMerges reports how the FROM joins merge a star's columns. MySQL puts

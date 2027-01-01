@@ -252,6 +252,22 @@ func JoinQualIsTrailing(profile LexerProfile) bool {
 	return ok && p.TrailingJoinQual()
 }
 
+// FirstColumnMerges is implemented by lexer profiles whose engine takes
+// the left column of a USING or NATURAL join from the first relation that
+// has the name (SQLite). PostgreSQL and MySQL refuse the statement when
+// two relations have it that no earlier join merged, so they leave it
+// unimplemented.
+type FirstColumnMerges interface {
+	FirstColumnMerges() bool
+}
+
+// MergesFirstColumn reports whether profile's engine has the
+// FirstColumnMerges property.
+func MergesFirstColumn(profile LexerProfile) bool {
+	p, ok := profile.(FirstColumnMerges)
+	return ok && p.FirstColumnMerges()
+}
+
 // ReservedClauseKeywords is implemented by lexer profiles to say which
 // words that can follow a WHERE or ON expression (GROUP, ORDER, LIMIT,
 // SET, …) are reserved, i.e. never an unquoted column. Such a word ends

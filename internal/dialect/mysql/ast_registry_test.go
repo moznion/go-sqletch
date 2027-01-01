@@ -311,7 +311,7 @@ var columnNameFields = map[string]columnNameField{
 	"InsertStmt.Columns": {sql: "INSERT INTO g (secret) VALUES (1)", why: "names the written table's own columns"},
 	"Join.Using": {
 		sql: "SELECT 1 FROM u JOIN g USING (secret)",
-		why: "gap: a column reference R3 does not see",
+		why: "R3 reads it from MergingJoins",
 	},
 	"MatchAgainst.ColumnNames": {
 		sql: "SELECT 1 FROM g WHERE MATCH(secret) AGAINST ('x')",

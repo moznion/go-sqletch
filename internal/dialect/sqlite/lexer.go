@@ -16,6 +16,7 @@ var (
 	_ dialect.CaseInsensitiveIdents  = Profile{}
 	_ dialect.IdentFolds             = Profile{}
 	_ dialect.TrailingJoinQual       = Profile{}
+	_ dialect.FirstColumnMerges      = Profile{}
 	_ dialect.ReservedClauseKeywords = Profile{}
 )
 
@@ -53,6 +54,10 @@ func (Profile) FoldRelationMust(name string) string { return dialect.ASCIILower(
 // left-associative with an optional qualification after each operand:
 // `a LEFT JOIN b JOIN c ON p` is `(a LEFT JOIN b) JOIN c ON p`.
 func (Profile) TrailingJoinQual() bool { return true }
+
+// FirstColumnMerges reports that `a JOIN b JOIN c USING (k)` compares
+// a.k even when b has a k too.
+func (Profile) FirstColumnMerges() bool { return true }
 
 // InEmptySQL is the arity-0 @in emission (FALSE even for NULL
 // operands; SQLite allows a FROM-less SELECT with WHERE).

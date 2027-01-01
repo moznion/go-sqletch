@@ -1350,7 +1350,8 @@ Anchoring (rule R6):
   result columns (no `SELECT *` over an optional join; optional joins
   are INNER/LEFT only).
 - **No dangling references** (R3): referring to an optional join's
-  columns requires sharing its guard.
+  columns requires sharing its guard. A `USING` or `NATURAL` join after
+  it counts as a reference when it takes a column from it.
 - **Closed choice** (R4): cases, keys, and predicates are fixed at
   compile time — nothing arbitrary can be injected through them.
 - **No nesting** (R5), **anchors** (R6), **INSERT pairing** (R7),

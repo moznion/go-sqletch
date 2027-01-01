@@ -519,6 +519,10 @@ type Tree interface {
 	// reference to a merged column reads the value of the join, not a
 	// column of one relation (design 05 §3a).
 	MergedColumns() (using []string, natural bool)
+	// MergingJoins returns the joins of the statement's own FROM clause
+	// that MergedColumns speaks of, outer joins before the ones inside
+	// them.
+	MergingJoins() []MergingJoin
 	// ValueTargets reports every direct value position (design 20 §3.1)
 	// of the statement: a placeholder that is the whole value of an
 	// INSERT VALUES item paired with an explicit column list, or of a
@@ -529,6 +533,34 @@ type Tree interface {
 	// over-report: an unlisted position keeps its parameter a plain
 	// value, while a wrongly listed one could make it nullable.
 	ValueTargets() []ValueTarget
+}
+
+// MergingJoin is a join whose condition is a list of column names: USING,
+// or the common columns of a NATURAL join, which the tree does not say.
+// Left and Right are the indexes in Relations() of the relations on its
+// two sides, in text order.
+type MergingJoin struct {
+	Natural     bool
+	Using       []string
+	Left, Right []int
+}
+
+// MergedNames is Tree.MergedColumns over the joins MergingJoins returns.
+func MergedNames(joins []MergingJoin) (using []string, natural bool) {
+	for _, j := range joins {
+		using = append(using, j.Using...)
+		natural = natural || j.Natural
+	}
+	return using, natural
+}
+
+// IndexRange returns from, from+1, … (n values), for MergingJoin.
+func IndexRange(from, n int) []int {
+	out := make([]int, n)
+	for i := range out {
+		out[i] = from + i
+	}
+	return out
 }
 
 // NestedDML is one data-modifying statement nested inside the parsed

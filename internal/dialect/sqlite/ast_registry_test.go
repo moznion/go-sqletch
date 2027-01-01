@@ -40,9 +40,6 @@ const (
 	// statusRefused: the engine rejects every statement that has what the
 	// walker would have to report in the field, so none is ever generated.
 	statusRefused
-	// statusGap: the walker misses a name it would have to report. The
-	// entry records the consequence and fails once the walker reports it.
-	statusGap
 )
 
 type fieldRule struct {
@@ -56,8 +53,6 @@ type fieldRule struct {
 var walked = fieldRule{status: statusWalked}
 
 func ignored(why string) fieldRule { return fieldRule{status: statusIgnored, why: why} }
-
-func gap(why string) fieldRule { return fieldRule{status: statusGap, why: why} }
 
 func refused(sql, engineErr, why string) fieldRule {
 	return fieldRule{status: statusRefused, sql: sql, engineErr: engineErr, why: why}
@@ -183,7 +178,7 @@ var astFieldRules = map[string]walkerRules{
 		"a conflict target must equal an index of the target table, and an index cannot contain a subquery"), columnRefs: ignored("names the INSERT target's own index columns; an INSERT has no optional join a guard could cover")},
 	"UpsertClause.UpdateWhereExpr":   both(walked),
 	"UpsertClause.WhereExpr":         both(walked),
-	"UsingConstraint.Columns":        {deepTables: ignored("names columns of the joined relations"), columnRefs: gap("join columns are column references, but ColumnRefs does not report them: R3 cannot see `JOIN c USING (k)` bind k to an optional join")},
+	"UsingConstraint.Columns":        {deepTables: ignored("names columns of the joined relations"), columnRefs: ignored("R3 reads them from MergingJoins")},
 	"Window.Definition":              both(walked),
 	"Window.Name":                    both(ignored("declares a window name")),
 	"WindowDefinition.Base":          both(ignored("a window name; its definition is SelectStatement.Windows")),

@@ -45,6 +45,13 @@ func shapeSchema(d string) []string {
 		"CREATE TABLE sh_docs (id INTEGER NOT NULL PRIMARY KEY, org_id INTEGER NOT NULL)",
 		"CREATE TABLE sh_tags (id INTEGER NOT NULL PRIMARY KEY, doc_id INTEGER NOT NULL, label INTEGER NOT NULL)",
 		"CREATE TABLE sh_members (org_id INTEGER NOT NULL, user_id INTEGER NOT NULL)",
+		// tenant_id and zone are in these three tables only.
+		"CREATE TABLE sh_orgs (oid INTEGER NOT NULL, tenant_id INTEGER NOT NULL)",
+		"CREATE TABLE sh_files (fid INTEGER NOT NULL, tenant_id INTEGER NOT NULL)",
+		"CREATE TABLE sh_zones (zid INTEGER NOT NULL, zone INTEGER NOT NULL)",
+		"INSERT INTO sh_orgs (oid, tenant_id) VALUES (1, 1), (2, 2)",
+		"INSERT INTO sh_files (fid, tenant_id) VALUES (10, 1), (20, 2)",
+		"INSERT INTO sh_zones (zid, zone) VALUES (1, 1)",
 		"INSERT INTO sh_docs (id, org_id) VALUES (1, 1), (2, 1), (3, 2)",
 		"INSERT INTO sh_tags (id, doc_id, label) VALUES (1, 1, 1), (2, 3, 1)",
 		"INSERT INTO sh_members (org_id, user_id) VALUES (1, 1), (2, 2)",
@@ -57,6 +64,7 @@ func shapeSchema(d string) []string {
 	if d == "sqlite" {
 		out = append(out, `ALTER TABLE sh_kw ADD COLUMN "like" INTEGER`)
 		out = append(out, "CREATE INDEX "+left+" ON sh_docs (org_id)")
+		out = append(out, "CREATE TABLE sh_gen (gid INTEGER NOT NULL, zone INTEGER GENERATED ALWAYS AS (gid) VIRTUAL)")
 	}
 	if d == "postgres" {
 		out = append(out,
@@ -297,8 +305,8 @@ var shapeCases = []shapeCase{
 	},
 	{
 		name: "USING and NATURAL inside the block", dialects: []string{"sqlite"},
-		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nJOIN sh_tags AS t USING (id)\n@endif\n@if-present(tag_b)\nNATURAL JOIN sh_tags AS t2\n@endif\n" +
-			"WHERE TRUE\n@if-present(tag)\nAND t.label = :tag\n@endif\n@if-present(tag_b)\nAND t2.label = :tag_b\n@endif\nORDER BY d.id",
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nJOIN sh_tags AS t USING (id)\n@endif\n@if-present(tag_b)\nNATURAL JOIN sh_docs AS d2\n@endif\n" +
+			"WHERE TRUE\n@if-present(tag)\nAND t.label = :tag\n@endif\n@if-present(tag_b)\nAND d2.org_id = :tag_b\n@endif\nORDER BY d.id",
 	},
 	// Names spelled like a join keyword, and every form of a guarded join.
 	{
@@ -374,5 +382,118 @@ var shapeCases = []shapeCase{
 	{
 		name: "a hint word that is an alias", dialects: []string{"postgres", "sqlite"}, code: diagnostics.CodeNodeIncomplete,
 		src: "SELECT count(*) AS n FROM sh_docs\n@if-present(tag)\nforce JOIN sh_tags AS t ON t.doc_id = force.id AND t.label = :tag\n@endif\nWHERE force.id > 0",
+	},
+	// USING and NATURAL take their left column from whatever relation has
+	// it: with the optional one gone, the condition is another one.
+	{
+		name: "NATURAL JOIN over a column of the optional relation", dialects: shapeAll, code: diagnostics.CodeScopeViolation,
+		src: "SELECT f.fid FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\n" +
+			"NATURAL JOIN sh_files AS f\nWHERE d.id = :id\nORDER BY f.fid",
+		means: "SELECT fid FROM sh_files WHERE tenant_id = 1 ORDER BY fid",
+	},
+	{
+		name: "USING a column of the optional relation", dialects: shapeAll, code: diagnostics.CodeScopeViolation,
+		src: "SELECT f.fid FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\n" +
+			"JOIN sh_files AS f USING (tenant_id)\nWHERE d.id = :id\nORDER BY f.fid",
+	},
+	{
+		// SQLite takes the first relation that has the column, without an
+		// ambiguity error.
+		name: "USING a column of the optional relation and a later one", dialects: []string{"sqlite"}, code: diagnostics.CodeScopeViolation,
+		src: "SELECT f.fid FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\n" +
+			"JOIN sh_files AS e ON e.fid = 20\nJOIN sh_files AS f USING (tenant_id)\nWHERE d.id = :id\nORDER BY f.fid",
+		means: "SELECT fid FROM sh_files WHERE tenant_id = 1 ORDER BY fid",
+	},
+	{
+		name: "USING under another guard", dialects: []string{"mysql", "sqlite"}, code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\n" +
+			"@if-present(fid)\nJOIN sh_files AS f USING (tenant_id)\n@endif\nWHERE TRUE\n@if-present(fid)\nAND f.fid = :fid\n@endif\nORDER BY d.id",
+	},
+	{
+		name: "USING under the same guard", dialects: []string{"mysql", "sqlite"},
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\n" +
+			"@if-present(org)\nJOIN sh_files AS f USING (tenant_id)\n@endif\nORDER BY d.id",
+	},
+	{
+		name: "USING and NATURAL over columns of the skeleton", dialects: shapeAll,
+		src: "SELECT f.fid FROM sh_orgs AS o JOIN sh_files AS f USING (tenant_id)\n@if-present(tag)\nJOIN sh_tags AS t ON t.label = :tag\n@endif\n" +
+			"NATURAL JOIN sh_files AS f2\nJOIN sh_orgs AS o2 USING (tenant_id)\nORDER BY f.fid",
+	},
+	{
+		name: "NATURAL JOIN that shares no column with the optional join", dialects: shapeAll,
+		src: "SELECT f.fid FROM sh_orgs AS o\n@if-present(tag)\nJOIN sh_tags AS t ON t.label = :tag\n@endif\nNATURAL JOIN sh_files AS f\nORDER BY f.fid",
+	},
+	{
+		// table_info, the source of the catalog, leaves the column out.
+		name: "USING a generated column of the optional relation", dialects: []string{"sqlite"}, code: diagnostics.CodeScopeViolation,
+		src: "SELECT z.zid FROM sh_docs AS d\n@if-present(org)\nJOIN sh_gen AS g ON g.gid = d.id AND g.gid = :org\n@endif\n" +
+			"JOIN sh_zones AS z USING (zone)\nORDER BY z.zid",
+	},
+	{
+		name: "a USING column of the skeleton that the optional join merges too", dialects: []string{"mysql", "sqlite"},
+		src: "SELECT f.fid FROM sh_files AS f\n@if-present(org)\nLEFT JOIN sh_orgs AS o USING (tenant_id)\n@endif\nJOIN sh_files AS f2 USING (tenant_id)\n" +
+			"WHERE TRUE\n@if-present(org)\nAND o.oid = :org\n@endif\nORDER BY f.fid",
+	},
+	{
+		name: "USING a column of a derived table in front", dialects: shapeAll,
+		src: "SELECT f.fid FROM (SELECT tenant_id, oid FROM sh_orgs) AS o\n@if-present(tag)\nJOIN sh_tags AS t ON t.label = :tag\n@endif\n" +
+			"JOIN sh_files AS f USING (tenant_id)\nORDER BY f.fid",
+	},
+	{
+		name: "NATURAL JOIN of a CTE behind an optional join", dialects: shapeAll, code: diagnostics.CodeScopeViolation,
+		src: "WITH c AS (SELECT fid, tenant_id FROM sh_files)\nSELECT c.fid FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\n" +
+			"NATURAL JOIN c\nWHERE d.id = :id\nORDER BY c.fid",
+		means: "SELECT fid FROM sh_files WHERE tenant_id = 1 ORDER BY fid",
+	},
+	{
+		name: "NATURAL JOIN behind an optional join of a CTE", dialects: shapeAll, code: diagnostics.CodeScopeViolation,
+		src: "WITH o AS (SELECT oid, tenant_id FROM sh_orgs)\nSELECT f.fid FROM sh_docs AS d\n@if-present(org)\nJOIN o ON o.oid = d.org_id AND o.oid = :org\n@endif\n" +
+			"NATURAL JOIN sh_files AS f\nWHERE d.id = :id\nORDER BY f.fid",
+		means: "SELECT fid FROM sh_files WHERE tenant_id = 1 ORDER BY fid",
+	},
+	{
+		name: "USING behind an optional CTE without the column", dialects: shapeAll,
+		src: "WITH c AS (SELECT oid FROM sh_orgs)\nSELECT f.fid FROM sh_docs AS d\n@if-present(org)\nJOIN c ON c.oid = d.org_id AND c.oid = :org\n@endif\nJOIN sh_orgs AS e ON e.oid = d.org_id\nJOIN sh_files AS f USING (tenant_id)\nORDER BY f.fid",
+	},
+	{
+		name: "USING behind an optional star CTE, settled by a later table", dialects: []string{"postgres", "mysql"},
+		src: "WITH c AS (SELECT * FROM sh_zones)\nSELECT f.fid FROM sh_docs AS d\n@if-present(org)\nJOIN c ON c.zid = d.org_id AND c.zid = :org\n@endif\nJOIN sh_orgs AS e ON e.oid = d.org_id\nJOIN sh_files AS f USING (tenant_id)\nORDER BY f.fid",
+	},
+	{
+		name: "USING behind an optional CTE that has the column, on SQLite", dialects: []string{"sqlite"}, code: diagnostics.CodeScopeViolation,
+		src:   "WITH c (oid, tenant_id) AS (SELECT zid, zone FROM sh_zones)\nSELECT f.fid FROM sh_docs AS d\n@if-present(org)\nJOIN c ON c.oid = d.org_id AND c.oid = :org\n@endif\nJOIN sh_files AS e ON e.fid = 20\nJOIN sh_files AS f USING (tenant_id)\nWHERE d.id = :id\nORDER BY f.fid",
+		means: "SELECT fid FROM sh_files WHERE tenant_id = 1 ORDER BY fid",
+	},
+	{
+		name: "USING a column of an optional CTE that hides a table", dialects: shapeAll, code: diagnostics.CodeScopeViolation,
+		src: "WITH sh_zones AS (SELECT oid, tenant_id FROM sh_orgs)\nSELECT f.fid FROM sh_docs AS d\n@if-present(org)\nJOIN sh_zones AS z ON z.oid = d.org_id AND z.oid = :org\n@endif\nJOIN sh_files AS f USING (tenant_id)\nORDER BY f.fid",
+	},
+	{
+		name: "NATURAL JOIN of a derived table without common columns", dialects: shapeAll,
+		src: "SELECT f.fid FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nNATURAL JOIN (SELECT fid FROM sh_files) AS f\nORDER BY f.fid",
+	},
+	{
+		name: "NATURAL JOIN of a CTE without common columns", dialects: shapeAll,
+		src: "WITH c AS (SELECT fid FROM sh_files)\nSELECT c.fid FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nNATURAL JOIN c\nORDER BY c.fid",
+	},
+	{
+		name: "NATURAL JOIN of a star CTE", dialects: shapeAll, code: diagnostics.CodeScopeViolation,
+		src:   "WITH c AS (SELECT * FROM sh_files)\nSELECT c.fid FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nNATURAL JOIN c\nWHERE d.id = :id\nORDER BY c.fid",
+		means: "SELECT fid FROM sh_files WHERE tenant_id = 1 ORDER BY fid",
+	},
+	{
+		name: "USING behind an optional star CTE and a later table, on SQLite", dialects: []string{"sqlite"}, code: diagnostics.CodeScopeViolation,
+		src:   "WITH c AS (SELECT * FROM sh_orgs)\nSELECT f.fid FROM sh_docs AS d\n@if-present(org)\nJOIN c ON c.oid = d.org_id AND c.oid = :org\n@endif\nJOIN sh_files AS e ON e.fid = 20\nJOIN sh_files AS f USING (tenant_id)\nWHERE d.id = :id\nORDER BY f.fid",
+		means: "SELECT fid FROM sh_files WHERE tenant_id = 1 ORDER BY fid",
+	},
+	{
+		name: "NATURAL JOIN behind an optional star CTE", dialects: shapeAll, code: diagnostics.CodeScopeViolation,
+		src:   "WITH c AS (SELECT * FROM sh_orgs)\nSELECT f.fid FROM sh_docs AS d\n@if-present(org)\nJOIN c ON c.oid = d.org_id AND c.oid = :org\n@endif\nNATURAL JOIN sh_files AS f\nWHERE d.id = :id\nORDER BY f.fid",
+		means: "SELECT fid FROM sh_files WHERE tenant_id = 1 ORDER BY fid",
+	},
+	{
+		name: "NATURAL JOIN of one of two derived tables without an alias", dialects: []string{"postgres", "sqlite"}, code: diagnostics.CodeScopeViolation,
+		src:   "SELECT fid FROM (SELECT 1 AS one)\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = :org\n@endif\nNATURAL JOIN (SELECT fid, tenant_id FROM sh_files)\nORDER BY fid",
+		means: "SELECT fid FROM sh_files WHERE tenant_id = 1 ORDER BY fid",
 	},
 }

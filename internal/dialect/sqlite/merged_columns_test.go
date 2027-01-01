@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/moznion/go-sqletch/internal/dialect"
@@ -56,6 +57,35 @@ func TestUnsettledQualifiers(t *testing.T) {
 		}
 		if got := tree.(dialect.UnsettledQualifiers).UnsettledQualifiers(); !slices.Equal(got, tc.want) {
 			t.Errorf("%s: UnsettledQualifiers() = %q, want %q", tc.sql, got, tc.want)
+		}
+	}
+}
+
+// The sides are indexes into Relations(), shown here by name.
+func TestMergingJoins_Sides(t *testing.T) {
+	for _, tc := range []struct{ sql, sides string }{
+		{"SELECT 1 FROM a JOIN (b JOIN c ON 1 = 1) JOIN d USING (k) NATURAL JOIN (e CROSS JOIN f)", "a b c d|e f; a b c|d"},
+		{"SELECT 1 FROM a JOIN (b NATURAL JOIN c) ON 1 = 1", "b|c"},
+		{"UPDATE t SET x = 1 FROM a JOIN b USING (k)", "a|b"},
+	} {
+		tree, err := Frontend{}.Parse(tc.sql)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.sql, err)
+		}
+		rels := tree.Relations()
+		names := func(idx []int) string {
+			var out []string
+			for _, i := range idx {
+				out = append(out, rels[i].Table+rels[i].Alias)
+			}
+			return strings.Join(out, " ")
+		}
+		var got []string
+		for _, j := range tree.MergingJoins() {
+			got = append(got, names(j.Left)+"|"+names(j.Right))
+		}
+		if s := strings.Join(got, "; "); s != tc.sides {
+			t.Errorf("%s: sides %q, want %q", tc.sql, s, tc.sides)
 		}
 	}
 }

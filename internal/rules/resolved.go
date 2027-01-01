@@ -1,6 +1,8 @@
 package rules
 
 import (
+	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -139,6 +141,9 @@ func CheckResolved(profile dialect.LexerProfile, q *template.QueryTemplate, maxR
 		}
 	}
 
+	res.definedNames(maxTree.DerivedRels(), maxTree.CTEs())
+	diags = append(diags, res.checkMergingJoins(maxTree.MergingJoins())...)
+
 	// R2: SELECT * must not expand into optional-join columns.
 	for _, ti := range maxTree.TargetItems() {
 		if !ti.Star {
@@ -219,6 +224,17 @@ type relInfo struct {
 	// column names when its select list states every one of them; nil
 	// when the names are not known.
 	outNames map[string]bool
+	// merged is what a later USING or NATURAL join can find in the
+	// relation: outNames' counterpart for every dialect, CTEs included.
+	merged mergedNames
+}
+
+// mergedNames are the column names of a relation that the statement
+// itself defines (a derived table, a CTE). defined is false for any other
+// relation; names is nil when they are not known.
+type mergedNames struct {
+	defined bool
+	names   map[string]bool
 }
 
 func (r *relInfo) name() string {
@@ -246,6 +262,8 @@ type resolver struct {
 	q    *template.QueryTemplate
 	maxR ast.Rendering
 	rels []*relInfo
+	// mergesFirst is dialect.MergesFirstColumn.
+	mergesFirst bool
 	// byMay maps a relation name's (alias else table) "may" key to every
 	// relation carrying it: a qualifier is checked against all relations
 	// it could name under some server configuration (F3; MySQL's
@@ -286,6 +304,7 @@ func newResolver(profile dialect.LexerProfile, q *template.QueryTemplate, maxR a
 		groupByNames:  map[int]bool{},
 		starItems:     map[int]bool{},
 		colFold:       dialect.ColumnFold(profile),
+		mergesFirst:   dialect.MergesFirstColumn(profile),
 		readsRow:      func(name string) bool { return dialect.NameReadsRow(profile, name) },
 	}
 	res.relMay, res.relMust = dialect.RelationFolds(profile)
@@ -481,6 +500,178 @@ func (res *resolver) columnCandidates(col string) []*relInfo {
 		}
 	}
 	return out
+}
+
+// checkMergingJoins applies R3 to the column names that a USING or
+// NATURAL join compares. Its left column comes from whatever relation in
+// front of the join has one. When that is an optional join's, the shape
+// without it compares another relation's column, or none (a NATURAL join
+// without common columns is a cross join): valid SQL with another
+// meaning.
+func (res *resolver) checkMergingJoins(joins []dialect.MergingJoin) []diagnostics.Diagnostic {
+	var diags []diagnostics.Diagnostic
+	for _, j := range joins {
+		left, right := res.relsAt(j.Left), res.relsAt(j.Right)
+		if len(left) == 0 || len(right) == 0 {
+			continue
+		}
+		uncovered := func(rel *relInfo) bool {
+			return len(rel.guards) > 0 && !supersetAtoms(right[0].guards, rel.guards)
+		}
+		kind, names, listed := "USING", j.Using, true
+		if j.Natural {
+			kind = "NATURAL"
+			names, listed = res.columnNames(right)
+		}
+		name, rel := "", (*relInfo)(nil)
+		for _, n := range names {
+			if rel = res.mergedFrom(left, n, !j.Natural, uncovered); rel != nil {
+				name = n
+				break
+			}
+		}
+		if rel == nil && !listed {
+			if i := slices.IndexFunc(left, uncovered); i >= 0 {
+				rel = left[i]
+			}
+		}
+		if rel == nil {
+			continue
+		}
+		what := "the common columns of this NATURAL join can include columns"
+		if name != "" {
+			what = fmt.Sprintf("this %s join compares column %q", kind, name)
+		}
+		diags = append(diags, diagnostics.Errorf(diagnostics.CodeScopeViolation,
+			res.spanAt(right[0].Loc, len(right[0].Table)),
+			"%s of the optional join %q guarded by %s, but the join is not covered by that guard; without it the join would have another condition (R3)",
+			what, rel.name(), atomsString(rel.guards)).
+			WithHint("write the condition with ON over relations that are in every shape, or move this join inside @if-present(%s)", atomsParamList(rel.guards)))
+	}
+	return diags
+}
+
+// definedNames fills merged for the relations the statement defines.
+func (res *resolver) definedNames(derived []dialect.SubRel, ctes []dialect.CTEDef) {
+	for _, rel := range res.rels {
+		var columns []string
+		var body dialect.Tree
+		switch {
+		case rel.Table == "":
+			rel.merged.defined = true
+			same := func(a string) bool { return a == rel.Alias }
+			i := slices.IndexFunc(derived, func(d dialect.SubRel) bool { return same(d.Alias) })
+			if i < 0 || slices.ContainsFunc(derived[i+1:], func(d dialect.SubRel) bool { return same(d.Alias) }) ||
+				slices.ContainsFunc(res.rels, func(o *relInfo) bool { return o != rel && o.Table == "" && same(o.Alias) }) {
+				continue // a table function, or not the only item of that name
+			}
+			columns, body = derived[i].Columns, derived[i].Tree
+		case rel.Schema == "":
+			i := slices.IndexFunc(ctes, func(c dialect.CTEDef) bool { return res.relMay(c.Name) == res.relMay(rel.Table) })
+			if i < 0 {
+				continue
+			}
+			rel.merged.defined = true
+			if res.relMust(ctes[i].Name) != res.relMust(rel.Table) {
+				continue // the CTE or a table, depending on the server
+			}
+			columns, body = ctes[i].Columns, ctes[i].Tree
+		default:
+			continue
+		}
+		if rel.Renamed || len(rel.ColumnAliases) > 0 || rel.JoinColumnsRenamed {
+			continue
+		}
+		if len(columns) == 0 {
+			rel.merged.names = res.outputNames(body)
+			continue
+		}
+		rel.merged.names = map[string]bool{}
+		for _, c := range columns {
+			rel.merged.names[res.colFold(c)] = true
+		}
+	}
+}
+
+func (res *resolver) relsAt(idx []int) []*relInfo {
+	out := make([]*relInfo, 0, len(idx))
+	for _, i := range idx {
+		if i < len(res.rels) {
+			out = append(out, res.rels[i])
+		}
+	}
+	return out
+}
+
+// mergedFrom returns the optional relation among left that a merging
+// join can take its column name from, or nil. The engine takes the first
+// relation that has the column (PostgreSQL and MySQL refuse a second one
+// that no earlier join merged with it). A relation whose columns are not
+// known can have it, and does not settle the question for a later one; on
+// PostgreSQL and MySQL a later one that has it settles it for both,
+// because two would be ambiguous.
+// must says that some relation has the column: USING names it, and the
+// engine has accepted the statement.
+func (res *resolver) mergedFrom(left []*relInfo, name string, must bool, uncovered func(*relInfo) bool) *relInfo {
+	var optional, unknown *relInfo
+	for _, rel := range left {
+		has, known := res.hasColumn(rel, name)
+		switch {
+		case uncovered(rel):
+			if has || !known && res.mergesFirst {
+				return rel
+			}
+			if !known && unknown == nil {
+				unknown = rel
+			}
+			if optional == nil {
+				optional = rel
+			}
+		case has:
+			return nil // an unknown one before it has no such column either
+		case !known:
+			must = false
+		}
+	}
+	if unknown != nil || !must {
+		return unknown
+	}
+	// The catalog lists the column in no relation (a SQLite generated
+	// column).
+	return optional
+}
+
+// hasColumn reports whether rel has a column of that name, and whether
+// its column names are known at all.
+func (res *resolver) hasColumn(rel *relInfo, name string) (has, known bool) {
+	if rel.merged.defined {
+		return rel.merged.names[res.colFold(name)], rel.merged.names != nil
+	}
+	if rel.columnsUnknown() {
+		return false, false
+	}
+	return slices.ContainsFunc(rel.mayTables, func(t *cache.Table) bool { return res.col(t, name) != nil }), true
+}
+
+// columnNames returns every column name of rels; ok is false when one of
+// them has columns that are not known.
+func (res *resolver) columnNames(rels []*relInfo) (names []string, ok bool) {
+	ok = true
+	for _, rel := range rels {
+		switch {
+		case rel.merged.names != nil:
+			names = append(names, slices.Sorted(maps.Keys(rel.merged.names))...)
+		case rel.merged.defined || rel.columnsUnknown():
+			ok = false
+		default:
+			for _, t := range rel.mayTables {
+				for _, c := range t.Cols {
+					names = append(names, c.Name)
+				}
+			}
+		}
+	}
+	return names, ok
 }
 
 // rowCandidates returns the relations whose row an unqualified name that
