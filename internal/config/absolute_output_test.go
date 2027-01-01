@@ -65,6 +65,30 @@ func refusedAbsolute(t *testing.T, diags []diagnostics.Diagnostic) bool {
 	return n > 0
 }
 
+// A path that starts at the root of a drive is not absolute to Go on
+// Windows, and joined to the project it would name another directory there.
+func TestStartsAtRoot(t *testing.T) {
+	for _, tc := range []struct {
+		path      string
+		separator rune
+		want      bool
+	}{
+		{"/gen", '/', true},
+		{"/gen", '\\', true},
+		{`\gen`, '\\', true},
+		{`\gen`, '/', false}, // a file name on other systems
+		{"gen", '/', false},
+		{"gen", '\\', false},
+		{"a/gen", '\\', false},
+		{"./gen", '\\', false},
+		{"", '\\', false},
+	} {
+		if got := startsAtRoot(tc.path, tc.separator); got != tc.want {
+			t.Errorf("startsAtRoot(%q, %q) = %v, want %v", tc.path, tc.separator, got, tc.want)
+		}
+	}
+}
+
 // An absolute cache.path stays a warning.
 func TestAbsoluteCachePathWarns(t *testing.T) {
 	_, diags := Load(write(t, t.TempDir(), "sqletch.yaml", validYAML+"cache: {path: \""+filepath.ToSlash(t.TempDir())+"\"}\n"))

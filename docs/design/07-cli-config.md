@@ -154,10 +154,11 @@ is the first moment the written path exists (design 19 §4): a **relative** path
 the project directory via `..` is an **error** (a committed relative
 path climbing out of the repo is the clone-and-run write-redirection
 vector); in-tree relative paths are unaffected. An **absolute**
-`output.path` is an **error** too, also one inside the project, with a
-capture in it, or absolute only because a leading capture matched no
-directory: the committed config names it, not the person who runs
-sqletch. An absolute `cache.path` only **warns**. Symlinks are
+`output.path`, or one that starts with a path separator (which Go does
+not call absolute on Windows), is an **error** too, also one inside the
+project, with a capture in it, or absolute only because a leading
+capture matched no directory: the committed config names it, not the
+person who runs sqletch. An absolute `cache.path` only **warns**. Symlinks are
 followed for this judgement, and only a component that does not exist is
 taken as one the run will create. A component that exists and cannot be
 resolved — a dangling link, a loop, a link the system would open but

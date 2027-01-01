@@ -1047,6 +1047,14 @@ const (
 	absoluteRefused
 )
 
+// startsAtRoot reports whether p starts with a path separator of a system
+// whose native one is separator. To filepath.IsAbs, a path that only starts
+// with a separator is not absolute on Windows. It looks at the text alone,
+// so that the Windows answer can be tested on every system.
+func startsAtRoot(p string, separator rune) bool {
+	return strings.HasPrefix(p, "/") || strings.HasPrefix(p, string(separator))
+}
+
 // pathEscapeDiags is the write-path policy for a configured directory:
 // cache.path, a target's output.path, and a SQLite database.dsn all
 // drive writes, so a committed relative path climbing out of the
@@ -1070,7 +1078,7 @@ func (c Config) pathEscapeDiags(field, p string, absolute absolutePath) []diagno
 	if p == "" {
 		return nil
 	}
-	if filepath.IsAbs(p) {
+	if filepath.IsAbs(p) || absolute == absoluteRefused && startsAtRoot(p, filepath.Separator) {
 		switch absolute {
 		case absoluteRefused:
 			return []diagnostics.Diagnostic{diagnostics.Errorf(diagnostics.CodePathEscape, span,

@@ -116,7 +116,7 @@ func (c Config) validateTarget(span diagnostics.Span, i int, t Target) []diagnos
 	}
 
 	// A path that is absolute as written stays so whatever a capture holds.
-	if !t.Output.HasCaptureRefs() || filepath.IsAbs(t.Output.Path) {
+	if !t.Output.HasCaptureRefs() || filepath.IsAbs(t.Output.Path) || startsAtRoot(t.Output.Path, filepath.Separator) {
 		diags = append(diags, c.pathEscapeDiags(id+".output.path", t.Output.Path, absoluteRefused)...)
 	}
 	if !t.Output.HasCaptureRefs() {

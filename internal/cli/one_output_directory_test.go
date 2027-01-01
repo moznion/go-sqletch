@@ -224,6 +224,54 @@ func TestRun_AbsoluteOutputAfterSubstitution(t *testing.T) {
 	}
 }
 
+// `link/..` is the directory that holds the link, not the one above its
+// target: the checked directory and the created one are the same. The
+// absolute spelling is refused when the config is loaded.
+func TestGenerate_OutputBackOutOfALink(t *testing.T) {
+	for _, tc := range []struct{ name, pattern, path string }{
+		{"relative", "app/signin/queries/q.sql", "link/../gen"},
+		{"relative, capture", "(app)/signin/queries/q.sql", "$1/../link/../gen"},
+		{"absolute", "app/signin/queries/q.sql", "{dir}/link/../gen"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := writeFanOutProject(t, "")
+			outside := t.TempDir()
+			if err := os.Mkdir(filepath.Join(outside, "sub"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(outside, "sub"), filepath.Join(cfg.Dir, "link")); err != nil {
+				t.Skipf("no symlinks: %v", err)
+			}
+			raw, err := os.ReadFile(cfg.Path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := strings.ReplaceAll(tc.path, "{dir}", filepath.ToSlash(cfg.Dir))
+			yaml := strings.NewReplacer("(app/*)/queries/*.sql", tc.pattern, "path: $1/gen", "path: "+path).Replace(string(raw))
+			if err := os.WriteFile(cfg.Path, []byte(yaml), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			want := ExitOK
+			if tc.name == "absolute" {
+				want = ExitDiagnostics
+			}
+			var out, errW bytes.Buffer
+			if code := Generate(context.Background(), cfg.Path, false, RunOptions{}, &out, &errW); code != want {
+				t.Errorf("exit code %d, want %d: %s", code, want, errW.String())
+			}
+			if _, err := os.Stat(filepath.Join(cfg.Dir, "gen", "db.gen.go")); (err == nil) != (want == ExitOK) {
+				t.Errorf("generated into the project's gen: %v", err)
+			}
+			if got := fileContents(t, outside); len(got) != 0 {
+				t.Errorf("files outside the project: %v", slices.Sorted(maps.Keys(got)))
+			}
+			if _, err := os.Lstat(filepath.Join(outside, "gen")); !os.IsNotExist(err) {
+				t.Errorf("a directory was created outside the project: %v", err)
+			}
+		})
+	}
+}
+
 // The command refuses a path that is absolute as written although the output
 // holds a capture, with exit code 1 and nothing written.
 func TestGenerateCommand_AbsoluteOutputPath(t *testing.T) {
