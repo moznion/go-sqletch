@@ -155,6 +155,8 @@ LIMIT :limit;
 
 - Each fragment is exactly one conjunct, join, or list item, and a conjunct
   starts with its own `AND`. Two conjuncts need two blocks.
+- Put white space behind `@endif` and `@end`. On MySQL and SQLite `@endifAND`
+  is one variable name, not the end of the fragment.
 - A fragment ends at `@endif`/`@end`. Continue there with `AND`, a comma, the
   next join or the next clause. Text that extends the fragment, such as
   `@endif IS NOT TRUE` or `@endif + 10`, is SQLETCH008.

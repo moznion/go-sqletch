@@ -210,6 +210,23 @@ type IntervalQuantity interface {
 	IntervalUnit(up string) bool
 }
 
+// AtVariables is implemented by lexer profiles whose engine reads @name as
+// one variable token (MySQL, SQLite). AtVariableByte reports whether c can
+// go on such a name. The template scanner asks it where more text follows a
+// construct's word directly: `@end_date` is a variable on both, `@end.x`
+// on MySQL only, and `@default.5` elsewhere is the construct with the body
+// `.5`. PostgreSQL has no such variables and leaves it unimplemented.
+type AtVariables interface {
+	AtVariableByte(c byte) bool
+}
+
+// ContinuesAtVariable reports whether c can go on an @name variable of
+// profile's dialect.
+func ContinuesAtVariable(profile LexerProfile, c byte) bool {
+	p, ok := profile.(AtVariables)
+	return ok && p.AtVariableByte(c)
+}
+
 // TableInheritance is implemented by lexer profiles whose engine lets a
 // table return the rows of other tables (PostgreSQL: inheritance
 // children and partitions). A catalog of such a dialect says which

@@ -21,6 +21,7 @@ var (
 	_ dialect.CaseInsensitiveIdents  = Profile{}
 	_ dialect.PipesOr                = Profile{}
 	_ dialect.IntervalQuantity       = Profile{}
+	_ dialect.AtVariables            = Profile{}
 	_ dialect.ReservedClauseKeywords = Profile{}
 	_ dialect.CTEReferenceScope      = Profile{}
 	_ dialect.NamedProvenance        = Profile{}
@@ -62,6 +63,9 @@ func (Profile) IntervalUnit(up string) bool {
 	}
 	return false
 }
+
+// AtVariableByte reports the characters of an unquoted variable name.
+func (Profile) AtVariableByte(c byte) bool { return isVarChar(c) }
 
 // CTEReferenceScope reports that MySQL resolves a CTE's body in the scope
 // of each reference (TestNullabilityNameFold_MySQL*).
