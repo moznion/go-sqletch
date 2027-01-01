@@ -54,6 +54,11 @@ func (Profile) FoldRelationMust(name string) string { return dialect.ASCIILower(
 // `a LEFT JOIN b JOIN c ON p` is `(a LEFT JOIN b) JOIN c ON p`.
 func (Profile) TrailingJoinQual() bool { return true }
 
+// ViewReadsVersion is the version of the rules of setViewReads
+// (dialect.ViewReadsRecord). 1 left out a virtual table that a view reads
+// in function form (`FROM docs('x')`); 2 records it.
+func (Profile) ViewReadsVersion() int { return 2 }
+
 // InEmptySQL is the arity-0 @in emission (FALSE even for NULL
 // operands; SQLite allows a FROM-less SELECT with WHERE).
 func (Profile) InEmptySQL() string { return "IN (SELECT NULL WHERE 0)" }

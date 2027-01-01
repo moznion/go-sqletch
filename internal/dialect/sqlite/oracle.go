@@ -236,6 +236,7 @@ func setViewReads(cat *cache.Catalog, rels []relInfo) {
 		}
 	}
 	cat.SetViewReads(direct, unknown)
+	cat.SetViewReadsVersion(Profile{}.ViewReadsVersion())
 }
 
 // viewBodyTables returns every relation name the SELECT of a CREATE
