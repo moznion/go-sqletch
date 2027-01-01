@@ -26,9 +26,10 @@ func (Frontend) Parse(sqlText string) (dialect.Tree, error) {
 	// for (silent for BLOB columns, where a NULL scans as nil with no
 	// error; audit-18). Detect the construct lexically and reject it, per
 	// this frontend's stated contract; the check does not depend on which
-	// join operators the parser version knows.
+	// join operators the parser version knows. parsedRightFullJoin rejects
+	// what the parser read as one and the lexer profile did not.
 	if pos, ok := unsupportedRightFullJoin(sqlText); ok {
-		return nil, &dialect.ParseError{Pos: pos, Msg: "RIGHT/FULL JOIN is not supported by the SQLite frontend; rewrite it as a LEFT JOIN"}
+		return nil, rightFullJoinError(pos)
 	}
 	r2b := runeToByteTable(sqlText)
 	// `$` / non-ASCII inside an unquoted identifier: the engine
@@ -46,7 +47,36 @@ func (Frontend) Parse(sqlText string) (dialect.Tree, error) {
 	if err := restoreIdents(sqlText, stmts, r2b, words); err != nil {
 		return nil, err
 	}
+	if off, ok := parsedRightFullJoin(sqlText, stmts); ok {
+		return nil, rightFullJoinError(runeToByte(r2b, off))
+	}
 	return &tree{stmts: stmts, r2b: r2b}, nil
+}
+
+func rightFullJoinError(pos int) error {
+	return &dialect.ParseError{Pos: pos, Msg: "RIGHT/FULL JOIN is not supported by the SQLite frontend; rewrite it as a LEFT JOIN"}
+}
+
+// parsedRightFullJoin returns the rune offset of a RIGHT or FULL join operator
+// in the parsed statements. The parser takes more characters for space between
+// tokens than the lexer profile does (a form feed, as the engine does).
+func parsedRightFullJoin(sqlText string, stmts []rsql.Statement) (off int, found bool) {
+	if up := dialect.ASCIIUpper(sqlText); !strings.Contains(up, "RIGHT") && !strings.Contains(up, "FULL") {
+		return 0, false
+	}
+	walkPointers(stmts, func(v any) bool {
+		// A clause holds its operator as a pointer.
+		if op, ok := v.(*rsql.JoinOperator); ok && !found {
+			switch {
+			case op.Right.IsValid():
+				off, found = op.Right.Offset, true
+			case op.Full.IsValid():
+				off, found = op.Full.Offset, true
+			}
+		}
+		return !found
+	})
+	return off, found
 }
 
 // unsupportedRightFullJoin reports the byte offset of a `RIGHT`/`FULL`
