@@ -130,7 +130,7 @@ func (f Frontend) ProbeExpr(expr string) error {
 // ProbeJoinItem checks that item is a join item attachable to a
 // preceding FROM entry.
 func (f Frontend) ProbeJoinItem(item string) error {
-	sel, err := f.probeSelect("SELECT 1 FROM sqletch_probe_t " + item)
+	sel, err := f.probeSelect("SELECT 1 FROM " + dialect.JoinProbeTable + " " + item)
 	if err != nil {
 		return err
 	}
@@ -143,6 +143,9 @@ func (f Frontend) ProbeJoinItem(item string) error {
 	collectJoin(sel.From.TableRefs, dialect.JoinBase, false, &rels)
 	if len(rels) != 2 {
 		return bad
+	}
+	if !dialect.IsJoinProbeBase(rels[0]) {
+		return &dialect.ParseError{Pos: 0, Msg: dialect.JoinProbeBaseChanged}
 	}
 	if rels[1].Join == dialect.JoinBase {
 		return &dialect.ParseError{Pos: 0, Msg: "fragment does not join onto the preceding FROM entry"}

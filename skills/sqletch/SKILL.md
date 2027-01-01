@@ -160,6 +160,9 @@ LIMIT :limit;
   `@endif IS NOT TRUE` or `@endif + 10`, is SQLETCH008.
 - If every conjunct is optional, write `WHERE TRUE`.
 - Blocks do not nest. Use `@if-present(a, b)` to require both.
+- An optional join starts with its whole join keyword inside the block
+  (`@if-present(x) LEFT JOIN …`, never `LEFT @if-present(x) JOIN …`); the
+  alias of the table before it stays before the block.
 - An optional join is `INNER` or `LEFT` and only filters. Its columns may be
   used only in blocks with the same guard, never in the projection.
 - The guard parameter must be bound inside its own block and nowhere outside.
@@ -395,7 +398,7 @@ filtered, err := q.FilterUsers(ctx,
 | Code | Fix |
 |---|---|
 | SQLETCH006, SQLETCH007 | The construct is in a position that does not allow it. Move it to the top level of the statement. |
-| SQLETCH008 | Start the optional conjunct with `AND`, or the optional list item with a comma. If the message says "is followed by": after `@endif`/`@end` continue with `AND`, a comma, the next join or the next clause; move any other text into the item it belongs to. |
+| SQLETCH008 | Start the optional conjunct with `AND`, or the optional list item with a comma. If the message says "is followed by": after `@endif`/`@end` continue with `AND`, a comma, the next join or the next clause; move any other text into the item it belongs to. If it says "start at its join keyword" or "start with its join keyword": begin the block with `JOIN`/`LEFT JOIN` and move the rest before it. |
 | SQLETCH011 | Replace `$1` or `?` with `:name`. |
 | SQLETCH012 | Replace nested blocks with `@if-present(a, b)`. |
 | SQLETCH025 | Write every `@when` literal for the parameter in one kind (string, integer or boolean), or compare a separate parameter. |

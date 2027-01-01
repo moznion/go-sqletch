@@ -172,6 +172,13 @@ func TestFrontend_ProbeJoinItem(t *testing.T) {
 		// the mysql/sqlite probes, which require exactly two relations).
 		"JOIN a ON true JOIN b ON true",
 		"JOIN a ON true JOIN (SELECT 1 AS cnt) AS d ON true",
+		"JOIN a ON true CROSS JOIN XMLTABLE('/r' PASSING '<r/>' COLUMNS v int) AS x",
+		"JOIN a ON true CROSS JOIN JSON_TABLE('[]', '$' COLUMNS (v int)) AS x",
+		// Text that belongs to the relation before the item.
+		"AS u JOIN orgs ON true",
+		"straight_join JOIN orgs ON true",
+		"(1) JOIN orgs ON true",
+		".orgs JOIN users ON true",
 	}
 	for _, item := range invalid {
 		if err := fe.ProbeJoinItem(item); err == nil {

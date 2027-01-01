@@ -297,8 +297,24 @@ not the fragment. In a `Where` block the scanner requires the body to
 start with `AND` (token, not substring) and strips it (`Sep = SepAnd`).
 Bodies not starting with `AND`: `SQLETCH008` ("write the conjunct as
 `AND <predicate>`; sqletch owns the separator"). Join items have
-`SepNone`. (Comma lifting arrives with SET/INSERT slots in v0.2 — the
+`SepNone`; `checkJoinFront` anchors them instead, below. (Comma lifting arrives with SET/INSERT slots in v0.2 — the
 `Sep` enum already includes `SepComma`.)
+
+A guarded join stands between two FROM items, so both sides of its
+start are checked (`checkJoinFront`, `SQLETCH008`):
+
+- The skeleton text before the marker must not end in a word that a
+  following join completes: `INNER`, `LEFT`, `RIGHT`, `CROSS`,
+  `NATURAL`, `OUTER` or `AS`. In `a LEFT @if-present(x) JOIN b …
+  @endif JOIN c …` the `LEFT` binds to `c` when the guard is off. A
+  word behind a dot or behind `AS` is a name and is accepted.
+- The body must start with `JOIN`, `INNER`, `LEFT`, `RIGHT`, `CROSS`,
+  `NATURAL`, `FULL` or `STRAIGHT_JOIN` (a comma passes here; R2 refuses
+  it). Any other first token (an alias, call arguments,
+  `TABLESAMPLE`, an index hint) belongs to the relation before the
+  marker, which would be another relation when the guard is off. `FULL`
+  and `STRAIGHT_JOIN` are aliases on the dialects that do not have the
+  join; there the join probe refuses the body (02 §4).
 
 The end of a guarded fragment is anchored the same way
 (`checkGuardTail`, run when the query is finalized). The first

@@ -2103,6 +2103,7 @@ func (fs *fileScan) finalize(file *QueryFile, upTo int) {
 	}
 	qb.flushSkeleton(fs, upTo)
 	fs.checkFilterTreeTail(qb.q)
+	fs.checkJoinFront(qb.q)
 	fs.checkGuardTail(qb.q)
 	fs.checkEncodingLimits(qb.q)
 	fs.assignGuardBits(qb.q)
@@ -2237,6 +2238,84 @@ func (fs *fileScan) checkFilterTreeTail(q *QueryTemplate) {
 		fs.emit(diagnostics.Errorf(diagnostics.CodeConjunctNeedsAnd, ft.Span,
 			"@filter-tree must end its conjunct but is followed by %q; its empty tree renders TRUE, which must substitute one whole conjunct", first).
 			WithHint("continue with `AND`, a clause keyword, or `;` after @end"))
+	}
+}
+
+// joinFrontWords are the words that leave a FROM item unfinished and
+// still let a join keyword follow: a join type without its JOIN, and the
+// AS in front of an alias (`AS left`). RIGHT and FULL joins are never
+// optional (SQLETCH101), and FULL is an alias on MySQL.
+var joinFrontWords = map[string]bool{
+	"INNER": true, "LEFT": true, "RIGHT": true, "CROSS": true,
+	"NATURAL": true, "OUTER": true, "AS": true,
+}
+
+// checkJoinFront enforces the opening half of the anchoring of a guarded
+// join, which has no separator to lift: the marker stands between two
+// FROM items. The text in front of it must not end in a word that the
+// next join completes (`a LEFT @if-present(x) JOIN b … @endif JOIN c …`
+// makes c the nullable side when the guard is off), and the body must
+// start with its own join keyword, because anything in front of that
+// keyword (an alias, call arguments, TABLESAMPLE, an index hint) belongs
+// to the relation before the marker.
+func (fs *fileScan) checkJoinFront(q *QueryTemplate) {
+	for i, it := range q.Items {
+		g, ok := it.(*IfPresent)
+		if !ok || g.Slot != SlotJoinItem {
+			continue
+		}
+		if word := fs.openJoinWord(q, i); word != "" {
+			fs.emit(diagnostics.Errorf(diagnostics.CodeConjunctNeedsAnd, g.Span,
+				"an optional join must start at its join keyword but is preceded by %q; that word would attach to the fragment when its guard is on and to the text behind it when the guard is off (R1)", word).
+				WithHint("move %s inside the block: `@if-present(…) LEFT JOIN … @endif`", word))
+			continue
+		}
+		first := fs.firstSignificantToken(g.Body)
+		_, isJoin := joinTailJoinKeywords[first]
+		if first == "" || first == "," || isJoin {
+			continue
+		}
+		fs.emit(diagnostics.Errorf(diagnostics.CodeConjunctNeedsAnd, g.BodySpan,
+			"an optional join must start with its join keyword but starts with %q; that text belongs to the relation before the block, which would be another one when the guard is off (R1)", first).
+			WithHint("start the block with `JOIN`, `INNER JOIN` or `LEFT JOIN`, and move the text in front of it before the block"))
+	}
+}
+
+// openJoinWord returns the joinFrontWords entry that the skeleton text
+// directly in front of q.Items[i] ends in, or "". A word behind a dot or
+// AS is a name.
+func (fs *fileScan) openJoinWord(q *QueryTemplate, i int) string {
+	if i == 0 {
+		return ""
+	}
+	front, ok := q.Items[i-1].(*Skeleton)
+	if !ok {
+		return "" // another block: the text in front of it is judged there
+	}
+	prev, last := fs.lastTwoTokens(front.Text)
+	if !joinFrontWords[last] || prev == "." || prev == "AS" {
+		return ""
+	}
+	return last
+}
+
+// lastTwoTokens returns the last two significant tokens of text
+// (identifiers ASCII-uppercased), "" where there is none.
+func (fs *fileScan) lastTwoTokens(text string) (prev, last string) {
+	src := []byte(text)
+	for pos := 0; ; {
+		tok, err := fs.profile.NextToken(src, pos)
+		if err != nil || tok.Kind == dialect.KindEOF {
+			return prev, last
+		}
+		switch tok.Kind {
+		case dialect.KindWhitespace, dialect.KindLineComment, dialect.KindBlockComment:
+		case dialect.KindIdent:
+			prev, last = last, dialect.ASCIIUpper(tok.Text)
+		default:
+			prev, last = last, tok.Text
+		}
+		pos = tok.End
 	}
 }
 

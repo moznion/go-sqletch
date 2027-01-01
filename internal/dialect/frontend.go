@@ -587,3 +587,19 @@ type Frontend interface {
 	ProbeSetItem(item string) error
 	ProbeInsertValue(expr string) error
 }
+
+// JoinProbeTable is the relation in front of the probed item in every
+// ProbeJoinItem implementation.
+const JoinProbeTable = "sqletch_probe_t"
+
+// JoinProbeBaseChanged is the ParseError message for an item that is
+// attached to the relation before it instead of joining a new one.
+const JoinProbeBaseChanged = "fragment changes the preceding FROM entry; it must start with its join keyword"
+
+// IsJoinProbeBase reports whether rel is still the plain probe table. An
+// item that starts with an alias, a word that is an alias on this dialect
+// only (`full` on MySQL) or call arguments makes it another relation,
+// which the shape without the item does not have.
+func IsJoinProbeBase(rel RelRef) bool {
+	return rel.Table == JoinProbeTable && rel.Schema == "" && rel.Alias == ""
+}

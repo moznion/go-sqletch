@@ -68,7 +68,7 @@ func (f Frontend) ProbeExpr(expr string) error {
 // preceding FROM entry: `SELECT 1 FROM sqletch_probe_t <item>` must
 // parse into exactly one FROM tree and contribute nothing else.
 func (f Frontend) ProbeJoinItem(item string) error {
-	res, err := pgquery.Parse("SELECT 1 FROM sqletch_probe_t " + item)
+	res, err := pgquery.Parse("SELECT 1 FROM " + dialect.JoinProbeTable + " " + item)
 	if err != nil {
 		return toParseError(err)
 	}
@@ -96,6 +96,9 @@ func (f Frontend) ProbeJoinItem(item string) error {
 	collectFromItem(sel.FromClause[0], dialect.JoinBase, false, &rels)
 	if len(rels) != 2 {
 		return bad
+	}
+	if !dialect.IsJoinProbeBase(rels[0]) {
+		return &dialect.ParseError{Pos: 0, Msg: dialect.JoinProbeBaseChanged}
 	}
 	return nil
 }
@@ -630,9 +633,13 @@ func collectFromItem(node *pgquery.Node, join dialect.JoinType, nullable bool, o
 		if rf.Alias != nil {
 			alias = rf.Alias.Aliasname
 		}
-		rel := dialect.RelRef{Alias: alias, Loc: -1, Join: join, NullableSide: nullable}
-		collectColumnRefLocs(rf.ProtoReflect(), &rel.ArgRefs)
-		*out = append(*out, rel)
+		*out = append(*out, functionRel(alias, rf.ProtoReflect(), join, nullable))
+	case node.GetRangeTableFunc() != nil: // XMLTABLE
+		tf := node.GetRangeTableFunc()
+		*out = append(*out, functionRel(tf.GetAlias().GetAliasname(), tf.ProtoReflect(), join, nullable))
+	case node.GetJsonTable() != nil: // JSON_TABLE
+		jt := node.GetJsonTable()
+		*out = append(*out, functionRel(jt.GetAlias().GetAliasname(), jt.ProtoReflect(), join, nullable))
 	case node.GetRangeTableSample() != nil:
 		// TABLESAMPLE wraps a plain relation; its rows are genuine
 		// table rows, so the relation participates normally.
@@ -640,6 +647,13 @@ func collectFromItem(node *pgquery.Node, join dialect.JoinType, nullable bool, o
 			collectFromItem(r, join, nullable, out)
 		}
 	}
+}
+
+// functionRel is the relation of a table function call.
+func functionRel(alias string, call protoreflect.Message, join dialect.JoinType, nullable bool) dialect.RelRef {
+	rel := dialect.RelRef{Alias: alias, Loc: -1, Join: join, NullableSide: nullable}
+	collectColumnRefLocs(call, &rel.ArgRefs)
+	return rel
 }
 
 // collectColumnRefLocs appends the location of every column reference

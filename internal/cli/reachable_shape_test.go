@@ -1,0 +1,278 @@
+package cli
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/moznion/go-sqletch/internal/ast"
+	"github.com/moznion/go-sqletch/internal/cache"
+	"github.com/moznion/go-sqletch/internal/config"
+	"github.com/moznion/go-sqletch/internal/devdb"
+	"github.com/moznion/go-sqletch/internal/diagnostics"
+	"github.com/moznion/go-sqletch/internal/dialect"
+	"github.com/moznion/go-sqletch/internal/dialect/sqlite"
+	"github.com/moznion/go-sqletch/internal/policy"
+	"github.com/moznion/go-sqletch/internal/shape"
+	"github.com/moznion/go-sqletch/internal/template"
+)
+
+// Templates whose verification renderings all prepare while another
+// shape that a call can reach fails, or means something else. `check`
+// has to refuse each of them, and the engine shows why: the case is dead
+// unless a shape breaks when it is run. The neighbouring forms that are
+// sound in every shape stay accepted, and every shape of them prepares.
+type shapeCase struct {
+	name     string
+	dialects []string
+	src      string
+	// code is the one diagnostic code of a refused template; empty for
+	// an accepted one.
+	code diagnostics.Code
+	// means is what the shape without any optional part has to return,
+	// for a refused template whose shapes all prepare: the case is dead
+	// unless that shape returns other rows.
+	means string
+}
+
+var shapeAll = []string{"postgres", "mysql", "sqlite"}
+
+func shapeSchema(d string) []string {
+	out := []string{
+		"CREATE TABLE sh_docs (id INTEGER NOT NULL PRIMARY KEY, org_id INTEGER NOT NULL)",
+		"CREATE TABLE sh_tags (id INTEGER NOT NULL PRIMARY KEY, doc_id INTEGER NOT NULL, label INTEGER NOT NULL)",
+		"CREATE TABLE sh_members (org_id INTEGER NOT NULL, user_id INTEGER NOT NULL)",
+		"INSERT INTO sh_docs (id, org_id) VALUES (1, 1), (2, 1), (3, 2)",
+		"INSERT INTO sh_tags (id, doc_id, label) VALUES (1, 1, 1), (2, 3, 1)",
+		"INSERT INTO sh_members (org_id, user_id) VALUES (1, 1), (2, 2)",
+	}
+	if d != "sqlite" { // `left` is no bare column name there
+		out = append(out, "CREATE TABLE sh_kw (id INTEGER NOT NULL PRIMARY KEY, "+map[string]string{"postgres": `"left"`, "mysql": "`left`"}[d]+" INTEGER NOT NULL)")
+	}
+	if d == "postgres" {
+		out = append(out,
+			"CREATE TABLE sh_func (id INTEGER NOT NULL)",
+			"INSERT INTO sh_func (id) VALUES (1), (2)",
+			"CREATE FUNCTION sh_func(integer) RETURNS SETOF integer LANGUAGE sql AS 'SELECT 1'")
+	}
+	return out
+}
+
+type shapeLab struct {
+	name   string
+	drv    driver
+	eng    leakEngine
+	oracle dialect.Oracle
+	cat    *cache.Catalog
+	// rename gives the tables this process's names.
+	rename func(string) string
+}
+
+var (
+	shapeTableRe = regexp.MustCompile(`\bsh_[a-z]+`)
+	shapeParamRe = regexp.MustCompile(`:([a-z_]+)`)
+)
+
+// source adds the header and, where the protocol does not type
+// parameters, an annotation for each.
+func (l *shapeLab) source(body string) string {
+	var b strings.Builder
+	b.WriteString("-- name: Q :many\n")
+	if l.drv.annotationsRequired {
+		var seen []string
+		for _, m := range shapeParamRe.FindAllStringSubmatch(body, -1) {
+			if !slices.Contains(seen, m[1]) {
+				seen = append(seen, m[1])
+				fmt.Fprintf(&b, "-- @param %s: %s\n", m[1], map[string]string{"mysql": "int", "sqlite": "integer"}[l.name])
+			}
+		}
+	}
+	return l.rename(b.String() + body + "\n")
+}
+
+// check runs the template through what `check` does. Every verification
+// rendering has to prepare: otherwise the engine refuses the template
+// already, and the case says nothing about the rules.
+func (l *shapeLab) check(t *testing.T, src string) (*template.QueryTemplate, []diagnostics.Diagnostic) {
+	t.Helper()
+	f, diags := template.NewScanner(l.drv.profile).ScanFile("q.sql", []byte(src))
+	if len(f.Queries) != 1 {
+		t.Fatalf("scan: %+v\n%s", diags, src)
+	}
+	wres, rs, d, err := scanChecks(l.drv, nil, f.Queries[0], 4096, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !diagnostics.HasErrors(diags) { // as in the pipeline
+		diags = append(diags, d...)
+	}
+	descs := make([]dialect.Desc, len(rs))
+	for i, r := range rs {
+		if descs[i], err = l.oracle.Describe(context.Background(), r.SQL); err != nil {
+			t.Fatalf("dead case: the verification rendering %s does not prepare: %v\n%s", r.Shape, err, r.SQL)
+		}
+	}
+	if !diagnostics.HasErrors(diags) {
+		if _, d, err = resolvedChecks(l.drv, l.name, nil, wres.Query, rs, descs, policy.NewCatalogRelations(l.drv.profile, l.cat), false); err != nil {
+			t.Fatal(err)
+		}
+		diags = append(diags, d...)
+	}
+	return f.Queries[0], diags
+}
+
+// broken returns the first shape that does not prepare, with the
+// engine's error.
+func (l *shapeLab) broken(t *testing.T, q *template.QueryTemplate) (string, error) {
+	t.Helper()
+	keys, truncated := shape.Enumerate(q, 4096)
+	if truncated {
+		t.Fatal("the case has too many shapes")
+	}
+	for _, k := range keys {
+		r, err := ast.RenderShape(l.drv.profile, q, k.Guards, k.Selection(), k.OrderSelection(), k.InSelection())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := l.oracle.Describe(context.Background(), r.SQL); err != nil {
+			return r.SQL, err
+		}
+	}
+	return "", nil
+}
+
+func (l *shapeLab) rows(t *testing.T, sql string, seq []string) [][]string {
+	t.Helper()
+	_, rows, err := l.eng.query(sql, leakArgs(seq))
+	if err != nil {
+		t.Fatalf("%v\n%s", err, sql)
+	}
+	return rows
+}
+
+func checkShapeCases(t *testing.T, l *shapeLab) {
+	t.Helper()
+	for _, tc := range shapeCases {
+		if !slices.Contains(tc.dialects, l.name) {
+			continue
+		}
+		t.Run(l.name+"/"+tc.name, func(t *testing.T) {
+			src := l.source(tc.src)
+			q, diags := l.check(t, src)
+			sql, err := l.broken(t, q)
+			if tc.code == "" {
+				if len(diags) != 0 {
+					t.Errorf("refused: %+v\n%s", diags, src)
+				}
+				if err != nil {
+					t.Errorf("accepted, but a shape does not prepare: %v\n%s", err, sql)
+				}
+				return
+			}
+			switch {
+			case tc.means == "" && err == nil:
+				t.Errorf("dead case: every shape prepares\n%s", src)
+			case tc.means != "" && err != nil:
+				t.Errorf("a shape does not prepare, so the case needs no expected rows: %v\n%s", err, sql)
+			case tc.means != "":
+				r, err := ast.RenderShape(l.drv.profile, q, 0, nil, nil, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, want := l.rows(t, r.SQL, r.ParamsSeq), l.rows(t, l.rename(tc.means), nil)
+				if slices.EqualFunc(got, want, slices.Equal[[]string]) {
+					t.Errorf("dead case: the guard-off shape returns the intended rows %v\n%s", got, r.SQL)
+				}
+			}
+			if len(diags) == 0 || slices.ContainsFunc(diags, func(d diagnostics.Diagnostic) bool { return d.Code != tc.code }) {
+				t.Errorf("want only %s, got %+v\n%s", tc.code, diags, src)
+			}
+		})
+	}
+}
+
+func TestReachableShapes_SQLite(t *testing.T) {
+	conn, cleanup, err := devdb.AcquireSQLite(context.Background(), devdb.Config{
+		SchemaSQL: []string{strings.Join(shapeSchema("sqlite"), ";\n") + ";"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+	l := &shapeLab{name: "sqlite", drv: driverFor(config.Config{Dialect: "sqlite"}), eng: sqliteLeakEngine{conn},
+		oracle: sqlite.NewOracle(conn), rename: func(s string) string { return s }}
+	if l.cat, err = l.oracle.Snapshot(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	checkShapeCases(t, l)
+}
+
+var shapeCases = []shapeCase{
+	// The text in front of a guarded join must end a FROM item: a join
+	// keyword there binds to the next join when the guard is off.
+	{
+		name: "LEFT in front of the marker", dialects: shapeAll, code: diagnostics.CodeConjunctNeedsAnd,
+		src: "SELECT d.id FROM sh_docs AS d LEFT\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\n" +
+			"JOIN sh_members AS m ON m.org_id = d.org_id AND m.user_id = :uid\nORDER BY d.id",
+		means: "SELECT d.id FROM sh_docs AS d JOIN sh_members AS m ON m.org_id = d.org_id AND m.user_id = 1 ORDER BY d.id",
+	},
+	{
+		name: "LEFT OUTER in front of two guarded joins", dialects: shapeAll, code: diagnostics.CodeConjunctNeedsAnd,
+		src: "SELECT d.id FROM sh_docs AS d LEFT OUTER\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\n" +
+			"@if-present(tag_b)\nJOIN sh_tags AS t2 ON t2.doc_id = d.id AND t2.label = :tag_b\n@endif\n" +
+			"JOIN sh_members AS m ON m.org_id = d.org_id AND m.user_id = :uid\nORDER BY d.id",
+		means: "SELECT d.id FROM sh_docs AS d JOIN sh_members AS m ON m.org_id = d.org_id AND m.user_id = 1 ORDER BY d.id",
+	},
+	{
+		name: "LEFT in front of the marker, no join behind", dialects: shapeAll, code: diagnostics.CodeConjunctNeedsAnd,
+		src: "SELECT d.id FROM sh_docs AS d LEFT\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nWHERE d.id = :id",
+	},
+	// The guarded text must start the join: what stands in front of its
+	// join keyword belongs to the relation before the marker.
+	{
+		name: "alias of the relation before the marker", dialects: shapeAll, code: diagnostics.CodeConjunctNeedsAnd,
+		src: "SELECT d.id FROM sh_docs\n@if-present(tag)\nAS d JOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nWHERE d.id = :id",
+	},
+	{
+		name: "bare alias of the relation before the marker", dialects: shapeAll, code: diagnostics.CodeConjunctNeedsAnd,
+		src: "SELECT d.id FROM sh_docs\n@if-present(tag)\nd JOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nWHERE d.id = :id",
+	},
+	// A word that is a join keyword on another dialect.
+	{
+		name: "alias FULL", dialects: []string{"mysql"}, code: diagnostics.CodeNodeIncomplete,
+		src: "SELECT full.id FROM sh_docs\n@if-present(tag)\nfull JOIN sh_tags AS t ON t.doc_id = full.id AND t.label = :tag\n@endif\nWHERE full.id = :id",
+	},
+	{
+		name: "alias STRAIGHT_JOIN", dialects: []string{"postgres", "sqlite"}, code: diagnostics.CodeNodeIncomplete,
+		src: "SELECT straight_join.id FROM sh_docs\n@if-present(tag)\nstraight_join JOIN sh_tags AS t ON t.doc_id = straight_join.id AND t.label = :tag\n@endif\nWHERE straight_join.id = :id",
+	},
+	{
+		name: "function call arguments", dialects: []string{"postgres"}, code: diagnostics.CodeConjunctNeedsAnd,
+		src: "SELECT count(*) AS n FROM sh_func\n@if-present(tag)\n(:tag) JOIN sh_tags AS t ON t.id = 1\n@endif\nWHERE TRUE",
+		// A table and a function share the name: two rows, one row.
+		means: "SELECT count(*) AS n FROM sh_func(1)",
+	},
+	{
+		name: "two relations, one an XMLTABLE", dialects: []string{"postgres"}, code: diagnostics.CodeNodeIncomplete,
+		src: "SELECT x.v FROM sh_docs AS d\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag " +
+			"CROSS JOIN XMLTABLE('/r' PASSING xml '<r>1</r>' COLUMNS v integer PATH '.') AS x\n@endif\nWHERE d.id = 1",
+	},
+	// Names spelled like a join keyword, and every form of a guarded join.
+	{
+		name: "a name spelled LEFT ends the ON in front", dialects: []string{"postgres", "mysql"},
+		src: "SELECT k.id FROM sh_docs AS d JOIN sh_kw AS k ON k.id = d.id AND d.id = k.left\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nWHERE d.id = :id",
+	},
+	{
+		name: "LEFT JOIN inside the block", dialects: shapeAll,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nLEFT OUTER JOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\n" +
+			"JOIN sh_members AS m ON m.org_id = d.org_id AND m.user_id = :uid\nORDER BY d.id",
+	},
+	{
+		name: "INNER JOIN after a comment and another block", dialects: shapeAll,
+		src: "SELECT d.id FROM sh_docs d -- left\n@if-present(tag)\n/* x */ INNER JOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\n" +
+			"@if-present(tag_b)\njoin sh_tags AS t2 ON t2.doc_id = d.id AND t2.label = :tag_b\n@endif\nORDER BY d.id",
+	},
+}

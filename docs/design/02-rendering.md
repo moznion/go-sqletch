@@ -197,7 +197,9 @@ clause context against the parsed maximal tree:
   `SQLETCH102` ("fragment must be a single predicate; got trailing
   tokens / multiple clauses").
 - Join item: `ProbeJoinItem` parses `SELECT 1 FROM sqletch_probe_t
-  <item>` and requires exactly 2 relations and no WHERE. `SQLETCH102`.
+  <item>` and requires exactly 2 relations, the first of them still the
+  plain probe table (no alias, no schema, no function call), and no
+  WHERE. `SQLETCH102`.
 - `@choose` ORDER BY case: `ProbeOrderBy` parses
   `SELECT 1 <case-body>` requiring the body to contribute only an
   ORDER BY clause. `SQLETCH102`.

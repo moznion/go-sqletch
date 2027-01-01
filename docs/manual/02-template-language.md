@@ -280,6 +280,12 @@ the dialect does not reserve (such as `OFFSET` on MySQL and SQLite)
 is refused too, because the engine would read it as an alias. The same
 holds for `@when` … `@end`.
 
+An optional join starts at its join keyword, inside the block: write
+`@if-present(x) LEFT JOIN b …`, not `LEFT @if-present(x) JOIN b …`, and
+give the table before the block its alias before the block
+(`SQLETCH008` otherwise). Without the parameter, a `LEFT` left outside
+would apply to the next join.
+
 ### 4a. Optional WHERE conjunct
 
 **Template**
