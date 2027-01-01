@@ -85,7 +85,7 @@ func acquireMySQL(ctx context.Context, cfg Config) (*gomysqlclient.Conn, string,
 		stopContainer()
 		return nil, "", func() {}, fmt.Errorf("parse MySQL DSN: %w", err)
 	}
-	conn, err := gomysqlclient.ConnectWithContext(ctx, parsed.Addr, parsed.User, parsed.Passwd, parsed.DBName, 0)
+	conn, err := dialMySQL(ctx, parsed)
 	if err != nil {
 		stopContainer()
 		return nil, "", func() {}, fmt.Errorf("connect to MySQL dev database: %w", err)
