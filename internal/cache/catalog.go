@@ -167,7 +167,13 @@ type Table struct {
 	// ContentRowid is set for a table whose every row is the row of
 	// another table with the same rowid (SQLite: FTS5 external content).
 	ContentRowid *ContentRowid `json:"content_rowid,omitempty"`
-	Cols         []Column      `json:"cols"`
+	// ConflictReplace says that an INSERT or UPDATE of the table can delete
+	// another row: a UNIQUE or PRIMARY KEY constraint resolves a collision
+	// that way (SQLite ON CONFLICT REPLACE). ConflictUnknown says that the
+	// table's definition could not be read for it.
+	ConflictReplace bool     `json:"conflict_replace,omitempty"`
+	ConflictUnknown bool     `json:"conflict_unknown,omitempty"`
+	Cols            []Column `json:"cols"`
 }
 
 type Column struct {

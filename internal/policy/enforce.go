@@ -102,6 +102,9 @@ func EnforceWithRelations(profile dialect.LexerProfile, fe dialect.Frontend, pol
 		if _, ok := viewReadFor(p, may, relationsVersion, readsVersion, rel, kind, rels, deep, over, conflict, nested, joined); ok {
 			return true
 		}
+		if _, _, ok := constraintReplaces(p, may, relationsVersion, rel, tree, rels); ok {
+			return true
+		}
 		return analyzeApplicability(p, may, kind, rels, deep, conflict, nested).active || len(designatedOverread(p, may, over, kind)) > 0
 	}
 
@@ -271,6 +274,10 @@ func EnforceWithRelations(profile dialect.LexerProfile, fe dialect.Frontend, pol
 				"query modifies policy-designated table %q in a data-modifying CTE (%s inside WITH), which policy %q cannot scope",
 				d.Table, nestedDMLVerb(*d), p.Name).
 				WithHint("a WITH-body DML cannot carry a woven conjunct; move the modification to its own top-level statement or opt out with `-- @policy-optout: %s (reason)`", p.Name))
+			continue
+		}
+		if table, why, ok := constraintReplaces(p, may, relationsVersion, rel, tree, rels); ok {
+			diags = append(diags, constraintRefusal(q, p, kind, table, why))
 			continue
 		}
 		if kind == dialect.StmtInsert {

@@ -104,5 +104,6 @@ committed `catalog.json` was written by a release that recorded fewer
 relations, or did not record which of them return rows of another (its
 `inheritance` version is absent or lower than the current one). `check`
 and the editor do not connect: they report SQLETCH134 for each query that
-names a table no policy designates. Without policies nothing reads the
+names a table no policy designates, and on SQLite SQLETCH125 for a plain
+`INSERT` or `UPDATE` of a designated one. Without policies nothing reads the
 record, and the committed cache stays in use.

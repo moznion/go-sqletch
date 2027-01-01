@@ -197,6 +197,14 @@ func (o *Oracle) Snapshot(ctx context.Context) (*cache.Catalog, error) {
 		if rels[i].rowidAlias, err = o.tableColumns(rel.name, &tbl); err != nil {
 			return nil, err
 		}
+		switch rel.kind {
+		case relView, relVirtual, relShadow:
+		case relTable:
+			replaces, known := replacesOnConflict(rel.sql)
+			tbl.ConflictReplace, tbl.ConflictUnknown = replaces, !known
+		default:
+			tbl.ConflictUnknown = true
+		}
 		cat.Tables = append(cat.Tables, tbl)
 	}
 	setViewReads(cat, rels)

@@ -674,9 +674,8 @@ rows, never the deleted one. Each arm answers only to its own kind: a
 delete-only policy still leaves `DO UPDATE` alone (it never deletes),
 and a select-only policy governs neither. `OR IGNORE`/`ABORT`/`FAIL`/
 `ROLLBACK` touch no existing row: such INSERTs stay non-targets, such
-UPDATEs are woven normally. Not covered: a table-level
-`… ON CONFLICT REPLACE` constraint clause in the DDL makes a PLAIN
-INSERT/UPDATE replace; that is a schema property no statement shows.
+UPDATEs are woven normally. A constraint with `ON CONFLICT REPLACE` makes
+a plain INSERT or UPDATE replace too; §11.53 covers it.
 
 ## 6. Enforcement
 
@@ -1441,6 +1440,35 @@ FTS5 table.
 Pinned by `virtual_table_test.go` and `TestPolicy_SQLiteFTS5Content`, whose
 answers the engine judges (with and without the rows of another tenant), and
 `TestPolicy_SQLiteFTS5RowidNames`.
+
+### 11.53 A constraint that deletes the colliding row (SQLite)
+
+A SQLite table can say how a violated UNIQUE or PRIMARY KEY constraint is
+resolved. With `slug TEXT UNIQUE ON CONFLICT REPLACE`, a plain INSERT or
+UPDATE deletes the row it collides with, like `INSERT OR REPLACE` (§5), and
+no conjunct reaches that row.
+
+The snapshot records per table whether such a constraint exists
+(`cache.Table.ConflictReplace`), from the stored `CREATE TABLE` statement.
+A statement without the words `CONFLICT REPLACE` has none. Unknown
+(`ConflictUnknown`), and treated as having one, is a statement that has them
+and that the SQLite frontend cannot parse, one that the lexer cannot read,
+and one with a symbol after `CONFLICT` that the lexer does not know. `NOT NULL ON CONFLICT REPLACE` puts the
+default in place of a NULL and deletes nothing.
+
+`policy.constraintReplaces` refuses the statement with `SQLETCH125` when it
+writes such a table, the policy designates the table and covers `update` or
+`delete` (`conflictArm.governedBy`), and the statement leaves a collision to
+the constraint (`dialect.ConstraintConflicts`). It does not when it has an
+`OR` clause (`OR REPLACE` is refused by §5) or `ON CONFLICT DO NOTHING`
+without a target. `ON CONFLICT (id) DO NOTHING` covers that key alone. The
+weaver has no catalog, so the check runs in `EnforceWithCatalog`. A catalog
+of an older relations version (§17.2) did not look: every such statement on
+a designated table is refused until `generate` takes the snapshot again.
+
+Pinned by `conflict_constraint_test.go` and
+`TestPolicy_SQLiteConstraintReplace`, where the engine shows for every case
+whether the other tenant's row is deleted.
 
 ## 12. Mandatory acknowledgment (`require_annotation`)
 
@@ -2357,6 +2385,7 @@ without an edge too:
 | MySQL | 1 | the members of every MERGE table |
 | SQLite | 1 | every table and view but those named `sqlite_…` |
 | | 2 | also what a virtual table reads (§11.52) |
+| | 3 | also which tables delete a colliding row (§11.53) |
 
 A catalog without the field, or with an older version, was written under
 other rules. Nothing in it tells what it leaves out (a partitioned parent,

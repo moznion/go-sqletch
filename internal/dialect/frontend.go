@@ -591,6 +591,15 @@ type ConflictDeleter interface {
 	HasConflictDelete() bool
 }
 
+// ConstraintConflicts is an optional Tree capability of a dialect whose
+// tables can say how a violated constraint is resolved
+// (cache.Table.ConflictReplace): ConstraintsResolveConflicts reports an
+// INSERT or UPDATE that leaves the resolution of at least one UNIQUE or
+// PRIMARY KEY collision to the table.
+type ConstraintConflicts interface {
+	ConstraintsResolveConflicts() bool
+}
+
 // Frontend parses rendered SQL and answers node-completeness probes
 // (design 02 §4). Probe methods return nil when the fragment forms
 // exactly one complete node of its slot.

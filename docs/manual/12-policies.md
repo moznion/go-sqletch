@@ -377,6 +377,18 @@ sqletch reads the `CREATE VIRTUAL TABLE` statement. It refuses the table
 under every policy when an option is abbreviated (`c=notes`), the arguments
 hold a comment, or the content table is not in the schema.
 
+### Constraints with `ON CONFLICT REPLACE` (SQLite)
+
+`slug TEXT UNIQUE ON CONFLICT REPLACE` makes a plain `INSERT` or `UPDATE`
+delete the row it collides with, which can be another tenant's. When a
+policy that covers `update` or `delete` lists the table, sqletch refuses
+such a statement with `SQLETCH125`, as it refuses `INSERT OR REPLACE`. State
+another resolution in the statement: `INSERT OR ABORT INTO orders …`,
+`UPDATE OR ABORT orders …` (or `OR FAIL`, `OR IGNORE`, `OR ROLLBACK`), or
+`ON CONFLICT DO NOTHING` without a column list. You can also remove the
+clause from the constraint. A `CREATE TABLE` statement that holds the clause
+and that sqletch cannot parse is refused in the same way.
+
 ### MERGE tables (MySQL)
 
 A table with `ENGINE=MERGE` returns the rows of the tables in its `UNION`
@@ -420,7 +432,8 @@ The schema snapshot records which relations exist and which of them
 return the rows of others. On a committed `catalog.json` of a release that
 recorded less, the editor and an offline `sqletch check` refuse every
 query that a policy governs and that names a table no policy designates
-(`SQLETCH134`; for a PostgreSQL catalog that older nullability rules wrote,
+(`SQLETCH134`), and on SQLite every plain `INSERT` or `UPDATE` of a listed
+table (`SQLETCH125`; for a PostgreSQL catalog that older nullability rules wrote,
 `check` reports the catalog itself, `SQLETCH207`). Run `sqletch generate`
 once against the dev database: it takes the snapshot again.
 

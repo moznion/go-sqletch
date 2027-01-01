@@ -59,8 +59,9 @@ func (Profile) TrailingJoinQual() bool { return true }
 // RelationsVersion is the version of the relations record
 // (dialect.RelationsRecord). A catalog without it can lack the tables and
 // views whose name starts with "sqlite"; version 1 does not say which
-// relations a virtual table reads.
-func (Profile) RelationsVersion() int { return 2 }
+// relations a virtual table reads, version 2 not which constraints delete a
+// colliding row.
+func (Profile) RelationsVersion() int { return 3 }
 
 // ViewReadsVersion is the version of the rules of setViewReads
 // (dialect.ViewReadsRecord). 1 left out a virtual table that a view reads
