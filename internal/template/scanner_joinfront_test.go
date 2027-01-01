@@ -1,10 +1,13 @@
 package template
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/moznion/go-sqletch/internal/diagnostics"
 	"github.com/moznion/go-sqletch/internal/dialect"
+	"github.com/moznion/go-sqletch/internal/dialect/mysql"
+	"github.com/moznion/go-sqletch/internal/dialect/postgres"
 )
 
 // The front half of a guarded join's anchoring: the text before the
@@ -39,6 +42,20 @@ func TestScan_JoinFront(t *testing.T) {
 		{"AND", tailAll, block("t JOIN u ON t.id = u.id AND", "LEFT JOIN"), true},
 		{"COLLATE", tailAll, block("t JOIN u ON t.id = u.id COLLATE", "LEFT JOIN"), true},
 		{"INDEXED BY", tailSQLite, block("t INDEXED BY", "LEFT JOIN"), true},
+		{"LIKE", tailAll, block("t JOIN u ON t.id LIKE", "LEFT JOIN"), true},
+		{"NOT LIKE", tailSQLite, block("t JOIN u ON t.id NOT LIKE", "LEFT JOIN"), true},
+		{"LIKE behind a column named not", tailSQLite, block("t JOIN u ON u.not LIKE", "LEFT JOIN"), true},
+		{"GLOB", tailSQLite, block("t JOIN u ON t.id glob", "LEFT JOIN"), true},
+		{"REGEXP", tailSQLite, block("t JOIN u ON t.id REGEXP", "LEFT JOIN"), true},
+		{"MATCH", tailSQLite, block("t JOIN u ON t.id MATCH", "LEFT JOIN"), true},
+		{"ESCAPE", tailSQLite, block("t JOIN u ON t.id LIKE 'a' ESCAPE", "LEFT JOIN"), true},
+		{"LIKE behind a relation in parentheses", tailSQLite, block("t JOIN (SELECT 1 FROM u) AS u ON t.id LIKE", "LEFT JOIN"), true},
+		{"a column named like in front", tailSQLite, block("t JOIN u ON t.id = like LEFT", "JOIN"), true},
+		{"a negated column named match in front", tailSQLite, block("t JOIN u ON NOT match LEFT", "JOIN"), true},
+		{"LIKE a column named like in front", tailSQLite, block("t JOIN u ON t.id LIKE like LEFT", "JOIN"), true},
+		{"an alias named match in front", tailPG, block("t match LEFT", "JOIN"), true},
+		{"an alias named match behind a comma", tailPG, block("t JOIN u ON t.id = u.id, w match LEFT", "JOIN"), true},
+		{"an alias named glob behind a derived table", tailPG, block("(SELECT 1 FROM t JOIN u ON true) glob LEFT", "JOIN"), true},
 		{"a comma", tailAll, block("t,", "LEFT JOIN"), true},
 		{"a relation named indexed", tailPG, block("indexed by LEFT", "JOIN"), true},
 		{"a relation named indexed behind ONLY", tailPG, block("ONLY indexed by LEFT", "JOIN"), true},
@@ -65,6 +82,19 @@ func TestScan_JoinFront(t *testing.T) {
 		{"user variable spelled LEFT", tailMySQL, block("t JOIN u ON t.id = @left", "JOIN"), false},
 		{"column named and", tailAll, block("t JOIN u ON t.id = u.and", "LEFT JOIN"), false},
 		{"product with a column spelled LEFT", tailSQLite, block("t JOIN u ON t.id = u.id * left", "JOIN"), false},
+		{"LIKE a column spelled LEFT", tailSQLite, block("t JOIN u ON t.id LIKE left", "JOIN"), false},
+		{"NOT LIKE a column spelled LEFT", tailSQLite, block("t JOIN u ON t.id NOT LIKE left", "JOIN"), false},
+		{"GLOB a column spelled LEFT", tailSQLite, block("t JOIN u ON t.id GLOB left", "JOIN"), false},
+		{"REGEXP a column spelled LEFT", tailSQLite, block("t JOIN u ON t.id REGEXP left", "JOIN"), false},
+		{"MATCH a column spelled LEFT", tailSQLite, block("t JOIN u ON t.id MATCH left", "JOIN"), false},
+		{"ESCAPE a column spelled LEFT", tailSQLite, block("t JOIN u ON t.id LIKE 'a' ESCAPE left", "JOIN"), false},
+		{"a column named like", tailSQLite, block("t JOIN u ON t.id = like", "LEFT JOIN"), false},
+		{"LIKE a column named like", tailSQLite, block("t JOIN u ON t.id LIKE like", "LEFT JOIN"), false},
+		{"a negated column named glob", tailSQLite, block("t JOIN u ON NOT glob", "LEFT JOIN"), false},
+		{"an alias named match", tailPG, block("t match", "LEFT JOIN"), false},
+		{"a column named match", tailPG, block("t JOIN u ON t.id = match", "LEFT JOIN"), false},
+		{"an alias named glob", []dialect.LexerProfile{postgres.Profile{}, mysql.Profile{}}, block("t JOIN u ON t.id = u.id JOIN w glob", "LEFT JOIN"), false},
+		{"descendants marker behind a comma", tailPG, block("t JOIN u ON t.id = u.id, w *", "LEFT JOIN"), false},
 		{"descendants marker", tailPG, block("t *", "LEFT JOIN"), false},
 		{"descendants marker behind a join", tailPG, block("t JOIN u ON t.id = u.id CROSS JOIN public.w *", "LEFT JOIN"), false},
 		{"quoted alias spelled LEFT", tailPG, block(`t "LEFT"`, "JOIN"), false},
@@ -88,5 +118,29 @@ func TestScan_JoinFront(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// oneTextProfile fails when the lexer is given another copy of the text.
+type oneTextProfile struct {
+	dialect.LexerProfile
+	t     *testing.T
+	first *byte
+}
+
+func (p *oneTextProfile) NextToken(src []byte, pos int) (dialect.Token, error) {
+	if p.first == nil {
+		p.first = &src[0]
+	} else if p.first != &src[0] {
+		p.t.Fatalf("the token at %d is read from a new copy of the text", pos)
+	}
+	return p.LexerProfile.NextToken(src, pos)
+}
+
+// Copying the text for every token makes the scan quadratic.
+func TestSignificantTokens_ReadOneCopy(t *testing.T) {
+	fs := &fileScan{profile: &oneTextProfile{LexerProfile: postgres.Profile{}, t: t}}
+	if got := len(fs.significantTokens("SELECT " + strings.Repeat("c, ", 100) + "1 FROM t")); got != 204 {
+		t.Errorf("%d tokens, want 204", got)
 	}
 }

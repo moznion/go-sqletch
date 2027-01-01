@@ -2322,8 +2322,9 @@ func (fs *fileScan) openJoinWord(q *QueryTemplate, i int) string {
 // up to the first one that does not lex.
 func (fs *fileScan) significantTokens(text string) []dialect.Token {
 	var out []dialect.Token
+	src := []byte(text)
 	for pos := 0; ; {
-		tok, err := fs.profile.NextToken([]byte(text), pos)
+		tok, err := fs.profile.NextToken(src, pos)
 		if err != nil || tok.Kind == dialect.KindEOF {
 			return out
 		}
@@ -2355,8 +2356,8 @@ func nameAt(toks []dialect.Token, i int) bool {
 // needsName reports whether a name or an operand has to follow toks[i], so
 // that no join can start there. The words are the ones every dialect
 // reserves, which are names only behind a dot (`public.as`) or an `@`
-// (MySQL: `@as`). Another word can be a name itself, which ends an operand
-// (`= match LEFT`, SQLite).
+// (MySQL: `@as`), and the operators of SQLite that it takes as names too
+// (operatorAt). Another word can be a name itself, which ends an operand.
 func needsName(toks []dialect.Token, i int) bool {
 	switch word := wordOf(toks[i]); word {
 	case "":
@@ -2366,6 +2367,8 @@ func needsName(toks []dialect.Token, i int) bool {
 		// INDEXED BY follows a relation (SQLite). PostgreSQL has `indexed`
 		// as a relation with the alias `by`.
 		return i > 1 && wordOf(toks[i-1]) == "INDEXED" && !nameAt(toks, i-1) && wordOf(toks[i-2]) != "ONLY"
+	case "LIKE", "GLOB", "REGEXP", "MATCH", "ESCAPE":
+		return operatorAt(toks, i)
 	default:
 		return false
 	}
@@ -2378,10 +2381,35 @@ func needsName(toks []dialect.Token, i int) bool {
 	return toks[i].Text == "." || toks[i].Text == "@"
 }
 
+// operatorAt reports whether toks[i], a word that SQLite takes as an
+// operator and as a name, is the operator: an operand ends in front of it
+// or of its NOT. Behind a relation the word is an alias.
+func operatorAt(toks []dialect.Token, i int) bool {
+	end := i
+	if i > 0 && wordOf(toks[i-1]) == "NOT" && (i == 1 || toks[i-2].Text != ".") {
+		end--
+	}
+	return end > 0 && !needsName(toks, end-1) && !behindRelation(toks[:i])
+}
+
 // behindRelation reports whether toks ends in a relation name and not in
 // an ON expression: a `*` there is PostgreSQL's `FROM t *`, no product.
 func behindRelation(toks []dialect.Token) bool {
+	depth := 0
 	for i := len(toks) - 1; i >= 0; i-- {
+		switch toks[i].Kind {
+		case dialect.KindRParen:
+			depth++
+		case dialect.KindLParen:
+			depth = max(0, depth-1)
+		case dialect.KindComma:
+			if depth == 0 {
+				return true // an ON expression has none outside parentheses
+			}
+		}
+		if depth > 0 {
+			continue
+		}
 		switch wordOf(toks[i]) {
 		case "ON":
 			return false

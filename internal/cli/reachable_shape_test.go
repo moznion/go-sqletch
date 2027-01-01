@@ -55,6 +55,7 @@ func shapeSchema(d string) []string {
 	}
 	out = append(out, "CREATE TABLE sh_kw (id INTEGER NOT NULL PRIMARY KEY, "+left+" INTEGER NOT NULL)")
 	if d == "sqlite" {
+		out = append(out, `ALTER TABLE sh_kw ADD COLUMN "like" INTEGER`)
 		out = append(out, "CREATE INDEX "+left+" ON sh_docs (org_id)")
 	}
 	if d == "postgres" {
@@ -277,6 +278,46 @@ var shapeCases = []shapeCase{
 	{
 		name: "a bare column spelled LEFT", dialects: []string{"sqlite"},
 		src: "SELECT d.id FROM sh_docs AS d JOIN sh_kw AS k ON k.id = left\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nWHERE d.org_id = :id",
+	},
+	{
+		name: "LIKE in front of the optional join", dialects: []string{"sqlite"}, code: diagnostics.CodeConjunctNeedsAnd,
+		src: "SELECT k.id FROM sh_docs AS d JOIN sh_kw AS k ON k.id LIKE\n@if-present(tag)\nLEFT JOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nWHERE d.id = :id",
+	},
+	{
+		name: "NOT GLOB in front of the optional join", dialects: []string{"sqlite"}, code: diagnostics.CodeConjunctNeedsAnd,
+		src: "SELECT k.id FROM sh_docs AS d JOIN sh_kw AS k ON k.id NOT GLOB\n@if-present(tag)\nLEFT JOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nWHERE d.id = :id",
+	},
+	{
+		name: "ESCAPE in front of the optional join", dialects: []string{"sqlite"}, code: diagnostics.CodeConjunctNeedsAnd,
+		src: "SELECT k.id FROM sh_docs AS d JOIN sh_kw AS k ON k.id LIKE 'a' ESCAPE\n@if-present(tag)\nLEFT JOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nWHERE d.id = :id",
+	},
+	{
+		name: "a column named like and LEFT in front", dialects: []string{"sqlite"}, code: diagnostics.CodeConjunctNeedsAnd,
+		src: "SELECT k.id FROM sh_docs AS d JOIN sh_kw AS k ON k.id = like LEFT\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nWHERE d.id = :id",
+	},
+	{
+		name: "LIKE a column spelled LEFT", dialects: []string{"sqlite"},
+		src: "SELECT k.id FROM sh_docs AS d JOIN sh_kw AS k ON k.id LIKE left\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nWHERE d.id = :id",
+	},
+	{
+		name: "NOT GLOB a column spelled LEFT", dialects: []string{"sqlite"},
+		src: "SELECT k.id FROM sh_docs AS d JOIN sh_kw AS k ON k.id NOT GLOB left\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nWHERE d.id = :id",
+	},
+	{
+		name: "MATCH a column spelled LEFT", dialects: []string{"sqlite"},
+		src: "SELECT k.id FROM sh_docs AS d JOIN sh_kw AS k ON k.id MATCH left\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nWHERE d.id = :id",
+	},
+	{
+		name: "REGEXP a column spelled LEFT", dialects: []string{"sqlite"},
+		src: "SELECT k.id FROM sh_docs AS d JOIN sh_kw AS k ON k.id REGEXP left\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nWHERE d.id = :id",
+	},
+	{
+		name: "a column named like", dialects: []string{"sqlite"},
+		src: "SELECT k.id FROM sh_docs AS d JOIN sh_kw AS k ON k.id = like\n@if-present(tag)\nLEFT JOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nWHERE d.id = :id",
+	},
+	{
+		name: "an alias named match", dialects: []string{"postgres"},
+		src: "SELECT match.id FROM sh_docs match\n@if-present(tag)\nLEFT JOIN sh_tags AS t ON t.doc_id = match.id AND t.label = :tag\n@endif\nORDER BY match.id",
 	},
 	{
 		name: "LEFT JOIN inside the block", dialects: shapeAll,

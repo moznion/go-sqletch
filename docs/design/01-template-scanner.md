@@ -310,7 +310,10 @@ start are checked (`checkJoinFront`, `SQLETCH008`):
   word is a name, and accepted, where the token in front of it needs a
   name or an operand: behind a dot, `AS` (unless that `AS` is a name
   behind a dot itself, `FROM public.as LEFT`), `INDEXED BY` or an
-  operator (`INDEXED BY left`, `ON a.x = left` on SQLite). The skeleton
+  operator (`INDEXED BY left`, `ON a.x = left` on SQLite). SQLite takes
+  `LIKE`, `GLOB`, `REGEXP` and `MATCH` as operators and as names: behind
+  an operand, or behind one and `NOT`, they are operators, and behind a
+  relation or an operator names (`operatorAt`). The skeleton
   text must not end in such a token either (`ON a.x =`): the join's
   first word would be read as the name.
 - The body must start with `JOIN`, `INNER`, `LEFT`, `RIGHT`, `CROSS`,
