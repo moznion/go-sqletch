@@ -328,7 +328,7 @@ func (s *Scanner) ScanFileFrom(path string, src []byte, start int) (*QueryFile, 
 //
 // It is a separate pass over the profile's token stream from pos, so
 // string/identifier quoting is the profile's own; constructs lex as
-// ordinary tokens here ('@' is an operator byte), which never changes
+// ordinary tokens here (an operator or a variable), which never changes
 // where a quoted token starts. A lex error ends the pass — the main
 // scan reports it.
 func (fs *fileScan) checkLoneCR(pos int) {
@@ -338,7 +338,9 @@ func (fs *fileScan) checkLoneCR(pos int) {
 		if err != nil || tok.Kind == dialect.KindEOF || tok.End <= pos {
 			return
 		}
-		if tok.Kind != dialect.KindString && tok.Kind != dialect.KindQuotedIdent {
+		quoted := tok.Kind == dialect.KindString || tok.Kind == dialect.KindQuotedIdent ||
+			tok.Kind == dialect.KindVariable // a CR can only stand in its quoted name
+		if !quoted {
 			for i := tok.Start; i < tok.End; i++ {
 				if src[i] == '\r' && (i+1 >= len(src) || src[i+1] != '\n') {
 					fs.emit(diagnostics.Errorf(diagnostics.CodeLoneCR, fs.span(i, i+1),
