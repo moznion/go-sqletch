@@ -2164,6 +2164,11 @@ All three fields are `omitempty` and set only when the schema has a
 view, so the catalog of a view-free schema keeps its bytes. The native
 MySQL oracle refuses `CREATE VIEW`, so its catalogs hold no view.
 
+A PostgreSQL view can have no column (`CREATE VIEW v AS SELECT FROM
+audit_logs`), and `count(*)` still counts its rows. The snapshot holds
+such a view, and such a table, with an empty column list, so the rule
+applies to it.
+
 A function called in a view's body is not a dependency in any of the
 three sources. What it reads is not recorded.
 

@@ -422,6 +422,9 @@ Rules for such a target:
   the rows a read of each relation returns must be the model's, the real
   snapshot's closures must be the model's, and a relation that returns a
   designated table's row is refused whatever the model says.
+  `TestPolicyRelationCoverage_PostgresWithoutColumns` takes the columns
+  away and requires the same closures: a relation without columns still
+  returns rows.
 - **The liveness test counts structures, not only reach**: multiple
   inheritance, a shared descendant, partitions, views over views,
   unknown reads, a name in two schemas, MERGE tables, a shared member, a
