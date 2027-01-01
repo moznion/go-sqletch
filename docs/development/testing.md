@@ -121,7 +121,7 @@ breaks one is not done, whatever the unit suites say.
 | Generated-module full loop | real CLI generates cold, the generated package is compiled as its own module and run against the live database, scanning NULL-heavy seed data into generated structs | `TestGeneratedModuleEndToEnd` | `TestMySQLCLIAndGeneratedModule` | `TestSQLiteCLIAndGeneratedModule` |
 | Cold → warm offline round trip | after the cache is committed, `check`/`generate` succeed with an unreachable DSN | `TestCLIColdWarmRoundTrip` | inside the full loop | inside the full loop |
 | SQL-shape conformance | the exact SQL text and binds each generated call hands the driver, through the public API | `TestSQLShapesPostgres` | `TestSQLShapesMySQL` | `TestSQLShapesSQLite` |
-| Policy weaving | the woven query hides the other tenant and keeps every own row; leak harness liveness + seeds | `TestPolicyWeavingEndToEnd`, `FuzzPolicyWeaveNoLeak_Postgres` | `TestMySQLPolicyWeaveCLI`, `FuzzPolicyWeaveNoLeak_MySQL` | `TestSQLitePolicyWeaveCLI`, `FuzzPolicyWeaveNoLeak_SQLite` |
+| Policy weaving | the woven query hides the other tenant and keeps every own row; leak harness liveness + seeds | `TestPolicyWeavingEndToEnd`, `FuzzPolicyWeaveNoLeak_Postgres`, `TestPolicyWeaveNoLeak_Conjuncts_Postgres` (§7.9) | `TestMySQLPolicyWeaveCLI`, `FuzzPolicyWeaveNoLeak_MySQL`, `TestPolicyWeaveNoLeak_Conjuncts_MySQL` | `TestSQLitePolicyWeaveCLI`, `FuzzPolicyWeaveNoLeak_SQLite`, `TestPolicyWeaveNoLeak_Conjuncts_SQLite` |
 
 Cross-cutting suites with the same standing: the oracle ground truth
 (`TestMySQLCorpusGroundTruth`, `TestNativeDifferential` — the ONLY
@@ -538,6 +538,49 @@ nightly only; `TestWarmCold_FixedTrajectories` and
 `TestWarmCold_GeneratorIsLive` (60 trajectories) run in `go test`.
 PostgreSQL's catalog epoch, which needs a database whose OIDs change, is
 `TestCatalogEpoch_ResetDevDBKeepsNullability`.
+
+### 7.9 Every small expression around the policy conjunct
+
+§7.4 varies the join tree and keeps the predicates simple. The other way
+to misplace a conjunct is to misread the text of the WHERE or ON: an
+operator looser than AND, an AND that joins no conjuncts, a name taken
+for a clause keyword, a construct taken for the end of the clause.
+`TestPolicyWeaveNoLeak_Conjuncts_*` (`internal/cli`) fixes the joins and
+enumerates the expression.
+
+- **Generated**: every text of a small grammar per dialect
+  (`conjGrammarFor`), in each place of `conjContexts` (WHERE, the ON of
+  LEFT, RIGHT and inner joins, the ON of a join that preserves the table, a
+  UNION branch, and on PostgreSQL the select list behind a label spelled
+  `where`), with each continuation of the clause. Three families: chains
+  of operators with at most one unusual form; names and calls spelled like
+  keywords behind each operator that expects an operand; template
+  constructs behind or in front of an expression. The policy's own text is
+  one of the operands, so crediting is judged as well.
+- **The grammar adds no parentheses**, so a text can bind in another way
+  than it was built. Only the engine says what it means.
+- **The engine judges** each shape: the answer for tenant 1 is the same
+  whatever rows tenant 2 has, and it is the unwoven answer where no other
+  tenant has a row. A statement that fails only as woven is a failure
+  too. No scanner of `internal/policy` takes part.
+- **Statements run in batches**, each one a derived table of a UNION ALL.
+  The first finding of each kind and form is repeated with the statement
+  on its own.
+- **What was not judged is counted** per context: refused by another
+  rule, refused by the engine as written, refused by the weaver or the
+  enforcement. A refusal is a *needless* one when the engine accepts the
+  same statement with the conjunct in front of the parenthesized
+  expression. Refusals are logged and fail nothing.
+- **Liveness**: each context has a floor of judged shapes, most of them
+  must read tenant 2 unwoven, and every production must reach a judgment
+  unless `conjNeverJudged` names it with its reason.
+
+SQLite runs in `go test`, the server dialects under `devdb`.
+`SQLETCH_LEAK_FULL=1` adds one production to the longest text, every
+surrounding of a keyword-like name and every continuation; run it with
+`-run NoLeak_Conjuncts -timeout 60m`. A construct, operator or spelling
+that a clause reader learns to handle goes into the grammar first, and the
+test must fail without the change.
 
 ## 8. Gates before a change is "done"
 
