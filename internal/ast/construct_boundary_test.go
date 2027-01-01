@@ -1,6 +1,7 @@
 package ast
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -12,7 +13,7 @@ import (
 	"github.com/moznion/go-sqletch/internal/template"
 )
 
-// boundaryShapes renders q in every combination of guards, cases,
+// boundaryShapes renders q in every possible combination of guards, cases,
 // one-key and default orders, @in arities and tree emptiness.
 func boundaryShapes(t *testing.T, p dialect.LexerProfile, q *template.QueryTemplate) []Rendering {
 	t.Helper()
@@ -49,6 +50,9 @@ func boundaryShapes(t *testing.T, p dialect.LexerProfile, q *template.QueryTempl
 	}
 	var out []Rendering
 	for mask := range uint64(1) << len(q.GuardAtoms) {
+		if !GuardsPossible(q, mask) {
+			continue
+		}
 		active := func(v *template.IfPresent) bool {
 			for _, g := range v.Guards {
 				for i, a := range q.GuardAtoms {
@@ -79,7 +83,8 @@ func boundaryShapes(t *testing.T, p dialect.LexerProfile, q *template.QueryTempl
 // joinedTokens says where r holds a token that no piece of the template
 // holds: the rendering lexed whole against its segments lexed one by
 // one ("" when they agree), and a number or placeholder that a letter
-// follows, which is one (broken) token to the engines only.
+// follows, which is one (broken) token to the engines only, or a name
+// that the engines read as the prefix of the literal behind it.
 func joinedTokens(p dialect.LexerProfile, r Rendering) string {
 	var pieces []string
 	for _, s := range r.Map.segs {
@@ -109,6 +114,10 @@ func joinedTokens(p dialect.LexerProfile, r Rendering) string {
 			if c := src[tok.End]; c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= 0x80 {
 				return "a letter behind " + tok.Text
 			}
+		}
+		if tok.Kind == dialect.KindIdent && tok.End < len(src) && src[tok.End] == '\'' &&
+			slices.Contains([]string{"b", "n", "x"}, strings.ToLower(tok.Text)) {
+			return "a literal that starts with " + tok.Text
 		}
 		pos = tok.End
 	}
@@ -140,6 +149,11 @@ func TestRender_ConstructsMoveNoTokenBoundary(t *testing.T) {
 		"@if-present(q)AND d.t = " + b + "@endif@if-present(w)AND d.v = :w@endif",
 		"@if-present(q)AND d.t = " + b + "@endif@order-by(o)@key(k)d.id@end",
 		"@if-present(q)AND d.t = " + b + "@endif \n@if-present(w)AND d.v = :w@endif",
+		"@if-present(q)AND d.t = " + b + "@endif@if-present(q)AND d.v = (:q)@endif",
+		"@if-present(q)AND d.t = (:q)@endif@if-present(q, w)AND d.v = " + b + "@endif@if-present(w)AND d.v = (:w)@endif",
+		"@when(m = 1)AND " + b + " @end@when(m != 2)AND (d.t = 1)@end",
+		"@when(m != 1)AND " + b + " @end@when(m = 2)AND (d.t = 1)@end@when(m != 2)AND (d.t = 2)@end",
+		"@when(m = true)AND (d.t = 1)@end@when(m = false)AND " + b + " @end@when(m = true)AND (d.t = 2)@end",
 		"@in(:ids)",
 		"@order-by(o)@key(k)" + b + "@end",
 		"@order-by(o)@key(k)" + b + "@default ORDER BY d.y@end",

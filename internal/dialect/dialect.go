@@ -180,6 +180,24 @@ func ASCIILower(s string) string {
 	return s
 }
 
+// LiteralPrefixes is implemented by lexer profiles whose engine reads
+// letters and the quote directly behind them as the start of one literal
+// (`x'41'`) where NextToken returns the letters and the quoted part as
+// tokens of their own. The prefixes are in ASCII lower case, quote
+// included. White space in between is no prefix to the engine: `x '41'`
+// is the name x and a string.
+type LiteralPrefixes interface {
+	LiteralPrefixes() []string
+}
+
+// LiteralPrefixesOf returns profile's literal prefixes, if any.
+func LiteralPrefixesOf(profile LexerProfile) []string {
+	if p, ok := profile.(LiteralPrefixes); ok {
+		return p.LiteralPrefixes()
+	}
+	return nil
+}
+
 // PipesOr is implemented by lexer profiles whose dialect parses the `||`
 // operator as logical OR — binding LOOSER than AND — under its default
 // configuration (MySQL: unless sql_mode has PIPES_AS_CONCAT). Clause

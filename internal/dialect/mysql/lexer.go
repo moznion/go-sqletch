@@ -42,6 +42,12 @@ func (Profile) PlaceholderStyle() dialect.PlaceholderStyle { return dialect.Plac
 // references case-insensitively, so R3/R2 name matching must fold.
 func (Profile) CaseInsensitiveIdents() bool { return true }
 
+// LiteralPrefixes are the hex, bit and national string prefixes. A
+// character set introducer (`_utf8mb4'…'`) is none: the server reads it
+// as one token with and without white space before the quote. Behind a
+// dot (`t.x'…'`) the server reads a name, but the TiDB parser a literal.
+func (Profile) LiteralPrefixes() []string { return []string{"x'", "b'", "n'"} }
+
 // PipesOr reports that MySQL parses `||` as logical OR under the default
 // sql_mode (TiDB grammar: `pipes`/`or` < `xor` < `and`), so it binds
 // looser than AND. With PIPES_AS_CONCAT it is concatenation instead;

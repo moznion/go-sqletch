@@ -413,7 +413,11 @@ when `q` is absent, which MySQL reads as the function `RAND`.
 far can end (each case, sort key with and without `DESC`, default, the
 empty fragment) and lexes that end together with the start of each text
 that can follow. Two tokens that would be read as others are
-`SQLETCH001` at the construct. White space before the construct and after
+`SQLETCH001` at the construct, and so are a name and a quote that the
+engine reads as the start of one literal where the profile has two tokens
+(`dialect.LiteralPrefixes`: `x'…'`, `U&"…"`). Only combinations that some
+call composes count: fragments with one guard are on or off together, and
+a `@when` parameter has one value. White space before the construct and after
 its end marker always keeps them apart, and a composed text never gets a
 separator of its own for this. The WHERE that the policy weaver synthesizes in
 front of a clause construct gets a blank when it would join the word

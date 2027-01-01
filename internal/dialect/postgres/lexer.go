@@ -31,6 +31,10 @@ func (Profile) ReservedClauseKeyword(up string) bool {
 // PlaceholderStyle declares PostgreSQL's numbered-with-reuse binding.
 func (Profile) PlaceholderStyle() dialect.PlaceholderStyle { return dialect.PlaceholderDollar }
 
+// LiteralPrefixes are scan.l's xbstart, xhstart, xnstart, xusstart and
+// xuistart. NextToken reads an E'…' string as one token.
+func (Profile) LiteralPrefixes() []string { return []string{"b'", "x'", "n'", "u&'", "u&\""} }
+
 // TableInheritance reports that PostgreSQL has inheritance children and
 // partitions (dialect.TableInheritance).
 func (Profile) TableInheritance() bool { return true }
