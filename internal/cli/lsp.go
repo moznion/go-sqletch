@@ -2,7 +2,6 @@ package cli
 
 import (
 	"io"
-	"os"
 	"strings"
 
 	"github.com/moznion/go-sqletch/internal/config"
@@ -17,10 +16,12 @@ import (
 func LSP(configPath string, in io.Reader, out, errW io.Writer) int {
 	cfg, diags := config.Load(configPath)
 	if len(diags) > 0 {
-		src, _ := os.ReadFile(configPath)
+		// Config diagnostics name the file and no offset in it, so they
+		// render the same without its content. Do not read it here: it
+		// may be the very file config.Load refused for its size.
 		var b strings.Builder
 		for _, d := range diags {
-			b.WriteString(d.Render(src))
+			b.WriteString(d.Render(nil))
 			b.WriteByte('\n')
 		}
 		return lsp.Serve(in, out, nil, strings.TrimSpace(b.String()), errW)
