@@ -662,6 +662,11 @@ escape hatches pinned by the adversarial suite:
    relation's NOT NULL column. Resolution is name-based over the parse
    tree, so it needs `trustSrc` (a CTE shadowing a table name would
    otherwise resolve to the wrong catalog entry).
+   **On SQLite only `min` and `max` are strict** (`dialect.NullSums`): the
+   sum of `+Inf` and `-Inf` is NaN, which SQLite returns as NULL from `sum`
+   and `avg`. The column's declared type does not rule it out, because an
+   INTEGER column stores an infinity as REAL and the text `9e999` converts
+   to one.
 3. **Skeleton `IS NOT NULL` narrowing** (the §3.4 deferral, now
    implemented): a depth-0 statement-level WHERE conjunct of the
    exact form `col IS NOT NULL` narrows the filtered column past

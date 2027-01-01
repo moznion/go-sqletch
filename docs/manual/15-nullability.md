@@ -157,7 +157,9 @@ For each result column, in order:
      non-null-extended table, under a `GROUP BY` without grouping
      sets, `FILTER`, or `OVER` (every group is non-empty, so the
      aggregate has an input). As in 3, a column that an alias list renames
-     does not count.
+     does not count. On SQLite this holds for `min` and `max` only: `sum` and
+     `avg` are NULL when the group holds both `+Inf` and `-Inf`, which a
+     column of any type can store. Write `coalesce(sum(x), 0)` there.
 
    Anything else — any other function call, arithmetic, `CASE`, a
    scalar subquery — is nullable. Add a `coalesce` or an override
@@ -234,7 +236,7 @@ What this means in practice:
 - **These disable narrowing for the tables they mention**: a set
   operation, grouping sets, columns beside an aggregate without `GROUP BY`,
   or `WITH RECURSIVE` *inside* a derived table or CTE; a data-modifying CTE; and, on SQLite, a derived table or
-  CTE whose select list contains a scalar subquery. Mentioning a CTE
+  CTE with a scalar subquery in its select list or in a row of `VALUES`. Mentioning a CTE
   counts as mentioning the tables that CTE reads. A CTE that an earlier
   definition of the same `WITH` list reads by name also disables
   narrowing for the tables it mentions. On MySQL, so does a nested `WITH`
@@ -304,8 +306,8 @@ What this means in practice:
   added with `NOT VALID` does not check the rows that were there, so the
   column stays nullable until `ALTER TABLE … VALIDATE CONSTRAINT` is in
   the schema too.
-- **Scalar subqueries in the select list** return NULL when they match
-  no row, so they are nullable, whatever column they read.
+- **Scalar subqueries in the select list or in `RETURNING`** return NULL
+  when they match no row, so they are nullable, whatever column they read.
 - **Views** on PostgreSQL and MySQL are fine: the view itself is
   reported as the source, with the engine's own nullability for its
   columns.

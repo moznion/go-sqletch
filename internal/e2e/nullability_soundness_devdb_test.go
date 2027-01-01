@@ -2112,6 +2112,12 @@ CREATE TABLE tags (
     doc_id INTEGER,
     label  BLOB NOT NULL
 );
+CREATE TABLE ledger (
+    account INTEGER NOT NULL,
+    r       REAL NOT NULL,
+    i       INTEGER NOT NULL,
+    s       TEXT NOT NULL
+);
 -- ret_orgs is dedicated to the INSERT and DELETE … RETURNING cases.
 CREATE TABLE ret_orgs (
     id   INTEGER PRIMARY KEY,
@@ -2733,6 +2739,76 @@ SELECT g.id FROM (SELECT 1 AS k) AS e LEFT JOIN (orgs AS j) AS g ON g.id = 99 CR
 		note: "j is the derived table: the alias g hides orgs AS j",
 		null: "id",
 	},
+	{
+		name: "sum_of_infinities_real",
+		src: `-- name: SumInfReal :many
+-- @column x: real
+SELECT sum(l.r) AS x, l.account FROM ledger AS l GROUP BY l.account;
+`,
+		note:    "the sum of +Inf and -Inf is NaN, which SQLite returns as NULL, and a column of any type can hold both",
+		null:    "x",
+		notNull: "account",
+	},
+	{
+		name: "avg_of_infinities_real",
+		src: `-- name: AvgInfReal :many
+-- @column x: real
+SELECT avg(l.r) AS x, l.account FROM ledger AS l GROUP BY l.account;
+`,
+		note:    "the sum of +Inf and -Inf is NaN, which SQLite returns as NULL, and a column of any type can hold both",
+		null:    "x",
+		notNull: "account",
+	},
+	{
+		name: "sum_of_infinities_integer",
+		src: `-- name: SumInfInteger :many
+-- @column x: real
+SELECT sum(l.i) AS x, l.account FROM ledger AS l GROUP BY l.account;
+`,
+		note:    "the sum of +Inf and -Inf is NaN, which SQLite returns as NULL, and a column of any type can hold both",
+		null:    "x",
+		notNull: "account",
+	},
+	{
+		name: "avg_of_infinities_integer",
+		src: `-- name: AvgInfInteger :many
+-- @column x: real
+SELECT avg(l.i) AS x, l.account FROM ledger AS l GROUP BY l.account;
+`,
+		note:    "the sum of +Inf and -Inf is NaN, which SQLite returns as NULL, and a column of any type can hold both",
+		null:    "x",
+		notNull: "account",
+	},
+	{
+		name: "sum_of_infinities_text",
+		src: `-- name: SumInfText :many
+-- @column x: real
+SELECT sum(l.s) AS x, l.account FROM ledger AS l GROUP BY l.account;
+`,
+		note:    "the sum of +Inf and -Inf is NaN, which SQLite returns as NULL, and a column of any type can hold both",
+		null:    "x",
+		notNull: "account",
+	},
+	{
+		name: "avg_of_infinities_text",
+		src: `-- name: AvgInfText :many
+-- @column x: real
+SELECT avg(l.s) AS x, l.account FROM ledger AS l GROUP BY l.account;
+`,
+		note:    "the sum of +Inf and -Inf is NaN, which SQLite returns as NULL, and a column of any type can hold both",
+		null:    "x",
+		notNull: "account",
+	},
+	{
+		name: "min_and_max_of_infinities",
+		src: `-- name: MinMaxInf :many
+-- @column x: real
+SELECT max(l.r) AS x, NULLIF(1, 1) AS n FROM ledger AS l GROUP BY l.account;
+`,
+		note:    "positive: max returns one of its input values",
+		null:    "n",
+		notNull: "x",
+	},
 }
 
 func TestSQLiteNullabilitySoundnessAdversarial(t *testing.T) {
@@ -2743,6 +2819,8 @@ INSERT INTO orgs VALUES (1, 'acme');
 INSERT INTO members VALUES (1, 'a@example.com', 1), (2, 'b@example.com', NULL);
 INSERT INTO upd_members VALUES (1, 5);
 INSERT INTO ret_orgs VALUES (1, 'a');
+-- 9e999 is infinity; an INTEGER column stores it, too.
+INSERT INTO ledger VALUES (1, 9e999, 9e999, '9e999'), (1, -9e999, -9e999, '-9e999');
 INSERT INTO gens (id) VALUES (1);
 -- one tag whose doc has no sibling: the sibling scalar subquery matches
 -- zero rows and yields NULL for its BLOB column.

@@ -1,12 +1,14 @@
 package nullability
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/moznion/go-sqletch/internal/ast"
 	"github.com/moznion/go-sqletch/internal/cache"
 	"github.com/moznion/go-sqletch/internal/dialect"
+	"github.com/moznion/go-sqletch/internal/dialect/mysql"
 	"github.com/moznion/go-sqletch/internal/dialect/postgres"
 	"github.com/moznion/go-sqletch/internal/dialect/sqlite"
 	"github.com/moznion/go-sqletch/internal/template"
@@ -757,6 +759,32 @@ SELECT sum(u.id) AS s FROM users AS u;
 	got = analyze(t, ungrouped, dialect.Desc{Columns: []dialect.ColumnDesc{{Name: "s"}}}, nil)
 	// Empty input yields one NULL row without GROUP BY.
 	assertNullable(t, got, []bool{true})
+}
+
+// SQLite returns NULL for the sum of +Inf and -Inf, which a column of any
+// declared type can hold, so only min and max are strict there. PostgreSQL
+// returns NaN, and MySQL stores no infinity.
+func TestAnalyze_SumsOfInfinities(t *testing.T) {
+	desc := dialect.Desc{Columns: []dialect.ColumnDesc{{Name: "a"}, {Name: "b"}, {Name: "c"}, {Name: "d"}, {Name: "e"}}}
+	const sql = "SELECT sum(u.id), avg(u.id), min(u.id), max(u.id), coalesce(sum(u.id), 0) FROM users AS u GROUP BY u.id"
+	for _, tc := range []struct {
+		profile dialect.LexerProfile
+		fe      dialect.Frontend
+		want    []bool
+	}{
+		{postgres.Profile{}, postgres.Frontend{}, []bool{false, false, false, false, false}},
+		{mysql.Profile{}, mysql.Frontend{}, []bool{false, false, false, false, false}},
+		{sqlite.Profile{}, sqlite.Frontend{}, []bool{true, true, false, false, false}},
+	} {
+		tree, err := tc.fe.Parse(sql)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := Analyze(tc.profile, tree, ast.Rendering{SQL: sql}, desc, cat(), nil)
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%T: nullable = %v, want %v", tc.profile, got, tc.want)
+		}
+	}
 }
 
 // A plain-inheritance parent's NOT NULL is not enforced on children

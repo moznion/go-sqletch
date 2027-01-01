@@ -43,6 +43,7 @@ var funcWhitelist = map[string]bool{
 // row; with grouping sets the () set aggregates a possibly-empty
 // input. FILTER clauses empty a group's aggregated input and OVER
 // changes the semantics entirely — TargetItem.AggArg is nil for both.
+// sum and avg are not strict where dialect.SumsCanBeNull.
 var strictAggs = map[string]bool{
 	"sum": true,
 	"min": true,
@@ -317,6 +318,10 @@ func analyzeShape(profile dialect.LexerProfile, maxTree dialect.Tree, maxR ast.R
 			case ti.Total:
 				out[i] = Verdict{Nullable: false,
 					Reason: "total expression (literal/EXISTS/null test/total coalesce)"}
+				continue
+			case (ti.FuncName == "sum" || ti.FuncName == "avg") && dialect.SumsCanBeNull(profile):
+				out[i] = Verdict{Nullable: true,
+					Reason: ti.FuncName + "() is NULL when its input holds both +Inf and -Inf, which a column of any type can store"}
 				continue
 			case groupedAggs && strictAggs[ti.FuncName] && ti.AggArg != nil:
 				if inst, c, ok := res.resolve(ti.AggArg); ok &&

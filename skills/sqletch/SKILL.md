@@ -354,6 +354,8 @@ filtered, err := q.FilterUsers(ctx,
     `NATURAL` join merges: give each table its own alias and qualify columns
   - a plain column beside an aggregate without `GROUP BY` (MySQL, SQLite):
     add the `GROUP BY`
+  - `sum(x)` or `avg(x)` (SQLite): NULL when a group holds both `+Inf` and
+    `-Inf`. Use `coalesce(sum(x), 0)`
   - a column renamed inside a derived table or CTE (MySQL), or by an alias
     list such as `members AS m(k, org)` (PostgreSQL): rename it in the
     outermost select list instead

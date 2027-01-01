@@ -189,7 +189,7 @@ func TestAnalyze_SQLiteNameFold(t *testing.T) {
 			sql:  "SELECT y.VALUE FROM json_each('[1]') AS j LEFT JOIN tk AS y USING (value) WHERE value IS NOT NULL",
 			cols: []dialect.ColumnDesc{col("VALUE", oidUpper, 1)}, want: []bool{true}},
 		{name: "strict aggregate",
-			sql:  "SELECT sum(X.N) AS s FROM TA AS x GROUP BY x.id",
+			sql:  "SELECT max(X.N) AS s FROM TA AS x GROUP BY x.id",
 			cols: []dialect.ColumnDesc{{Name: "s"}}, want: []bool{false}},
 		// The fold is ASCII-only: `É` is another table.
 		{name: "non-ASCII case variants are distinct",

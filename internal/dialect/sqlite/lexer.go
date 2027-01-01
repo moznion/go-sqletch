@@ -17,6 +17,7 @@ var (
 	_ dialect.IdentFolds             = Profile{}
 	_ dialect.TrailingJoinQual       = Profile{}
 	_ dialect.ReservedClauseKeywords = Profile{}
+	_ dialect.NullSums               = Profile{}
 )
 
 // ReservedClauseKeyword leaves out OFFSET, FETCH, FOR and WINDOW, which
@@ -53,6 +54,10 @@ func (Profile) FoldRelationMust(name string) string { return dialect.ASCIILower(
 // left-associative with an optional qualification after each operand:
 // `a LEFT JOIN b JOIN c ON p` is `(a LEFT JOIN b) JOIN c ON p`.
 func (Profile) TrailingJoinQual() bool { return true }
+
+// NullSums reports that SQLite returns NULL for the sum of +Inf and -Inf. A
+// column of any declared type can hold them.
+func (Profile) NullSums() bool { return true }
 
 // InEmptySQL is the arity-0 @in emission (FALSE even for NULL
 // operands; SQLite allows a FROM-less SELECT with WHERE).
