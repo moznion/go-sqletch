@@ -231,10 +231,13 @@ func (Profile) NextToken(src []byte, pos int) (dialect.Token, error) {
 	}
 }
 
-// opEnd returns the end of the operator run starting at pos.
+// opEnd returns the end of the operator run starting at pos. A `@`
+// behind another operator character is not part of the run: no SQLite
+// operator holds one, and it can open a variable (`=@x`) or a template
+// construct.
 func opEnd(src []byte, pos int) int {
 	i := pos
-	for i < len(src) && isOpChar(src[i]) {
+	for i < len(src) && isOpChar(src[i]) && (i == pos || src[i] != '@') {
 		// operators never absorb a comment start
 		if i+1 < len(src) && ((src[i] == '-' && src[i+1] == '-') || (src[i] == '/' && src[i+1] == '*')) {
 			break

@@ -1,6 +1,7 @@
 package template
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/moznion/go-sqletch/internal/diagnostics"
@@ -20,6 +21,12 @@ func TestScan_SQLiteEngineVariablesAreRefused(t *testing.T) {
 			"guarded body": "-- name: Q :many\nSELECT t.id FROM t WHERE TRUE\n@if-present(a)\n  AND t.a = :a AND t.tenant_id = " + v +
 				"\n@endif\n;\n",
 		} {
+			for _, op := range []string{"=", "<>", "||", "- "} {
+				glued := strings.Replace(src, "= "+v, op+v, 1)
+				if !hasCode(scanProfile(t, sqlite.Profile{}, glued), diagnostics.CodePositionalParam) {
+					t.Errorf("%s: want %s:\n%s", name, diagnostics.CodePositionalParam, glued)
+				}
+			}
 			t.Run(v+" in "+name, func(t *testing.T) {
 				diags := scanProfile(t, sqlite.Profile{}, src)
 				for _, d := range diags {
@@ -31,6 +38,22 @@ func TestScan_SQLiteEngineVariablesAreRefused(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A construct directly after an operator is a construct: the operator
+// run ends before its `@`.
+func TestScan_SQLiteConstructAfterOperator(t *testing.T) {
+	src := "-- name: Q :many\nSELECT 1 +@choose(m) @case(a) 1 @case(b) 2 @end AS n FROM t;\n"
+	f, diags := NewScanner(sqlite.Profile{}).ScanFile("test.sql", []byte(src))
+	if diagnostics.HasErrors(diags) || len(f.Queries) != 1 {
+		t.Fatalf("unexpected diagnostics: %v", diags)
+	}
+	for _, it := range f.Queries[0].Items {
+		if _, ok := it.(*Choose); ok {
+			return
+		}
+	}
+	t.Fatalf("no @choose item in %+v", f.Queries[0].Items)
 }
 
 // What is not a variable stays accepted: `$` inside an identifier, a

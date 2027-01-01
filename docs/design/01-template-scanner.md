@@ -388,10 +388,14 @@ engine reads as a bind variable. For SQLite that is `?` with digits,
 and `$`, `@`, `#` or `:` followed by identifier characters, with `::`
 allowed among them and an optional parenthesized suffix (`$name`,
 `@name`, `#name`, `:1`, `$::name`, `$name(x)`); a `:` directly before
-an identifier start is a sqletch parameter. SQLite binds NULL to a
-variable that sqletch did not bind instead of failing, so the profile
-follows the engine's tokenizer and a test prepares every spelling
-class on the bundled engine to compare the two.
+an identifier start is a sqletch parameter. A `@` ends the SQLite
+profile's operator run, because no SQLite operator holds one: `=@name`
+is `=` and a variable, and a construct can directly follow an operator.
+SQLite binds NULL to a variable that sqletch did not bind instead of
+failing, and the variable takes a bind index of its own, which shifts
+the values behind it. So the profile follows the engine's tokenizer, and
+a test prepares every spelling class on the bundled engine to compare
+the two.
 
 ## 8. Guard-bit assignment and encoding limits
 
