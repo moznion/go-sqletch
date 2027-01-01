@@ -2167,6 +2167,40 @@ SELECT c.sl FROM c ORDER BY c.sl;
 		note: "same as sublink_in_derived_table_body but through a CTE body (audit-20).",
 	},
 	{
+		name: "sublink_in_derived_values_body",
+		src: `-- name: SublinkInDerivedValues :many
+SELECT o.name, d.column1 AS parent FROM orgs AS o CROSS JOIN (VALUES ((SELECT p.name FROM orgs AS p WHERE p.id = 99))) AS d;
+`,
+		note: "the column of a VALUES body is attributed through the subquery to orgs.name, and the outer orgs is a clean instance of it",
+		null: "parent",
+	},
+	{
+		name: "sublink_in_any_row_of_a_values_body",
+		src: `-- name: SublinkInValuesRows :many
+SELECT o.name, d.column1 AS parent FROM orgs AS o CROSS JOIN (VALUES ((SELECT p.name FROM orgs AS p WHERE p.id = 99)), ((SELECT p.name FROM orgs AS p WHERE p.id = 1))) AS d;
+`,
+		note: "as above with several rows, of which only the first has no value",
+		null: "parent",
+	},
+	{
+		name: "sublink_in_cte_values_body",
+		src: `-- name: SublinkInCTEValues :many
+WITH d(pad, parent) AS (VALUES (1, (SELECT p.name FROM orgs AS p WHERE p.id = 99)))
+SELECT o.name, d.parent FROM orgs AS o CROSS JOIN d;
+`,
+		note: "as above through a CTE, in the second column",
+		null: "parent",
+	},
+	{
+		name: "values_body_without_sublink",
+		src: `-- name: PlainValues :many
+SELECT o.name, d.column1 AS pad FROM orgs AS o CROSS JOIN (VALUES (NULL)) AS d;
+`,
+		note:    "positive: a VALUES body without a subquery takes nothing from orgs.name",
+		null:    "pad",
+		notNull: "name",
+	},
+	{
 		name: "star_plus_sublink_projection",
 		src: `-- name: StarPlusSublink :many
 SELECT t.*,

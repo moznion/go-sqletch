@@ -223,8 +223,9 @@ distrusting the whole statement. Mechanics:
   RECURSIVE definition marks every table its body mentions
   (schema-aware, via `DeepTables`) as poisoned; a poisoned OID never
   narrows, even when another path exposes it cleanly. On SQLite a body
-  that projects a scalar subquery is hazardous too: the engine attributes
-  the column through the subquery, which yields NULL when no row matches.
+  that projects a scalar subquery, in its select list or in a row of
+  `VALUES`, is hazardous too: the engine attributes the column through the
+  subquery, which yields NULL when no row matches.
   So is a body that selects columns beside an aggregate without GROUP BY
   (§2c).
 - A LATERAL body can return a column of an OUTER relation, and PostgreSQL

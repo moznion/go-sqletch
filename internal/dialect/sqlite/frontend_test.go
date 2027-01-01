@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -134,6 +135,31 @@ func TestTargetItems(t *testing.T) {
 	}
 	if !items[2].Star || items[2].Qualifier != "u" {
 		t.Errorf("item[2] = %+v", items[2])
+	}
+}
+
+// A VALUES body has one item per column. Its expressions are no column names
+// and no totality proof: a column is one expression per row.
+func TestTargetItems_Values(t *testing.T) {
+	const sub = "(SELECT o.name FROM orgs AS o)"
+	for sql, want := range map[string][]bool{
+		"VALUES (1, 'x')":                          {false, false},
+		"VALUES (" + sub + ", 1)":                  {true, false},
+		"VALUES (1, 2), (3, (" + sub + "))":        {false, true},
+		"VALUES (1, " + sub + "), (3, 4)":          {false, true},
+		"VALUES (1 + " + sub + ")":                 {false},
+		"VALUES ((SELECT 1 WHERE 0), " + sub + ")": {true, true},
+	} {
+		items := parse(t, sql).TargetItems()
+		if len(items) != len(want) {
+			t.Errorf("%s: %d items, want %d", sql, len(items), len(want))
+			continue
+		}
+		for i, it := range items {
+			if want := (dialect.TargetItem{Sublink: want[i], Loc: it.Loc}); !reflect.DeepEqual(it, want) {
+				t.Errorf("%s: item %d = %+v, want %+v", sql, i, it, want)
+			}
+		}
 	}
 }
 
