@@ -229,11 +229,14 @@ func setViewReads(cat *cache.Catalog, rels []relInfo) {
 			n := cache.RelName{Schema: r.Schema, Name: r.Name}
 			if c, found := canon[dialect.ASCIILower(r.Name)]; found && (r.Schema == "" || dialect.ASCIILower(r.Schema) == "main") {
 				n = cache.RelName{Schema: "main", Name: c}
+			} else if r.Call {
+				continue // a table-valued function (json_each), no relation
 			}
 			direct[oid] = append(direct[oid], n)
 		}
 	}
 	cat.SetViewReads(direct, unknown)
+	cat.SetViewReadsVersion(Profile{}.ViewReadsVersion())
 }
 
 // viewBodyTables returns every relation name the SELECT of a CREATE

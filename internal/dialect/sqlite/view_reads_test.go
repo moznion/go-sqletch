@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ncruces/go-sqlite3/ext/fts5"
+
 	"github.com/moznion/go-sqletch/internal/cache"
 )
 
@@ -92,5 +94,36 @@ func TestOracle_Snapshot_NoViewNoRecord(t *testing.T) {
 	}
 	if cat.ViewReads {
 		t.Error("ViewReads set on a view-free catalog")
+	}
+}
+
+// A name in function form is recorded where it is a relation (a virtual
+// table). A table-valued function is none: a view that calls json_each
+// keeps the record it has without that name.
+func TestOracle_Snapshot_ViewReadsFunctionForm(t *testing.T) {
+	conn := testConn(t)
+	if err := fts5.Register(conn); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Exec(`
+CREATE VIRTUAL TABLE docs USING fts5(tenant_id, body);
+CREATE VIEW v_docs AS SELECT d.body FROM DOCS('x') AS d;
+CREATE VIEW v_json AS SELECT u.id FROM users AS u JOIN json_each('[1]') AS j ON j.value = u.id;
+CREATE VIEW v_json_only AS SELECT j.value FROM json_each('[1]') AS j;
+`); err != nil {
+		t.Fatal(err)
+	}
+	cat, err := NewOracle(conn).Snapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for view, want := range map[string]string{"v_docs": "[{main docs}]", "v_json": "[{main users}]", "v_json_only": "[]"} {
+		tbl := cat.Lookup(view)
+		if tbl == nil {
+			t.Fatalf("%s is not in the catalog", view)
+		}
+		if got := fmt.Sprint(tbl.Reads); got != want || tbl.ReadsUnknown {
+			t.Errorf("%s reads %s (unknown %v), want %s", view, got, tbl.ReadsUnknown, want)
+		}
 	}
 }

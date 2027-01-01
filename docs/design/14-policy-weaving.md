@@ -1284,6 +1284,37 @@ Pinned by `bracket_nesting_test.go` and, on real servers,
 `TestPolicyWeaveNoLeak_Brackets_Postgres` and
 `TestPolicyWeaveNoLeak_Braces_MySQL`.
 
+### 11.50 A virtual table read in function form (SQLite)
+
+SQLite passes the arguments of `docs(…)` to the hidden columns of the
+virtual table `docs`: with FTS5, `FROM docs(:q)` is
+`FROM docs WHERE docs MATCH :q`, and `x IN docs(:q)` reads the same rows.
+The text does not tell such a name from a table-valued function
+(`json_each`), and the parser classifies both as a function.
+
+`DeepTables()` therefore reports every name in function form, marked
+`TableRef.Call`, and `Relations()` keeps it as an opaque source. A
+designated name is a hidden read and is refused with `SQLETCH125`; a
+function carries no designated name and stays accepted. The form that can
+be woven is `FROM docs WHERE docs MATCH :q`.
+
+The record of what a view reads (§16.2) holds such a name only where the
+catalog has a relation of that name. SQLite catalogs with views state
+version 2 of that record; version 1 has no name in function form.
+
+The policy predicate itself may call a table-valued function
+(`{}.tenant_id IN (SELECT j.value FROM json_each(:ids) AS j)`). Only the
+engine's own functions that read no relation are accepted
+(`dialect.TableFunctions`: `json_each`, `json_tree`, `jsonb_each`,
+`jsonb_tree`, `generate_series`, without a schema name). Any other name in
+function form can be a virtual table's and is `SQLETCH303`. SQLite reads
+a relation of the schema before a function of the same name, so the run
+compares the called names with the snapshot too
+(`policy.ShadowedTableFunctions`, `SQLETCH303`).
+
+Pinned by `policy_fts5_test.go` (executed on the bundled engine) and
+`tvf_source_test.go`.
+
 ### 11.51 A MERGE table returns its members' rows (MySQL)
 
 A MySQL table with `ENGINE=MERGE` stores nothing: a read returns the rows

@@ -107,6 +107,10 @@ type TableRef struct {
 	Name   string
 	Schema string // explicit schema/database qualifier, "" when unqualified
 	Loc    int
+	// Call marks a name written in function form (SQLite `docs('x')`): a
+	// virtual table, or a table-valued function such as json_each, which
+	// reads no table. The text does not say which.
+	Call bool
 }
 
 // SubRel is one FROM-reachable derived table, wrapped in its own Tree
@@ -387,7 +391,8 @@ type Tree interface {
 	Kind() StmtKind
 	Relations() []RelRef
 	// DeepTables reports every base-table name referenced anywhere in
-	// the statement — subqueries and CTE bodies included, unlike
+	// the statement, and every name that may be one (TableRef.Call) —
+	// subqueries and CTE bodies included, unlike
 	// Relations, which stops at the statement's own FROM/target
 	// clauses. The policy weaver compares the two to reject designated
 	// tables in positions it cannot scope (design 14 §D6).

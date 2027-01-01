@@ -196,7 +196,9 @@ null-extended side (no `ON` expression to extend — rewrite as an
 explicit `ON`), or there with an `ON` that is not certainly its own
 (above); introduced by a guarded `@if-present` join; inside a join group
 that has its own alias (`(orders o JOIN users u ON …) AS j` — the
-alias hides `o`, so drop it); or bound to a name that is not a bare
+alias hides `o`, so drop it); a SQLite virtual table read in function
+form (`FROM docs(:q)`, `x IN docs(:q)` — write `FROM docs WHERE docs
+MATCH :q`); or bound to a name that is not a bare
 identifier. Restructure the query, or
 opt out.
 

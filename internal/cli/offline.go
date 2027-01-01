@@ -382,7 +382,9 @@ func (c *OfflineChecker) Check(overlay map[string][]byte) (WorkspaceCheck, error
 			}
 			return keys
 		}
-		if d := policy.UnknownDesignations(c.pols, rel, queried, c.cfg.Path); len(d) > 0 {
+		d := policy.UnknownDesignations(c.pols, rel, queried, c.cfg.Path)
+		d = append(d, policy.ShadowedTableFunctions(c.drv.profile, c.drv.frontend, c.pols, rel, c.cfg.Path)...)
+		if len(d) > 0 {
 			cfgKey := absClean(c.cfg.Path)
 			res.Diags[cfgKey] = append(res.Diags[cfgKey], d...)
 		}
