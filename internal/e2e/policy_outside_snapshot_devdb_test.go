@@ -13,7 +13,6 @@ import (
 	gomysql "github.com/go-mysql-org/go-mysql/client"
 	sqldriver "github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5"
-	"github.com/ncruces/go-sqlite3"
 
 	"github.com/moznion/go-sqletch/internal/cli"
 	"github.com/moznion/go-sqletch/internal/devdb"
@@ -126,31 +125,13 @@ func TestMySQLPolicyOutsideSnapshotCLI(t *testing.T) {
 	})
 }
 
+// On SQLite a relation outside main is one of the temp schema; the unit
+// tests (internal/policy) hold the refused names.
 func TestSQLitePolicyOutsideSnapshotCLI(t *testing.T) {
-	const temp = "CREATE TEMP VIEW all_audit AS SELECT id, action AS name FROM audit_logs;\n"
-	schema := policyViewSchema("INTEGER", "TEXT") + temp
-	conn, err := sqlite3.Open(":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = conn.Close() }()
-	if err := conn.Exec(schema + outsideData); err != nil {
-		t.Fatal(err)
-	}
-	stmt, _, err := conn.Prepare("SELECT count(*) FROM all_audit")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = stmt.Close() }()
-	if !stmt.Step() || stmt.ColumnInt(0) != 2 {
-		t.Fatal("all_audit: want the rows of both tenants")
-	}
-	runOutsideSnapshot(t, context.Background(), "sqlite", "3", "", schema, []outsideCase{
-		{"TEMP view", "SELECT v.id, v.name FROM all_audit AS v ORDER BY v.id LIMIT 10;", true},
-		{"TEMP view, qualified", "SELECT v.id, v.name FROM \"temp\".all_audit AS v ORDER BY v.id LIMIT 10;", true},
-		{"IN operand", "SELECT a.id FROM actors AS a WHERE (a.id, a.name) IN all_audit ORDER BY a.id LIMIT 10;", true},
+	runOutsideSnapshot(t, context.Background(), "sqlite", "3", "", policyViewSchema("INTEGER", "TEXT"), []outsideCase{
 		{"main by name", "SELECT a.id FROM main.actors AS a ORDER BY a.id LIMIT 10;", false},
 		{"system relation", "SELECT m.name FROM sqlite_master AS m LIMIT 10;", false},
+		{"table function", "-- @column cid: integer\nSELECT p.cid FROM pragma_table_info('actors') AS p LIMIT 10;", false},
 		{"CTE", "WITH c AS (SELECT id FROM actors) SELECT c.id FROM c ORDER BY c.id LIMIT 10;", false},
 	})
 }

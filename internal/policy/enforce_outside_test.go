@@ -83,6 +83,9 @@ func TestEnforceOutside_Refused(t *testing.T) {
 		{"mysql", "INSERT INTO reporting.log (id) SELECT l.id FROM reporting.log AS l", "reporting.log", all},
 		{"mysql", "INSERT INTO reporting.accounts (id) SELECT a.id FROM app.accounts AS a ON DUPLICATE KEY UPDATE id = 1", "reporting.accounts", all},
 		{"mysql", "UPDATE reporting.accounts AS r JOIN app.accounts AS a ON a.id = r.id SET r.id = 1", "reporting.accounts", updateOnly},
+		{"postgres", "INSERT INTO ext.twice (id) SELECT t.id FROM ext.twice AS t", "ext.twice", all}, // written and read
+		{"postgres", "INSERT INTO ext.twice (id) WITH c AS (SELECT t.id FROM ext.twice AS t) SELECT c.id FROM c", "ext.twice", all},
+		{"sqlite", `INSERT INTO "temp".log (id) SELECT l.id FROM "temp".log AS l`, "temp.log", all},
 		{"postgres", "WITH d AS (DELETE FROM public.far RETURNING id) INSERT INTO ext.far (id) SELECT d.id FROM d", "public.far", deleteOnly},
 		{"postgres", "SELECT f.id FROM twice AS f", "twice", all}, // either of two relations
 		{"postgres", "SELECT f.id FROM ext.twice AS f", "ext.twice", all},
