@@ -244,10 +244,13 @@ against `config.Path`.
 
 A PostgreSQL session starts in the encoding of its database, and every
 server encoding keeps ASCII bytes ASCII; the same is true of the other
-MySQL client character sets, `binary` included. MySQL's
-`character_set_results` decides only how the server writes its answers:
-the check sets it to `utf8mb4`, so that the check, the snapshot and the
-descriptions read UTF-8 whatever a schema file set. On PostgreSQL the
+MySQL client character sets, `binary` included. A `SET NAMES` in a MySQL
+schema file says how that file is encoded, while sqletch sends and reads
+UTF-8: a session that passes the check is put back to `utf8mb4` with
+`SET NAMES utf8mb4` (client, connection and results together), so the
+snapshot and the descriptions carry names beyond ASCII unchanged. The
+check itself reads in `utf8mb4` too, because `character_set_results` in
+`utf16` would hide the values it compares. On PostgreSQL the
 check uses no prepared statement of the session, which a `DISCARD ALL` or
 `DEALLOCATE ALL` in a schema file removes. `search_path` is not
 checked, because it resolves names and does not change the parse, and a

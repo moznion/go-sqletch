@@ -89,12 +89,15 @@ var mysqlUnsafeCharsets = []string{"big5", "cp932", "gb18030", "gbk", "sjis"}
 
 // checkMySQLSession refuses a parse-changing sql_mode and a client
 // character set of that list, and returns the selected database.
-// character_set_results is only how the server writes its answers, and
-// sqletch reads UTF-8: it is set here, for this check and for the snapshot
-// and the descriptions after it. acquireMySQL compares the database with
+// It leaves the session in utf8mb4, as the connection started it: sqletch
+// writes statements and reads answers in UTF-8, and a SET NAMES of a schema
+// file is about that file's bytes. The three character sets are set
+// together; the results' alone would return the name `é`, sent in a latin1
+// session, as `Ã©`. acquireMySQL compares the database with
 // the one before the schema files: the snapshot and every description
 // read DATABASE().
 func checkMySQLSession(conn *gomysqlclient.Conn) (database string, err error) {
+	// First the answers of this check.
 	if _, err := conn.Execute("SET character_set_results = utf8mb4"); err != nil {
 		return "", fmt.Errorf("prepare the dev database session: %w", err)
 	}
@@ -115,7 +118,10 @@ func checkMySQLSession(conn *gomysqlclient.Conn) (database string, err error) {
 	database, charset = strings.Clone(database), strings.Clone(charset)
 	if slices.Contains(mysqlUnsafeCharsets, charset) {
 		return "", &SessionError{Server: "MySQL", Setting: "character_set_client", Value: charset, Want: "utf8mb4",
-			Why: "a backslash is then the second byte of some characters, so a string can end at another quote than in the template"}
+			Why: "a backslash is then the second byte of some characters, so a string can end at another quote than sqletch reads"}
+	}
+	if _, err := conn.Execute("SET NAMES utf8mb4"); err != nil {
+		return "", fmt.Errorf("prepare the dev database session: %w", err)
 	}
 	return database, nil
 }

@@ -42,7 +42,13 @@ func runSessionCases(t *testing.T, ctx context.Context, dialect, version, dsn st
 			for i, file := range strings.Split(tc.schema, nextFile) {
 				writeFile(t, dir, fmt.Sprintf("db/%d.sql", i), file)
 			}
-			writeFile(t, dir, "queries/q.sql", "-- name: GetUser :one\n-- @param id: bigint\nSELECT u.id FROM users AS u WHERE u.id = :id;\n")
+			// Names beyond ASCII, which are written and read right only in a
+			// session that takes and returns UTF-8.
+			quote := "`"
+			if dialect == "postgres" {
+				quote = `"`
+			}
+			writeFile(t, dir, "queries/q.sql", "-- name: GetUser :one\n-- @param id: bigint\nSELECT u.id AS "+quote+"é"+quote+", u.id AS ü FROM users AS u WHERE u.id = :id;\n")
 			writeFile(t, dir, "sqletch.yaml", "version: 1\ndialect: "+dialect+"\nserver_version: \""+version+"\"\ndatabase:\n  dsn: \""+dsn+
 				"\"\nschema:\n  files: [db/*.sql]\ntargets:\n  - queries: [queries/*.sql]\n    output: {package: gen, path: gen}\n")
 			configPath := filepath.Join(dir, "sqletch.yaml")
@@ -59,6 +65,16 @@ func runSessionCases(t *testing.T, ctx context.Context, dialect, version, dsn st
 				}
 				if !bytes.Contains(catalog, []byte(`"users"`)) || !bytes.Contains(catalog, []byte(`"id"`)) {
 					t.Errorf("the catalog does not name the table and its column:\n%s", catalog)
+				}
+				if strings.Contains(tc.schema, "`é`") && !bytes.Contains(catalog, []byte(`"é"`)) {
+					t.Errorf("the catalog does not name the column é:\n%s", catalog)
+				}
+				entry, err := os.ReadFile(filepath.Join(dir, ".sqletch", "cache", "oracle", "gen", "GetUser", "maximal.json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Contains(entry, []byte(`"é"`)) || !bytes.Contains(entry, []byte(`"ü"`)) {
+					t.Errorf("the entry does not name the result columns é and ü:\n%s", entry)
 				}
 				return
 			}
@@ -273,6 +289,7 @@ func TestSchemaFileSession_MySQL(t *testing.T) {
 	})
 
 	const table = "CREATE TABLE users (id BIGINT PRIMARY KEY);\n"
+	const accented = "CREATE TABLE users (id BIGINT PRIMARY KEY, `é` BIGINT);\n"
 	runSessionCases(t, ctx, "mysql", "8.4", dsn, []sessionCase{
 		{"another database", table + "USE information_schema;\n", "DATABASE()"},
 		{"big5", table + "SET NAMES big5;\n", "character_set_client"},
@@ -293,5 +310,10 @@ func TestSchemaFileSession_MySQL(t *testing.T) {
 			"SET CHARACTER_SET_CLIENT=@OLD_CHARACTER_SET_CLIENT;\n", ""},
 		{"mydumper", "SET NAMES binary;\nSET FOREIGN_KEY_CHECKS=0;\n" + table, ""},
 		{"a single-byte set", "SET NAMES latin1;\n" + table, ""},
+		{"a single-byte set at the end", accented + "SET NAMES latin1;\n", ""},
+		{"a single-byte client", accented + "SET character_set_client = latin1;\n", ""},
+		{"a single-byte connection", accented + "SET character_set_connection = latin1;\n", ""},
+		{"non-ASCII names, results in utf16", accented + "SET character_set_results = utf16;\n", ""},
+		{"latin1, results in utf16", accented + "SET NAMES latin1;\nSET character_set_results = utf16;\n", ""},
 	})
 }

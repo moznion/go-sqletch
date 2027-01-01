@@ -155,9 +155,12 @@ policies:                      # cross-query policies (see the policies chapter)
   `--databases`, or remove the line), and a `SET client_encoding` of
   `pg_dump` to another encoding than `UTF8` and the database's own (dump
   with `--encoding=UTF8`). `SET NAMES utf8mb4` and `SET NAMES binary` are
-  accepted. Executable comments (`/*!40101 … */`), which `mysqldump` and
-  `mydumper` write around such statements, are not supported in a MySQL
-  schema file: remove them, or their `/*!` and `*/`.
+  accepted. So are single-byte character sets such as `latin1`, but the
+  file must really be in that encoding: sqletch describes the queries in
+  `utf8mb4`, so a UTF-8 file that declares `latin1` creates a column `é`
+  that the queries cannot find. Executable comments (`/*!40101 … */`),
+  which `mysqldump` and `mydumper` write around such statements, are not
+  supported in a MySQL schema file: remove them, or their `/*!` and `*/`.
 - **`database.oracle`** selects the type-oracle backend: `server`
   (default) or `native` — sqletch's own corpus-validated inference,
   MySQL only, no server anywhere (setting a `dsn` alongside it is a
