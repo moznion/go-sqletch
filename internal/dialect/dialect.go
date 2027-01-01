@@ -350,6 +350,36 @@ func NameReadsRow(profile LexerProfile, name string) bool {
 	return ok && p.RowReference(name)
 }
 
+// NameResolution is implemented by lexer profiles to say how the engine
+// finds what a column reference reads.
+type NameResolution interface {
+	NameResolution() Resolution
+}
+
+// Resolution is what NameResolution reports.
+type Resolution struct {
+	// QualifierFallsThrough: when the relation that a qualifier names in a
+	// subquery has no such column, the engine looks for a relation of that
+	// name in the enclosing query (MySQL, SQLite). PostgreSQL stops at the
+	// nearest relation of the name.
+	QualifierFallsThrough bool
+	// AliasInExpression: an expression outside the select list can read an
+	// output alias when no FROM item has a column of that name (SQLite
+	// anywhere, MySQL in HAVING, GROUP BY and ORDER BY).
+	AliasInExpression bool
+	// ImplicitColumns are the columns that a table has without declaring
+	// them, in folded form.
+	ImplicitColumns []string
+}
+
+// ResolutionOf returns the Resolution of profile's engine.
+func ResolutionOf(profile LexerProfile) Resolution {
+	if p, ok := profile.(NameResolution); ok {
+		return p.NameResolution()
+	}
+	return Resolution{}
+}
+
 // LexError is returned for unterminated strings/comments; the scanner
 // converts it into a diagnostic at Pos.
 type LexError struct {

@@ -874,4 +874,138 @@ var shapeCases = []shapeCase{
 		name: "two predicates share a parameter of one type", dialects: []string{"postgres"},
 		src: "SELECT d.id FROM sh_docs AS d WHERE d.id > 0\nAND @filter-tree(c)\n@predicate(p0)\nd.id = :v\n@predicate(p1)\nd.org_id = :v OR d.id + :v > 3\n@end",
 	},
+	// A name that nothing but the optional relation can have, in a subquery
+	// or in no relation of the catalog.
+	{
+		name: "unqualified name in a subquery", dialects: shapeAll, code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nWHERE TRUE AND EXISTS (SELECT 1 FROM sh_tags AS t WHERE t.label = tenant_id)\nORDER BY d.id",
+	},
+	{
+		name: "unqualified name in a subquery without FROM", dialects: shapeAll, code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nWHERE TRUE AND (SELECT tenant_id) = 1\nORDER BY d.id",
+	},
+	{
+		name: "unqualified name two subqueries down", dialects: shapeAll, code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nWHERE TRUE AND EXISTS (SELECT 1 FROM sh_tags AS t WHERE EXISTS (SELECT 1 FROM sh_zones AS z WHERE z.zone = tenant_id))\nORDER BY d.id",
+	},
+	{
+		name: "unqualified name in a derived table of a subquery", dialects: shapeAll, code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nWHERE TRUE AND EXISTS (SELECT 1 FROM (SELECT z.zid FROM sh_zones AS z WHERE z.zone = tenant_id) AS q)\nORDER BY d.id",
+	},
+	{
+		name: "unqualified name in the ON of a subquery", dialects: shapeAll, code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nWHERE TRUE AND EXISTS (SELECT 1 FROM sh_tags AS t JOIN sh_zones AS z ON z.zone = tenant_id)\nORDER BY d.id",
+	},
+	{
+		name: "unqualified name in a UNION operand of a subquery", dialects: shapeAll, code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nWHERE TRUE AND d.id IN (SELECT t.id FROM sh_tags AS t UNION SELECT z.zid FROM sh_zones AS z WHERE z.zone = tenant_id)\nORDER BY d.id",
+	},
+	{
+		name: "WHERE of a subquery that has an alias of the name", dialects: shapeAll[:2], code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nWHERE TRUE AND EXISTS (SELECT t.id AS tenant_id FROM sh_tags AS t WHERE t.label = tenant_id)\nORDER BY d.id",
+	},
+	{
+		name: "select list of a subquery that has an alias of the name", dialects: shapeAll, code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nWHERE TRUE AND EXISTS (SELECT t.id AS tenant_id, tenant_id + 1 AS n FROM sh_tags AS t)\nORDER BY d.id",
+	},
+	{
+		name: "ORDER BY expression of a subquery that has an alias of the name", dialects: []string{"postgres"}, code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nWHERE TRUE AND d.id = (SELECT t.id AS tenant_id FROM sh_tags AS t ORDER BY tenant_id + 1 LIMIT 1)\nORDER BY d.id",
+	},
+	{
+		name: "unqualified name in a LATERAL", dialects: []string{"postgres"}, code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nCROSS JOIN LATERAL (SELECT tenant_id) AS q\nORDER BY d.id",
+	},
+	{
+		name: "row of the optional relation in a subquery", dialects: []string{"postgres"}, code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nWHERE TRUE AND EXISTS (SELECT 1 FROM sh_tags AS t WHERE t.label = (o).tenant_id)\nORDER BY d.id",
+	},
+	{
+		name: "qualified name that the nearest relation does not have", dialects: shapeAll[1:], code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nWHERE TRUE AND EXISTS (SELECT 1 FROM sh_tags AS o WHERE o.tenant_id = 1)\nORDER BY d.id",
+	},
+	{
+		name: "a name that an optional CTE states", dialects: shapeAll, code: diagnostics.CodeScopeViolation,
+		src: "WITH q AS (SELECT 1 AS score) SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN q ON d.id = :org\n@endif\nWHERE score = 1 ORDER BY d.id",
+	},
+	{
+		name: "a name that an optional CTE states, in a subquery", dialects: shapeAll, code: diagnostics.CodeScopeViolation,
+		src: "WITH q AS (SELECT 1 AS score) SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN q ON d.id = :org\n@endif\nWHERE EXISTS (SELECT 1 FROM sh_tags AS t WHERE t.label = score)",
+	},
+	{
+		name: "a name of an optional CTE whose names are not stated", dialects: shapeAll[:2], code: diagnostics.CodeScopeViolation,
+		src: "WITH q AS (SELECT * FROM sh_orgs) SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN q ON d.id = :org\n@endif\nWHERE tenant_id = 1",
+	},
+	{
+		name: "alias of optional parentheses", dialects: []string{"sqlite"}, code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN (sh_orgs) AS j ON d.id = :org\n@endif\nWHERE j.tenant_id = 1",
+	},
+	{
+		name: "the table of the subquery has the name", dialects: shapeAll,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nWHERE TRUE AND EXISTS (SELECT 1 FROM sh_files AS f WHERE tenant_id = 1)\nORDER BY d.id",
+	},
+	{
+		name: "a derived table of the subquery has the name", dialects: shapeAll,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nWHERE TRUE AND EXISTS (SELECT 1 FROM (SELECT * FROM sh_files) AS f WHERE tenant_id = 1)\nORDER BY d.id",
+	},
+	{
+		name: "a CTE of the subquery's FROM has the name", dialects: shapeAll,
+		src: "WITH c AS (SELECT * FROM sh_files) SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nWHERE EXISTS (SELECT 1 FROM c WHERE tenant_id = 1)",
+	},
+	{
+		name: "a column alias list of the subquery has the name", dialects: []string{"postgres"},
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nWHERE TRUE AND EXISTS (SELECT 1 FROM sh_tags AS t (tenant_id) WHERE tenant_id = 1)\nORDER BY d.id",
+	},
+	{
+		name: "a function of the subquery has the name", dialects: []string{"postgres"},
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nWHERE TRUE AND EXISTS (SELECT 1 FROM generate_series(1, 2) AS tenant_id WHERE tenant_id = 1)\nORDER BY d.id",
+	},
+	{
+		name: "ORDER BY an alias of the subquery", dialects: shapeAll,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nWHERE TRUE AND d.id = (SELECT t.id AS tenant_id FROM sh_tags AS t ORDER BY tenant_id LIMIT 1)\nORDER BY d.id",
+	},
+	{
+		name: "GROUP BY an alias of the subquery", dialects: shapeAll,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nWHERE TRUE AND d.id = (SELECT max(t.id) FROM sh_tags AS t WHERE t.id IN (SELECT t2.label AS tenant_id FROM sh_tags AS t2 GROUP BY tenant_id))\nORDER BY d.id",
+	},
+	{
+		name: "GROUPING SETS over an alias of the subquery", dialects: []string{"postgres"},
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nWHERE TRUE AND EXISTS (SELECT t.label AS tenant_id FROM sh_tags AS t GROUP BY ROLLUP (tenant_id))\nORDER BY d.id",
+	},
+	{
+		name: "HAVING an alias of the subquery", dialects: shapeAll[1:],
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nWHERE TRUE AND EXISTS (SELECT max(t.id) AS tenant_id FROM sh_tags AS t GROUP BY t.label HAVING tenant_id > 1)\nORDER BY d.id",
+	},
+	{
+		name: "WHERE an alias of the subquery", dialects: []string{"sqlite"},
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nWHERE TRUE AND EXISTS (SELECT t.id AS tenant_id FROM sh_tags AS t WHERE tenant_id > 1)\nORDER BY d.id",
+	},
+	{
+		name: "ON an alias of the subquery", dialects: []string{"sqlite"},
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nWHERE TRUE AND EXISTS (SELECT t.id AS tenant_id FROM sh_tags AS t JOIN sh_zones AS z ON z.zone = tenant_id)\nORDER BY d.id",
+	},
+	{
+		name: "ORDER BY of a set operation in a subquery", dialects: shapeAll,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nWHERE TRUE AND d.id IN (SELECT f.tenant_id AS tenant_id FROM sh_files AS f UNION SELECT t.id FROM sh_tags AS t ORDER BY tenant_id)\nORDER BY d.id",
+	},
+	{
+		name: "rowid of the subquery's table", dialects: []string{"sqlite"},
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nWHERE TRUE AND EXISTS (SELECT 1 FROM sh_tags AS t WHERE rowid = 1)\nORDER BY d.id",
+	},
+	{
+		name: "qualified name that the nearest relation has", dialects: shapeAll,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nWHERE TRUE AND EXISTS (SELECT 1 FROM sh_tags AS o WHERE o.label = 1)\nORDER BY d.id",
+	},
+	{
+		name: "generated column of the nearest relation", dialects: []string{"sqlite"},
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nWHERE TRUE AND EXISTS (SELECT 1 FROM sh_gen AS o WHERE o.zone = 1)\nORDER BY d.id",
+	},
+	{
+		name: "the subquery under the same guard", dialects: shapeAll,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nWHERE TRUE\n@if-present(org)\nAND EXISTS (SELECT 1 FROM sh_tags AS t WHERE t.label = tenant_id AND t.id = :org)\n@endif\nORDER BY d.id",
+	},
+	{
+		name: "a name that only the required relation has", dialects: shapeAll,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nWHERE TRUE AND EXISTS (SELECT 1 FROM sh_tags AS t WHERE t.doc_id = org_id)\nORDER BY d.id",
+	},
 }

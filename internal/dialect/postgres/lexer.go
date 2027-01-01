@@ -4,6 +4,7 @@ package postgres
 
 import (
 	"bytes"
+	"slices"
 
 	"github.com/moznion/go-sqletch/internal/dialect"
 )
@@ -48,11 +49,14 @@ func (Profile) PartialColumnLists() bool { return true }
 // column as the row of the FROM item of that name (dialect.RowReferences).
 // The system column names are columns of every table.
 func (Profile) RowReference(name string) bool {
-	switch name {
-	case "tableoid", "xmin", "cmin", "xmax", "cmax", "ctid":
-		return false
-	}
-	return true
+	return !slices.Contains(systemColumns, name)
+}
+
+var systemColumns = []string{"tableoid", "xmin", "cmin", "xmax", "cmax", "ctid"}
+
+// NameResolution implements dialect.NameResolution.
+func (Profile) NameResolution() dialect.Resolution {
+	return dialect.Resolution{ImplicitColumns: systemColumns}
 }
 
 // isSpace is scan.l's {space} class, [ \t\n\r\f\v] (scansup.c's

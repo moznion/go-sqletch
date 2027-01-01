@@ -435,12 +435,23 @@ PostgreSQL (`ou IS NOT NULL`, `count(ou)`, `to_jsonb(ou)`,
 `(ou).user_id`, `row_to_json(ou.*)`) and its name in a locking clause
 (`FOR UPDATE OF ou`).
 
-Two forms of the row reference are not detected: a bare `ou` inside a
-subquery (`EXISTS (SELECT 1 FROM t WHERE t.id = (ou).user_id)`), and a
-bare `ou` in a query that also joins, unconditionally, a relation whose
-column names sqletch does not know (a CTE, a table function, a derived
+So does an unqualified name in a subquery when neither the subquery's
+tables nor an unconditional table of the query have it:
+
+```sql
+  AND EXISTS (SELECT 1 FROM tags AS t WHERE t.org_id = organization_id)  -- SQLETCH115: ou's
+```
+
+On MySQL and SQLite a qualified name is no exception: in `(SELECT 1 FROM
+tags AS ou WHERE ou.organization_id = 1)` the engine reads the outer `ou`
+when `tags` has no such column.
+
+One case is not detected: an unqualified name that only the optional join
+has, where a relation whose column names sqletch does not know can have it
+too (a table function, a table outside the schema files, a CTE or derived
 table with `*` or an unnamed expression, a relation with a column alias
-list). The shape without the join then fails to prepare at run time;
+list). It counts when it is unconditional or stands in the subquery. The
+shape without the join then fails to prepare at run time;
 `sqletch check --exhaustive` prepares every shape and reports it.
 
 ### 4c. Optional `SET` item (PATCH semantics)

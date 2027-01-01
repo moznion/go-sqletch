@@ -293,12 +293,41 @@ type ColRef struct {
 	// missing name only preserves the pre-existing (sound) check, an
 	// extra name would wrongly suppress one.
 	ScopeAliases []string
-	// ScopeTables are the tables that those scopes read without an alias,
-	// as written: the only ones a schema-qualified star (`public.o.*`)
-	// binds to. Set for a star only, and only by the PostgreSQL facade:
-	// the other engines have no such star in a subquery that the facade
-	// reports.
-	ScopeTables []TableRef
+	// Scope holds the FROM items of those scopes that the reference sees,
+	// the ones without a name included: what can define an unqualified
+	// name before the statement's own relations are asked. Facades
+	// over-collect rather than under-collect here: a missing item can have
+	// a valid reference refused. An item without a table can define any
+	// name, so a facade that cannot tell what a clause sees adds one.
+	Scope []ScopeItem
+	// ScopeOutputs are the output aliases of those scopes' select lists
+	// that the engine can read at the reference.
+	ScopeOutputs []string
+	// Detached marks a reference in a WITH body or a derived table of the
+	// statement that is not LATERAL: it does not see the statement's own
+	// relations.
+	Detached bool
+}
+
+// ScopeItem is a FROM item of a subquery.
+type ScopeItem struct {
+	Name string // alias, else table or function name; "" without one
+	// Table and Schema name the table it reads, as written. Table is ""
+	// for any other item and for a name that can be a CTE's.
+	Table, Schema string
+	Aliased       bool // Name is an alias
+	Renamed       bool // a column list can give the columns other names
+}
+
+// ScopeNames returns the names of items, without the empty ones.
+func ScopeNames(items []ScopeItem) []string {
+	var out []string
+	for _, it := range items {
+		if it.Name != "" {
+			out = append(out, it.Name)
+		}
+	}
+	return out
 }
 
 // ColumnOrigin is one reading of a select item as a column (TargetItem.Origins).

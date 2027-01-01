@@ -1,0 +1,131 @@
+package rules
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/moznion/go-sqletch/internal/cache"
+	"github.com/moznion/go-sqletch/internal/diagnostics"
+	"github.com/moznion/go-sqletch/internal/dialect"
+	"github.com/moznion/go-sqletch/internal/dialect/mysql"
+	"github.com/moznion/go-sqletch/internal/dialect/postgres"
+	"github.com/moznion/go-sqletch/internal/dialect/sqlite"
+)
+
+// A name that R3 finds in no relation the reference certainly reads is
+// SQLETCH115 when only an optional join can have it. What the engines do
+// with the boundary cases is cli.TestReachableShapes_*.
+func TestR3_NamesOnlyAnOptionalJoinCanHave(t *testing.T) {
+	cols := func(names ...string) (out []cache.Column) {
+		for _, n := range names {
+			out = append(out, cache.Column{Name: n})
+		}
+		return out
+	}
+	cat := &cache.Catalog{Tables: []cache.Table{
+		{Schema: "s", Name: "docs", Cols: cols("id", "org_id", "title")},
+		{Schema: "s", Name: "orgs", Cols: cols("oid", "oname")},
+		{Schema: "s", Name: "tags", Cols: cols("tid", "label")},
+		{Schema: "s", Name: "blocks", Cols: cols("bid", "owner")},
+	}}
+	all := []string{"postgres", "mysql", "sqlite"}
+	pg, sq := all[:1], all[2:]
+	where := func(cond string) string {
+		return "SELECT d.id FROM docs AS d\n@if-present(x)\nJOIN orgs AS o ON o.oid = :x\n@endif\nWHERE TRUE AND " + cond
+	}
+	opt := func(join, head, tail string) string {
+		return "SELECT " + head + " FROM docs AS d\n@if-present(x)\nJOIN " + join + " ON d.id = :x\n@endif\n" + tail
+	}
+	cte := func(body, head, tail string) string { return "WITH q AS (" + body + ") " + opt("q", head, tail) }
+	for _, tt := range []struct {
+		name              string
+		dialects, refused []string
+		src               string
+	}{
+		{"column of the optional table", all, all, where("EXISTS (SELECT 1 FROM tags AS t WHERE t.label = oname)")},
+		{"in the select list", all, all, where("d.title IN (SELECT oname FROM tags AS t)")},
+		{"no FROM clause", all, all, where("(SELECT oname) = 'a'")},
+		{"two levels down", all, all, where("EXISTS (SELECT 1 FROM tags AS t WHERE EXISTS (SELECT 1 FROM blocks AS b WHERE b.owner = oname))")},
+		{"in an ON", all, all, where("EXISTS (SELECT 1 FROM tags AS t JOIN blocks AS b ON b.owner = oname)")},
+		{"in an operand of a UNION", all, all, where("d.id IN (SELECT t.tid FROM tags AS t UNION SELECT b.bid FROM blocks AS b WHERE b.owner = oname)")},
+		{"in a derived table of the subquery", all, all, where("EXISTS (SELECT 1 FROM (SELECT b.bid FROM blocks AS b WHERE b.owner = oname) AS q)")},
+		{"in an ORDER BY expression beside an alias", pg, pg, where("d.id = (SELECT t.tid AS oname FROM tags AS t ORDER BY oname || 'a' LIMIT 1)")},
+		{"behind an alias that WHERE cannot read", []string{"postgres", "mysql"}, []string{"postgres", "mysql"}, where("EXISTS (SELECT t.tid AS oname FROM tags AS t WHERE t.label = oname)")},
+		{"a comparison with IN", sq, sq, where("EXISTS (SELECT 1 FROM tags AS t WHERE oname IN blocks)")},
+		{"row of the optional relation", pg, pg, where("EXISTS (SELECT 1 FROM tags AS t WHERE t.tid = (o).oid)")},
+		{"LATERAL", pg, pg, "SELECT d.id FROM docs AS d\n@if-present(x)\nJOIN orgs AS o ON o.oid = :x\n@endif\nCROSS JOIN LATERAL (SELECT oname) AS q"},
+
+		{"the subquery's table has it", all, nil, where("EXISTS (SELECT 1 FROM orgs AS i WHERE oname = 'a')")},
+		{"an outer subquery's table has it", all, nil, where("EXISTS (SELECT 1 FROM orgs AS i WHERE EXISTS (SELECT 1 FROM tags AS t WHERE t.label = oname))")},
+		{"a derived table may have it", all, nil, where("EXISTS (SELECT 1 FROM (SELECT * FROM orgs) AS i WHERE oname = 'a')")},
+		{"a CTE may have it", all, nil, "WITH tags AS (SELECT * FROM orgs) " + where("EXISTS (SELECT 1 FROM tags WHERE oname = 'a')")},
+		{"a table the catalog does not hold", all, nil, where("EXISTS (SELECT 1 FROM elsewhere AS e WHERE oname = 'a')")},
+		{"a column alias list", pg, nil, where("EXISTS (SELECT 1 FROM tags AS t (oname) WHERE oname = 1)")},
+		{"a table function", pg, nil, where("EXISTS (SELECT 1 FROM unnest(ARRAY['a']) AS oname WHERE oname = 'a')")},
+		{"a table function without an alias", pg, nil, where("EXISTS (SELECT 1 FROM f(1) WHERE oname = 'a')")},
+		{"a join alias", pg, nil, where("EXISTS (SELECT 1 FROM (orgs AS a JOIN tags AS b ON TRUE) AS j WHERE oname = 'a')")},
+		{"a table-valued function", sq, nil, where("EXISTS (SELECT 1 FROM json_each('[]') WHERE value = oname OR key = 1)")},
+		{"another table of the statement has it", all, nil, where("EXISTS (SELECT 1 FROM tags AS t WHERE t.label = title)")},
+		{"merged by USING", all[1:], nil, "SELECT d.id FROM docs AS d\n@if-present(x)\nJOIN docs AS e USING (title)\n@endif\nWHERE EXISTS (SELECT 1 FROM tags AS t WHERE t.label = title)"},
+		{"under the same guard", all, nil, "SELECT d.id FROM docs AS d\n@if-present(x)\nJOIN orgs AS o ON o.oid = :x\n@endif\nWHERE TRUE\n@if-present(x)\nAND EXISTS (SELECT 1 FROM tags AS t WHERE t.label = oname AND t.tid = :x)\n@endif\n"},
+		{"ORDER BY an alias", all, nil, where("d.id = (SELECT t.tid AS oname FROM tags AS t ORDER BY oname LIMIT 1)")},
+		{"GROUP BY an alias", all, nil, where("d.id IN (SELECT t.tid AS oname FROM tags AS t GROUP BY oname)")},
+		{"HAVING an alias", all[1:], nil, where("d.id IN (SELECT max(t.tid) AS oname FROM tags AS t GROUP BY t.label HAVING oname > 1)")},
+		{"WHERE an alias", sq, nil, where("d.id IN (SELECT t.tid AS oname FROM tags AS t WHERE oname > 1)")},
+		{"ON an alias", sq, nil, where("d.id IN (SELECT t.tid AS oname FROM tags AS t JOIN blocks AS b ON oname > 1)")},
+		{"a derived table does not see the alias beside it", sq, sq, where("d.id IN (SELECT t.tid AS oname FROM tags AS t JOIN (SELECT b.bid FROM blocks AS b WHERE b.owner = oname) AS q)")},
+		{"ORDER BY of a UNION", all, nil, where("d.id IN (SELECT a.oid AS oname FROM orgs AS a UNION SELECT t.tid FROM tags AS t ORDER BY oname)")},
+		{"ORDER BY a name the server gives", pg, nil, where("d.id = (SELECT oname(t.tid) FROM tags AS t ORDER BY oname LIMIT 1)")},
+		{"row of the subquery's own relation", pg, nil, where("EXISTS (SELECT 1 FROM tags AS o WHERE o IS NOT NULL)")},
+		{"IN a table", sq, nil, where("EXISTS (SELECT 1 FROM tags AS t WHERE t.tid IN oname)")},
+		{"an implicit column", all, []string{"postgres", "mysql"}, where("EXISTS (SELECT 1 FROM tags AS t WHERE oid = 1)")},
+		{"a CTE body", all, nil, "WITH c AS (SELECT oname FROM docs) " + where("d.id IN (SELECT 1 FROM c)")},
+
+		// A qualifier whose relation has no such column.
+		{"qualified, not in the nearest relation", all, all[1:], where("EXISTS (SELECT 1 FROM tags AS o WHERE o.oname = 'a')")},
+		{"qualified, in the nearest relation", all, nil, where("EXISTS (SELECT 1 FROM tags AS o WHERE o.label = 'a')")},
+		{"qualified, the nearest relation may have it", all, nil, where("EXISTS (SELECT 1 FROM (SELECT * FROM tags) AS o WHERE o.oname = 'a')")},
+		{"qualified, an implicit column", sq, nil, where("EXISTS (SELECT 1 FROM tags AS o WHERE o.rowid = 1)")},
+
+		{"join alias", sq, sq, "SELECT j.oname FROM docs AS d\n@if-present(x)\nJOIN (orgs) AS j ON d.id = :x\n@endif\n"},
+		{"star of a join alias", sq, sq, "SELECT d.id FROM docs AS d\n@if-present(x)\nJOIN (orgs) AS j ON d.id = :x\n@endif\nWHERE EXISTS (SELECT j.*)"},
+		{"join alias of a subquery", sq, nil, "SELECT d.id FROM docs AS d\n@if-present(x)\nJOIN (orgs) AS j ON d.id = :x\n@endif\nWHERE EXISTS (SELECT 1 FROM (tags) AS k WHERE k.label = 'a')"},
+		// Relations that the catalog does not describe.
+		{"a stated name of an optional CTE", all, all, cte("SELECT 1 AS score", "score", "")},
+		{"a stated name of an optional CTE, in a subquery", all, all, cte("SELECT 1 AS score", "d.id", "WHERE EXISTS (SELECT 1 FROM tags AS t WHERE t.tid = score)")},
+		{"a stated name that is also a relation's", pg, pg, cte("SELECT 1 AS d", "d", "")},
+		{"GROUP BY a stated name that is also an alias", all, all, cte("SELECT 1 AS score", "count(*) AS score", "GROUP BY score")},
+		{"an unstated name of an optional CTE", all, all[:2], cte("SELECT * FROM orgs", "oname", "")},
+		{"an optional table the catalog does not hold", all, all[:2], opt("elsewhere AS q", "score", "")},
+		{"not the optional CTE's name", all, nil, "WITH q AS (SELECT 1 AS other) SELECT score FROM docs AS d JOIN (SELECT * FROM orgs) AS r ON TRUE\n@if-present(x)\nJOIN q ON d.id = :x\n@endif\n"},
+		{"another unknown relation may have it", all, nil, "WITH q AS (SELECT 1 AS score) SELECT score FROM docs AS d JOIN (SELECT * FROM orgs) AS r ON TRUE\n@if-present(x)\nJOIN q ON d.id = :x\n@endif\n"},
+		{"a table of the catalog has it", all, nil, cte("SELECT * FROM orgs", "title", "")},
+		{"HAVING an output alias", all[1:], nil, cte("SELECT * FROM orgs", "d.id + 1 AS n", "GROUP BY d.id HAVING n > 1")},
+		{"ORDER BY an output alias", all, nil, cte("SELECT * FROM orgs", "d.id + 1 AS n", "ORDER BY n")},
+		{"GROUP BY an output alias", all, nil, cte("SELECT * FROM orgs", "d.id + 1 AS n", "GROUP BY n")},
+		{"an implicit column of the statement", pg, nil, cte("SELECT * FROM orgs", "ctid", "")},
+		{"IN a table, beside an unknown relation", sq, nil, cte("SELECT * FROM orgs", "d.id", "WHERE d.id IN tags")},
+	} {
+		for _, d := range tt.dialects {
+			var profile dialect.LexerProfile = postgres.Profile{}
+			var fe dialect.Frontend = postgres.Frontend{}
+			switch d {
+			case "mysql":
+				profile, fe = mysql.Profile{}, mysql.Frontend{}
+			case "sqlite":
+				profile, fe = sqlite.Profile{}, sqlite.Frontend{}
+			}
+			t.Run(tt.name+"/"+d, func(t *testing.T) {
+				src := "-- name: Q :many\n-- @param x: integer\n" + tt.src + ";\n"
+				diags := checkResolvedCat(t, profile, fe, cat, src)
+				if slices.Contains(tt.refused, d) {
+					if len(diags) == 0 || slices.ContainsFunc(diags, func(d diagnostics.Diagnostic) bool { return d.Code != diagnostics.CodeScopeViolation }) {
+						t.Errorf("want SQLETCH115, got %+v\n%s", diags, src)
+					}
+				} else if len(diags) != 0 {
+					t.Errorf("unexpected %+v\n%s", diags, src)
+				}
+			})
+		}
+	}
+}

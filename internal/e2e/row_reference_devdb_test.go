@@ -456,6 +456,8 @@ JOIN organization_users AS ou
 `
 	}
 	rejected := map[string]string{
+		"row inside a subquery": tmpl("", "", "",
+			" AND EXISTS (SELECT 1 FROM user_notes AS n WHERE n.user_id = (ou).user_id)"),
 		"derived table listing other names": tmpl("",
 			"JOIN (SELECT 1 AS x, n.tag, (n.note) FROM user_notes AS n) AS d ON TRUE\n", "", " AND ou IS NOT NULL"),
 		"function item holding the reference": tmpl("",
@@ -504,13 +506,10 @@ JOIN organization_users AS ou
 			}
 		})
 	}
-	// Known limits (design 03 §6): R3 does not resolve a bare name inside
-	// a subquery, and a relation whose column names are not known and
-	// that is in every shape keeps the name unreported. The shape without
-	// the join fails on the engine; check --exhaustive finds it.
+	// Known limit (design 03 §6): a relation whose column names are not
+	// known and that is in every shape keeps the name unreported. The shape
+	// without the join fails on the engine; check --exhaustive finds it.
 	limits := map[string]string{
-		"row inside a subquery": tmpl("", "", "",
-			" AND EXISTS (SELECT 1 FROM user_notes AS n WHERE n.user_id = (ou).user_id)"),
 		"table function of unknown columns": tmpl("",
 			"JOIN jsonb_each('{}') AS e ON TRUE\n", "", " AND ou IS NOT NULL"),
 		"derived table with a star": tmpl("",

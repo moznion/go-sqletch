@@ -1161,7 +1161,9 @@ func (t *tree) ColumnRefs() []dialect.ColRef {
 	if n == nil {
 		return nil
 	}
-	v := &colRefVisitor{sql: t.sql, root: n}
+	ctes := cteNames{}
+	n.Accept(ctes)
+	v := &colRefVisitor{sql: t.sql, root: n, ctes: ctes}
 	n.Accept(v)
 	return slices.Concat(v.out, t.lockedRelations(), t.deletedRelations())
 }
@@ -1295,34 +1297,95 @@ func nameListLocs(toks []dialect.Token, i int) []int {
 type colRefVisitor struct {
 	sql      string
 	root     ast.Node
+	ctes     map[string]bool // every CTE name of the statement, folded
 	subDepth int
+	// detached counts the enclosing WITH clauses and derived tables of the
+	// root statement, whose bodies do not see its FROM clause.
+	detached int
 	out      []dialect.ColRef
-	// scopes holds the effective FROM names of the enclosing subquery
-	// selects, flat, with marks recording each pushed frame's start so
-	// Leave can pop it. A column reference's ScopeAliases is a copy of
-	// the whole stack (the union across enclosing subquery levels). The
-	// top-level select's FROM is never pushed (n == root).
-	scopes []string
+	// scopes holds the FROM items of the enclosing subquery selects, flat,
+	// with marks recording each pushed frame's start so Leave can pop it. A
+	// column reference's Scope is a copy of the whole stack (the union
+	// across enclosing subquery levels). The top-level select's FROM is
+	// never pushed (n == root).
+	scopes []dialect.ScopeItem
 	marks  []int
+	// selects stacks the subquery selects, and outputs the output aliases
+	// that the clause being walked reads.
+	selects []*ast.SelectStmt
+	outputs []string
+	// setOrder holds the ORDER BY of each set operation: it reads output
+	// columns, so it sees one more item that can have any name.
+	setOrder []*ast.OrderByClause
 	// visible says, for the parts of a subquery's FROM clause that do not
-	// see all of its names, which ones they see (fromScopes).
-	visible map[ast.Node][]string
+	// see all of its items, which ones they see (fromScopes).
+	visible map[ast.Node][]dialect.ScopeItem
 	// hidden stacks the FROM frames set aside while a part of a select is
-	// walked that sees other names than the rest of it: a WITH clause
+	// walked that sees other items than the rest of it: a WITH clause
 	// (none of them) and the nodes in visible.
-	hidden [][]string
+	hidden [][]dialect.ScopeItem
 }
 
-// narrow sets the current select's frame aside and shows names instead;
+// ownClause returns n's select when n is a clause of a subquery select that
+// can read its output aliases (MySQL: GROUP BY, HAVING and ORDER BY).
+func (v *colRefVisitor) ownClause(n ast.Node) *ast.SelectStmt {
+	if len(v.selects) == 0 {
+		return nil
+	}
+	sel := v.selects[len(v.selects)-1]
+	switch x := n.(type) {
+	case *ast.GroupByClause:
+		if x == sel.GroupBy {
+			return sel
+		}
+	case *ast.HavingClause:
+		if x == sel.Having {
+			return sel
+		}
+	case *ast.OrderByClause:
+		if x == sel.OrderBy {
+			return sel
+		}
+	}
+	return nil
+}
+
+func outputAliases(sel *ast.SelectStmt) []string {
+	var out []string
+	if sel.Fields != nil {
+		for _, f := range sel.Fields.Fields {
+			if f.AsName.O != "" {
+				out = append(out, f.AsName.O)
+			}
+		}
+	}
+	return out
+}
+
+// rootDerived reports whether n is a derived table of the root statement
+// that does not see the items before it.
+func (v *colRefVisitor) rootDerived(n ast.Node) bool {
+	ts, ok := n.(*ast.TableSource)
+	if !ok || v.subDepth > 0 || ts.Lateral {
+		return false
+	}
+	switch ts.Source.(type) {
+	case *ast.TableName, *ast.Join:
+		return false
+	}
+	return true
+}
+
+// narrow sets the current select's frame aside and shows items instead;
 // widen undoes it. The root select has no frame: nothing to hide.
-func (v *colRefVisitor) narrow(names []string) {
+func (v *colRefVisitor) narrow(items []dialect.ScopeItem) {
 	if len(v.marks) == 0 {
 		v.hidden = append(v.hidden, nil)
 		return
 	}
 	m := v.marks[len(v.marks)-1]
-	v.hidden = append(v.hidden, append([]string(nil), v.scopes[m:]...))
-	v.scopes = append(v.scopes[:m], names...)
+	v.hidden = append(v.hidden, slices.Clone(v.scopes[m:]))
+	v.scopes = append(v.scopes[:m], items...)
 }
 
 func (v *colRefVisitor) widen() {
@@ -1334,26 +1397,41 @@ func (v *colRefVisitor) widen() {
 }
 
 func (v *colRefVisitor) Enter(n ast.Node) (ast.Node, bool) {
-	if names, ok := v.visible[n]; ok {
-		v.narrow(names)
+	if items, ok := v.visible[n]; ok {
+		v.narrow(items)
+	}
+	if v.rootDerived(n) {
+		v.detached++
+	}
+	if sel := v.ownClause(n); sel != nil {
+		v.outputs = append(v.outputs, outputAliases(sel)...)
 	}
 	switch x := n.(type) {
+	case *ast.SetOprStmt:
+		if x.OrderBy != nil {
+			v.setOrder = append(v.setOrder, x.OrderBy)
+		}
+	case *ast.OrderByClause:
+		if slices.Contains(v.setOrder, x) {
+			v.scopes = append(v.scopes, dialect.ScopeItem{})
+		}
 	case *ast.SubqueryExpr:
 		v.subDepth++
 	case *ast.SelectStmt:
 		if n != v.root {
 			v.subDepth++
+			v.selects = append(v.selects, x)
 			v.marks = append(v.marks, len(v.scopes))
 			if x.From != nil {
-				if v.visible == nil {
-					v.visible = map[ast.Node][]string{}
-				}
-				v.scopes = append(v.scopes, fromScopes(x.From.TableRefs, nil, v.visible)...)
+				v.scopes = append(v.scopes, v.fromScopes(x.From.TableRefs, nil)...)
 			}
 		}
 	case *ast.WithClause:
 		// CTE bodies see only the enclosing scope, never the FROM names
 		// of the select that defines the WITH.
+		if v.subDepth == 0 {
+			v.detached++
+		}
 		v.narrow(nil)
 	case *ast.ColumnNameExpr:
 		v.column(x.Name, x.OriginTextPosition())
@@ -1412,9 +1490,9 @@ func (v *colRefVisitor) argumentLocs(loc, n int) []int {
 }
 
 func (v *colRefVisitor) column(name *ast.ColumnName, loc int) {
-	cr := dialect.ColRef{Loc: loc, InSubquery: v.subDepth > 0}
-	if len(v.scopes) > 0 {
-		cr.ScopeAliases = append([]string(nil), v.scopes...)
+	cr := dialect.ColRef{
+		Loc: loc, InSubquery: v.subDepth > 0, Detached: v.detached > 0,
+		Scope: slices.Clone(v.scopes), ScopeAliases: dialect.ScopeNames(v.scopes), ScopeOutputs: slices.Clone(v.outputs),
 	}
 	if name.Schema.O != "" {
 		cr.Fields = append(cr.Fields, name.Schema.O)
@@ -1427,7 +1505,11 @@ func (v *colRefVisitor) column(name *ast.ColumnName, loc int) {
 }
 
 func (v *colRefVisitor) Leave(n ast.Node) (ast.Node, bool) {
-	switch n.(type) {
+	switch x := n.(type) {
+	case *ast.OrderByClause:
+		if slices.Contains(v.setOrder, x) {
+			v.scopes = v.scopes[:len(v.scopes)-1]
+		}
 	case *ast.SubqueryExpr:
 		v.subDepth--
 	case *ast.SelectStmt:
@@ -1436,9 +1518,19 @@ func (v *colRefVisitor) Leave(n ast.Node) (ast.Node, bool) {
 			last := len(v.marks) - 1
 			v.scopes = v.scopes[:v.marks[last]]
 			v.marks = v.marks[:last]
+			v.selects = v.selects[:len(v.selects)-1]
 		}
 	case *ast.WithClause:
 		v.widen()
+		if v.subDepth == 0 {
+			v.detached--
+		}
+	}
+	if sel := v.ownClause(n); sel != nil {
+		v.outputs = v.outputs[:len(v.outputs)-len(outputAliases(sel))]
+	}
+	if v.rootDerived(n) {
+		v.detached--
 	}
 	if _, ok := v.visible[n]; ok {
 		v.widen()
@@ -1446,46 +1538,68 @@ func (v *colRefVisitor) Leave(n ast.Node) (ast.Node, bool) {
 	return n, true
 }
 
-// fromScopes returns the effective names (alias else table) of the
-// relations under node, a part of a FROM clause, in text order. It records
-// in visible what a derived table and a join's ON see of them: a derived
-// table nothing, or the items before it (left) when it is LATERAL, and an
-// ON its own join's two sides. MySQL looks any other name up in the
-// enclosing query.
-func fromScopes(node ast.ResultSetNode, left []string, visible map[ast.Node][]string) []string {
-	switch v := node.(type) {
+func (v *colRefVisitor) setVisible(n ast.Node, items []dialect.ScopeItem) {
+	if v.visible == nil {
+		v.visible = map[ast.Node][]dialect.ScopeItem{}
+	}
+	v.visible[n] = items
+}
+
+// fromScopes returns the items under node, a part of a FROM clause, in text
+// order. It records in visible what a derived table and a join's ON see of
+// them: a derived table nothing, or the items before it (left) when it is
+// LATERAL, and an ON its own join's two sides. MySQL looks any other name
+// up in the enclosing query.
+func (v *colRefVisitor) fromScopes(node ast.ResultSetNode, left []dialect.ScopeItem) []dialect.ScopeItem {
+	switch x := node.(type) {
 	case *ast.Join:
-		if v == nil || v.Left == nil {
+		if x == nil || x.Left == nil {
 			return nil
 		}
-		names := fromScopes(v.Left, left, visible)
-		if v.Right != nil {
-			names = append(names, fromScopes(v.Right, slices.Concat(left, names), visible)...)
+		items := v.fromScopes(x.Left, left)
+		if x.Right != nil {
+			items = append(items, v.fromScopes(x.Right, slices.Concat(left, items))...)
 		}
-		if v.On != nil {
-			visible[v.On] = slices.Clone(names)
+		if x.On != nil {
+			v.setVisible(x.On, slices.Clone(items))
 		}
-		return names
+		return items
 	case *ast.TableSource:
-		switch src := v.Source.(type) {
+		it := dialect.ScopeItem{Name: x.AsName.O, Aliased: x.AsName.O != ""}
+		switch src := x.Source.(type) {
 		case *ast.Join:
-			return fromScopes(src, left, visible)
+			return v.fromScopes(src, left)
 		case *ast.TableName:
-			if v.AsName.O == "" {
-				return []string{src.Name.O}
+			if it.Name == "" {
+				it.Name = src.Name.O
+			}
+			if src.Schema.O != "" || !v.ctes[(Profile{}).FoldRelationMay(src.Name.O)] {
+				it.Table, it.Schema = src.Name.O, src.Schema.O
 			}
 		default:
-			visible[v] = nil
-			if v.Lateral {
-				visible[v] = left
+			v.setVisible(x, nil)
+			if x.Lateral {
+				v.setVisible(x, left)
 			}
 		}
-		if v.AsName.O != "" {
-			return []string{v.AsName.O}
+		return []dialect.ScopeItem{it}
+	}
+	return []dialect.ScopeItem{{}}
+}
+
+// cteNames collects every CTE name, folded.
+type cteNames map[string]bool
+
+func (c cteNames) Enter(n ast.Node) (ast.Node, bool) {
+	if w, ok := n.(*ast.WithClause); ok {
+		for _, cte := range w.CTEs {
+			c[(Profile{}).FoldRelationMay(cte.Name.O)] = true
 		}
 	}
-	return nil
+	return n, false
 }
+
+func (c cteNames) Leave(n ast.Node) (ast.Node, bool) { return n, true }
 
 // DeepTables walks the whole statement and collects every TableName —
 // subqueries and CTE bodies included, and CTE-name references with

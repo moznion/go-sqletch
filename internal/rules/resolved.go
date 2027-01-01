@@ -28,15 +28,19 @@ import (
 // (ColRef.ScopeAliases) shadows a same-named top-level relation, so the
 // reference binds locally and the top-level guard is not re-derived for
 // it; a correlated qualified reference (qualifier absent from every
-// enclosing subquery FROM) is still checked. UNqualified references
-// inside subquery scopes remain skipped — resolving a bare column
-// against nested scopes is not modeled — with the per-shape EXPLAIN
-// property test as the mechanical backstop.
+// enclosing subquery FROM) is still checked. On MySQL and SQLite the
+// inner relation shadows only when it can have the column. An
+// unqualified name in a subquery is the statement's own relation's when
+// nothing in the enclosing subqueries can define it (ColRef.Scope,
+// ColRef.ScopeOutputs). Where the facts do not say what a name reads,
+// and a relation that the reference can rely on may have it, the
+// reference stays unreported.
 func CheckResolved(profile dialect.LexerProfile, q *template.QueryTemplate, maxR ast.Rendering,
 	maxTree dialect.Tree, cat *cache.Catalog) []diagnostics.Diagnostic {
 
 	var diags []diagnostics.Diagnostic
 	res := newResolver(profile, q, maxR, maxTree, cat)
+	res.definedNames(maxTree.DerivedRels(), maxTree.CTEs())
 
 	// R3: every reference resolving into an optional join must be
 	// guarded at least as strongly as the join: a column reference, the
@@ -87,15 +91,21 @@ func CheckResolved(profile dialect.LexerProfile, q *template.QueryTemplate, maxR
 			// relations the qualifier is checked against are every one it
 			// MAY name under some server configuration ("may" key) — a
 			// guard on any of them must cover the reference (fail closed).
-			if len(cr.Fields) == 2 && res.scopeContains(cr.ScopeAliases, qualifier) {
-				continue
-			}
 			cands = res.named(cr.Fields[:len(cr.Fields)-1])
-		default:
-			if cr.InSubquery {
-				continue // conservative skip; see doc comment
+			if len(cr.Fields) == 2 && res.scopeContains(cr.ScopeAliases, qualifier) {
+				if !res.names.QualifierFallsThrough || res.scopeDefines(cr.Scope, qualifier, field) {
+					continue
+				}
+				// The engine goes on to the enclosing query's relation of
+				// that name, when that one has the column.
+				cands = slices.DeleteFunc(slices.Clone(cands), func(rel *relInfo) bool { return !res.canHave(rel, field) })
 			}
+		default:
 			name := field
+			if cr.InSubquery {
+				cands = res.outerCandidates(cr, name, refGuards)
+				break
+			}
 			// An output alias takes the name only where the engine reads
 			// an output column. Every engine reads one first in an ORDER
 			// BY item that is the name and nothing else; inside an ORDER
@@ -116,16 +126,9 @@ func CheckResolved(profile dialect.LexerProfile, q *template.QueryTemplate, maxR
 				continue
 			}
 			if len(cands) == 0 {
-				// No column of that name. A GROUP BY item that is the name
-				// and nothing else reads a column first and an output
-				// column second, never a row.
-				if alias && res.groupByNames[cr.Loc] {
-					continue
-				}
-				// Anywhere else the engine may read the row of the
-				// relation of that name, whatever the select list calls
-				// its columns.
-				cands = res.rowCandidates(name, cr.Loc, refGuards)
+				// A GROUP BY item that is the name and nothing else reads a
+				// column first and an output column second, never a row.
+				cands = res.unlistedCandidates(name, cr.Loc, refGuards, alias && res.groupByNames[cr.Loc], false)
 			}
 		}
 		for _, rel := range cands {
@@ -141,7 +144,6 @@ func CheckResolved(profile dialect.LexerProfile, q *template.QueryTemplate, maxR
 		}
 	}
 
-	res.definedNames(maxTree.DerivedRels(), maxTree.CTEs())
 	diags = append(diags, res.checkMergingJoins(maxTree.MergingJoins())...)
 
 	// R2: SELECT * must not expand into optional-join columns.
@@ -298,6 +300,13 @@ type resolver struct {
 	// readsRow reports whether the engine can read an unqualified name
 	// that is no column as a relation's row (dialect.RowReferences).
 	readsRow func(string) bool
+	// names is how the engine finds a name; implicit holds the
+	// column-folded names of its ImplicitColumns. hasCatalog is false
+	// when no catalog was given: then no name is judged by its absence.
+	names      dialect.Resolution
+	implicit   map[string]bool
+	hasCatalog bool
+	catalog    []cache.Table
 	// colFold is the engine's column-name key; relMay/relMust are its
 	// relation-name keys (dialect.IdentFolds).
 	colFold, relMay, relMust func(string) string
@@ -320,6 +329,14 @@ func newResolver(profile dialect.LexerProfile, q *template.QueryTemplate, maxR a
 		readsRow:      func(name string) bool { return dialect.NameReadsRow(profile, name) },
 	}
 	res.relMay, res.relMust = dialect.RelationFolds(profile)
+	res.names = dialect.ResolutionOf(profile)
+	res.implicit, res.hasCatalog = map[string]bool{}, cat != nil
+	if cat != nil {
+		res.catalog = cat.Tables
+	}
+	for _, n := range res.names.ImplicitColumns {
+		res.implicit[res.colFold(n)] = true
+	}
 	derived := maxTree.DerivedRels()
 	for _, rr := range maxTree.Relations() {
 		ri := &relInfo{RelRef: rr}
@@ -333,13 +350,7 @@ func newResolver(profile dialect.LexerProfile, q *template.QueryTemplate, maxR a
 		}
 		if cat != nil && rr.Table != "" {
 			ri.table = cat.Lookup(rr.Table)
-			for i := range cat.Tables {
-				t := &cat.Tables[i]
-				if res.relMay(t.Name) == res.relMay(rr.Table) &&
-					(rr.Schema == "" || res.relMay(t.Schema) == res.relMay(rr.Schema)) {
-					ri.mayTables = append(ri.mayTables, t)
-				}
-			}
+			ri.mayTables = res.tablesNamed(rr.Schema, rr.Table)
 		}
 		res.rels = append(res.rels, ri)
 		if n := ri.name(); n != "" {
@@ -379,6 +390,9 @@ func newResolver(profile dialect.LexerProfile, q *template.QueryTemplate, maxR a
 // not; a schema that only one side states does not.
 func (res *resolver) named(path []string) []*relInfo {
 	rels := res.byMay[res.relMay(path[len(path)-1])]
+	if len(rels) == 0 {
+		return res.behindJoinAlias()
+	}
 	if len(path) < 2 {
 		return rels
 	}
@@ -386,6 +400,24 @@ func (res *resolver) named(path []string) []*relInfo {
 	var out []*relInfo
 	for _, rel := range rels {
 		if rel.Schema == "" || res.relMay(rel.Schema) == schema {
+			out = append(out, rel)
+		}
+	}
+	return out
+}
+
+// behindJoinAlias returns the optional relations in parentheses that have
+// an alias (SQLite: `JOIN (orgs) AS j`). The facade does not give the
+// alias, so a qualifier that names no relation is taken for it, unless
+// parentheses that are in every shape have one too.
+func (res *resolver) behindJoinAlias() []*relInfo {
+	var out []*relInfo
+	for _, rel := range res.rels {
+		switch {
+		case !rel.JoinAliased:
+		case len(rel.guards) == 0:
+			return nil
+		default:
 			out = append(out, rel)
 		}
 	}
@@ -414,13 +446,70 @@ func (res *resolver) scopeContains(scope []string, qualifier string) bool {
 	return false
 }
 
+// tablesNamed returns every catalog table that a table name as written
+// MAY denote.
+func (res *resolver) tablesNamed(schema, name string) []*cache.Table {
+	var out []*cache.Table
+	for i := range res.catalog {
+		t := &res.catalog[i]
+		if res.relMay(t.Name) == res.relMay(name) && (schema == "" || res.relMay(t.Schema) == res.relMay(schema)) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// scopeDefines reports whether a FROM item of an enclosing subquery can
+// have the column: any item when qualifier is "", else one that certainly
+// has that name. An item whose columns are not known can have any.
+func (res *resolver) scopeDefines(scope []dialect.ScopeItem, qualifier, col string) bool {
+	return slices.ContainsFunc(scope, func(it dialect.ScopeItem) bool {
+		if qualifier != "" && res.relMust(it.Name) != res.relMust(qualifier) {
+			return false
+		}
+		if it.Table == "" || it.Renamed {
+			return true
+		}
+		tables := res.tablesNamed(it.Schema, it.Table)
+		return len(tables) == 0 || res.implicit[res.colFold(col)] ||
+			slices.ContainsFunc(tables, func(t *cache.Table) bool { return res.col(t, col) != nil })
+	})
+}
+
+// canHave reports whether one of the statement's own relations can have
+// the column.
+func (res *resolver) canHave(rel *relInfo, col string) bool {
+	has, known := res.hasColumn(rel, col)
+	return has || !known || res.implicit[res.colFold(col)]
+}
+
+// outerCandidates returns the optional relations of the statement that an
+// unqualified name in a subquery can only read, or nil when something else
+// may define it: an enclosing subquery, or a relation of the statement that
+// the reference can rely on.
+func (res *resolver) outerCandidates(cr dialect.ColRef, name string, refGuards []template.GuardAtom) []*relInfo {
+	same := func(out string) bool { return res.colFold(out) == res.colFold(name) }
+	if !res.hasCatalog || cr.Detached || res.scopeDefines(cr.Scope, "", name) ||
+		slices.ContainsFunc(cr.ScopeOutputs, same) {
+		return nil
+	}
+	cands := res.columnCandidates(name)
+	if len(cands) == 0 {
+		return res.unlistedCandidates(name, cr.Loc, refGuards, false, res.scopeContains(cr.ScopeAliases, name))
+	}
+	if slices.ContainsFunc(cands, func(rel *relInfo) bool { return !uncovered(rel, refGuards) }) {
+		return nil
+	}
+	return cands
+}
+
 // starInScope reports whether a `name.*` reference inside a subquery
 // certainly reads a relation of an enclosing subquery scope, not one of
 // the statement's own FROM clause.
 //
 // An unqualified name binds to the nearest relation of that name. A
 // schema-qualified one (`public.orgs.*`) binds only to a table that has
-// no alias (ColRef.ScopeTables): it passes by an alias of that spelling
+// no alias (ScopeItem.Aliased): it passes by an alias of that spelling
 // (`FROM audits AS orgs`). A table that states no schema is one of a
 // schema that search_path decides, so it is no proof against an outer
 // relation that states the star's schema. An outer one that states none
@@ -434,9 +523,9 @@ func (res *resolver) starInScope(cr dialect.ColRef) bool {
 	stated := slices.ContainsFunc(res.named(cr.Fields), func(rel *relInfo) bool {
 		return rel.Alias == "" && rel.Schema != ""
 	})
-	return slices.ContainsFunc(cr.ScopeTables, func(tr dialect.TableRef) bool {
-		return res.relMust(tr.Name) == res.relMust(name) &&
-			(tr.Schema == "" && !stated || res.relMust(tr.Schema) == res.relMust(schema))
+	return slices.ContainsFunc(cr.Scope, func(it dialect.ScopeItem) bool {
+		return !it.Aliased && it.Table != "" && res.relMust(it.Table) == res.relMust(name) &&
+			(it.Schema == "" && !stated || res.relMust(it.Schema) == res.relMust(schema))
 	})
 }
 
@@ -493,7 +582,7 @@ func (res *resolver) mayDefine(rel *relInfo, name string, loc int) bool {
 	if rel.outNames != nil {
 		return rel.outNames[res.colFold(name)]
 	}
-	return true
+	return rel.merged.names == nil || rel.merged.names[res.colFold(name)]
 }
 
 // fragAt returns the @if-present fragment whose rendered range covers
@@ -745,33 +834,66 @@ func (res *resolver) columnNames(rels []*relInfo) (names []string, ok bool) {
 	return names, ok
 }
 
-// rowCandidates returns the relations whose row an unqualified name that
-// is no catalog column reads, for a reference under refGuards, or nil
-// when the name is not certainly such a reference.
+// uncovered reports that rel is an optional join whose guard does not
+// cover a reference under refGuards.
+func uncovered(rel *relInfo, refGuards []template.GuardAtom) bool {
+	return len(rel.guards) > 0 && !supersetAtoms(refGuards, rel.guards)
+}
+
+// unlistedCandidates returns the relations that an unqualified name which
+// is no catalog column reads, for a reference under refGuards, or nil when
+// that is not certain. output says that the name reads an output column if
+// it is no column, innerRow that it is a relation of an enclosing subquery
+// if it is a row.
 //
 // The engine reads a column first, and the catalog does not hold every
 // column: a derived table, a CTE, a table function, a table missing from
 // the catalog and a relation with a column alias list can define the
-// name. Each of them is one more reading, unless it cannot define the
-// name (mayDefine). (A GROUP BY or ORDER BY item that reads an output
-// column never gets here: the caller knows the position.) The row reading
-// is taken only when every such relation is itself an optional join whose
-// guard does not cover the reference: one that is in every shape of the
-// reference may be what the name reads, and keeps it unreported.
-func (res *resolver) rowCandidates(name string, loc int, refGuards []template.GuardAtom) []*relInfo {
-	if !res.readsRow(name) {
-		return nil
-	}
-	rows := res.byMay[res.relMay(name)]
-	uncovered := func(rel *relInfo) bool {
-		return len(rel.guards) > 0 && !supersetAtoms(refGuards, rel.guards)
-	}
+// name, unless the statement states their names (mayDefine). One that is
+// in every shape of the reference may be what the name reads, and keeps it
+// unreported. Without one, the name reads, in this order: an optional
+// relation that states it, the row of the relation of that name
+// (dialect.RowReferences), and an optional relation whose names are not
+// known. The last is a conclusion from the statement being valid, so
+// whatever else can define the name rules it out: an output alias, an
+// implicit column, and on SQLite a generated column of a table, which the
+// catalog does not list.
+func (res *resolver) unlistedCandidates(name string, loc int, refGuards []template.GuardAtom, output, innerRow bool) []*relInfo {
+	folded := res.colFold(name)
+	var stated, unknown []*relInfo
+	generated := false
 	for _, rel := range res.rels {
-		if rel.columnsUnknown() && !uncovered(rel) && res.mayDefine(rel, name, loc) {
+		switch optional := uncovered(rel, refGuards); {
+		case !rel.columnsUnknown() && !rel.merged.defined:
+			generated = generated || !optional && res.mergesFirst && rel.canGenerate()
+		case !res.mayDefine(rel, name, loc):
+		case !optional:
 			return nil
+		case rel.merged.names[folded]:
+			stated = append(stated, rel)
+		default:
+			unknown = append(unknown, rel)
 		}
 	}
-	return rows
+	if len(stated) > 0 && res.hasCatalog {
+		return stated
+	}
+	if output {
+		return nil
+	}
+	if res.readsRow(name) {
+		if innerRow {
+			return nil
+		}
+		if rows := res.byMay[res.relMay(name)]; len(rows) > 0 {
+			return rows
+		}
+	}
+	if !res.hasCatalog || generated || res.implicit[folded] ||
+		res.names.AliasInExpression && res.outputAliases[folded] {
+		return nil
+	}
+	return unknown
 }
 
 // spanAt maps a rendered offset back to a template span of the given

@@ -361,3 +361,11 @@ func lexQuoted(src []byte, i int, q byte) (int, error) {
 	}
 	return 0, &dialect.LexError{Pos: start - 1, Msg: "unterminated quoted token"}
 }
+
+// NameResolution implements dialect.NameResolution.
+func (Profile) NameResolution() dialect.Resolution {
+	return dialect.Resolution{
+		QualifierFallsThrough: true, AliasInExpression: true,
+		ImplicitColumns: []string{"rowid", "oid", "_rowid_"},
+	}
+}
