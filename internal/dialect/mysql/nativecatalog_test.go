@@ -1,6 +1,7 @@
 package mysql
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -110,6 +111,35 @@ SET NAMES utf8mb4;
 `)
 	if len(cat.Tables) != 1 || len(cat.Tables[0].Cols) != 2 {
 		t.Fatalf("recreate must win: %+v", cat.Tables)
+	}
+}
+
+// A name in another database states another table than the same name without one,
+// and DROP TEMPORARY TABLE leaves the permanent table alone.
+func TestBuildCatalogOtherTablesOfOneName(t *testing.T) {
+	const users = "CREATE TABLE users (email VARCHAR(255));\n"
+	for _, ddl := range []string{
+		users + "DROP TEMPORARY TABLE IF EXISTS users;",
+		"CREATE TABLE sqletch.users (email VARCHAR(255));",
+		users + "DROP TABLE sqletch.users;\n" + users,
+		// One database throughout is one set of names.
+		"DROP TABLE IF EXISTS app.users;\nCREATE TABLE app.users (email VARCHAR(255));\nCREATE TABLE app.orgs (email INT NOT NULL);",
+	} {
+		if c := col(t, buildOne(t, ddl), "users", "email"); c.NotNull {
+			t.Errorf("%s: email is NOT NULL", ddl)
+		}
+	}
+	for _, ddl := range []string{
+		"DROP TABLE archive.users;",
+		"DROP TABLE IF EXISTS archive.users;\nCREATE TABLE archive.users (email VARCHAR(255) NOT NULL);",
+		"DROP TABLE IF EXISTS users, archive.users;",
+		"CREATE TABLE archive.users (email VARCHAR(255) NOT NULL);",
+		"DROP TEMPORARY TABLE users;",
+	} {
+		_, err := BuildCatalog([]cache.SchemaFile{{Path: "s.sql", Content: []byte(users + ddl)}})
+		if ue, ok := errors.AsType[*UnsupportedDDLError](err); !ok || ue.Pos < len(users)-1 {
+			t.Errorf("%s: error = %v, want a refusal of the later statement", ddl, err)
+		}
 	}
 }
 

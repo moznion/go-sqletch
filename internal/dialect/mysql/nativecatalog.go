@@ -56,6 +56,7 @@ func (e *UnsupportedDDLError) Error() string {
 // v1 subset: CREATE TABLE, DROP TABLE, and no-op SET statements.
 func BuildCatalog(schema []cache.SchemaFile) (*cache.Catalog, error) {
 	tables := map[string]*cache.Table{}
+	var database oneDatabase
 	for _, f := range schema {
 		content := string(f.Content)
 		stmts, err := parseSQL(content)
@@ -73,6 +74,9 @@ func BuildCatalog(schema []cache.SchemaFile) (*cache.Catalog, error) {
 			pos := stmtOffset(content, stmt, &searchFrom)
 			switch s := stmt.(type) {
 			case *ast.CreateTableStmt:
+				if !database.admit(s.Table) {
+					return nil, &UnsupportedDDLError{File: f.Path, Pos: pos, Msg: otherDatabaseMsg(s.Table)}
+				}
 				t, err := buildTable(f.Path, pos, s)
 				if err != nil {
 					return nil, err
@@ -86,7 +90,18 @@ func BuildCatalog(schema []cache.SchemaFile) (*cache.Catalog, error) {
 				if s.IsView {
 					return nil, &UnsupportedDDLError{File: f.Path, Pos: pos, Msg: unsupportedMsg("DROP VIEW")}
 				}
+				if s.TemporaryKeyword != ast.TemporaryNone {
+					// It leaves a permanent table of that name alone, and no
+					// temporary one exists: CREATE TEMPORARY TABLE is refused.
+					if s.IfExists {
+						continue
+					}
+					return nil, &UnsupportedDDLError{File: f.Path, Pos: pos, Msg: unsupportedMsg("DROP TEMPORARY TABLE")}
+				}
 				for _, tn := range s.Tables {
+					if !database.admit(tn) {
+						return nil, &UnsupportedDDLError{File: f.Path, Pos: pos, Msg: otherDatabaseMsg(tn)}
+					}
 					if _, ok := tables[tn.Name.O]; !ok && !s.IfExists {
 						return nil, &UnsupportedDDLError{File: f.Path, Pos: pos,
 							Msg: fmt.Sprintf("DROP TABLE %q: no such table in the schema inputs", tn.Name.O)}
@@ -123,6 +138,31 @@ func BuildCatalog(schema []cache.SchemaFile) (*cache.Catalog, error) {
 
 func unsupportedMsg(what string) string {
 	return what + " is outside the native catalog builder's subset (CREATE TABLE, DROP TABLE, SET); consolidate the schema into plain CREATE TABLE files, or switch to database.oracle: \"server\""
+}
+
+// oneDatabase holds the database that the schema's table names state. The
+// catalog models one: with two, a table would stand for another of its name.
+type oneDatabase struct {
+	name string
+	set  bool
+}
+
+// admit reports whether tn is in the database of the names before it. A name
+// without a database is in CatalogSchemaName, the dev database of the server
+// backend.
+func (d *oneDatabase) admit(tn *ast.TableName) bool {
+	name := tn.Schema.O
+	if name == "" {
+		name = CatalogSchemaName
+	}
+	if !d.set {
+		d.name, d.set = name, true
+	}
+	return d.name == name
+}
+
+func otherDatabaseMsg(tn *ast.TableName) string {
+	return fmt.Sprintf("table %q is named in another database than the tables before it; the native catalog builder models one database: name every table in the same one, or switch to database.oracle: \"server\"", tn.Name.O)
 }
 
 func buildTable(file string, pos int, s *ast.CreateTableStmt) (*cache.Table, error) {

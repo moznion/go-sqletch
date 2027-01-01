@@ -194,6 +194,11 @@ v1 subset:
   `NotNull`, as MySQL does implicitly).
 - `DROP TABLE IF EXISTS`, `SET`, and other statements with no catalog
   effect in a fresh schema: ignored.
+- `CREATE TABLE` and `DROP TABLE` must name their tables in one database,
+  and a name without one is in `sqletch`. A second database is fail-closed,
+  because its tables are not the ones of the same names in the first.
+  `DROP TEMPORARY TABLE IF EXISTS` has no effect, because
+  `CREATE TEMPORARY TABLE` is refused.
 - Everything else — `ALTER TABLE`, `CREATE VIEW`, generated columns,
   spatial columns, triggers, `CREATE TABLE … SELECT` — is **fail-closed** (D5) with a
   diagnostic naming the statement and the escape hatches.
