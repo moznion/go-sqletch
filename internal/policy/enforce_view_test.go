@@ -170,6 +170,23 @@ func TestEnforceViews_OlderRecordRefused(t *testing.T) {
 	}
 }
 
+// An outdated relations record can leave out the view a query reads while it
+// holds a harmless one of that name in another schema: the recorded one does
+// not say what the query reads.
+func TestEnforceViews_OutdatedRecordSameName(t *testing.T) {
+	src := "-- name: Q :many\nSELECT count(*) AS n FROM a.v\n"
+	for version, want := range map[int][]diagnostics.Code{
+		cache.InheritanceVersion - 1: {diagnostics.CodePolicyViewRead},
+		cache.InheritanceVersion:     nil,
+	} {
+		cat := viewCatalog()
+		cat.Inheritance = version
+		cat.Tables = append(cat.Tables, cache.Table{Schema: "b", Name: "v", OID: 990, IsView: true,
+			Cols: []cache.Column{{Name: "x", Att: 1, TypeOID: 23, TypeName: "int4"}}})
+		wantCodes(t, fmt.Sprintf("version %d: %s", version, src), enforceViews(t, src, cat, tenantPolicy()), want...)
+	}
+}
+
 // The kinds a policy covers decide, as for a designated table.
 func TestEnforceViews_KindCoverage(t *testing.T) {
 	sel := "-- name: Q :many\nSELECT v.id FROM recent_orders AS v\n"

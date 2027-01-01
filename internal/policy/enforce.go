@@ -457,7 +457,7 @@ func mergeRead(d diagnostics.Diagnostic, vr viewRead, name, what, pol string) di
 // that asks (read), so a run without policies computes nothing.
 type CatalogRelations struct {
 	cat     *cache.Catalog
-	profile dialect.LexerProfile // whose name comparison keys named and known
+	profile dialect.LexerProfile // whose name comparison keys named
 
 	once     sync.Once
 	computed atomic.Bool
@@ -469,7 +469,6 @@ type CatalogRelations struct {
 	// order, then the relations only the inheritance record names (a
 	// foreign table as child or partition; tbl is nil).
 	named map[string][]relCandidate
-	known map[string]bool // the "may" keys of the catalog's tables
 }
 
 type relCandidate struct {
@@ -502,12 +501,11 @@ func (rel *CatalogRelations) compute() {
 	cat := rel.cat
 	may, _ := dialect.RelationFolds(rel.profile)
 	rel.byName, rel.ancestors = map[cache.RelName]*cache.Table{}, cat.InheritedFrom()
-	rel.descendants, rel.named, rel.known = map[cache.RelName][]cache.RelName{}, map[string][]relCandidate{}, map[string]bool{}
+	rel.descendants, rel.named = map[cache.RelName][]cache.RelName{}, map[string][]relCandidate{}
 	for i := range cat.Tables {
 		t := &cat.Tables[i]
 		n := cache.RelName{Schema: t.Schema, Name: t.Name}
 		rel.byName[n] = t
-		rel.known[may(t.Name)] = true
 		rel.named[may(t.Name)] = append(rel.named[may(t.Name)], relCandidate{n, t})
 	}
 	outside := map[cache.RelName]bool{}
@@ -663,10 +661,10 @@ func viewReadFor(p *Policy, may func(string) string, relationsVersion, readsVers
 				}
 			}
 		}
-		// A name the catalog's tables do not hold can still be a child
-		// (a foreign table). With the inheritance record it was a
-		// candidate above; without it, nothing says what it is.
-		if name := cmp.Or(spelled[k], k); unrecorded && !rel.known[k] && !p.designates(may, name) {
+		// An outdated record can leave out the relation the query reads,
+		// also when it holds one of that name in another schema: nothing
+		// says what the query reads.
+		if name := cmp.Or(spelled[k], k); unrecorded && !p.designates(may, name) {
 			return viewRead{view: name, unrecorded: true}, true
 		}
 	}

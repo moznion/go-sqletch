@@ -563,7 +563,7 @@ func (m relModel) verdict(p modelPolicy) modelVerdict {
 	refusing := func(i int) bool {
 		rel := m.rels[i]
 		if !rel.view {
-			return m.age == ageNoInheritance || tableShares(i)
+			return tableShares(i)
 		}
 		if m.age == ageNoViewReads || unknown[i] {
 			return true
@@ -575,7 +575,7 @@ func (m relModel) verdict(p modelPolicy) modelVerdict {
 			if m.designatedName(p, m.rels[d].name) {
 				return true
 			}
-			if !m.rels[d].view && (m.age == ageNoInheritance || tableShares(d)) {
+			if !m.rels[d].view && tableShares(d) {
 				return true
 			}
 		}
@@ -592,11 +592,16 @@ func (m relModel) verdict(p modelPolicy) modelVerdict {
 			v.applies = true
 			continue
 		}
-		if u.rel == len(m.rels) {
-			// Nothing says what a name outside the catalog is: a foreign
+		if m.age == ageNoInheritance {
+			// Such a catalog can leave out any relation and any edge, so
+			// it says of no name what the query reads: a relation it
+			// holds can share the name with one it lacks, a foreign
 			// table can be a child, and a CTE's body can read the table
 			// that carries the CTE's own name.
-			v.refuse = v.refuse || m.age == ageNoInheritance
+			v.refuse = true
+			continue
+		}
+		if u.rel == len(m.rels) {
 			continue
 		}
 		// The name stands for every relation that carries it.

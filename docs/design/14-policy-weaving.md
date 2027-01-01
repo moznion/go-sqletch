@@ -2265,9 +2265,11 @@ A catalog without the field, or with an older version, was written under
 other rules. Nothing in it tells what it leaves out (a partitioned parent,
 a MERGE table and a missing view carry no mark), so the second row of
 §17.1 refuses every read of an undesignated relation by a query the
-policy governs. That includes a name the catalog's tables do not hold:
-a foreign table, and the name of a CTE, whose body can read the table
-that carries the same name. The version of a dialect rises with every
+policy governs. That includes a name the catalog holds a harmless view
+for (the query can read a relation of that name in another schema, which
+the catalog lacks) and a name the catalog's tables do not hold: a foreign
+table, and the name of a CTE, whose body can read the table that carries
+the same name. The version of a dialect rises with every
 change that lets its snapshot list a relation or an edge it left out.
 The nullability analysis needs the edges of version 1 only, so an older
 version alone does not make it distrust a catalog.
