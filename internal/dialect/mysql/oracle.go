@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"strings"
 
@@ -212,8 +213,41 @@ FROM information_schema.view_table_usage
 WHERE view_schema = DATABASE()
 ORDER BY BINARY view_name, BINARY table_schema, BINARY table_name`
 
+// viewDefinitionsQuery lists the body of each view of the current
+// database, empty where the account may not see it. The server writes
+// every base table and view in it with its database; a bare name is a
+// CTE's.
+const viewDefinitionsQuery = `
+SELECT table_name, view_definition, DATABASE()
+FROM information_schema.views
+WHERE table_schema = DATABASE()`
+
+// viewDefinitions returns the body of each view the account may see.
+func (o *Oracle) viewDefinitions() ([]viewDefinition, error) {
+	res, err := o.conn.Execute(viewDefinitionsQuery)
+	if err != nil {
+		return nil, toOracleError(err)
+	}
+	defer res.Close()
+	var out []viewDefinition
+	for i := range res.Values {
+		view, err1 := res.GetString(i, 0)
+		body, err2 := res.GetString(i, 1)
+		schema, err3 := res.GetString(i, 2)
+		if err := errors.Join(err1, err2, err3); err != nil {
+			return nil, fmt.Errorf("view definitions row %d: %w", i, err)
+		}
+		// GetString aliases pooled buffers (see Snapshot).
+		out = append(out, viewDefinition{view: strings.Clone(view), body: strings.Clone(body), schema: strings.Clone(schema)})
+	}
+	return out, nil
+}
+
 // viewReads records what each view of cat reads (cache.Table.Reads).
-// A catalog without views asks the server nothing.
+// A catalog without views asks the server nothing. The server hides the
+// usage rows of a view from an account without SHOW VIEW on it, and a row
+// that names a table from an account without any privilege on that table,
+// so the views' bodies complete the rows (completeReads).
 func (o *Oracle) viewReads(cat *cache.Catalog) error {
 	views := map[string]uint32{}
 	for _, t := range cat.Tables {
@@ -241,8 +275,128 @@ func (o *Oracle) viewReads(cat *cache.Catalog) error {
 		// GetString aliases pooled buffers (see Snapshot).
 		usage = append(usage, viewUsage{view: strings.Clone(view), schema: strings.Clone(schema), name: strings.Clone(name), local: local != 0})
 	}
-	cat.SetViewReads(viewReadsOf(views, usage))
+	direct, unknown := viewReadsOf(views, usage)
+	defs, err := o.viewDefinitions()
+	if err != nil {
+		return err
+	}
+	completeReads(cat, views, defs, direct, unknown)
+	cat.SetViewReads(direct, unknown)
 	return nil
+}
+
+// viewDefinition is the body of one view of the database schema.
+type viewDefinition struct{ view, body, schema string }
+
+// completeReads adds to direct the relations the views' bodies name. A
+// view is unknown when its body is hidden, or names a relation that cat
+// does not hold: another database's, or one hidden from the account. Such
+// a relation can be a view.
+func completeReads(cat *cache.Catalog, views map[string]uint32, defs []viewDefinition, direct map[uint32][]cache.RelName, unknown map[uint32]bool) {
+	may, _ := dialect.RelationFolds(Profile{})
+	// The body keeps the case a name was written in, which can differ
+	// from the catalog's where the server compares names without case.
+	held := map[string]cache.RelName{}
+	for _, t := range cat.Tables {
+		held[may(t.Name)] = cache.RelName{Schema: t.Schema, Name: t.Name}
+	}
+	seen := map[uint32]bool{}
+	for _, d := range defs {
+		oid, ok := views[d.view]
+		if !ok || d.body == "" {
+			continue
+		}
+		refs, ok := bodyRelations(d.body)
+		if !ok {
+			continue
+		}
+		seen[oid] = true
+		for _, r := range refs {
+			if may(r.Schema) == may(d.schema) && cat.LookupQualified(r.Schema, r.Name) == nil {
+				if h, ok := held[may(r.Name)]; ok {
+					r = h
+				}
+			}
+			direct[oid] = append(direct[oid], r)
+			unknown[oid] = unknown[oid] || cat.LookupQualified(r.Schema, r.Name) == nil
+		}
+	}
+	for _, oid := range views {
+		if !seen[oid] {
+			unknown[oid] = true
+		}
+	}
+	maps.DeleteFunc(unknown, func(_ uint32, u bool) bool { return !u })
+}
+
+// bodyRelations returns the relations a view's stored body names with
+// their database. A bare name is a CTE's. ok is false when the body does
+// not lex.
+func bodyRelations(body string) (refs []cache.RelName, ok bool) {
+	if t, err := (Frontend{}).Parse(body); err == nil {
+		for _, r := range t.DeepTables() {
+			if r.Schema != "" {
+				refs = append(refs, cache.RelName{Schema: r.Schema, Name: r.Name})
+			}
+		}
+		return refs, true
+	}
+	// The bundled parser lacks some of the server's syntax (JSON_TABLE).
+	// In the stored form every base table and view is written
+	// `database`.`name` after FROM or JOIN, with only opening parentheses
+	// in between.
+	var toks []dialect.Token
+	src, prof := []byte(body), Profile{}
+	for pos := 0; ; {
+		tok, err := prof.NextToken(src, pos)
+		if err != nil {
+			return nil, false
+		}
+		if tok.Kind == dialect.KindEOF {
+			break
+		}
+		if pos = tok.End; tok.Kind != dialect.KindWhitespace {
+			toks = append(toks, tok)
+		}
+	}
+	text := func(i int) string {
+		if i >= len(toks) {
+			return ""
+		}
+		return string(src[toks[i].Start:toks[i].End])
+	}
+	name := func(i int) (string, bool) {
+		if i >= len(toks) || toks[i].Kind != dialect.KindQuotedIdent {
+			return "", false
+		}
+		t := text(i)
+		return strings.ReplaceAll(t[1:len(t)-1], "``", "`"), true
+	}
+	// query says of each open parenthesis whether it encloses a query. In
+	// another one FROM is an argument's: extract(year from `o`.`at`).
+	query := []bool{true}
+	for i := range toks {
+		switch word := dialect.ASCIIUpper(text(i)); {
+		case toks[i].Kind == dialect.KindLParen:
+			next := dialect.ASCIIUpper(text(i + 1))
+			query = append(query, next == "SELECT" || next == "WITH")
+			continue
+		case toks[i].Kind == dialect.KindRParen && len(query) > 1:
+			query = query[:len(query)-1]
+			continue
+		case word == "FROM" && query[len(query)-1], word == "JOIN", word == "STRAIGHT_JOIN":
+		default:
+			continue
+		}
+		for i++; i < len(toks) && toks[i].Kind == dialect.KindLParen; i++ {
+		}
+		schema, ok1 := name(i)
+		table, ok2 := name(i + 2)
+		if ok1 && ok2 && text(i+1) == "." {
+			refs = append(refs, cache.RelName{Schema: schema, Name: table})
+		}
+	}
+	return refs, true
 }
 
 // viewUsage is one VIEW_TABLE_USAGE row; local says the relation is in

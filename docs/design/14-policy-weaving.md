@@ -2056,13 +2056,13 @@ The catalog snapshot records, for every view, the relations it reads
 | Dialect | Source |
 |---|---|
 | PostgreSQL | `pg_depend` rows of the view's rewrite rule (materialized views included) |
-| MySQL | `information_schema.VIEW_TABLE_USAGE` |
+| MySQL | `information_schema.VIEW_TABLE_USAGE`, and the relations named in the stored body (`information_schema.VIEWS`) |
 | SQLite | the stored `CREATE VIEW` text, parsed by the SQLite frontend |
 
 `Catalog.ViewReads` states that the snapshot made this record. Two
 states mean "unknown" and are refused: a view marked `ReadsUnknown`
 (SQLite: the frontend cannot parse the body; MySQL: the view names a
-relation of another database, which the snapshot does not hold) and a
+relation that the snapshot does not hold, or its body is hidden) and a
 catalog that holds views without `ViewReads` (written before the record
 existed). The next run replaces such a catalog (§17.3).
 
@@ -2072,6 +2072,16 @@ version of its rules (`dialect.ViewReadsRecord`,
 relation, so it counts as no record: the view is refused until the
 snapshot is taken again. A dialect with its first rules states no version,
 and its catalogs keep their bytes.
+
+MySQL answers by the rights of the account. Without `SHOW VIEW` on a view
+it returns no usage row and an empty body, and without any right on a
+table it leaves out the row that names the table. A missing row is
+therefore no proof: the relations of the body complete the rows, and a
+view without a readable body is unknown. In the stored body every table
+and view carries its database, so a bare name is a CTE's. A body that
+the bundled parser refuses (`JSON_TABLE`) is read by its tokens: a
+relation stands after `FROM` or `JOIN`. For an account that sees
+everything, both sources name the same relations.
 
 All three fields are `omitempty` and set only when the schema has a
 view, so the catalog of a view-free schema keeps its bytes. The native

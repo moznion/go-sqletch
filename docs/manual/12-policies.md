@@ -340,7 +340,9 @@ What each view reads is recorded in `.sqletch/cache/catalog.json` by a
 run that connects to the dev database. Two cases are refused without
 looking further: a view whose reads sqletch could not determine
 (SQLite: the body uses syntax the SQLite frontend does not parse;
-MySQL: the view names a table or view of another database), and a
+MySQL: the view names a table or view of another database, or the
+account of `database.dsn` may not see its definition: grant it `SHOW
+VIEW` on the view and a right on the tables behind it), and a
 committed catalog written before sqletch recorded views (run `sqletch
 generate` once against the dev database). A function called by a view
 is not followed: if it reads a designated table, nothing reports it.

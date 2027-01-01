@@ -222,7 +222,7 @@ func EnforceWithRelations(profile dialect.LexerProfile, fe dialect.Frontend, pol
 				d = diagnostics.Errorf(diagnostics.CodePolicyViewRead, q.HeaderSpan,
 					"query reads view %q, and the schema snapshot does not say which tables it reads: policy %q cannot rule out a designated table behind it",
 					vr.view, p.Name).
-					WithHint("run `sqletch generate` against the dev database to record what the view reads; if the record stays unknown, add %q to the policy's `tables:` or opt out with `-- @policy-optout: %s (reason)`", vr.view, p.Name)
+					WithHint("run `sqletch generate` against the dev database to record what the view reads (on MySQL with an account that has SHOW VIEW on the view and a right on the tables behind it); if the record stays unknown, add %q to the policy's `tables:` or opt out with `-- @policy-optout: %s (reason)`", vr.view, p.Name)
 			} else {
 				d = d.WithHint("add %q to the policy's `tables:` (the view must expose the columns the predicate names), read %q directly, or opt out with `-- @policy-optout: %s (reason)`", vr.view, vr.table, p.Name)
 			}
