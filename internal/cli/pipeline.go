@@ -667,8 +667,7 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 	if diagnostics.HasErrors(res.Diags) {
 		return res, nil
 	}
-	var stale []diagnostics.Diagnostic
-	var outputs outputDirs
+	generated := make([]map[string][]byte, len(resolution.Targets))
 	for ti, t := range resolution.Targets {
 		files, diags := codegen.Generate(codegen.Options{
 			Package:  t.Package,
@@ -679,9 +678,15 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 			Explain:        drv.explain,
 		}, drv.typemap, inputsByTarget[ti])
 		res.Diags = append(res.Diags, diags...)
-		if diagnostics.HasErrors(res.Diags) {
-			continue
-		}
+		generated[ti] = files
+	}
+	if diagnostics.HasErrors(res.Diags) {
+		return res, nil
+	}
+	// Every output directory is claimed before the first file is written
+	// or removed: two targets in one directory delete each other's files.
+	var outputs outputDirs
+	for _, t := range resolution.Targets {
 		if mode == ModeGenerate {
 			if err := os.MkdirAll(t.Abs(cfg), 0o755); err != nil {
 				return nil, err
@@ -689,8 +694,14 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 		}
 		if d := outputs.claim(cfg, t); d != nil {
 			res.Diags = append(res.Diags, *d)
-			continue
 		}
+	}
+	if diagnostics.HasErrors(res.Diags) {
+		return res, nil
+	}
+	var stale []diagnostics.Diagnostic
+	for ti, t := range resolution.Targets {
+		files := generated[ti]
 		if mode != ModeGenerate {
 			// check writes nothing; it compares the bytes generate
 			// would write with the files on disk (design 07 §2.1).

@@ -32,6 +32,14 @@ func TestGenerate_TwoTargetsInOneDirectory(t *testing.T) {
 				filepath.Join(cfg.Dir, "app", "signup", "queries", "other.sql")); err != nil {
 				t.Fatal(err)
 			}
+			// A file that an earlier run generated for the second target.
+			old := filepath.Join(cfg.Dir, tc.two, "other.gen.go")
+			if err := os.MkdirAll(filepath.Dir(old), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(old, []byte("package gen\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
 			oneDirectory := tc.two == "./gen" || caseInsensitive(t, cfg.Dir)
 			res, err := Run(context.Background(), cfg, ModeGenerate, RunOptions{})
 			if err != nil {
@@ -41,6 +49,10 @@ func TestGenerate_TwoTargetsInOneDirectory(t *testing.T) {
 				t.Errorf("SQLETCH315 = %v, want %v: %+v", got, oneDirectory, res.Diags)
 			}
 			if oneDirectory {
+				entries, err := os.ReadDir(filepath.Dir(old))
+				if err != nil || len(entries) != 1 || entries[0].Name() != filepath.Base(old) {
+					t.Errorf("a refused run changed the directory: %v, %v", entries, err)
+				}
 				return
 			}
 			for _, p := range []string{tc.one, tc.two} {

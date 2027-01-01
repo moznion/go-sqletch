@@ -153,7 +153,8 @@ Two spellings of one directory (`gen` and `./gen`, a path through a
 symlink) therefore do not merge: each target would remove the other's
 `*.gen.go` files, so the second one is refused. Names that differ only in
 case are one directory on some filesystems; `cli.Run` compares the
-directories themselves for that, before it writes the second target.
+directories themselves for that, before it writes or removes a file of
+any target.
 
 Targets are ordered by expanded path, and files within a target are
 sorted — determinism is not conditional on directory order.
