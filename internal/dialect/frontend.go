@@ -60,8 +60,10 @@ type RelRef struct {
 	JoinAliasHidden bool
 	// JoinAliased reports that the relation sits inside parentheses that
 	// carry an alias (SQLite `(a JOIN b) AS j`, `(a) AS j`). Relations does
-	// not report that alias, and the relation's own name may not be visible.
+	// not report that alias as Alias, and the relation's own name may not be
+	// visible. JoinAlias is the alias of the outermost ones.
 	JoinAliased bool
+	JoinAlias   string
 	// Renamed reports that columns of the relation can have another name or
 	// qualifier than Alias, Table and the catalog say: the relation has a
 	// column list, or a join around it has an alias (`(a JOIN b) AS j`,
@@ -299,12 +301,22 @@ type ColRef struct {
 	// over-collect rather than under-collect here: a missing item can have
 	// a valid reference refused. An item without a table can define any
 	// name, so a facade that cannot tell what a clause sees adds one.
-	// Outside a subquery only such an item occurs, and ScopeOutputs holds
-	// the statement's own output names (PostgreSQL facade).
+	// Outside a subquery only such an item occurs.
 	Scope []ScopeItem
 	// ScopeOutputs are the output aliases of those scopes' select lists
 	// that the engine can read at the reference.
 	ScopeOutputs []string
+	// Outputs are the names of the statement's own output columns that the
+	// engine can read at the reference. OutputFirst says that it reads them
+	// before the FROM clause, not after it.
+	Outputs     []string
+	OutputFirst bool
+	// Visible holds the indexes in Relations of the relations that a
+	// reference in the statement's own FROM clause sees: a join's ON its
+	// two sides, a LATERAL item or a function call the items before it. It
+	// is nil when the reference sees all of them, and for the first item,
+	// where no name of a valid statement reads one.
+	Visible []int
 	// Detached marks a reference in a WITH body or a derived table of the
 	// statement that is not LATERAL: it does not see the statement's own
 	// relations.

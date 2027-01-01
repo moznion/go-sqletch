@@ -2,6 +2,7 @@ package rules
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/moznion/go-sqletch/internal/cache"
@@ -90,6 +91,8 @@ func TestR3_NamesOnlyAnOptionalJoinCanHave(t *testing.T) {
 
 		{"join alias", sq, sq, "SELECT j.oname FROM docs AS d\n@if-present(x)\nJOIN (orgs) AS j ON d.id = :x\n@endif\n"},
 		{"star of a join alias", sq, sq, "SELECT d.id FROM docs AS d\n@if-present(x)\nJOIN (orgs) AS j ON d.id = :x\n@endif\nWHERE EXISTS (SELECT j.*)"},
+		{"two optional join aliases", sq, nil, "SELECT d.id FROM docs AS d\n@if-present(x)\nJOIN (orgs) AS j ON j.oid = :x\n@endif\n@if-present(y)\nJOIN (orgs) AS k ON k.oid = :y\n@endif\n"},
+		{"an optional join alias beside a required one", sq, sq, "SELECT d.id FROM docs AS d JOIN (tags) AS k ON TRUE\n@if-present(x)\nJOIN (orgs) AS j ON j.oid = :x\n@endif\nWHERE j.oid = 1 AND k.tid = 1"},
 		{"join alias beside a table-valued function", sq, nil, "SELECT json_each.value AS v FROM docs AS d JOIN json_each(d.title)\n@if-present(x)\nJOIN (orgs) AS j ON d.id = :x\n@endif\n"},
 		{"join alias beside a qualified table of a subquery", sq, nil, "SELECT d.id FROM docs AS d\n@if-present(x)\nJOIN (orgs) AS j ON d.id = :x\n@endif\nWHERE EXISTS (SELECT 1 FROM main.tags WHERE main.tags.label = 'a')"},
 		{"join alias of a subquery", sq, nil, "SELECT d.id FROM docs AS d\n@if-present(x)\nJOIN (orgs) AS j ON d.id = :x\n@endif\nWHERE EXISTS (SELECT 1 FROM (tags) AS k WHERE k.label = 'a')"},
@@ -106,6 +109,29 @@ func TestR3_NamesOnlyAnOptionalJoinCanHave(t *testing.T) {
 		{"ORDER BY a name the server gives an output", pg, nil, cte("SELECT * FROM orgs", "count(*)", "ORDER BY count")},
 		{"the old row in RETURNING", pg, nil, "WITH q AS (SELECT * FROM orgs) UPDATE docs AS d SET title = 'a' FROM tags AS t\n@if-present(x)\nJOIN q ON t.tid = :x\n@endif\nWHERE TRUE RETURNING to_jsonb(old), new"},
 		{"ORDER BY the name of a CASE", pg, nil, cte("SELECT * FROM orgs", "d.id", `WHERE d.id = (SELECT CASE WHEN TRUE THEN t.tid END FROM tags AS t ORDER BY "case" LIMIT 1)`)},
+		{"WHERE beside an output alias of the statement", all[:2], all[:2], cte("SELECT * FROM orgs", "d.id AS oname", "WHERE oname = 'a'")},
+		{"a subquery in WHERE beside an output alias of the statement", all[:2], all[:2], cte("SELECT * FROM orgs", "d.id AS oname", "WHERE EXISTS (SELECT 1 FROM tags AS t WHERE t.label = oname)")},
+		{"GROUP BY an expression of an output alias", all[1:2], nil, cte("SELECT * FROM orgs", "d.id AS n", "GROUP BY n + 1")},
+		{"a LATERAL body does not see its own output", all[:2], all[:2], cte("SELECT 1 AS score", "d.id", "CROSS JOIN LATERAL (SELECT score AS score) AS r")},
+		{"a LATERAL body does not see a later item", all[:2], all[:2], cte("SELECT 1 AS score", "d.id", "CROSS JOIN LATERAL (SELECT score AS s) AS r JOIN (SELECT * FROM tags) AS l ON TRUE")},
+		{"a LATERAL body does not see a later table", all[:2], all[:2], opt("orgs AS o", "d.id", "CROSS JOIN LATERAL (SELECT oname AS s) AS r JOIN orgs AS o2 ON TRUE")},
+		{"a LATERAL body sees an item before it", all[:2], nil, cte("SELECT 1 AS score", "d.id", "JOIN (SELECT * FROM tags) AS l ON TRUE CROSS JOIN LATERAL (SELECT score AS s) AS r")},
+		{"an ON does not see an item beside its join", all[:2], all[:2], cte("SELECT 1 AS score", "d.id", "JOIN tags AS t ON t.tid = score JOIN (SELECT * FROM tags) AS l ON TRUE")},
+		{"a function does not see its own output", pg, pg, cte("SELECT 1 AS score", "d.id", "JOIN generate_series(1, score) AS g ON TRUE")},
+		{"DISTINCT ON an alias that an optional CTE states", pg, nil, cte("SELECT 1 AS n", "DISTINCT ON (n) d.id + 1 AS n", "ORDER BY n")},
+		{"DISTINCT ON an alias that an optional table has", pg, nil, opt("orgs AS o", "DISTINCT ON (oname) d.id AS oname", "")},
+		{"ORDER BY a given name that an optional CTE states", pg, nil, cte("SELECT 1 AS count", "count(*)", "ORDER BY count")},
+		{"ORDER BY the type's name when the argument gives one", pg, pg, cte("SELECT 1 AS text", "d.id::text", "ORDER BY text")},
+		{"GROUP BY a given name that an optional CTE states", pg, pg, cte("SELECT 1 AS lower", "lower(d.title)", "GROUP BY lower")},
+		{"an unknown given name hides no stated one", pg, pg, cte("SELECT 1 AS score", "xmlelement(name a)", "ORDER BY score")},
+		{"an ON in a later FROM item", pg, pg, "WITH q AS (SELECT 1 AS score) SELECT d.id FROM (SELECT * FROM tags) AS l, docs AS d\n@if-present(x)\nJOIN q ON d.id = :x\n@endif\nJOIN tags AS t ON t.tid = score\n"},
+		{"a LATERAL body does not see the written table", pg, pg, "UPDATE orgs AS w SET oid = w.oid FROM docs AS d\n@if-present(x)\nJOIN orgs AS o ON o.oid = :x\n@endif\n, LATERAL (SELECT oname AS s) AS r WHERE w.oid = d.id"},
+		{"a window beside an output alias", all[:2], all[:2], cte("SELECT 1 AS n", "d.id AS n, count(*) OVER w AS c", "GROUP BY d.id WINDOW w AS (PARTITION BY n)")},
+		{"WHERE an output alias beside an optional CTE", sq, nil, "WITH q AS (SELECT * FROM orgs) SELECT d.id AS n FROM (SELECT 1 AS id) AS d\n@if-present(x)\nJOIN q ON d.id = :x\n@endif\nWHERE n = 1"},
+		{"select list beside an output alias", sq, sq, "WITH q AS (SELECT * FROM orgs) SELECT d.id AS n, n + 1 AS m FROM (SELECT 1 AS id) AS d\n@if-present(x)\nJOIN q ON d.id = :x\n@endif\nWHERE d.id = 1"},
+		{"ORDER BY the name of an expression", pg, nil, cte("SELECT * FROM orgs", "d.id + 1", "ORDER BY \"?column?\"")},
+		{"ORDER BY the name of a scalar subquery", pg, nil, cte("SELECT 1 AS tid", "(SELECT t.tid FROM tags AS t LIMIT 1)", "ORDER BY tid")},
+		{"an optional join alias spelled like its table", sq, sq, "SELECT d.id FROM docs AS d\n@if-present(x)\nJOIN (orgs) AS orgs ON orgs.oid = :x\n@endif\nWHERE orgs.oid = 1"},
 		{"WHERE beside an output alias", pg, pg, cte("SELECT * FROM orgs", "d.id + 1 AS n", "WHERE n = 1")},
 		{"a stated name of an optional CTE", all, all, cte("SELECT 1 AS score", "score", "")},
 		{"a stated name of an optional CTE, in a subquery", all, all, cte("SELECT 1 AS score", "d.id", "WHERE EXISTS (SELECT 1 FROM tags AS t WHERE t.tid = score)")},
@@ -132,7 +158,7 @@ func TestR3_NamesOnlyAnOptionalJoinCanHave(t *testing.T) {
 				profile, fe = sqlite.Profile{}, sqlite.Frontend{}
 			}
 			t.Run(tt.name+"/"+d, func(t *testing.T) {
-				src := "-- name: Q :many\n-- @param x: integer\n" + tt.src + ";\n"
+				src := "-- name: Q :many\n-- @param x: integer\n" + map[bool]string{true: "-- @param y: integer\n"}[strings.Contains(tt.src, ":y")] + tt.src + ";\n"
 				diags := checkResolvedCat(t, profile, fe, cat, src)
 				if slices.Contains(tt.refused, d) {
 					if len(diags) == 0 || slices.ContainsFunc(diags, func(d diagnostics.Diagnostic) bool { return d.Code != diagnostics.CodeScopeViolation }) {

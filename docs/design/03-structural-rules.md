@@ -303,10 +303,25 @@ is judged as a column or a row.
 | Inside an ORDER BY or GROUP BY expression: `ORDER BY x IS NULL`, `x::text`, `lower(x)` | column or row | column first | column first | judged |
 | WHERE, HAVING, select list, window definition | column or row | column (HAVING: column or output column) | column first | judged |
 
-PostgreSQL also reads an output column in `DISTINCT ON (x)` and inside
-a grouping set (`ROLLUP (x)`). The facades do not report these
-positions, so a name there is judged, and a name that is only the
-optional join's alias is SQLETCH115.
+`ColRef.Outputs` holds the output names that the engine can read at a
+reference, and `OutputFirst` says that it reads them before the FROM
+clause: on PostgreSQL an ORDER BY or DISTINCT ON item that is the name
+and nothing else, the names that PostgreSQL gives to outputs without an
+alias included (`count`). Elsewhere they only keep a name unreported that
+an optional join with unknown columns could define. PostgreSQL also reads
+an output column inside a grouping set (`ROLLUP (x)`); there a name that
+is only the optional join's alias is SQLETCH115.
+
+**References in the FROM clause.** An unqualified name there does not see
+every relation: a join's `ON` sees its two sides, a `LATERAL` derived
+table or a table function call the items before it (`ColRef.Visible`,
+PostgreSQL and MySQL; a SQLite `ON` sees all). Only these count as what
+the name can read, so `LATERAL (SELECT x AS x)` does not provide its own
+`x`.
+
+**Parenthesized joins.** SQLite reads the relations in `(orgs) AS j`
+under the alias. `RelRef.JoinAlias` carries it, and `j.x` is judged
+against those relations.
 
 **MySQL locations.** The TiDB parser gives the locked table names no
 offsets. `lockedNameLocs` reads them from the token stream (the names

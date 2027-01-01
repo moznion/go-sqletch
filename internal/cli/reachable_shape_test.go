@@ -1041,6 +1041,54 @@ var shapeCases = []shapeCase{
 		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN (sh_orgs) AS j ON d.id = :org\n@endif\nWHERE EXISTS (SELECT 1 FROM main.sh_tags WHERE main.sh_tags.label = 1)",
 	},
 	{
+		name: "WHERE of a statement that has an alias of the name", dialects: shapeAll[:2], code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id AS tenant_id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nWHERE tenant_id = 1",
+	},
+	{
+		name: "a subquery in WHERE of a statement that has an alias of the name", dialects: shapeAll[:2], code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id AS tenant_id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nWHERE EXISTS (SELECT 1 FROM sh_tags AS t WHERE t.label = tenant_id)",
+	},
+	{
+		name: "HAVING an alias beside an optional CTE of unknown columns", dialects: []string{"mysql"},
+		src: "WITH q AS (SELECT * FROM sh_orgs) SELECT d.id AS n FROM sh_docs AS d\n@if-present(org)\nJOIN q ON d.id = :org\n@endif\nHAVING n = 1",
+	},
+	{
+		name: "a LATERAL that returns the name it reads", dialects: shapeAll[:2], code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nCROSS JOIN LATERAL (SELECT tenant_id AS tenant_id) AS r\nORDER BY d.id",
+	},
+	{
+		name: "a LATERAL before a derived table", dialects: shapeAll[:2], code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nCROSS JOIN LATERAL (SELECT tenant_id AS s) AS r JOIN (SELECT * FROM sh_tags) AS l ON TRUE\nORDER BY d.id",
+	},
+	{
+		name: "a LATERAL behind a derived table that has the name", dialects: shapeAll[:2],
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON d.id = :org\n@endif\nJOIN (SELECT t.id AS score FROM sh_tags AS t) AS l ON TRUE CROSS JOIN LATERAL (SELECT score AS s) AS r\nORDER BY d.id",
+	},
+	{
+		name: "an ON before a derived table", dialects: shapeAll[:2], code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nJOIN sh_tags AS t ON t.id = tenant_id JOIN (SELECT * FROM sh_tags) AS l ON TRUE\nORDER BY d.id",
+	},
+	{
+		name: "DISTINCT ON an alias that the optional relation has", dialects: []string{"postgres"},
+		src: "SELECT DISTINCT ON (tenant_id) d.id AS tenant_id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nWHERE TRUE",
+	},
+	{
+		name: "DISTINCT ON an alias that an optional CTE states", dialects: []string{"postgres"},
+		src: "WITH q AS (SELECT 1 AS n) SELECT DISTINCT ON (n) d.id + 1 AS n FROM sh_docs AS d\n@if-present(org)\nJOIN q ON d.id = :org\n@endif\nORDER BY n",
+	},
+	{
+		name: "ORDER BY the name of an aggregate that an optional CTE states", dialects: []string{"postgres"},
+		src: "WITH q AS (SELECT 1 AS count) SELECT count(*) FROM sh_docs AS d\n@if-present(org)\nJOIN q ON d.id = :org\n@endif\nORDER BY count",
+	},
+	{
+		name: "aliases of two optional parentheses", dialects: []string{"sqlite"},
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN (sh_orgs) AS j ON j.oid = :org\n@endif\n@if-present(org)\nJOIN (sh_orgs) AS k ON k.oid = :org\n@endif\nORDER BY d.id",
+	},
+	{
+		name: "alias of optional parentheses beside required ones", dialects: []string{"sqlite"}, code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_docs AS d JOIN (sh_tags) AS k ON k.id = d.id\n@if-present(org)\nJOIN (sh_orgs) AS j ON j.oid = :org\n@endif\nWHERE j.oid = 1",
+	},
+	{
 		name: "the subquery under the same guard", dialects: shapeAll,
 		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nWHERE TRUE\n@if-present(org)\nAND EXISTS (SELECT 1 FROM sh_tags AS t WHERE t.label = tenant_id AND t.id = :org)\n@endif\nORDER BY d.id",
 	},

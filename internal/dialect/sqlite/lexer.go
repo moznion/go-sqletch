@@ -365,7 +365,7 @@ func lexQuoted(src []byte, i int, q byte) (int, error) {
 // NameResolution implements dialect.NameResolution.
 func (Profile) NameResolution() dialect.Resolution {
 	return dialect.Resolution{
-		QualifierFallsThrough: true, AliasInExpression: true,
-		ImplicitColumns: []string{"rowid", "oid", "_rowid_"},
+		QualifierFallsThrough: true,
+		ImplicitColumns:       []string{"rowid", "oid", "_rowid_"},
 	}
 }

@@ -364,7 +364,7 @@ func lexQuoted(src []byte, i int, q byte) (int, error) {
 // single-column integer key of a table.
 func (Profile) NameResolution() dialect.Resolution {
 	return dialect.Resolution{
-		QualifierFallsThrough: true, AliasInExpression: true,
-		ImplicitColumns: []string{"_rowid"},
+		QualifierFallsThrough: true,
+		ImplicitColumns:       []string{"_rowid"},
 	}
 }

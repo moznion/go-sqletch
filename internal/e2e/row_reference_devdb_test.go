@@ -298,6 +298,7 @@ func TestOutputAlias_RowReference_Postgres(t *testing.T) {
 		strings.Replace(tmpl("", "", "ORDER BY ou"), "SELECT u.id", "SELECT DISTINCT u.id", 1),
 		strings.Replace(tmpl("", "", "ORDER BY (ou)"), "SELECT u.id", "SELECT DISTINCT u.id", 1),
 		strings.Replace(tmpl("", "", "ORDER BY u.id, ou DESC NULLS LAST"), "SELECT u.id", "SELECT DISTINCT u.id", 1),
+		strings.Replace(tmpl("", "", "ORDER BY ou"), "SELECT u.id", "SELECT DISTINCT ON (ou) u.id", 1),
 	} {
 		t.Run("output column in "+src[strings.Index(src, "WHERE TRUE")+11:], func(t *testing.T) {
 			q := compile(t, src)
@@ -309,12 +310,11 @@ func TestOutputAlias_RowReference_Postgres(t *testing.T) {
 			}
 		})
 	}
-	// PostgreSQL reads an output column in these positions too, so every
-	// shape prepares; the facade does not report them, and R3 refuses
-	// what it cannot place.
+	// PostgreSQL reads an output column in this position too, so every
+	// shape prepares; the facade does not report it, and R3 refuses what it
+	// cannot place.
 	for name, src := range map[string]string{
 		"GROUP BY ROLLUP": tmpl("", "", "GROUP BY u.id, ROLLUP (ou)"),
-		"DISTINCT ON":     strings.Replace(tmpl("", "", ""), "SELECT u.id", "SELECT DISTINCT ON (ou) u.id", 1),
 	} {
 		t.Run("refused though an output column in "+name, func(t *testing.T) {
 			q := compile(t, src)

@@ -92,9 +92,6 @@ func CheckResolved(profile dialect.LexerProfile, q *template.QueryTemplate, maxR
 			// MAY name under some server configuration ("may" key) — a
 			// guard on any of them must cover the reference (fail closed).
 			cands = res.named(cr.Fields[:len(cr.Fields)-1])
-			if len(res.byMay[res.relMay(qualifier)]) == 0 {
-				cands = res.having(cands, field) // behindJoinAlias is a guess
-			}
 			if len(cr.Fields) == 2 && res.scopeContains(cr.ScopeAliases, qualifier) {
 				if !res.names.QualifierFallsThrough || res.scopeDefines(cr.Scope, qualifier, field) {
 					continue
@@ -118,10 +115,10 @@ func CheckResolved(profile dialect.LexerProfile, q *template.QueryTemplate, maxR
 			// on name equality alone masked R3 for a guarded-column
 			// reference sharing an alias's spelling (F2).
 			alias := res.outputAliases[res.colFold(name)]
-			if alias && res.orderByNames[cr.Loc] {
+			if alias && res.orderByNames[cr.Loc] || cr.OutputFirst && res.hasName(cr.Outputs, name) {
 				continue
 			}
-			cands = res.columnCandidates(name)
+			cands = res.columnCandidates(name, res.visible(cr))
 			if len(cands) > 1 {
 				diags = append(diags, diagnostics.Errorf(diagnostics.CodeAmbiguousRef,
 					res.spanAt(cr.Loc, len(name)),
@@ -360,6 +357,9 @@ func newResolver(profile dialect.LexerProfile, q *template.QueryTemplate, maxR a
 			res.byMay[res.relMay(n)] = append(res.byMay[res.relMay(n)], ri)
 			res.byMust[res.relMust(n)] = append(res.byMust[res.relMust(n)], ri)
 		}
+		if n := rr.JoinAlias; n != "" {
+			res.byMay[res.relMay(n)] = append(res.byMay[res.relMay(n)], ri)
+		}
 	}
 	for _, ti := range maxTree.TargetItems() {
 		if ti.Name != "" {
@@ -393,9 +393,6 @@ func newResolver(profile dialect.LexerProfile, q *template.QueryTemplate, maxR a
 // not; a schema that only one side states does not.
 func (res *resolver) named(path []string) []*relInfo {
 	rels := res.byMay[res.relMay(path[len(path)-1])]
-	if len(rels) == 0 {
-		return res.behindJoinAlias()
-	}
 	if len(path) < 2 {
 		return rels
 	}
@@ -403,24 +400,6 @@ func (res *resolver) named(path []string) []*relInfo {
 	var out []*relInfo
 	for _, rel := range rels {
 		if rel.Schema == "" || res.relMay(rel.Schema) == schema {
-			out = append(out, rel)
-		}
-	}
-	return out
-}
-
-// behindJoinAlias returns the optional relations in parentheses that have
-// an alias (SQLite: `JOIN (orgs) AS j`). The facade does not give the
-// alias, so a qualifier that names no relation is taken for it, unless
-// parentheses that are in every shape have one too.
-func (res *resolver) behindJoinAlias() []*relInfo {
-	var out []*relInfo
-	for _, rel := range res.rels {
-		switch {
-		case !rel.JoinAliased:
-		case len(rel.guards) == 0:
-			return nil
-		default:
 			out = append(out, rel)
 		}
 	}
@@ -491,10 +470,18 @@ func (res *resolver) having(rels []*relInfo, col string) []*relInfo {
 	return slices.DeleteFunc(slices.Clone(rels), func(rel *relInfo) bool { return !res.canHave(rel, col) })
 }
 
-// outputDefines reports whether an output column that the engine can read
-// at the reference has the name.
-func (res *resolver) outputDefines(cr dialect.ColRef, name string) bool {
-	return slices.ContainsFunc(cr.ScopeOutputs, func(out string) bool { return res.colFold(out) == res.colFold(name) })
+// hasName reports whether one of the output columns has the name.
+func (res *resolver) hasName(outputs []string, name string) bool {
+	return slices.ContainsFunc(outputs, func(out string) bool { return res.colFold(out) == res.colFold(name) })
+}
+
+// visible returns the statement's own relations that an unqualified name of
+// the reference can read.
+func (res *resolver) visible(cr dialect.ColRef) []*relInfo {
+	if cr.Visible == nil {
+		return res.rels
+	}
+	return res.relsAt(cr.Visible)
 }
 
 // outerCandidates returns the optional relations of the statement that an
@@ -502,10 +489,10 @@ func (res *resolver) outputDefines(cr dialect.ColRef, name string) bool {
 // may define it: an enclosing subquery, or a relation of the statement that
 // the reference can rely on.
 func (res *resolver) outerCandidates(cr dialect.ColRef, name string, refGuards []template.GuardAtom) []*relInfo {
-	if !res.hasCatalog || cr.Detached || res.scopeDefines(cr.Scope, "", name) || res.outputDefines(cr, name) {
+	if !res.hasCatalog || cr.Detached || res.scopeDefines(cr.Scope, "", name) || res.hasName(cr.ScopeOutputs, name) {
 		return nil
 	}
-	cands := res.columnCandidates(name)
+	cands := res.columnCandidates(name, res.visible(cr))
 	if len(cands) == 0 {
 		return res.unlistedCandidates(cr, name, refGuards, false, res.scopeContains(cr.ScopeAliases, name))
 	}
@@ -636,13 +623,13 @@ func (res *resolver) col(tbl *cache.Table, name string) *cache.Column {
 	return nil
 }
 
-// columnCandidates returns every relation an unqualified column
+// columnCandidates returns every relation of rels an unqualified column
 // reference may bind to: one whose name MAY denote a catalog table
 // (mayTables) having the column. A CTE that hides a catalog table of its
 // name has the columns it states, not the table's.
-func (res *resolver) columnCandidates(col string) []*relInfo {
+func (res *resolver) columnCandidates(col string, rels []*relInfo) []*relInfo {
 	var out []*relInfo
-	for _, rel := range res.rels {
+	for _, rel := range rels {
 		if rel.merged.names != nil && !rel.merged.names[res.colFold(col)] {
 			continue
 		}
@@ -878,7 +865,7 @@ func (res *resolver) unlistedCandidates(cr dialect.ColRef, name string, refGuard
 	folded := res.colFold(name)
 	var stated, unknown []*relInfo
 	generated := false
-	for _, rel := range res.rels {
+	for _, rel := range res.visible(cr) {
 		switch optional := uncovered(rel, refGuards); {
 		case !rel.columnsUnknown() && !rel.merged.defined:
 			generated = generated || !optional && res.mergesFirst && rel.canGenerate()
@@ -909,8 +896,7 @@ func (res *resolver) unlistedCandidates(cr dialect.ColRef, name string, refGuard
 		return nil // can be the row that RETURNING reads
 	}
 	if !res.hasCatalog || generated || res.implicit[folded] ||
-		res.scopeDefines(cr.Scope, "", name) || res.outputDefines(cr, name) ||
-		res.names.AliasInExpression && res.outputAliases[folded] {
+		res.scopeDefines(cr.Scope, "", name) || res.hasName(cr.Outputs, name) {
 		return nil
 	}
 	return unknown

@@ -522,6 +522,7 @@ func collectSource(src rsql.Source, join dialect.JoinType, nullable bool, out *[
 		if v.Alias != nil {
 			for i := range (*out)[first:] {
 				(*out)[first+i].JoinAliased = true
+				(*out)[first+i].JoinAlias = v.Alias.Name
 			}
 		}
 	case *rsql.QualifiedTableFunctionName:
@@ -1077,13 +1078,15 @@ type refWalker struct {
 	out []dialect.ColRef
 	// ctes are the names of the WITH bodies met, folded.
 	ctes map[string]bool
-	// detached and outputs are ColRef.Detached and ColRef.ScopeOutputs of
-	// the part being walked.
+	// detached is ColRef.Detached of the part being walked.
 	detached bool
-	outputs  []string
-	// onOutputs is outputs for an ON of the select being walked.
-	onOutputs []string
+	// outputs are the output aliases that it can read, and onOutputs those
+	// of an ON of the select being walked.
+	outputs, onOutputs readable
 }
+
+// readable holds ColRef.ScopeOutputs (sub) and ColRef.Outputs (own).
+type readable struct{ sub, own []string }
 
 func (t *tree) ColumnRefs() []dialect.ColRef {
 	w := &refWalker{ctes: map[string]bool{}}
@@ -1200,13 +1203,17 @@ func (w *refWalker) walkSelect(s *rsql.SelectStatement, inSub bool, enclosing []
 	}
 	// An ON and the clauses behind the FROM clause can read an output alias.
 	outputs, onOutputs := w.outputs, w.onOutputs
-	if inSub {
-		w.onOutputs = slices.Clone(outputs)
-		for _, rc := range s.Columns {
-			if rc.Alias != nil {
-				w.onOutputs = append(w.onOutputs, rc.Alias.Name)
-			}
+	var aliases []string
+	for _, rc := range s.Columns {
+		if rc.Alias != nil {
+			aliases = append(aliases, rc.Alias.Name)
 		}
+	}
+	w.onOutputs = outputs
+	if inSub {
+		w.onOutputs.sub = slices.Concat(outputs.sub, aliases)
+	} else {
+		w.onOutputs.own = aliases
 	}
 	own := w.onOutputs
 	w.walkSource(s.Source, inSub, scope, enclosing)
@@ -1391,7 +1398,8 @@ func (w *refWalker) walkExpr(e rsql.Expr, inSub bool, scope []dialect.ScopeItem)
 func (w *refWalker) ref(loc int, inSub bool, scope []dialect.ScopeItem) dialect.ColRef {
 	return dialect.ColRef{
 		Loc: loc, InSubquery: inSub, Detached: w.detached,
-		Scope: scope, ScopeAliases: dialect.ScopeNames(scope), ScopeOutputs: w.outputs,
+		Scope: scope, ScopeAliases: dialect.ScopeNames(scope), ScopeOutputs: w.outputs.sub,
+		Outputs: w.outputs.own,
 	}
 }
 

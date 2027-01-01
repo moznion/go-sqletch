@@ -363,10 +363,6 @@ type Resolution struct {
 	// name in the enclosing query (MySQL, SQLite). PostgreSQL stops at the
 	// nearest relation of the name.
 	QualifierFallsThrough bool
-	// AliasInExpression: an expression outside the select list can read an
-	// output alias when no FROM item has a column of that name (SQLite
-	// anywhere, MySQL in HAVING, GROUP BY and ORDER BY).
-	AliasInExpression bool
 	// ImplicitColumns are the columns that a table has without declaring
 	// them, in folded form.
 	ImplicitColumns []string

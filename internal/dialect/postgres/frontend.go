@@ -1065,7 +1065,7 @@ func (t *tree) ColumnRefs() []dialect.ColRef {
 	}
 	// An unqualified name can be a CTE's, which has no schema. Whether that
 	// WITH is visible there is not judged: the item then has no table.
-	c := refCollector{ctes: map[string]bool{}}
+	c := refCollector{ctes: map[string]bool{}, root: t.sel()}
 	collectCTENames(n.ProtoReflect(), c.ctes)
 	c.collect(n.ProtoReflect(), refScope{})
 	out := c.out
@@ -1114,6 +1114,7 @@ func collectCTENames(m protoreflect.Message, out map[string]bool) {
 // refCollector walks the statement collecting every ColumnRef.
 type refCollector struct {
 	ctes map[string]bool // every CTE name of the statement
+	root *pgquery.SelectStmt
 	out  []dialect.ColRef
 }
 
@@ -1125,6 +1126,10 @@ type refScope struct {
 	inSub, detached bool
 	items           []dialect.ScopeItem
 	outputs         []string
+	// own, ownFirst and visible are ColRef.Outputs, OutputFirst and Visible.
+	own      []string
+	ownFirst bool
+	visible  []int
 }
 
 func (s refScope) with(items []dialect.ScopeItem) refScope {
@@ -1151,6 +1156,7 @@ func (c *refCollector) collect(m protoreflect.Message, sc refScope) {
 		cr := dialect.ColRef{
 			Loc: int(v.Location), InSubquery: sc.inSub, Detached: sc.detached,
 			Scope: sc.items, ScopeAliases: dialect.ScopeNames(sc.items), ScopeOutputs: sc.outputs,
+			Outputs: sc.own, OutputFirst: sc.ownFirst, Visible: sc.visible,
 		}
 		for _, f := range v.Fields {
 			if s := f.GetString_(); s != nil {
@@ -1173,14 +1179,28 @@ func (c *refCollector) collect(m protoreflect.Message, sc refScope) {
 			c.selectRefs(v, sc)
 			return
 		}
-		eachChild(m, func(field string, child protoreflect.Message) {
+		from := v.FromClause
+		if v != c.root {
+			from = nil // INSERT … SELECT, set operand: not in Relations
+		}
+		c.statement(m, from, 0, sc, func(field string, child protoreflect.Message) bool {
 			if outputClause(field) {
 				c.outputItem(v, child, field == "group_clause", sc)
-				return
+				return true
 			}
-			c.collect(child, sc)
+			return false
 		})
 		return
+	case *pgquery.UpdateStmt:
+		if !sc.inSub {
+			c.statement(m, v.FromClause, 1, sc, nil)
+			return
+		}
+	case *pgquery.DeleteStmt:
+		if !sc.inSub {
+			c.statement(m, v.UsingClause, 1, sc, nil)
+			return
+		}
 	}
 	eachChild(m, func(_ string, child protoreflect.Message) {
 		inner := sc
@@ -1189,6 +1209,48 @@ func (c *refCollector) collect(m protoreflect.Message, sc refScope) {
 		}
 		c.collect(child, inner)
 	})
+}
+
+// statement is collect for m, a statement that is no subquery, whose FROM
+// clause is from and has first relations in front of it. from is nil when
+// Relations does not list it. other handles a child and reports so, or
+// leaves it.
+func (c *refCollector) statement(m protoreflect.Message, from []*pgquery.Node, first int, sc refScope,
+	other func(field string, child protoreflect.Message) bool) {
+	var left []int
+	for _, item := range from {
+		first += c.ownFrom(item, sc, first, left)
+		left = dialect.IndexRange(0, first)
+		if m.Descriptor().Name() != "SelectStmt" {
+			left = left[1:] // the written table is not visible in FROM
+		}
+	}
+	eachChild(m, func(field string, child protoreflect.Message) {
+		if from != nil && (field == "from_clause" || field == "using_clause") || other != nil && other(field, child) {
+			return
+		}
+		c.collect(child, sc)
+	})
+}
+
+// ownFrom is fromRefs for the FROM clause of the statement itself: it
+// counts relations (see Relations) where fromRefs collects scope items.
+// item's first relation has the index first; it returns how many there are.
+func (c *refCollector) ownFrom(item *pgquery.Node, sc refScope, first int, left []int) int {
+	if je := item.GetJoinExpr(); je != nil {
+		n := c.ownFrom(je.Larg, sc, first, left)
+		n += c.ownFrom(je.Rarg, sc, first+n, slices.Concat(left, dialect.IndexRange(first, n)))
+		if je.Quals != nil {
+			sc.visible = dialect.IndexRange(first, n)
+			c.collect(je.Quals.ProtoReflect(), sc)
+		}
+		return n
+	}
+	sc.visible = left
+	c.collect(item.ProtoReflect(), sc)
+	var rels []dialect.RelRef
+	collectFromItem(item, dialect.JoinBase, false, &rels)
+	return len(rels)
 }
 
 // selectRefs is collect for the SELECT of a subquery. Its own FROM names
@@ -1242,7 +1304,11 @@ func (c *refCollector) outputItem(sel *pgquery.SelectStmt, item protoreflect.Mes
 		parts = n.GetRowExpr().Args
 	case n.GetColumnRef() != nil:
 		names, known := outputNames(sel.TargetList)
-		sc.outputs = slices.Concat(sc.outputs, names)
+		if sc.inSub {
+			sc.outputs = slices.Concat(sc.outputs, names)
+		} else {
+			sc.own, sc.ownFirst = names, !grouping
+		}
 		if !known {
 			sc = sc.with([]dialect.ScopeItem{{}})
 		}
@@ -1254,50 +1320,6 @@ func (c *refCollector) outputItem(sel *pgquery.SelectStmt, item protoreflect.Mes
 	for _, p := range parts {
 		c.outputItem(sel, p.ProtoReflect(), true, sc)
 	}
-}
-
-// outputNames returns every name that an output column of a select list can
-// have. known is false when it cannot tell one of them.
-func outputNames(targets []*pgquery.Node) (names []string, known bool) {
-	for _, t := range targets {
-		if name := t.GetResTarget().GetName(); name != "" {
-			names = append(names, name)
-			continue
-		}
-		given, ok := givenNames(t.GetResTarget().GetVal())
-		if !ok {
-			return nil, false
-		}
-		names = append(names, given...)
-	}
-	return names, true
-}
-
-// givenNames returns the names that PostgreSQL can give an output column
-// without an alias (FigureColname). ok is false for an expression that is
-// not judged here.
-func givenNames(n *pgquery.Node) (names []string, ok bool) {
-	last := func(path []*pgquery.Node) ([]string, bool) {
-		if len(path) == 0 {
-			return nil, false
-		}
-		return []string{path[len(path)-1].GetString_().GetSval()}, true
-	}
-	switch {
-	case n.GetColumnRef() != nil:
-		return last(n.GetColumnRef().Fields) // a star gives the names of visible columns
-	case n.GetFuncCall() != nil:
-		return last(n.GetFuncCall().Funcname)
-	case n.GetTypeCast() != nil:
-		// The argument's name, else the type's.
-		arg, known := givenNames(n.GetTypeCast().Arg)
-		typ, ok := last(n.GetTypeCast().GetTypeName().GetNames())
-		return append(arg, typ...), known && ok
-	case n.GetAConst() != nil, n.GetParamRef() != nil, n.GetBoolExpr() != nil, n.GetNullTest() != nil,
-		n.GetAExpr() != nil && n.GetAExpr().Kind != pgquery.A_Expr_Kind_AEXPR_NULLIF:
-		return []string{implicitParamName}, true
-	}
-	return nil, false
 }
 
 // fromRefs collects the references inside one FROM item of a subquery.

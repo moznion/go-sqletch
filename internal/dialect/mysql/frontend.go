@@ -1163,7 +1163,10 @@ func (t *tree) ColumnRefs() []dialect.ColRef {
 	}
 	ctes := cteNames{}
 	n.Accept(ctes)
-	v := &colRefVisitor{sql: t.sql, root: n, ctes: ctes}
+	v := &colRefVisitor{sql: t.sql, root: n, ctes: ctes, sees: map[ast.Node][]int{}}
+	if refs := tableRefs(n); refs != nil && refs.TableRefs != nil {
+		v.ownFrom(refs.TableRefs, 0, nil)
+	}
 	n.Accept(v)
 	return slices.Concat(v.out, t.lockedRelations(), t.deletedRelations())
 }
@@ -1310,10 +1313,17 @@ type colRefVisitor struct {
 	// never pushed (n == root).
 	scopes []dialect.ScopeItem
 	marks  []int
-	// selects stacks the subquery selects, and outputs the output aliases
-	// that the clause being walked reads.
+	// selects stacks the selects, and outputs the output aliases of the
+	// subqueries that the clause being walked reads, own those of the
+	// statement.
 	selects []*ast.SelectStmt
 	outputs []string
+	own     []string
+	// sees maps the parts of the statement's own FROM clause that do not see
+	// all of its relations to ColRef.Visible (ownFrom); seen stacks the
+	// current ones.
+	sees map[ast.Node][]int
+	seen [][]int
 	// setOrder holds the ORDER BY of each set operation: it reads output
 	// columns, so it sees one more item that can have any name.
 	setOrder []*ast.OrderByClause
@@ -1326,7 +1336,7 @@ type colRefVisitor struct {
 	hidden [][]dialect.ScopeItem
 }
 
-// ownClause returns n's select when n is a clause of a subquery select that
+// ownClause returns n's select when n is a clause of a select that
 // can read its output aliases (MySQL: GROUP BY, HAVING and ORDER BY).
 func (v *colRefVisitor) ownClause(n ast.Node) *ast.SelectStmt {
 	if len(v.selects) == 0 {
@@ -1403,8 +1413,13 @@ func (v *colRefVisitor) Enter(n ast.Node) (ast.Node, bool) {
 	if v.rootDerived(n) {
 		v.detached++
 	}
-	if sel := v.ownClause(n); sel != nil {
+	if sel := v.ownClause(n); sel == v.root && sel != nil {
+		v.own = outputAliases(sel)
+	} else if sel != nil {
 		v.outputs = append(v.outputs, outputAliases(sel)...)
+	}
+	if rels, ok := v.sees[n]; ok {
+		v.seen = append(v.seen, rels)
 	}
 	switch x := n.(type) {
 	case *ast.SetOprStmt:
@@ -1418,9 +1433,9 @@ func (v *colRefVisitor) Enter(n ast.Node) (ast.Node, bool) {
 	case *ast.SubqueryExpr:
 		v.subDepth++
 	case *ast.SelectStmt:
+		v.selects = append(v.selects, x)
 		if n != v.root {
 			v.subDepth++
-			v.selects = append(v.selects, x)
 			v.marks = append(v.marks, len(v.scopes))
 			if x.From != nil {
 				v.scopes = append(v.scopes, v.fromScopes(x.From.TableRefs, nil)...)
@@ -1493,6 +1508,10 @@ func (v *colRefVisitor) column(name *ast.ColumnName, loc int) {
 	cr := dialect.ColRef{
 		Loc: loc, InSubquery: v.subDepth > 0, Detached: v.detached > 0,
 		Scope: slices.Clone(v.scopes), ScopeAliases: dialect.ScopeNames(v.scopes), ScopeOutputs: slices.Clone(v.outputs),
+		Outputs: v.own,
+	}
+	if len(v.seen) > 0 {
+		cr.Visible = v.seen[len(v.seen)-1]
 	}
 	if name.Schema.O != "" {
 		cr.Fields = append(cr.Fields, name.Schema.O)
@@ -1518,15 +1537,20 @@ func (v *colRefVisitor) Leave(n ast.Node) (ast.Node, bool) {
 			last := len(v.marks) - 1
 			v.scopes = v.scopes[:v.marks[last]]
 			v.marks = v.marks[:last]
-			v.selects = v.selects[:len(v.selects)-1]
 		}
+		v.selects = v.selects[:len(v.selects)-1]
 	case *ast.WithClause:
 		v.widen()
 		if v.subDepth == 0 {
 			v.detached--
 		}
 	}
-	if sel := v.ownClause(n); sel != nil {
+	if _, ok := v.sees[n]; ok {
+		v.seen = v.seen[:len(v.seen)-1]
+	}
+	if sel := v.ownClause(n); sel == v.root && sel != nil {
+		v.own = nil
+	} else if sel != nil {
 		v.outputs = v.outputs[:len(v.outputs)-len(outputAliases(sel))]
 	}
 	if v.rootDerived(n) {
@@ -1585,6 +1609,49 @@ func (v *colRefVisitor) fromScopes(node ast.ResultSetNode, left []dialect.ScopeI
 		return []dialect.ScopeItem{it}
 	}
 	return []dialect.ScopeItem{{}}
+}
+
+// tableRefs returns the FROM clause of a statement that reads one.
+func tableRefs(n ast.Node) *ast.TableRefsClause {
+	switch s := n.(type) {
+	case *ast.SelectStmt:
+		return s.From
+	case *ast.UpdateStmt:
+		return s.TableRefs
+	case *ast.DeleteStmt:
+		return s.TableRefs
+	}
+	return nil
+}
+
+// ownFrom is fromScopes for the FROM clause of the statement itself: it
+// fills sees with indexes in Relations. node's first relation has the index
+// first, and left are those before it; it returns how many node has.
+func (v *colRefVisitor) ownFrom(node ast.ResultSetNode, first int, left []int) int {
+	switch x := node.(type) {
+	case *ast.Join:
+		if x == nil || x.Left == nil {
+			return 0
+		}
+		n := v.ownFrom(x.Left, first, left)
+		if x.Right != nil {
+			n += v.ownFrom(x.Right, first+n, slices.Concat(left, dialect.IndexRange(first, n)))
+		}
+		if x.On != nil {
+			v.sees[x.On] = dialect.IndexRange(first, n)
+		}
+		return n
+	case *ast.TableSource:
+		if j, ok := x.Source.(*ast.Join); ok {
+			return v.ownFrom(j, first, left)
+		}
+		if x.Lateral {
+			v.sees[x] = left
+		}
+	}
+	var rels []dialect.RelRef
+	collectJoin(node, dialect.JoinBase, false, &rels)
+	return len(rels)
 }
 
 // cteNames collects every CTE name, folded.

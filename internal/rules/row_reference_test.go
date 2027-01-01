@@ -275,8 +275,8 @@ func TestRowReferenceProfile(t *testing.T) {
 }
 
 // An output alias takes a bare name from the optional join only where the
-// engine reads an output column: PostgreSQL does in a GROUP BY or ORDER BY
-// item that is the name and nothing else. Everywhere else the name is the
+// engine reads an output column: PostgreSQL does in a GROUP BY, ORDER BY or
+// DISTINCT ON item that is the name and nothing else. Everywhere else the name is the
 // relation's row, whatever the select list calls its columns
 // (e2e.TestOutputAlias_RowReference_Postgres).
 func TestCheckResolved_R3_RowReference_OutputAlias_Postgres(t *testing.T) {
@@ -296,8 +296,8 @@ func TestCheckResolved_R3_RowReference_OutputAlias_Postgres(t *testing.T) {
 		{name: "GROUP BY expression", tail: "GROUP BY u.id, u.status, o IS NULL", ref: "o IS NULL"},
 		{name: "window PARTITION BY", proj: ", count(*) OVER (PARTITION BY o) AS n", ref: "o) AS n"},
 		{name: "window ORDER BY", proj: ", count(*) OVER (ORDER BY o) AS n", ref: "o) AS n"},
-		// PostgreSQL reads an output column in these two as well; the
-		// facades do not report the positions, so the name stays reported.
+		// PostgreSQL reads an output column here as well; the facade does
+		// not report the position, so the name stays reported.
 		{name: "GROUP BY ROLLUP", tail: "GROUP BY u.id, ROLLUP (o)", ref: "o);"},
 	}
 	for _, c := range rejected {
@@ -314,8 +314,8 @@ func TestCheckResolved_R3_RowReference_OutputAlias_Postgres(t *testing.T) {
 	}
 	t.Run("DISTINCT ON", func(t *testing.T) {
 		src := strings.Replace(tmpl("", "", ""), "SELECT u.id", "SELECT DISTINCT ON (o) u.id", 1)
-		if got := scopeViolations(checkResolved(t, src)); len(got) != 1 {
-			t.Fatalf("want one SQLETCH115, got %+v", got)
+		if got := scopeViolations(checkResolved(t, src)); len(got) != 0 {
+			t.Fatalf("unexpected SQLETCH115: %+v", got)
 		}
 	})
 	for _, tail := range []string{
