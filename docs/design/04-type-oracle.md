@@ -225,6 +225,32 @@ session mode is the server's global one; the container sqletch starts
 runs the default mode and always passes. The native oracle contacts no
 server and models the default mode.
 
+#### Other session state (`SQLETCH208`)
+
+The same holds for the rest of the session: the oracle describes on the
+one that ran the schema files. `internal/devdb/session.go` reads it at
+the same two moments, before the reset and after the last schema
+statement, for a container and for a DSN, and returns
+`*devdb.SessionError`, which `cli.sessionDiag` maps to `SQLETCH208`
+against `config.Path`.
+
+| Server | Must hold | Otherwise |
+|---|---|---|
+| PostgreSQL | `standard_conforming_strings` is `on` | a string can end at another quote |
+| PostgreSQL | `transform_null_equals` is `off` | `x = NULL` is parsed as `x IS NULL` |
+| PostgreSQL | `client_encoding` is `UTF8` or the `server_encoding` | the bytes sqletch sends are read as other characters |
+| MySQL | `character_set_client` is none of `big5`, `cp932`, `gb18030`, `gbk`, `sjis` | a backslash can be the second byte of a character, so a string can end at another quote |
+| MySQL | `DATABASE()` is the same after the schema files as before them | the snapshot and the queries are read in another database |
+
+A PostgreSQL session starts in the encoding of its database, and every
+server encoding keeps ASCII bytes ASCII; the same is true of the other
+MySQL client character sets, `binary` included. `search_path` is not
+checked, because it resolves names and does not change the parse, and a
+`pg_dump` file sets it; `backslash_quote` is not, because it only turns a
+statement into an error. `TestSchemaFileSession_*` (e2e, devdb) execute a
+statement per setting whose result differs, and try every character set
+of the server.
+
 ## 3. `internal/cache` — committed cache
 
 Layout (path from config, default `.sqletch/cache/`, committed to VCS).

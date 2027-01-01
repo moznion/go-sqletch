@@ -101,6 +101,11 @@ func acquireMySQL(ctx context.Context, cfg Config) (*gomysqlclient.Conn, string,
 		closeAll()
 		return nil, "", func() {}, err
 	}
+	database, err := checkMySQLSession(conn)
+	if err != nil {
+		closeAll()
+		return nil, "", func() {}, err
+	}
 
 	if cfg.wantVersion() {
 		r, err := conn.Execute("SELECT VERSION()")
@@ -134,6 +139,15 @@ func acquireMySQL(ctx context.Context, cfg Config) (*gomysqlclient.Conn, string,
 		// The schema statements ran on this session, and it is the one
 		// the oracle describes on: a SET they issued counts as well.
 		if err := checkMySQLSQLMode(conn); err != nil {
+			closeAll()
+			return nil, "", func() {}, err
+		}
+		now, err := checkMySQLSession(conn)
+		if err == nil && now != database {
+			err = &SessionError{Server: "MySQL", Setting: SessionDatabase, Value: now, Want: database,
+				Why: "the schema and the queries would be read in another database than the one of database.dsn"}
+		}
+		if err != nil {
 			closeAll()
 			return nil, "", func() {}, err
 		}

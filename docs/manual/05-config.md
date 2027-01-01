@@ -147,6 +147,17 @@ policies:                      # cross-query policies (see the policies chapter)
   has to reach the database re-describes every query and rewrites the
   cache's OIDs, not only the entries it was missing. The empty
   (container) default reproduces identical OIDs and keeps its hits.
+- The schema files run on the session that sqletch then describes the
+  queries on. A file that leaves the session with a setting that changes
+  how statements are read, or on another MySQL database, is refused
+  ([SQLETCH208](08-diagnostics.md)). Of the statements that dump tools
+  write, two are: the `USE` of `mysqldump --databases` (dump without
+  `--databases`, or remove the line), and a `SET client_encoding` of
+  `pg_dump` to another encoding than `UTF8` and the database's own (dump
+  with `--encoding=UTF8`). `SET NAMES utf8mb4` and `SET NAMES binary` are
+  accepted. Executable comments (`/*!40101 … */`), which `mysqldump` and
+  `mydumper` write around such statements, are not supported in a MySQL
+  schema file: remove them, or their `/*!` and `*/`.
 - **`database.oracle`** selects the type-oracle backend: `server`
   (default) or `native` — sqletch's own corpus-validated inference,
   MySQL only, no server anywhere (setting a `dsn` alongside it is a

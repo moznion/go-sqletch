@@ -249,6 +249,12 @@ func Acquire(ctx context.Context, cfg Config) (*pgx.Conn, func(), error) {
 		}
 	}
 
+	// Before anything is reset or applied, and again below.
+	if err := checkPostgresSession(ctx, conn); err != nil {
+		closeAll()
+		return nil, func() {}, err
+	}
+
 	cfg.reportAccount(func() (string, error) { return postgresRights(ctx, conn) })
 	if hasSchema(cfg.SchemaSQL) {
 		// Dev databases are disposable by contract (see Config.DSN):
@@ -266,6 +272,12 @@ func Acquire(ctx context.Context, cfg Config) (*pgx.Conn, func(), error) {
 				closeAll()
 				return nil, func() {}, fmt.Errorf("apply schema input %d: %w", i, err)
 			}
+		}
+		// The oracle describes on this session: a SET of a schema file
+		// stays in effect.
+		if err := checkPostgresSession(ctx, conn); err != nil {
+			closeAll()
+			return nil, func() {}, err
 		}
 	}
 	return conn, closeAll, nil

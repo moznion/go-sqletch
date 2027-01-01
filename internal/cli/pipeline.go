@@ -160,11 +160,28 @@ func sqlModeDiag(cfg config.Config, err error) (diagnostics.Diagnostic, bool) {
 	return d, true
 }
 
+// sessionDiag converts devdb's refusal of a dev database session that
+// reads statements differently from sqletch, or is on another database
+// than database.dsn's, into SQLETCH208 against the config file.
+func sessionDiag(cfg config.Config, err error) (diagnostics.Diagnostic, bool) {
+	var se *devdb.SessionError
+	if !errors.As(err, &se) {
+		return diagnostics.Diagnostic{}, false
+	}
+	d := diagnostics.Errorf(diagnostics.CodeDevSession, diagnostics.Span{File: cfg.Path}, "%v", se)
+	if se.Setting == devdb.SessionDatabase {
+		d.Hint = "remove the USE statement from the schema files; a file of `mysqldump --databases` has one: dump without --databases"
+	} else {
+		d.Hint = fmt.Sprintf("remove the statement that sets %s from the schema files, or from the defaults of the database, the account or the server", se.Setting)
+	}
+	return d, true
+}
+
 // acquireDiag maps the oracle-acquisition errors that are user-facing
 // configuration refusals rather than environment failures.
 func acquireDiag(cfg config.Config, err error) (diagnostics.Diagnostic, bool) {
 	for _, f := range []func(config.Config, error) (diagnostics.Diagnostic, bool){
-		versionPinDiag, destructiveResetDiag, dsnPolicyDiag, sqlModeDiag,
+		versionPinDiag, destructiveResetDiag, dsnPolicyDiag, sqlModeDiag, sessionDiag,
 	} {
 		if d, ok := f(cfg, err); ok {
 			return d, true

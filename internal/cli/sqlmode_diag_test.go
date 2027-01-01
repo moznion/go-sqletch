@@ -41,3 +41,24 @@ func TestAcquireDiag_SQLMode(t *testing.T) {
 		t.Error("an unrelated error is not a diagnostic")
 	}
 }
+
+// A session that a schema file left in another state is a coded refusal
+// too, with the way out per setting.
+func TestAcquireDiag_Session(t *testing.T) {
+	cfg := config.Config{Path: "/p/sqletch.yaml"}
+	for setting, hint := range map[string]string{
+		devdb.SessionDatabase:         "without --databases",
+		"standard_conforming_strings": "sets standard_conforming_strings",
+	} {
+		d, ok := acquireDiag(cfg, fmt.Errorf("acquire: %w", &devdb.SessionError{Server: "S", Setting: setting, Value: "v", Want: "w", Why: "y"}))
+		if !ok {
+			t.Fatalf("%s: a SessionError must map to a diagnostic", setting)
+		}
+		if d.Code != "SQLETCH208" || d.Severity != diagnostics.Error || d.Span.File != cfg.Path {
+			t.Errorf("%s: %+v, want a SQLETCH208 error at the config file", setting, d)
+		}
+		if !strings.Contains(d.Message, setting+` = "v"`) || !strings.Contains(d.Hint, hint) {
+			t.Errorf("%s: message %q, hint %q", setting, d.Message, d.Hint)
+		}
+	}
+}
