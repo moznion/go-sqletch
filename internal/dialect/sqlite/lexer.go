@@ -55,8 +55,8 @@ func (Profile) FoldRelationMust(name string) string { return dialect.ASCIILower(
 // `a LEFT JOIN b JOIN c ON p` is `(a LEFT JOIN b) JOIN c ON p`.
 func (Profile) TrailingJoinQual() bool { return true }
 
-// NullSums reports that SQLite returns NULL for the sum of +Inf and -Inf. A
-// column of any declared type can hold them.
+// NullSums reports that SQLite returns NULL for the sum of +Inf and -Inf. The
+// declared type of a column does not rule them out.
 func (Profile) NullSums() bool { return true }
 
 // InEmptySQL is the arity-0 @in emission (FALSE even for NULL

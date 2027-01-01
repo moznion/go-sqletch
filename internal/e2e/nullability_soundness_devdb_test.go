@@ -2745,7 +2745,7 @@ SELECT g.id FROM (SELECT 1 AS k) AS e LEFT JOIN (orgs AS j) AS g ON g.id = 99 CR
 -- @column x: real
 SELECT sum(l.r) AS x, l.account FROM ledger AS l GROUP BY l.account;
 `,
-		note:    "the sum of +Inf and -Inf is NaN, which SQLite returns as NULL, and a column of any type can hold both",
+		note:    "the sum of +Inf and -Inf is NaN, which SQLite returns as NULL, and the column can hold both",
 		null:    "x",
 		notNull: "account",
 	},
@@ -2755,7 +2755,7 @@ SELECT sum(l.r) AS x, l.account FROM ledger AS l GROUP BY l.account;
 -- @column x: real
 SELECT avg(l.r) AS x, l.account FROM ledger AS l GROUP BY l.account;
 `,
-		note:    "the sum of +Inf and -Inf is NaN, which SQLite returns as NULL, and a column of any type can hold both",
+		note:    "the sum of +Inf and -Inf is NaN, which SQLite returns as NULL, and the column can hold both",
 		null:    "x",
 		notNull: "account",
 	},
@@ -2765,7 +2765,7 @@ SELECT avg(l.r) AS x, l.account FROM ledger AS l GROUP BY l.account;
 -- @column x: real
 SELECT sum(l.i) AS x, l.account FROM ledger AS l GROUP BY l.account;
 `,
-		note:    "the sum of +Inf and -Inf is NaN, which SQLite returns as NULL, and a column of any type can hold both",
+		note:    "the sum of +Inf and -Inf is NaN, which SQLite returns as NULL, and the column can hold both",
 		null:    "x",
 		notNull: "account",
 	},
@@ -2775,7 +2775,7 @@ SELECT sum(l.i) AS x, l.account FROM ledger AS l GROUP BY l.account;
 -- @column x: real
 SELECT avg(l.i) AS x, l.account FROM ledger AS l GROUP BY l.account;
 `,
-		note:    "the sum of +Inf and -Inf is NaN, which SQLite returns as NULL, and a column of any type can hold both",
+		note:    "the sum of +Inf and -Inf is NaN, which SQLite returns as NULL, and the column can hold both",
 		null:    "x",
 		notNull: "account",
 	},
@@ -2785,7 +2785,7 @@ SELECT avg(l.i) AS x, l.account FROM ledger AS l GROUP BY l.account;
 -- @column x: real
 SELECT sum(l.s) AS x, l.account FROM ledger AS l GROUP BY l.account;
 `,
-		note:    "the sum of +Inf and -Inf is NaN, which SQLite returns as NULL, and a column of any type can hold both",
+		note:    "the sum of +Inf and -Inf is NaN, which SQLite returns as NULL, and the column can hold both",
 		null:    "x",
 		notNull: "account",
 	},
@@ -2795,13 +2795,13 @@ SELECT sum(l.s) AS x, l.account FROM ledger AS l GROUP BY l.account;
 -- @column x: real
 SELECT avg(l.s) AS x, l.account FROM ledger AS l GROUP BY l.account;
 `,
-		note:    "the sum of +Inf and -Inf is NaN, which SQLite returns as NULL, and a column of any type can hold both",
+		note:    "the sum of +Inf and -Inf is NaN, which SQLite returns as NULL, and the column can hold both",
 		null:    "x",
 		notNull: "account",
 	},
 	{
-		name: "min_and_max_of_infinities",
-		src: `-- name: MinMaxInf :many
+		name: "max_of_infinities",
+		src: `-- name: MaxInf :many
 -- @column x: real
 SELECT max(l.r) AS x, NULLIF(1, 1) AS n FROM ledger AS l GROUP BY l.account;
 `,

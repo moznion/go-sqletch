@@ -761,8 +761,8 @@ SELECT sum(u.id) AS s FROM users AS u;
 	assertNullable(t, got, []bool{true})
 }
 
-// SQLite returns NULL for the sum of +Inf and -Inf, which a column of any
-// declared type can hold, so only min and max are strict there. PostgreSQL
+// SQLite returns NULL for the sum of +Inf and -Inf, which the declared type of
+// a column does not rule out, so only min and max are strict there. PostgreSQL
 // returns NaN, and MySQL stores no infinity.
 func TestAnalyze_SumsOfInfinities(t *testing.T) {
 	desc := dialect.Desc{Columns: []dialect.ColumnDesc{{Name: "a"}, {Name: "b"}, {Name: "c"}, {Name: "d"}, {Name: "e"}}}

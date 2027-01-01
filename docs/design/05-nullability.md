@@ -666,7 +666,8 @@ escape hatches pinned by the adversarial suite:
    sum of `+Inf` and `-Inf` is NaN, which SQLite returns as NULL from `sum`
    and `avg`. The column's declared type does not rule it out, because an
    INTEGER column stores an infinity as REAL and the text `9e999` converts
-   to one.
+   to one. An INTEGER column of a STRICT table refuses it, but the catalog
+   does not record STRICT, so its sums are nullable too.
 3. **Skeleton `IS NOT NULL` narrowing** (the §3.4 deferral, now
    implemented): a depth-0 statement-level WHERE conjunct of the
    exact form `col IS NOT NULL` narrows the filtered column past

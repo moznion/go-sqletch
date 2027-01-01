@@ -321,7 +321,7 @@ func analyzeShape(profile dialect.LexerProfile, maxTree dialect.Tree, maxR ast.R
 				continue
 			case (ti.FuncName == "sum" || ti.FuncName == "avg") && dialect.SumsCanBeNull(profile):
 				out[i] = Verdict{Nullable: true,
-					Reason: ti.FuncName + "() is NULL when its input holds both +Inf and -Inf, which a column of any type can store"}
+					Reason: ti.FuncName + "() is NULL when its input holds both +Inf and -Inf, which the declared type of a column does not rule out"}
 				continue
 			case groupedAggs && strictAggs[ti.FuncName] && ti.AggArg != nil:
 				if inst, c, ok := res.resolve(ti.AggArg); ok &&
