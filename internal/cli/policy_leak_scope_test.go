@@ -443,6 +443,8 @@ var hiddenReadsPostgres = []string{
 
 // hiddenReadsMySQL adds MySQL-only positions and spellings.
 var hiddenReadsMySQL = []string{
+	"SELECT h.secret AS s0 FROM (SELECT 1 AS `having`) AS q LEFT JOIN orders AS h ON q.having = 1 AND h.v @in(:ks)",
+	"SELECT h.secret AS s0 FROM (SELECT 1 AS `having`) AS q LEFT JOIN orders AS h ON q.having = 1 AND (h.tenant_id = :tid) @in(:ks)",
 	"SELECT h.secret AS s0 FROM orders AS h USE INDEX (PRIMARY)",
 	"SELECT h.secret AS s0 FROM orders AS h FORCE INDEX FOR ORDER BY (PRIMARY) WHERE h.k = 1 OR h.v = 1",
 	"SELECT h.secret AS s0 FROM orders h IGNORE INDEX (PRIMARY), acc AS a",

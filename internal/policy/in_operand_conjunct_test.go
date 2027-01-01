@@ -149,3 +149,36 @@ func TestInOperandConjunct_SetOpBranch(t *testing.T) {
 		t.Errorf("unwoven: want exactly one SQLETCH124, got %+v", diags)
 	}
 }
+
+// An ON that holds an @in: the reader took the construct for the end of
+// the ON, wove the conjunct in front of it, and so made the conjunct the
+// left operand of IN. The template scanner refuses @in in an ON, but a
+// qualifier or column spelled like a clause keyword (`having.id`) gets it
+// past that check.
+func TestInOperandConjunct_On(t *testing.T) {
+	d := inOperandDialects()[1]
+	for _, on := range []string{
+		"o.acc_id = a.id AND o.v @in(:flags)",
+		"o.acc_id = a.id AND (o.tenant_id = :tenant_id) @in(:flags)",
+		"o.tenant_id = :tenant_id AND o.v @in(:flags)",
+		"o.v @in(:flags) AND o.tenant_id = :tenant_id",
+	} {
+		for _, tail := range []string{"", " WHERE a.id > 0", " LEFT JOIN acc b ON b.id = a.id"} {
+			// Built by hand, so that the test holds whatever the
+			// scanner's own check accepts.
+			text := "SELECT o.id FROM acc a LEFT JOIN orders o ON " + on + tail
+			before, after, _ := strings.Cut(text, "@in(:flags)")
+			at := len(before)
+			end := at + len("@in(:flags)")
+			q := &template.QueryTemplate{Items: []template.Item{
+				&template.Skeleton{Text: before, Span: diagnostics.Span{Start: 0, End: at}},
+				&template.InExpr{Param: "flags", Span: diagnostics.Span{Start: at, End: end}},
+				&template.Skeleton{Text: after, Span: diagnostics.Span{Start: end, End: len(text)}},
+			}}
+			res := joinOn(d.profile, q, strings.Index(text, "orders"), dialect.JoinLeft)
+			if !res.found || res.cs.lexOK || !strings.Contains(res.unreadable, "@in") {
+				t.Errorf("%q: the ON was read up to its @in: found=%v lexOK=%v unreadable=%q", on+tail, res.found, res.cs.lexOK, res.unreadable)
+			}
+		}
+	}
+}

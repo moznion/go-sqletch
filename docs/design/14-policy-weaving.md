@@ -1321,6 +1321,18 @@ rule to every construct (`onEndsBefore`).
 Pinned by `omissible_clause_test.go` and, by execution, by the last
 entries of `constructCases`.
 
+### 11.20 An `@in` in an ON makes the ON unreadable
+
+The template scanner accepts `@in` in a WHERE or HAVING only. It follows
+the clauses by keyword, so the ON reader does not rely on it: an `@in`
+that stands in an ON all the same is part of the expression (§11.14), not
+its end. A conjunct woven in front of it would become its left operand,
+`… AND o.v AND (o.tenant_id = ?) IN (…)`, and a list that holds `0`
+would select every other tenant's rows. The ON is unreadable then: Weave refuses
+the query (SQLETCH125) and Enforce credits nothing (SQLETCH124).
+
+Pinned by `TestInOperandConjunct_On`.
+
 ## 12. Mandatory acknowledgment (`require_annotation`)
 
 **Status: settled 2026-09-16 (D7).** §6.2 made *disabling* a policy

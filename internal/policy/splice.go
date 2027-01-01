@@ -598,6 +598,7 @@ type joinOnResult struct {
 // text, but the text after it may be: with the guard off, the OR in
 // `ON p @if-present(f) JOIN … @endif OR q` belongs to this ON. Unless
 // something that ends an ON follows the construct, the ON is unreadable.
+// An @in is part of the expression and makes it unreadable in any case.
 //
 // Soundness (D2a): weaving into the located ON has the policy's meaning
 // ONLY when that ON belongs to the join the reference is a direct
@@ -711,7 +712,13 @@ func joinOn(profile dialect.LexerProfile, q *template.QueryTemplate, relOff int,
 			// An open CASE is reported as such by balanced(). A
 			// construct inside parentheses is refused by the scanner;
 			// the depth check only keeps this scan from relying on it.
-			if inOn && !cases.inCase() && (depth > 0 || !onEndsBefore(profile, q.Items[i+1:])) {
+			if _, isIn := q.Items[i].(*template.InExpr); isIn && inOn {
+				// @in is an infix operator: the text before it is its
+				// left operand, not a complete conjunct, and a conjunct
+				// woven in front of it would become that operand.
+				res.unreadable = "it contains an @in"
+				col.cs.lexOK = false
+			} else if inOn && !cases.inCase() && (depth > 0 || !onEndsBefore(profile, q.Items[i+1:])) {
 				res.unreadable = "it goes on after a conditional construct"
 				col.cs.lexOK = false
 			}
