@@ -287,7 +287,12 @@ func queryFiles(cfg config.Config, errW io.Writer) ([]string, int, bool) {
 // (SQLETCH125) are returned in the Result for the caller to report —
 // the shapes are still worth printing, and the caller owns the exit
 // code.
-func wovenTemplates(cfg config.Config, drv driver, queryNames []string, errW io.Writer) ([]*template.QueryTemplate, *Result, int, bool) {
+//
+// verify is for the caller that goes on to a database: every query then
+// takes the whole catalog-free sequence of generate and check
+// (scanChecks) instead of the weave alone, and any error ends the
+// command here.
+func wovenTemplates(cfg config.Config, drv driver, queryNames []string, verify bool, errW io.Writer) ([]*template.QueryTemplate, *Result, int, bool) {
 	paths, code, ok := queryFiles(cfg, errW)
 	if !ok {
 		return nil, nil, code, false
@@ -320,17 +325,31 @@ func wovenTemplates(cfg config.Config, drv driver, queryNames []string, errW io.
 			if len(want) > 0 && !want[q.Name] {
 				continue
 			}
-			wres := policy.Weave(drv.profile, drv.frontend, pols, q)
-			res.Diags = append(res.Diags, wres.Diags...)
+			var wres policy.Result
+			if verify {
+				var d []diagnostics.Diagnostic
+				if wres, _, d, err = scanChecks(drv, pols, q, cfg.Verification.MaxShapes, false); err != nil {
+					fmt.Fprintf(errW, "sqletch: %v\n", err)
+					return nil, nil, ExitEnvironment, false
+				}
+				res.Diags = append(res.Diags, d...)
+			} else {
+				wres = policy.Weave(drv.profile, drv.frontend, pols, q)
+				res.Diags = append(res.Diags, wres.Diags...)
+			}
 			queries = append(queries, wres.Query)
 		}
+	}
+	if verify && diagnostics.HasErrors(res.Diags) {
+		PrintDiags(errW, res, false)
+		return nil, nil, ExitDiagnostics, false
 	}
 	return queries, res, ExitOK, true
 }
 
 func explainEnumerate(cfg config.Config, queryNames []string, capN int, out, errW io.Writer) int {
 	drv := driverFor(cfg)
-	queries, capped, code, ok := wovenTemplates(cfg, drv, queryNames, errW)
+	queries, capped, code, ok := wovenTemplates(cfg, drv, queryNames, false, errW)
 	if !ok {
 		return code
 	}
@@ -391,6 +410,19 @@ func explainAnalyze(ctx context.Context, cfg config.Config, queryNames []string,
 		}
 		schema = append(schema, cache.SchemaFile{Path: p, Content: content})
 	}
+	// The WOVEN templates, for the same reason `check` plans them:
+	// the plan a policy-scoped query gets is not the plan its unscoped
+	// text gets, and the unscoped text is never executed. Before the
+	// database is acquired: that resets it, which a misspelled query
+	// name or a template generate refuses must not cost.
+	queries, capped, code, ok := wovenTemplates(cfg, drv, queryNames, true, errW)
+	if !ok {
+		return code
+	}
+	if len(queries) == 0 {
+		fmt.Fprintf(errW, "sqletch: no matching queries\n")
+		return ExitDiagnostics
+	}
 	// No drift sink: explain --analyze reads plans and writes no cache
 	// entries, so there is nothing for a mismatched server to
 	// contaminate (SQLETCH203 belongs to the paths that write).
@@ -413,18 +445,6 @@ func explainAnalyze(ctx context.Context, cfg config.Config, queryNames []string,
 	if !ok {
 		fmt.Fprintf(errW, "sqletch: %s oracle does not support explain --analyze\n", cfg.Dialect)
 		return ExitEnvironment
-	}
-
-	// The WOVEN templates, for the same reason `check` plans them:
-	// the plan a policy-scoped query gets is not the plan its unscoped
-	// text gets, and the unscoped text is never executed.
-	queries, capped, code, ok := wovenTemplates(cfg, drv, queryNames, errW)
-	if !ok {
-		return code
-	}
-	if len(queries) == 0 {
-		fmt.Fprintf(errW, "sqletch: no matching queries\n")
-		return ExitDiagnostics
 	}
 	for _, q := range queries {
 		keys, truncated := shape.EnumerateExpand(q, capN, drv.expandIn)
@@ -449,8 +469,8 @@ func explainAnalyze(ctx context.Context, cfg config.Config, queryNames []string,
 				shapeCapDiag(q, capN, diagnostics.Error, "analysis"))
 		}
 	}
-	if len(capped.Diags) > 0 {
-		PrintDiags(errW, capped, false)
+	PrintDiags(errW, capped, false)
+	if diagnostics.HasErrors(capped.Diags) {
 		return ExitDiagnostics
 	}
 	return ExitOK

@@ -409,7 +409,7 @@ func TestWovenTemplates_IsTheSharedAnalyzeSeam(t *testing.T) {
 	})
 	var errW bytes.Buffer
 	drv := driverFor(cfg)
-	queries, res, code, ok := wovenTemplates(cfg, drv, []string{"ListOrders"}, &errW)
+	queries, res, code, ok := wovenTemplates(cfg, drv, []string{"ListOrders"}, true, &errW)
 	if !ok || code != ExitOK {
 		t.Fatalf("exit %d ok=%v\n%s", code, ok, errW.String())
 	}
