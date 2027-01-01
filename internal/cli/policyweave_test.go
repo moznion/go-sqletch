@@ -13,6 +13,7 @@ import (
 	"github.com/moznion/go-sqletch/internal/config"
 	"github.com/moznion/go-sqletch/internal/diagnostics"
 	"github.com/moznion/go-sqletch/internal/dialect"
+	"github.com/moznion/go-sqletch/internal/dialect/postgres"
 	"github.com/moznion/go-sqletch/internal/policy"
 	"github.com/moznion/go-sqletch/internal/template"
 )
@@ -278,7 +279,7 @@ func TestExplain_PolicyCoverage(t *testing.T) {
 		},
 	}
 	var b strings.Builder
-	printExplain(&b, d)
+	printExplain(&b, postgres.Profile{}, d)
 	out := b.String()
 	if !strings.Contains(out, "tenant_scope: woven (o.tenant_id = :tenant_id)") ||
 		!strings.Contains(out, "soft_delete: opted out (backfill)") {

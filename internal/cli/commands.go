@@ -15,6 +15,7 @@ import (
 	"github.com/moznion/go-sqletch/internal/cache"
 	"github.com/moznion/go-sqletch/internal/config"
 	"github.com/moznion/go-sqletch/internal/diagnostics"
+	"github.com/moznion/go-sqletch/internal/dialect"
 	"github.com/moznion/go-sqletch/internal/gosrc"
 	"github.com/moznion/go-sqletch/internal/policy"
 	"github.com/moznion/go-sqletch/internal/shape"
@@ -161,12 +162,13 @@ func Explain(ctx context.Context, configPath string, queryNames []string, opts E
 		return ExitDiagnostics
 	}
 	sort.Strings(targets)
+	profile := driverFor(cfg).profile
 	for _, t := range targets {
 		if len(targets) > 1 {
 			fmt.Fprintf(out, "# target %s\n", diagnostics.EscapeLine(t))
 		}
 		for _, ed := range byTarget[t] {
-			printExplain(out, ed)
+			printExplain(out, profile, ed)
 		}
 	}
 	return ExitOK
@@ -174,7 +176,7 @@ func Explain(ctx context.Context, configPath string, queryNames []string, opts E
 
 // printExplain writes one query's committed explain data. The file is
 // foreign text like a template: every string of it is escaped.
-func printExplain(w io.Writer, d explainData) {
+func printExplain(w io.Writer, profile dialect.LexerProfile, d explainData) {
 	line := diagnostics.EscapeLine
 	fmt.Fprintf(w, "%s\n", line(d.Name))
 	fmt.Fprintf(w, "  shapes: %s\n", line(d.ShapeCount))
@@ -213,13 +215,49 @@ func printExplain(w io.Writer, d explainData) {
 	// The maximal rendering, verbatim from the last generate (design 07
 	// §3): the report's whole point is that you read the SQL sqletch
 	// compiled, woven conjuncts included, without recompiling it.
-	if sql := diagnostics.EscapeText(strings.TrimSpace(d.MaximalSQL)); sql != "" {
+	if sql := printedSQL(profile, strings.TrimSpace(d.MaximalSQL)); sql != "" {
 		fmt.Fprintln(w, "  maximal SQL:")
 		for _, l := range strings.Split(sql, "\n") {
 			fmt.Fprintf(w, "    %s\n", l)
 		}
 	}
 	fmt.Fprintln(w)
+}
+
+// printedSQL is sql for the terminal, a CI log or a redirected file. It
+// is diagnostics.EscapeText, except for code that only looks like a CI
+// command, such as a line that starts with the casts `::text::bigint`:
+// an empty comment in front keeps the statement what it is, where an
+// escape would break it. Inside strings, quoted names and comments a
+// comment would be text, so they are escaped.
+func printedSQL(profile dialect.LexerProfile, sql string) string {
+	src := []byte(sql)
+	var b strings.Builder
+	done, line := 0, 0 // sql[:done] is written; the current line starts at line
+	for pos := 0; ; {
+		tok, err := profile.NextToken(src, pos)
+		if err != nil || tok.Kind == dialect.KindEOF {
+			break
+		}
+		at := -1
+		switch text := sql[tok.Start:tok.End]; {
+		case text == "::" && strings.TrimSpace(sql[line:tok.Start]) == "":
+			if rest, _, _ := strings.Cut(sql[tok.End:], "\n"); strings.Contains(rest, "::") {
+				at = tok.Start
+			}
+		case strings.HasSuffix(text, "##") && strings.HasPrefix(sql[tok.End:], "vso["):
+			at = tok.End
+		}
+		if at >= 0 {
+			b.WriteString(sql[done:at] + "/**/")
+			done = at
+		}
+		if i := strings.LastIndexByte(sql[tok.Start:tok.End], '\n'); i >= 0 {
+			line = tok.Start + i + 1
+		}
+		pos = tok.End
+	}
+	return diagnostics.EscapeText(b.String() + sql[done:])
 }
 
 // printErr reports an environment failure. Its text can come from the
@@ -379,7 +417,7 @@ func allNamesFound(names []string, found map[string]bool, errW io.Writer) bool {
 	}
 	switch {
 	case len(missing) > 0:
-		fmt.Fprintf(errW, "sqletch: no matching queries: %s\n", strings.Join(missing, ", "))
+		fmt.Fprintf(errW, "sqletch: no matching queries: %s\n", diagnostics.EscapeMessage(strings.Join(missing, ", ")))
 		return false
 	case len(found) == 0:
 		fmt.Fprintf(errW, "sqletch: no matching queries\n")
@@ -402,7 +440,7 @@ func explainEnumerate(cfg config.Config, queryNames []string, capN int, out, err
 				printErr(errW, err)
 				return ExitEnvironment
 			}
-			fmt.Fprintf(out, "-- %s shape %s\n%s\n\n", q.Name, k, diagnostics.EscapeText(strings.TrimSpace(r.SQL)))
+			fmt.Fprintf(out, "-- %s shape %s\n%s\n\n", q.Name, k, printedSQL(drv.profile, strings.TrimSpace(r.SQL)))
 		}
 		if truncated {
 			// Warning, and on stderr: stdout is the shape SQL

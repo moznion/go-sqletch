@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/moznion/go-sqletch/internal/diagnostics"
+	"github.com/moznion/go-sqletch/internal/dialect/postgres"
 )
 
 func writeProject(t *testing.T) (dir, configPath string) {
@@ -191,7 +192,7 @@ WHERE
 // .sqletch/explain/ and never printed.
 func TestPrintExplain_ShowsMaximalSQL(t *testing.T) {
 	var b strings.Builder
-	printExplain(&b, explainData{
+	printExplain(&b, postgres.Profile{}, explainData{
 		Name:       "CountOrders",
 		ShapeCount: "1",
 		Policies: []policyCoverage{
@@ -214,7 +215,7 @@ func TestPrintExplain_ShowsMaximalSQL(t *testing.T) {
 
 	// A query with no recorded SQL prints no empty heading.
 	b.Reset()
-	printExplain(&b, explainData{Name: "Q", ShapeCount: "1"})
+	printExplain(&b, postgres.Profile{}, explainData{Name: "Q", ShapeCount: "1"})
 	if strings.Contains(b.String(), "maximal SQL") {
 		t.Errorf("empty maximal SQL must print no heading:\n%s", b.String())
 	}

@@ -9,6 +9,10 @@ import (
 	"testing"
 	"unicode"
 	"unicode/utf8"
+
+	pg_query "github.com/pganalyze/pg_query_go/v6"
+
+	"github.com/moznion/go-sqletch/internal/dialect/postgres"
 )
 
 // Every path on which text of the project or of the database reaches the
@@ -172,10 +176,74 @@ func testPlantedCommand(t *testing.T, s string) {
 		Policies: []policyCoverage{{Name: s, Status: "opted_out", Reason: s}, {Name: s, Status: "woven", Conjuncts: []string{s, s}}},
 	}
 	var out bytes.Buffer
-	printExplain(&out, d)
+	printExplain(&out, postgres.Profile{}, d)
 	for line := range strings.Lines(out.String()) {
 		if strings.HasPrefix(strings.TrimSpace(line), "::") || strings.Contains(line, "##[") {
 			t.Errorf("a planted command: %q", line)
 		}
 	}
+}
+
+// The SQL that explain prints stays the statement it is, so that
+// `explain --enumerate > shapes.sql` can be run, and still gives a CI
+// runner no command: a cast at the start of a line is legal SQL.
+// PostgreSQL's parser compares the two.
+func TestExplain_PrintedSQLKeepsItsMeaning(t *testing.T) {
+	const query = "-- name: Casts :many\nSELECT u.id\n  ::text::bigint AS n, u.status -- a note\n\t::text::varchar AS v\n" +
+		"FROM users AS u\nWHERE u.id = u.id ##vso[1]\n  AND u.status = :s\n  ::text::text;\n"
+	dir := t.TempDir()
+	cfgPath := writePGProject(t, dir, "")
+	if err := os.WriteFile(filepath.Join(dir, "queries", "q.sql"), []byte(query), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errW bytes.Buffer
+	if code := Explain(context.Background(), cfgPath, nil, ExplainOptions{Enumerate: true}, &out, &errW); code != ExitOK {
+		t.Fatalf("exit %d\n%s", code, errW.String())
+	}
+	_, want, _ := strings.Cut(strings.Replace(query, ":s\n", "$1\n", 1), "\n")
+	var summary bytes.Buffer
+	printExplain(&summary, postgres.Profile{}, explainData{Name: "Casts", MaximalSQL: want})
+	_, maximal, _ := strings.Cut(summary.String(), "maximal SQL:\n")
+	for name, got := range map[string]string{"--enumerate": out.String(), "maximal SQL": maximal} {
+		for line := range strings.Lines(got) {
+			if strings.HasPrefix(strings.TrimSpace(line), "::") || strings.Contains(line, "##vso[") {
+				t.Errorf("%s: a CI runner can read a command: %q", name, line)
+			}
+		}
+		if g, w := deparsed(t, got), deparsed(t, want); g != w {
+			t.Errorf("%s: the printed SQL is\n%s\nwant\n%s", name, g, w)
+		}
+	}
+
+	// Inside a string or a comment nothing can be inserted without
+	// changing it, so the text is escaped there, as every control
+	// character is.
+	for _, s := range []string{"SELECT '\n::error::x'", "SELECT 1 /*\n::error::x */", "SELECT $$\n::error::x$$", "SELECT \"\n::error::x\""} {
+		if got, want := printedSQL(postgres.Profile{}, s), strings.Replace(s, "::", `\x3a:`, 1); got != want {
+			t.Errorf("%q is printed as %q, want %q", s, got, want)
+		}
+	}
+	// No command: nothing is changed.
+	for _, s := range []string{"SELECT 1\n  ::int, 2\n  ::int", "SELECT a ::text::int", "SELECT '\n' ::text::int", "SELECT p ## q"} {
+		if got := printedSQL(postgres.Profile{}, s); got != s {
+			t.Errorf("%q is printed as %q", s, got)
+		}
+	}
+	// What cannot be read as SQL is escaped as text.
+	if got, want := printedSQL(postgres.Profile{}, "'open\n::error::x"), "'open\n\\x3a:error::x"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func deparsed(t *testing.T, sql string) string {
+	t.Helper()
+	tree, err := pg_query.Parse(sql)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, sql)
+	}
+	s, err := pg_query.Deparse(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
 }

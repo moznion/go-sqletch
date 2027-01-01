@@ -375,7 +375,12 @@ help: move this predicate inside @if-present(organization_id)
   from the same output, so the first character of these is escaped too
   (`\x3a`, `\x23`): a `::` that only blanks precede in the output line,
   and `##[` and `##vso[` anywhere. `EscapeText` leaves a `::` that no
-  second one follows in the line, such as a cast. Everything else is
+  second one follows in the line, such as a cast. SQL is printed through
+  `cli.printedSQL`: where code outside strings, quoted names and comments
+  looks like such a command (a line that starts with
+  `::text::bigint`), an empty comment `/**/` is put in front instead, so
+  that the shape stream stays executable. Inside a string the escape
+  changes the value, as it does for a control character. Everything else is
   shown as it is. The diagnostics renderer and every print of foreign
   text in `internal/cli/commands.go` use these functions, whether or not
   the output is a terminal. The caret is placed by the escaped text and
