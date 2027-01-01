@@ -38,8 +38,6 @@ func TestScan_JoinFront(t *testing.T) {
 		{"body: schema", tailAll, block("t", ".s JOIN"), true},
 		{"body: TABLESAMPLE", tailPG, block("t", "TABLESAMPLE SYSTEM (1) JOIN"), true},
 		{"body: PARTITION", tailMySQL, block("t", "PARTITION (p0) JOIN"), true},
-		{"body: index hint", tailMySQL, block("t", "FORCE INDEX (i) JOIN"), true},
-		{"body: INDEXED BY", tailSQLite, block("t", "INDEXED BY i JOIN"), true},
 
 		{"plain", tailAll, block("t", "JOIN"), false},
 		{"alias in front", tailAll, block("t AS a", "LEFT OUTER JOIN"), false},
@@ -49,6 +47,8 @@ func TestScan_JoinFront(t *testing.T) {
 		{"alias FULL", tailMySQL, block("t full", "JOIN"), false},
 		{"INNER JOIN", tailAll, block("t", "INNER JOIN"), false},
 		{"comments first", tailAll, block("t -- left", "/* left */ -- note\njoin"), false},
+		{"index hint first", tailMySQL, block("t", "FORCE INDEX (i) JOIN"), false},
+		{"INDEXED BY first", tailSQLite, block("t", "INDEXED BY i JOIN"), false},
 		{"STRAIGHT_JOIN", tailMySQL, block("t", "STRAIGHT_JOIN"), false},
 		{"a parenthesized join in front", tailAll, block("(t JOIN u ON u.id = t.id)", "JOIN"), false},
 	} {

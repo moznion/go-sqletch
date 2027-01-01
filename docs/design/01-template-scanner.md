@@ -311,10 +311,12 @@ start are checked (`checkJoinFront`, `SQLETCH008`):
 - The body must start with `JOIN`, `INNER`, `LEFT`, `RIGHT`, `CROSS`,
   `NATURAL`, `FULL` or `STRAIGHT_JOIN` (a comma passes here; R2 refuses
   it). Any other first token (an alias, call arguments,
-  `TABLESAMPLE`, an index hint) belongs to the relation before the
-  marker, which would be another relation when the guard is off. `FULL`
-  and `STRAIGHT_JOIN` are aliases on the dialects that do not have the
-  join; there the join probe refuses the body (02 §4).
+  `TABLESAMPLE`) belongs to the relation before the marker, which would
+  be another relation when the guard is off. An index hint (`USE`,
+  `FORCE`, `IGNORE`, `INDEXED`, `NOT`) in front of the join keyword is
+  accepted, because it changes only the plan. `FULL`, `STRAIGHT_JOIN`
+  and the hint words are aliases on the dialects that do not have the
+  syntax; there the join probe refuses the body (02 §4).
 
 The end of a guarded fragment is anchored the same way
 (`checkGuardTail`, run when the query is finalized). The first

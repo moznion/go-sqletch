@@ -275,4 +275,16 @@ var shapeCases = []shapeCase{
 		src: "SELECT d.id FROM sh_docs d -- left\n@if-present(tag)\n/* x */ INNER JOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\n" +
 			"@if-present(tag_b)\njoin sh_tags AS t2 ON t2.doc_id = d.id AND t2.label = :tag_b\n@endif\nORDER BY d.id",
 	},
+	{
+		name: "an index hint in front of the optional join", dialects: []string{"mysql"},
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nFORCE INDEX (PRIMARY) JOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nORDER BY d.id",
+	},
+	{
+		name: "NOT INDEXED in front of the optional join", dialects: []string{"sqlite"},
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nNOT INDEXED JOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nORDER BY d.id",
+	},
+	{
+		name: "a hint word that is an alias", dialects: []string{"postgres", "sqlite"}, code: diagnostics.CodeNodeIncomplete,
+		src: "SELECT count(*) AS n FROM sh_docs\n@if-present(tag)\nforce JOIN sh_tags AS t ON t.doc_id = force.id AND t.label = :tag\n@endif\nWHERE force.id > 0",
+	},
 }

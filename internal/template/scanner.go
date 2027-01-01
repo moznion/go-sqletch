@@ -2250,14 +2250,21 @@ var joinFrontWords = map[string]bool{
 	"NATURAL": true, "OUTER": true, "AS": true,
 }
 
+// indexHintWords start an index hint (MySQL USE/FORCE/IGNORE INDEX,
+// SQLite INDEXED BY/NOT INDEXED). Where the dialect reads the word as an
+// alias instead, the join probe refuses the body.
+var indexHintWords = map[string]bool{
+	"USE": true, "FORCE": true, "IGNORE": true, "INDEXED": true, "NOT": true,
+}
+
 // checkJoinFront enforces the opening half of the anchoring of a guarded
 // join, which has no separator to lift: the marker stands between two
 // FROM items. The text in front of it must not end in a word that the
 // next join completes (`a LEFT @if-present(x) JOIN b … @endif JOIN c …`
 // makes c the nullable side when the guard is off), and the body must
 // start with its own join keyword, because anything in front of that
-// keyword (an alias, call arguments, TABLESAMPLE, an index hint) belongs
-// to the relation before the marker.
+// keyword (an alias, call arguments, TABLESAMPLE) belongs to the relation
+// before the marker. An index hint does too, but it changes only the plan.
 func (fs *fileScan) checkJoinFront(q *QueryTemplate) {
 	for i, it := range q.Items {
 		g, ok := it.(*IfPresent)
@@ -2272,7 +2279,7 @@ func (fs *fileScan) checkJoinFront(q *QueryTemplate) {
 		}
 		first := fs.firstSignificantToken(g.Body)
 		_, isJoin := joinTailJoinKeywords[first]
-		if first == "" || first == "," || isJoin {
+		if first == "" || first == "," || isJoin || indexHintWords[first] {
 			continue
 		}
 		fs.emit(diagnostics.Errorf(diagnostics.CodeConjunctNeedsAnd, g.BodySpan,
