@@ -374,12 +374,14 @@ func (t *tree) sel() *ast.SelectStmt {
 
 func (t *tree) Relations() []dialect.RelRef {
 	var out []dialect.RelRef
+	start := refsAfterFrom
 	switch s := t.first().(type) {
 	case *ast.SelectStmt:
 		if s.From != nil {
 			collectJoin(s.From.TableRefs, dialect.JoinBase, false, &out)
 		}
 	case *ast.UpdateStmt:
+		start = refsAfterUpdate
 		if s.TableRefs != nil {
 			collectJoin(s.TableRefs.TableRefs, dialect.JoinBase, false, &out)
 		}
@@ -389,6 +391,9 @@ func (t *tree) Relations() []dialect.RelRef {
 		}
 		markDMLTarget(out, written)
 	case *ast.DeleteStmt:
+		if s.IsMultiTable && !s.BeforeFrom {
+			start = refsAfterUsing
+		}
 		if s.TableRefs != nil {
 			collectJoin(s.TableRefs.TableRefs, dialect.JoinBase, false, &out)
 		}
@@ -400,11 +405,12 @@ func (t *tree) Relations() []dialect.RelRef {
 		}
 		markDMLTarget(out, written)
 	case *ast.InsertStmt:
+		start = refsAfterInsert
 		if s.Table != nil {
 			collectJoin(s.Table.TableRefs, dialect.JoinBase, false, &out)
 		}
 	}
-	locateRelations(t.sql, out)
+	locateRelations(t.sql, start, out)
 	return out
 }
 
@@ -526,8 +532,8 @@ func (t *tree) HasSetOperation() bool {
 // SetOpBranches flattens a statement-level set operation into its leaf
 // query cores (SetOprSelectList nesting = parenthesized operands) in
 // document order. TiDB relation nodes carry no offsets, so every
-// branch's relations are located in ONE forward pass over the original
-// SQL in set-operation mode, which sees through parenthesized operands.
+// branch's relations are located together, over the original SQL, by a
+// reading that sees through parenthesized operands (refsOfSetOp).
 // Clauses owned by a SetOprStmt/SetOprSelectList (the set-level WITH,
 // ORDER BY, LIMIT) belong to no branch.
 // NestedCores is nil: nested-core weaving (design 14 §14) is enabled on
@@ -566,7 +572,7 @@ func (t *tree) SetOpBranches() []dialect.Tree {
 		}
 		flat = append(flat, per[i]...)
 	}
-	locateRelationsIn(t.sql, flat, true)
+	locateRelations(t.sql, refsOfSetOp, flat)
 	out := make([]dialect.Tree, len(leaves))
 	k := 0
 	for i, l := range leaves {
@@ -773,333 +779,6 @@ func identNames(ids []ast.CIStr) []string {
 func (t *tree) HasGroupingSets() bool {
 	s := t.sel()
 	return s != nil && s.GroupBy != nil && s.GroupBy.Rollup
-}
-
-// locateRelations assigns Loc to each named relation by scanning the
-// SQL token stream left to right, tracking FROM-clause context. A
-// relation name in FROM position is preceded by
-// FROM/JOIN/STRAIGHT_JOIN/INTO/UPDATE (keyword predecessors, always
-// valid), or by ','/'(' — but those two are structural ONLY inside a
-// FROM/JOIN region: a comma in the SELECT list or a function-argument
-// list, and parens introducing a SELECT-list/expression/function-call
-// value or an index hint, are NOT FROM openings. A '.' predecessor
-// introduces the table half of a db-qualified name whose qualifier was
-// itself in FROM position (`db.t`). Subqueries and (VALUES …) table
-// constructors (parens whose first token is SELECT/WITH/VALUES) are
-// skipped whole; so are opaque parens outside table-factor position.
-//
-// The scan is a single forward pass: scanFor resumes the shared position
-// and context, so the relations must be supplied in source order
-// (collectJoin produces them left to right).
-func locateRelations(sql string, rels []dialect.RelRef) {
-	locateRelationsIn(sql, rels, false)
-}
-
-// locateRelationsIn is locateRelations with an optional set-operation
-// mode (design 14 §13): with setOp, a '(' in set-operation OPERAND
-// position — the statement start, directly after UNION/INTERSECT/EXCEPT
-// (optionally followed by ALL/DISTINCT), or directly inside another such
-// paren — opens a parenthesized operand, which is transparent instead of
-// being skipped whole like a subquery, so the relations of every branch
-// of `(SELECT …) UNION (SELECT …)` are located. Every other paren keeps
-// its ordinary treatment; in particular a quantified `> ALL (SELECT …)`
-// subquery is not in operand position (its ALL does not follow a set
-// operator) and stays opaque.
-func locateRelationsIn(sql string, rels []dialect.RelRef, setOp bool) {
-	src := []byte(sql)
-	// opState tracks set-operation operand position: 0 = not an operand
-	// position; 1 = directly after a set operator; 2 = after its ALL /
-	// DISTINCT quantifier; 3 = the statement start or directly inside a
-	// transparent operand paren.
-	opState := 3
-	profile := Profile{}
-	pos := 0
-	prev := ""                  // previous significant token, uppercased for idents
-	inFrom := false             // are we inside a FROM/JOIN table-reference region
-	prevIdentInFrom := false    // was the previous ident in FROM position
-	dotQualifierInFrom := false // set when a '.' follows such an ident
-	aliasSlot := false          // an optional table-alias slot is open here
-
-	next := func() (dialect.Token, bool) {
-		for {
-			tok, err := profile.NextToken(src, pos)
-			if err != nil || tok.Kind == dialect.KindEOF {
-				return tok, false
-			}
-			pos = tok.End
-			switch tok.Kind {
-			case dialect.KindWhitespace, dialect.KindLineComment, dialect.KindBlockComment:
-				continue
-			}
-			return tok, true
-		}
-	}
-	// skipParen consumes tokens until the matching ')' (the '(' has
-	// already been consumed).
-	var skipParen func()
-	skipParen = func() {
-		for {
-			tok, ok := next()
-			if !ok {
-				return
-			}
-			switch tok.Kind {
-			case dialect.KindLParen:
-				skipParen()
-			case dialect.KindRParen:
-				return
-			}
-		}
-	}
-
-	// scanFor advances until an ident token equal to name in FROM
-	// position; returns its start offset or -1 when the stream ends.
-	scanFor := func(name string) int {
-		for {
-			tok, ok := next()
-			if !ok {
-				return -1
-			}
-			operandPos := setOp && opState != 0
-			nextState := 0
-			if tok.Kind == dialect.KindIdent {
-				switch u := dialect.ASCIIUpper(tok.Text); {
-				case u == "UNION" || u == "INTERSECT" || u == "EXCEPT":
-					nextState = 1
-				case (u == "ALL" || u == "DISTINCT") && opState == 1:
-					nextState = 2
-				}
-			}
-			opState = nextState
-			switch tok.Kind {
-			case dialect.KindLParen:
-				// Peek: subqueries and (VALUES …) table constructors are
-				// opaque and skipped whole. A parenthesized table-references
-				// group is transparent ONLY when the '(' sits at a
-				// table-factor start inside a FROM region; every other paren
-				// (function call, expression, index/partition hint, ON
-				// condition) is opaque so its contents never match.
-				aliasSlot = false
-				save := pos
-				peek, ok2 := next()
-				if operandPos && ok2 && (peek.Kind == dialect.KindLParen || peek.Kind == dialect.KindIdent) {
-					// A parenthesized set-operation operand (setOp mode
-					// only): transparent, so its relations are located.
-					pos = save
-					opState = 3
-					prev = setOpParenPrev
-					prevIdentInFrom = false
-					continue
-				}
-				if ok2 && peek.Kind == dialect.KindIdent {
-					if u := dialect.ASCIIUpper(peek.Text); u == "SELECT" || u == "WITH" || u == "VALUES" {
-						cteBody := prev == "AS"
-						skipParen()
-						if setOp && cteBody {
-							// `name AS (…)` closes a WITH-list body: what
-							// follows is another CTE (after a ',') or the
-							// set operation's first operand, which may be
-							// parenthesized.
-							opState = 3
-						}
-						prev = ")"
-						prevIdentInFrom = false
-						continue
-					}
-				}
-				pos = save
-				if inFrom && tableFactorStart(prev) {
-					// Transparent grouping paren: the '(' is a valid
-					// predecessor for the table factor that follows.
-					prev = "("
-					prevIdentInFrom = false
-				} else {
-					skipParen()
-					prev = ")"
-					prevIdentInFrom = false
-				}
-			case dialect.KindIdent, dialect.KindQuotedIdent:
-				tokName := tok.Text
-				if tok.Kind == dialect.KindQuotedIdent {
-					tokName = strings.ReplaceAll(tokName[1:len(tokName)-1], "``", "`")
-				}
-				inPos := keywordPred(prev) ||
-					(prev == "," && inFrom) ||
-					prev == "(" || // set only for a transparent grouping paren
-					(prev == "." && dotQualifierInFrom)
-				match := tokName == name && inPos
-				// aliasSlot: the previous token left an optional table-alias
-				// slot open — either a relation in FROM position, or a
-				// `relation AS` pair. A NON-RESERVED keyword landing here is
-				// that bare alias, not a clause, so it must not close the
-				// FROM region (`FROM t1 offset, t2` / `FROM t1 AS offset,
-				// t2`: `offset` aliases t1, and closing here would orphan t2
-				// at Loc=-1). A RESERVED closer (WHERE/GROUP/…) can never be
-				// a bare alias, so it still closes even in this slot.
-				curAlias := aliasSlot
-				aliasSlot = false
-				if tok.Kind == dialect.KindIdent {
-					u := dialect.ASCIIUpper(tok.Text)
-					// STRAIGHT_JOIN has TWO positions in MySQL: a join
-					// operator (`a STRAIGHT_JOIN b`, always inside an already
-					// open FROM region) and a SELECT modifier (`SELECT
-					// STRAIGHT_JOIN col …`, among the select options like
-					// SQL_CALC_FOUND_ROWS/DISTINCT). A modifier occurrence —
-					// reached with NO FROM region open and not itself in
-					// relation position — must NOT open the region or
-					// introduce the following identifier as a relation, or a
-					// bare select-list column equal to a table name would be
-					// pinned at its select-list offset. Neutralize prev so it
-					// is not a keyword predecessor for the next token; the
-					// join-operator form (inFrom already true) falls through
-					// and opens/continues the region as before.
-					if u == "STRAIGHT_JOIN" && !inFrom && !inPos {
-						prev = selectOptionPrev
-					} else {
-						prev = u
-						// FROM-region state: openers enter it, clause-enders
-						// leave it. This gates the structural ',' predecessor so
-						// a `GROUP BY a, b` comma is never a table separator.
-						// A keyword that ARRIVED in FROM position (inPos) is
-						// being used as a non-reserved UNQUOTED table name —
-						// MySQL allows `FROM offset o, t2`, where `offset` is a
-						// relation, not the OFFSET clause. It is consumed as a
-						// relation here, so it must NOT also close the region and
-						// orphan the following comma-joined relation (Loc=-1).
-						// Likewise an alias-capable keyword filling an alias slot.
-						// Only a closer NOT in relation position and NOT filling
-						// an alias slot ends the region.
-						if !inPos {
-							if isFromOpener(u) {
-								inFrom = true
-							} else if isFromCloser(u) && (!curAlias || !isAliasCapableCloser(u)) {
-								inFrom = false
-							}
-						}
-						// Reopen the alias slot for the NEXT token: after a
-						// relation in FROM position, or after an `AS` that itself
-						// sat in an alias slot (`relation AS <alias>`).
-						if inPos || (curAlias && u == "AS") {
-							aliasSlot = true
-						}
-					}
-				} else {
-					// A quoted identifier is never a keyword: keep its
-					// content out of `prev` so a relation named e.g.
-					// `FROM` cannot act as the FROM keyword for the next
-					// token, and it never opens/closes the FROM region. Its
-					// FROM-position status still flows through
-					// prevIdentInFrom for a following qualified name.
-					prev = quotedIdentPrev
-					// A quoted relation may still take an alias next.
-					if inPos {
-						aliasSlot = true
-					}
-				}
-				prevIdentInFrom = inPos
-				if match {
-					return tok.Start
-				}
-			default:
-				// Punctuation (',', '.', operators) never fills an alias
-				// slot; the next relation after a ',' opens a fresh one.
-				aliasSlot = false
-				if tok.Text == "." {
-					dotQualifierInFrom = prevIdentInFrom
-				}
-				prev = tok.Text
-				prevIdentInFrom = false
-			}
-		}
-	}
-
-	for i := range rels {
-		if rels[i].Table == "" {
-			continue
-		}
-		rels[i].Loc = scanFor(rels[i].Table)
-	}
-}
-
-// quotedIdentPrev is the `prev` sentinel recorded after a backquoted
-// identifier: a non-keyword, non-punctuation marker so quoted content can
-// never be read as a FROM-introducing token.
-const quotedIdentPrev = "\x00quoted"
-
-// setOpParenPrev is the neutral `prev` sentinel recorded for a
-// transparent set-operation operand paren (locateRelationsIn): like
-// selectOptionPrev it neither opens the FROM region nor introduces the
-// following token as a relation.
-const setOpParenPrev = "\x00setop("
-
-// selectOptionPrev is the neutral `prev` sentinel recorded for a
-// STRAIGHT_JOIN seen in SELECT-modifier position (like
-// SQL_CALC_FOUND_ROWS). It is a non-keyword, non-punctuation marker so
-// that occurrence neither opens the FROM region nor acts as a
-// relation-introducing predecessor for the following token.
-const selectOptionPrev = "\x00option"
-
-// keywordPred reports whether prev is a keyword that directly introduces
-// a relation name, valid anywhere (these keywords only appear as FROM
-// openers at statement depth; nested occurrences are skipped whole).
-// '.' is deliberately excluded: a qualified name's '.' is handled with a
-// qualifier-in-FROM check so a `x.y` column reference is not mistaken for
-// a relation. ','/'(' are excluded here — they are structural predecessors
-// gated on FROM context by the caller.
-func keywordPred(prev string) bool {
-	switch prev {
-	case "FROM", "JOIN", "STRAIGHT_JOIN", "INTO", "UPDATE":
-		return true
-	}
-	return false
-}
-
-// tableFactorStart reports whether prev marks the start of a table factor,
-// where a '(' opens a parenthesized table-references group (transparent)
-// rather than an expression or index hint (opaque).
-func tableFactorStart(prev string) bool {
-	switch prev {
-	case "FROM", "JOIN", "STRAIGHT_JOIN", "INTO", "UPDATE", ",", "(":
-		return true
-	}
-	return false
-}
-
-// isFromOpener reports whether the uppercased keyword opens a FROM/JOIN
-// table-reference region.
-func isFromOpener(u string) bool {
-	switch u {
-	case "FROM", "JOIN", "STRAIGHT_JOIN", "INTO", "UPDATE":
-		return true
-	}
-	return false
-}
-
-// isFromCloser reports whether the uppercased keyword ends the FROM/JOIN
-// region at statement depth (the following ','/'(' are no longer
-// structural). ON/USING are deliberately NOT closers: a comma after a
-// join condition resumes the table-reference list (a cross join), and ON
-// parens are already opaque because ON is not a table-factor start.
-func isFromCloser(u string) bool {
-	switch u {
-	case "WHERE", "GROUP", "HAVING", "ORDER", "LIMIT", "OFFSET",
-		"WINDOW", "UNION", "EXCEPT", "INTERSECT", "FOR", "LOCK",
-		"SET", "VALUES", "PROCEDURE":
-		return true
-	}
-	return false
-}
-
-// isAliasCapableCloser reports whether a FROM-region closer keyword is
-// ALSO a non-reserved MySQL keyword, hence a legal bare table alias. Only
-// such a keyword may fill an alias slot; when it does it is the alias, not
-// the clause, so it must NOT close the region (`FROM t1 offset, t2`).
-// Among the closer set only OFFSET is non-reserved — WHERE/GROUP/HAVING/
-// ORDER/LIMIT/WINDOW/UNION/EXCEPT/INTERSECT/FOR/LOCK/SET/VALUES/PROCEDURE
-// are all reserved and so can never stand as a bare alias (they still
-// close even directly after a relation, e.g. `FROM offset GROUP BY …`).
-func isAliasCapableCloser(u string) bool {
-	return u == "OFFSET"
 }
 
 // ColumnRefs walks the statement collecting every column reference,

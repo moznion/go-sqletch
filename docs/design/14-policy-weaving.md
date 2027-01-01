@@ -344,7 +344,7 @@ When the owner of the located `ON` is not certain, the weaver refuses
 | the occurrence is the left operand of a `CROSS JOIN`: `a FULL JOIN o CROSS JOIN b ON p` | on PostgreSQL `CROSS JOIN` has no `ON`, so `p` belongs to the earlier join. MySQL and SQLite accept `CROSS JOIN … ON`; one rule covers every dialect |
 | the occurrence is the right operand of a `NATURAL` join: `a NATURAL LEFT JOIN o JOIN b ON p` | the `NATURAL` join is complete and is the left operand of the join that owns `p` |
 | SQLite: the occurrence is the right operand of an outer join without an `ON`: `a LEFT JOIN o JOIN b ON p` | SQLite's join chain is left-associative and every qualification is optional (`dialect.TrailingJoinQual`), so `p` belongs to the `JOIN` |
-| the text and the frontend report different outer joins for the occurrence | the location is not this occurrence's: TiDB rewrites `x JOIN (o RIGHT JOIN o2 ON p) JOIN …` to a `LEFT JOIN` with swapped operands |
+| the text and the frontend report different outer joins for the occurrence | the two do not describe the same join: TiDB rewrites `x JOIN (o RIGHT JOIN o2 ON p) JOIN …` to a `LEFT JOIN` with swapped operands |
 | the end of the `ON` text cannot be read: `ON o.x = match LEFT JOIN …` | a bare column spelled like an operator hides the next join keyword |
 | the `ON` text goes on after a construct: `ON p @if-present(f) JOIN … @endif OR q` | with the guard off, `q` belongs to the same `ON`, and the `OR` would escape the conjunct. The scanner refuses the layout as well (01 §5, `SQLETCH008`); the weaver does not rely on that |
 
@@ -1283,6 +1283,36 @@ to its lexer and is never a bracket here.
 Pinned by `bracket_nesting_test.go` and, on real servers,
 `TestPolicyWeaveNoLeak_Brackets_Postgres` and
 `TestPolicyWeaveNoLeak_Braces_MySQL`.
+
+### 11.40 Relation locations on MySQL
+
+A null-extended occurrence is scoped in the `ON` that the weaver finds
+from the occurrence's place in the text. The TiDB parser gives relations
+no offsets, so the MySQL facade reads them from the token stream
+(`mysql/locate.go`). A location at another word spelled like the table
+would put the conjunct into an `ON` that does not scope the table, and
+Enforce, which starts from the same location, would credit it. So the
+facade assigns locations only when two readings agree:
+
+1. The text is read as MySQL's `table_references`: table names with
+   qualifier and alias, derived tables, groups, the ODBC join
+   `{ OJ … }`, and after a name its partitions and index hints. A word
+   that is part of a name (`m.from`, `group.id`, `@from`) or quoted is no
+   keyword. A derived table can start with further parentheses
+   (`((SELECT …) UNION …) AS d`) and is skipped whole.
+2. The result must hold the same table references as the tree: as many of
+   them, each with the same qualifier, name and alias. The order is the
+   same too, except below a parenthesized `RIGHT JOIN` that TiDB turned
+   into a `LEFT JOIN` with swapped operands; there each relation is
+   matched by its qualifier, name and alias, which must be unique.
+
+When they do not agree, no relation of the statement has a location. The
+weaver then refuses a null-extended occurrence (`SQLETCH125`), Enforce
+does not credit one (`SQLETCH124`), and R1 refuses a guarded join.
+
+Pinned by `locate_refs_test.go` (random table references whose writer
+records where each name stands), `mysql_relation_location_test.go` and,
+by execution, the first entries of `hiddenReadsMySQL`.
 
 ## 12. Mandatory acknowledgment (`require_annotation`)
 

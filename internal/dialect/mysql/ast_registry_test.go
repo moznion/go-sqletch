@@ -418,9 +418,6 @@ func fromNodeKinds(n ast.ResultSetNode) []string {
 // syntax a field stands for. locateRelations must find it there.
 type locateCase struct {
 	sql string
-	// lost says what goes wrong when the relation is not located. Such a
-	// case fails once it is.
-	lost string
 	// never says why no SQL sets the field.
 	never string
 }
@@ -442,18 +439,9 @@ var tableFactorFields = map[string][]locateCase{
 	"TableName.IndexHints": {
 		{sql: "SELECT 1 FROM a USE INDEX (later), later"},
 		{sql: "SELECT 1 FROM a USE INDEX FOR JOIN (i), later"},
-		{
-			sql:  "SELECT 1 FROM a USE INDEX FOR JOIN (later), later",
-			lost: "gap: JOIN makes the hint's paren a table group, so an index named like the relation is taken for it",
-		},
-		{
-			sql:  "SELECT 1 FROM a USE INDEX FOR ORDER BY (i), later",
-			lost: "gap: ORDER closes the FROM region; the scanner also reads it as a clause and refuses a construct after it (SQLETCH007)",
-		},
-		{
-			sql:  "SELECT 1 FROM a USE INDEX FOR GROUP BY (i), later",
-			lost: "gap: GROUP closes the FROM region, as ORDER does",
-		},
+		{sql: "SELECT 1 FROM a USE INDEX FOR JOIN (later), later"},
+		{sql: "SELECT 1 FROM a USE INDEX FOR ORDER BY (i), later"},
+		{sql: "SELECT 1 FROM a USE INDEX FOR GROUP BY (i), later"},
 	},
 	"TableName.IsAlias":        {{never: "TiDB's planner sets it, the parser does not"}},
 	"TableName.Name":           {{sql: "SELECT 1 FROM a JOIN later"}},
@@ -493,12 +481,8 @@ func TestASTRegistry_RelationsLocatedBehindEveryTableFactorField(t *testing.T) {
 					loc = r.Loc
 				}
 			}
-			want := strings.LastIndex(tc.sql, "later")
-			switch {
-			case tc.lost == "" && loc != want:
+			if want := strings.LastIndex(tc.sql, "later"); loc != want {
 				t.Errorf("%s: later is located at %d in %q, want %d", field, loc, tc.sql, want)
-			case tc.lost != "" && loc == want:
-				t.Errorf("%s: later is located in %q, but is registered as lost (%s)", field, tc.sql, tc.lost)
 			}
 		}
 	}

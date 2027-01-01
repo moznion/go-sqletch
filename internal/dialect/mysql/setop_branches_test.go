@@ -86,6 +86,11 @@ func TestFrontend_SetOpBranches(t *testing.T) {
 			Deep:     [][]string{{"orders", "users"}, {"archive"}},
 		},
 		{
+			SQL:      "SELECT 1 FROM DUAL UNION SELECT id FROM orders",
+			Branches: [][]string{{}, {"orders"}},
+			Deep:     [][]string{nil, {"orders"}},
+		},
+		{
 			SQL:      "SELECT id FROM orders UNION VALUES ROW(1)",
 			Branches: [][]string{{"orders"}, {}},
 			Deep:     [][]string{{"orders"}, nil},
