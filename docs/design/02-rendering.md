@@ -36,7 +36,11 @@ type Rendering struct {
 - `:name` → `$n`: numbered in first-occurrence order *within this
   rendering*; `ParamsSeq[n-1]` records the name. The rewrite happens
   token-wise using the lexer profile (never regex), so params inside
-  strings/comments are untouched.
+  strings/comments are untouched. Each `@predicate` of a `@filter-tree`
+  numbers its parameters anew, also those that an earlier predicate has:
+  the runtime binds them as separate arguments of separate leaves, and
+  PostgreSQL types each placeholder by itself. `SQLETCH211` then reports
+  two predicates that give one parameter two types.
 
 The set of renderings for v0.1: 1 maximal + (cases−1) per `@choose`
 block (each non-first case substituted into the otherwise-maximal

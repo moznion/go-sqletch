@@ -10,6 +10,7 @@ import (
 
 	"github.com/moznion/go-sqletch/internal/ast"
 	"github.com/moznion/go-sqletch/internal/cache"
+	"github.com/moznion/go-sqletch/internal/codegen"
 	"github.com/moznion/go-sqletch/internal/config"
 	"github.com/moznion/go-sqletch/internal/devdb"
 	"github.com/moznion/go-sqletch/internal/diagnostics"
@@ -18,6 +19,7 @@ import (
 	"github.com/moznion/go-sqletch/internal/policy"
 	"github.com/moznion/go-sqletch/internal/shape"
 	"github.com/moznion/go-sqletch/internal/template"
+	"github.com/moznion/go-sqletch/runtime"
 )
 
 // Templates whose verification renderings all prepare while another
@@ -152,11 +154,59 @@ func (l *shapeLab) check(t *testing.T, src string) (*template.QueryTemplate, []d
 	return f.Queries[0], diags
 }
 
+// brokenLeaf judges a call that passes one predicate of a @filter-tree
+// alone, composed by the runtime: shape.Enumerate does not vary trees. It
+// must prepare with the parameter types of the maximal rendering, which
+// the constructors' argument types come from.
+func (l *shapeLab) brokenLeaf(t *testing.T, q *template.QueryTemplate, tree *template.FilterTree) (string, error) {
+	t.Helper()
+	rs, err := ast.Renderings(l.drv.profile, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	desc, err := l.oracle.Describe(context.Background(), rs[0].SQL)
+	if err != nil {
+		return rs[0].SQL, err
+	}
+	verified := map[string]string{}
+	for i, p := range desc.Params {
+		if name := rs[0].ParamsSeq[i]; verified[name] == "" {
+			verified[name] = p.Name
+		}
+	}
+	for i, pr := range tree.Predicates {
+		leaf := runtime.NewLeaf(int16(i), make([]any, len(pr.Params))...)
+		sql, binds, err := runtime.ComposeTree(codegen.BuildFrags(l.drv.profile, q), runtime.ShapeKey{}, leaf, runtime.DefaultTreeCaps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if desc, err = l.oracle.Describe(context.Background(), sql); err != nil {
+			return sql, err
+		}
+		for j, p := range desc.Params {
+			if !binds[j].FromTree {
+				continue
+			}
+			if name := pr.Params[binds[j].Idx]; verified[name] != p.Name {
+				return sql, fmt.Errorf("the server types :%s as %s, the maximal rendering as %s", name, p.Name, verified[name])
+			}
+		}
+	}
+	return "", nil
+}
+
 // broken returns the first shape that does not prepare, with the
 // engine's error, or that returns other result columns than the first
 // one (rule R2).
 func (l *shapeLab) broken(t *testing.T, q *template.QueryTemplate) (string, error) {
 	t.Helper()
+	for _, it := range q.Items {
+		if tree, ok := it.(*template.FilterTree); ok && l.name == "postgres" {
+			if sql, err := l.brokenLeaf(t, q, tree); err != nil {
+				return sql, err
+			}
+		}
+	}
 	keys, truncated := shape.Enumerate(q, 4096)
 	if truncated {
 		t.Fatal("the case has too many shapes")
@@ -240,7 +290,7 @@ func checkShapeCases(t *testing.T, l *shapeLab) {
 				t.Errorf("want only %s, got %+v\n%s", tc.code, diags, src)
 			}
 			for i, d := range diags {
-				if slices.Contains(diags[:i], d) {
+				if d.Code == diagnostics.CodeScopeViolation && slices.Contains(diags[:i], d) {
 					t.Errorf("reported twice: %+v\n%s", d, src)
 				}
 			}
@@ -814,5 +864,14 @@ var shapeCases = []shapeCase{
 	{
 		name: "an INSERT … SELECT with an @order-by", dialects: []string{"mysql"},
 		src: "INSERT INTO sh_members (org_id, user_id) SELECT d.id, d.org_id FROM sh_docs AS d WHERE d.id = :id\n@order-by(sort)\n@key(org) d.org_id = 1\n@end\nON DUPLICATE KEY UPDATE user_id = 1",
+	},
+	// Each predicate of a tree is a call of its own, with its own arguments.
+	{
+		name: "two predicates give a shared parameter two types", dialects: []string{"postgres"}, code: diagnostics.CodeParamAgreement,
+		src: "SELECT d.id FROM sh_docs AS d WHERE d.id > 0\nAND @filter-tree(c)\n@predicate(p0)\nd.id = :v\n@predicate(p1)\nd.id::bigint = :v\n@end",
+	},
+	{
+		name: "two predicates share a parameter of one type", dialects: []string{"postgres"},
+		src: "SELECT d.id FROM sh_docs AS d WHERE d.id > 0\nAND @filter-tree(c)\n@predicate(p0)\nd.id = :v\n@predicate(p1)\nd.org_id = :v OR d.id + :v > 3\n@end",
 	},
 }

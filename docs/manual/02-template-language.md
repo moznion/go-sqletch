@@ -1170,6 +1170,10 @@ no-setup version (`go run .`), and `examples/postgres/`,
 - Predicates have an empty guard set (rule R3).
 - The same predicate may appear several times in one tree with
   independent bindings; placeholders are numbered per occurrence.
+- A parameter that two predicates use is an argument of each of them.
+  On PostgreSQL each use must decide the type by itself, and both must
+  agree (`SQLETCH201`, `SQLETCH211`): write `:at::timestamptz` in both, or
+  use two names.
 - The runtime enforces tree caps — default 32 nodes, depth 8,
   configurable via `filter_tree_caps` in `sqletch.yaml` and baked into
   the generated code. Exceeding them returns `runtime.ErrTreeTooLarge`,
