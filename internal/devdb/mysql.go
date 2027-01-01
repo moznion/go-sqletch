@@ -1,6 +1,7 @@
 package devdb
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -184,6 +185,14 @@ func splitStatements(input string) []string {
 	var out []string
 	pos, start := 0, 0
 	for {
+		if mysqldialect.TiDBCommentAt(src, pos) {
+			// Refused in a template, but the server that runs the schema
+			// skips it like any other comment.
+			if end := bytes.Index(src[pos:], []byte("*/")); end >= 0 {
+				pos += end + len("*/")
+				continue
+			}
+		}
 		tok, err := profile.NextToken(src, pos)
 		if err != nil || tok.Kind == dialect.KindEOF {
 			break

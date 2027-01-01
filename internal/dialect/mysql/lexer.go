@@ -6,6 +6,7 @@
 package mysql
 
 import (
+	"bytes"
 	"fmt"
 
 	"github.com/moznion/go-sqletch/internal/dialect"
@@ -87,6 +88,12 @@ func dashDashAt(src []byte, i int) bool {
 		(i+2 >= len(src) || dashDashOpens(src[i+2]) || dashDashDisputed(src[i+2]))
 }
 
+// TiDBCommentAt reports whether a TiDB feature comment `/*T! … */` starts
+// at src[i].
+func TiDBCommentAt(src []byte, i int) bool {
+	return bytes.HasPrefix(src[i:], []byte("/*T!"))
+}
+
 // lineCommentEnd returns the end of a line comment whose body starts at
 // i: the next '\n' (excluded) or end of input.
 func lineCommentEnd(src []byte, i int) int {
@@ -166,6 +173,13 @@ func (Profile) NextToken(src []byte, pos int) (dialect.Token, error) {
 		if pos+2 < len(src) && src[pos+2] == '!' {
 			return dialect.Token{}, &dialect.LexError{Pos: pos,
 				Msg: "MySQL executable comment /*! ... */ is not supported: the server strips the markers and executes the content, so placeholders inside it are invisible to sqletch; move the SQL out of the comment (drop the /*! and */), or gate the version outside the template"}
+		}
+		// `/*T! ... */`, with or without a feature list, is the opposite: a
+		// comment to the server and live SQL to the TiDB parser, whose tree
+		// would then describe another statement than the one that runs.
+		if TiDBCommentAt(src, pos) {
+			return dialect.Token{}, &dialect.LexError{Pos: pos,
+				Msg: "TiDB comment /*T! ... */ is not supported: the MySQL server skips its content, but the parser that sqletch checks the query with reads it as SQL; remove the T! or the whole comment"}
 		}
 		// MySQL block comments do NOT nest: the first */ closes.
 		i := pos + 2

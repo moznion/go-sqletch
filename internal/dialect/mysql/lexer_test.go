@@ -220,6 +220,40 @@ func TestLexer_Unterminated(t *testing.T) {
 	}
 }
 
+// A TiDB comment is a comment to the server and SQL to the parser, so the
+// profile refuses it wherever it can stand. Neither engine gives the
+// neighbouring spellings a meaning.
+func TestLexer_RefusesTiDBComment(t *testing.T) {
+	for _, src := range []string{
+		"SELECT 1 /*T! WHERE ' */ UNION ALL SELECT 2 /* ' */",
+		"SELECT 1 /*T![clustered_index] + 1 */",
+		"SELECT 1 /*T![no_such_feature] + 1 */",
+		"SELECT 1+/*T!1*/",
+		"/*T!",
+	} {
+		pos := 0
+		var err error
+		for err == nil && pos < len(src) {
+			var tok dialect.Token
+			tok, err = Profile{}.NextToken([]byte(src), pos)
+			pos = tok.End
+		}
+		le, ok := err.(*dialect.LexError)
+		if !ok || !strings.Contains(le.Msg, "TiDB comment") || le.Pos != strings.Index(src, "/*T!") {
+			t.Errorf("%q: want a refusal of the TiDB comment at its start, got %v", src, err)
+		}
+	}
+	for _, c := range []string{"/*T x */", "/*t! x */", "/* T! x */", "/*M! x */", "/*T*/", "/*+ x */"} {
+		sql := "SELECT 1 " + c + " + 1"
+		if got := lexAll(t, sql); len(got) < 4 {
+			t.Errorf("%q lexes as %+v", sql, got)
+		}
+		if _, err := (Frontend{}).Parse("SELECT 1 " + c[:len(c)-2] + "' */ + 1"); err != nil {
+			t.Errorf("the parser does not skip %s: %v", c, err)
+		}
+	}
+}
+
 // TestLexer_RefusesExecutableComment pins the fail-closed handling of
 // MySQL's /*! ... */ (and /*!NNNNN ... */) executable comments. The
 // server STRIPS the markers and executes the content, so a `?`/`:param`
