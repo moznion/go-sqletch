@@ -1,6 +1,7 @@
 package mysql
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -48,20 +49,28 @@ func (Frontend) Parse(sql string) (dialect.Tree, error) {
 // path, for one — and the parser's lexer folds such literals during
 // scanning, so the panic is reachable from ANY parse of adversarial
 // input. It must surface as an ordinary parse error, never a crash.
+//
+// It is the one call of the parser.
 func parseSQL(sql string) (stmts []ast.StmtNode, err error) {
+	if err := dialect.CheckParseDepth(Profile{}, sql); err != nil {
+		return nil, err
+	}
 	defer func() {
 		if r := recover(); r != nil {
 			stmts = nil
 			err = fmt.Errorf("parser panic: %v", r)
 		}
 	}()
-	stmts, _, err = parser.New().ParseSQL(sql)
+	stmts, _, err = parser.New().ParseSQL(sql) //nolint:forbidigo // behind CheckParseDepth
 	return stmts, err
 }
 
 var lineColRe = regexp.MustCompile(`line (\d+) column (\d+)`)
 
 func toParseError(sql string, err error) error {
+	if pe, ok := errors.AsType[*dialect.ParseError](err); ok {
+		return pe
+	}
 	msg := err.Error()
 	pos := 0
 	if m := lineColRe.FindStringSubmatch(msg); m != nil {

@@ -580,6 +580,7 @@ every pull request.
 | The module-root package imports neither go-optional nor `encoding/json` | depguard `root-package` |
 | No Unicode case folding or classification (`strings.ToLower`, `strings.EqualFold`, `unicode.IsSpace`, …) and no `strings.Fields` outside generated-identifier naming in `internal/codegen` | forbidigo |
 | Codegen resolves types through `queryGen.resolveType` | forbidigo |
+| Each dialect's SQL parser is called in one place, behind `dialect.CheckParseDepth` | forbidigo |
 | A loop over a map does not decide an output | `tools/maporder` |
 
 The depguard and forbidigo rules are in `.golangci.yml`; the map-order

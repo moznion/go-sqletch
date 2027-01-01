@@ -118,6 +118,10 @@ linters:
         - pattern: ^.*\.GoType$
           pkg: ^github\.com/moznion/go-sqletch/internal/dialect$
           msg: "codegen resolves types through queryGen.resolveType (static TypeMap, then enum)"
+        # design 02 §3: a deep tree overflows a parser's stack.
+        - pattern: ^.*\.(Parse|ParseToJSON|ParseSQL|ParseOneStmt|NewParser|ParseExprString)$
+          pkg: ^github\.com/(pganalyze/pg_query_go/v6|pingcap/tidb/pkg/parser|rqlite/sql)$
+          msg: "parse SQL through the one function of the dialect's frontend that calls dialect.CheckParseDepth first"
   exclusions:
     rules:
       - path: _test\.go

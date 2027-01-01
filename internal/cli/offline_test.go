@@ -347,3 +347,25 @@ func warmCache(t *testing.T, cfg config.Config, relPath, entries string) {
 		}
 	}
 }
+
+// The language server reads what the editor holds, so text that no parser
+// has the stack for must be a diagnostic like any other.
+func TestOfflineChecker_DeepSQL(t *testing.T) {
+	for _, dialectName := range []string{"postgres", "mysql", "sqlite"} {
+		const head = "-- name: Q :many\nSELECT id FROM t WHERE id = 1"
+		cfg := writeOfflineProject(t, map[string]string{
+			"sqletch.yaml":  strings.Replace(offlineYAML, "dialect: postgres", "dialect: "+dialectName, 1),
+			"queries/q.sql": head + strings.Repeat("+1", 20_000) + "\n",
+			"queries/p.sql": "-- name: P :many\nSELECT id FROM t;\n",
+		})
+		res, err := NewOfflineChecker(cfg).Check(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := res.Diags[filepath.Join(cfg.Dir, "queries", "q.sql")]
+		if len(got) != 1 || got[0].Code != diagnostics.CodeRenderingParse ||
+			!strings.Contains(got[0].Message, "nests too deeply") || got[0].Span.Start < len(head) {
+			t.Errorf("%s: want one %s behind the text that is not too deep, got %.600v", dialectName, diagnostics.CodeRenderingParse, res.Diags)
+		}
+	}
+}

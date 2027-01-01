@@ -132,6 +132,18 @@ Deliberately narrow: P3 consumes exactly this; extending the facade is
 a compile-visible act, keeping the "nothing outside dialect/postgres
 imports pg_query" rule honest.
 
+Each driver calls its parser in one function, and only after
+`dialect.CheckParseDepth`. The parsers, and the code that walks their
+trees, recurse per nested node, and a stack overflow ends the process:
+neither libpg_query's C stack nor a Go stack can be recovered, so the
+language server would die with the text still in the editor. The check
+bounds the height of the tree from the tokens alone: an item of a
+comma-separated list is at most as high as its tokens plus the highest
+bracket in it, and set operations nest across items. More than 10,000 is
+an ordinary parse error (`SQLETCH100`). libpg_query overflows an 8 MB
+stack from about 20,000 nested operators on, each of which has one token or
+more. Lists of any length stay legal.
+
 pg_query gives start locations only. We do **not** compute node end
 offsets; every check that would need extents is instead formulated as
 a probe (§4) or a location-membership test ("is this location inside

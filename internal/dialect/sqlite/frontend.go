@@ -20,6 +20,9 @@ type Frontend struct{}
 var _ dialect.Frontend = Frontend{}
 
 func (Frontend) Parse(sqlText string) (dialect.Tree, error) {
+	if err := dialect.CheckParseDepth(Profile{}, sqlText); err != nil {
+		return nil, err
+	}
 	// This facade does not model RIGHT/FULL JOIN: joinType would report
 	// INNER and the analyzer would miss the null-extension of the left
 	// side — narrowing a NOT NULL column that the engine can return NULL
@@ -38,7 +41,7 @@ func (Frontend) Parse(sqlText string) (dialect.Tree, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := rsql.NewParser(strings.NewReader(parseText))
+	p := rsql.NewParser(strings.NewReader(parseText)) //nolint:forbidigo // behind CheckParseDepth
 	stmts, err := p.ParseStatements()
 	if err != nil {
 		return nil, toParseError(err, r2b)
