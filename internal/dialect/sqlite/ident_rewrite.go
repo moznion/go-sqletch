@@ -29,7 +29,9 @@ import (
 //     range loop do (an invalid byte is one RuneError rune). A word
 //     whose rewrite is an rqlite keyword (`current$date` ->
 //     CURRENT_DATE, a value function, not a column) is refused: the
-//     rewrite would change the statement's meaning.
+//     rewrite would change the statement's meaning. U+FEFF between
+//     tokens, which is white space to the engine and a letter to
+//     rqlite, becomes one blank the same way.
 //  2. restoreIdents walks the WHOLE parsed AST by reflection (no
 //     hand-written walker, so no node kind can be missed) and resets
 //     the Name of every unquoted *rsql.Ident that spans exactly a
@@ -48,9 +50,10 @@ import (
 type rewrittenWord struct{ start, end, runes int }
 
 // rewriteIdents returns sqlText with `$` and every non-ASCII rune
-// replaced by `_` inside unquoted identifiers, plus the rewritten words.
-// words is empty when nothing was rewritten (or the profile cannot lex
-// the text — the parse then reports the error on the original).
+// replaced by `_` inside unquoted identifiers and U+FEFF by a blank
+// between tokens, plus the rewritten words.
+// Text the profile cannot lex is left as it is from there on: the parse
+// then reports the error.
 func rewriteIdents(sqlText string) (string, []rewrittenWord, error) {
 	src := []byte(sqlText)
 	var words []rewrittenWord
@@ -63,6 +66,12 @@ func rewriteIdents(sqlText string) (string, []rewrittenWord, error) {
 			break
 		}
 		pos = tok.End
+		if tok.Kind == dialect.KindWhitespace && strings.Contains(tok.Text, byteOrderMark) {
+			out.WriteString(sqlText[copied:tok.Start])
+			out.WriteString(strings.ReplaceAll(tok.Text, byteOrderMark, " "))
+			copied = tok.End
+			continue
+		}
 		if tok.Kind != dialect.KindIdent || !needsRewrite(tok.Text) {
 			continue
 		}
@@ -88,7 +97,7 @@ func rewriteIdents(sqlText string) (string, []rewrittenWord, error) {
 		copied = tok.End
 		words = append(words, rewrittenWord{start: tok.Start, end: tok.End, runes: runes})
 	}
-	if len(words) == 0 {
+	if copied == 0 {
 		return sqlText, nil, nil
 	}
 	out.WriteString(sqlText[copied:])
