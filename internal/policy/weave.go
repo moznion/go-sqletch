@@ -1239,6 +1239,10 @@ func boundName(r dialect.RelRef) string {
 // nestedDMLVerb spells a nested DML for diagnostics.
 func nestedDMLVerb(d dialect.NestedDML) string {
 	switch {
+	case d.Merge && d.Kind == dialect.StmtUpdate:
+		return "MERGE … THEN UPDATE"
+	case d.Merge && d.Kind == dialect.StmtDelete:
+		return "MERGE … THEN DELETE"
 	case d.Kind == dialect.StmtUpdate:
 		return "UPDATE"
 	case d.Kind == dialect.StmtDelete:

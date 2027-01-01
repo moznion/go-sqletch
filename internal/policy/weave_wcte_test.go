@@ -63,6 +63,16 @@ var wcteRefusals = []struct {
 		src:   "-- name: Q :exec\nWITH u AS (UPDATE posts SET title = :title WHERE id = :id RETURNING id) DELETE FROM drafts WHERE post_id IN (SELECT id FROM u)\n",
 		kinds: []dialect.StmtKind{dialect.StmtUpdate},
 	},
+	{
+		name:  "MERGE wCTE that updates, under SELECT, applies_to [update, delete]",
+		src:   "-- name: Q :many\nWITH m AS (MERGE INTO posts AS p USING incoming AS i ON p.id = i.id AND i.batch = :batch WHEN MATCHED THEN UPDATE SET title = i.title RETURNING p.id) SELECT id FROM m\n",
+		kinds: []dialect.StmtKind{dialect.StmtUpdate, dialect.StmtDelete},
+	},
+	{
+		name:  "MERGE wCTE whose second action deletes, under INSERT, applies_to [delete]",
+		src:   "-- name: Q :exec\nWITH m AS (MERGE INTO posts AS p USING incoming AS i ON p.id = i.id WHEN MATCHED AND i.keep THEN UPDATE SET title = i.title WHEN MATCHED THEN DELETE RETURNING p.id) INSERT INTO audit (post_id) SELECT id FROM m\n",
+		kinds: []dialect.StmtKind{dialect.StmtDelete},
+	},
 }
 
 func TestWeaveWCTE_CoveredNestedDMLRefused(t *testing.T) {
@@ -136,6 +146,21 @@ func TestWCTE_UncoveredOrUndesignatedUnaffected(t *testing.T) {
 			name:  "nested DO NOTHING upsert",
 			src:   "-- name: Q :many\nWITH i AS (INSERT INTO posts (id) VALUES (:id) ON CONFLICT (id) DO NOTHING RETURNING id) SELECT id FROM i\n",
 			kinds: []dialect.StmtKind{dialect.StmtUpdate},
+		},
+		{
+			name:  "nested MERGE that only inserts",
+			src:   "-- name: Q :many\nWITH m AS (MERGE INTO posts AS p USING incoming AS i ON p.id = i.id WHEN NOT MATCHED THEN INSERT (id) VALUES (i.id) RETURNING p.id) SELECT id FROM m\n",
+			kinds: []dialect.StmtKind{dialect.StmtUpdate, dialect.StmtDelete},
+		},
+		{
+			name:  "nested MERGE whose action is not covered",
+			src:   "-- name: Q :many\nWITH m AS (MERGE INTO posts AS p USING incoming AS i ON p.id = i.id WHEN MATCHED THEN DELETE RETURNING p.id) SELECT id FROM m\n",
+			kinds: []dialect.StmtKind{dialect.StmtUpdate},
+		},
+		{
+			name:  "nested MERGE into a non-designated table",
+			src:   "-- name: Q :many\nWITH m AS (MERGE INTO drafts AS p USING posts AS i ON p.id = i.id WHEN MATCHED THEN DELETE RETURNING p.id) SELECT id FROM m\n",
+			kinds: []dialect.StmtKind{dialect.StmtUpdate, dialect.StmtDelete},
 		},
 		{
 			name:  "nested plain INSERT",

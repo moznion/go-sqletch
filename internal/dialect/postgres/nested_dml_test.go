@@ -44,6 +44,21 @@ func TestNestedDML(t *testing.T) {
 		{"wcte inside a subquery's own WITH is still found",
 			"SELECT * FROM (WITH d AS (DELETE FROM posts RETURNING id) SELECT id FROM d) x",
 			[]kt{{dialect.StmtDelete, "posts", false}}},
+		{"merge that updates and deletes, one entry per kind",
+			"WITH m AS (MERGE INTO posts AS p USING src AS s ON p.id = s.id WHEN MATCHED AND s.gone THEN DELETE WHEN MATCHED AND s.v IS NULL THEN UPDATE SET v = 0 WHEN MATCHED THEN UPDATE SET v = s.v WHEN NOT MATCHED THEN INSERT (id) VALUES (s.id) RETURNING p.id) SELECT id FROM m",
+			[]kt{{dialect.StmtDelete, "posts", false}, {dialect.StmtUpdate, "posts", false}, {dialect.StmtInsert, "posts", false}}},
+		{"merge that only inserts",
+			"WITH m AS (MERGE INTO posts AS p USING src AS s ON p.id = s.id WHEN NOT MATCHED THEN INSERT (id) VALUES (s.id) RETURNING p.id) SELECT id FROM m",
+			[]kt{{dialect.StmtInsert, "posts", false}}},
+		{"merge that does nothing",
+			"WITH m AS (MERGE INTO posts AS p USING src AS s ON p.id = s.id WHEN MATCHED THEN DO NOTHING RETURNING p.id) SELECT id FROM m",
+			nil},
+		{"wcte inside a merge's source",
+			"WITH m AS (MERGE INTO drafts AS p USING (WITH d AS (DELETE FROM posts RETURNING id) SELECT id FROM d) AS s ON p.id = s.id WHEN NOT MATCHED THEN DO NOTHING RETURNING p.id) SELECT id FROM m",
+			[]kt{{dialect.StmtDelete, "posts", false}}},
+		{"merge not matched by source deletes",
+			"WITH m AS (MERGE INTO posts AS p USING src AS s ON p.id = s.id WHEN NOT MATCHED BY SOURCE THEN DELETE RETURNING p.id) SELECT id FROM m",
+			[]kt{{dialect.StmtDelete, "posts", false}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
