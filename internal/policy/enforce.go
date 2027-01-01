@@ -97,8 +97,9 @@ func EnforceWithRelations(profile dialect.LexerProfile, fe dialect.Frontend, pol
 	readsVersion := dialect.ViewReadsVersion(profile)
 	over, overNested := overreadDeep(profile, fe, q, deep)
 	nested := append(tree.NestedDML(), overNested...)
+	joined := func(t *cache.Table) bool { return contentJoined(profile, tree, maxR, rels, deep, over, t) }
 	applies := func(p *Policy) bool {
-		if _, ok := viewReadFor(p, may, relationsVersion, readsVersion, rel, kind, rels, deep, over, conflict, nested); ok {
+		if _, ok := viewReadFor(p, may, relationsVersion, readsVersion, rel, kind, rels, deep, over, conflict, nested, joined); ok {
 			return true
 		}
 		return analyzeApplicability(p, may, kind, rels, deep, conflict, nested).active || len(designatedOverread(p, may, over, kind)) > 0
@@ -182,7 +183,7 @@ func EnforceWithRelations(profile dialect.LexerProfile, fe dialect.Frontend, pol
 		if _, ok := optOutFor(q, p.Name); ok {
 			continue
 		}
-		if vr, ok := viewReadFor(p, may, relationsVersion, readsVersion, rel, kind, rels, deep, over, conflict, nested); ok {
+		if vr, ok := viewReadFor(p, may, relationsVersion, readsVersion, rel, kind, rels, deep, over, conflict, nested, joined); ok {
 			d := diagnostics.Errorf(diagnostics.CodePolicyViewRead, q.HeaderSpan,
 				"query reads view %q, which reads policy-designated table %q: policy %q cannot scope a read through a view",
 				vr.view, vr.table, p.Name)
@@ -228,6 +229,10 @@ func EnforceWithRelations(profile dialect.LexerProfile, fe dialect.Frontend, pol
 					d = mergeRead(d, vr, name, what, p.Name)
 				}
 				diags = append(diags, d)
+				continue
+			}
+			if vr.virtual {
+				diags = append(diags, virtualRead(q, vr, p.Name))
 				continue
 			}
 			if vr.unknown {
@@ -421,6 +426,11 @@ func onScanFor(profile dialect.LexerProfile, q *template.QueryTemplate, maxR ast
 type viewRead struct {
 	view, table       string
 	unknown, outdated bool
+	// virtual: view names no view but a table that returns rows of other
+	// relations by its definition (design 14 §11.52). content is its
+	// record, if each of its rows is the row of one table.
+	virtual bool
+	content *cache.ContentRowid
 	// The remaining kinds are about inheritance (design 14 §17). When
 	// throughView is false, view names a table, not a view.
 	// child: view inherits from the designated table. parent: the
@@ -475,6 +485,24 @@ func mergeColumnsDiag(q *template.QueryTemplate, vr viewRead, name, what, pol st
 		"query reads %s, a MERGE table: MySQL maps its columns to its members' by position, and %s, so a condition of policy %q on it can select rows of the member that the policy excludes",
 		what, vr.columns, pol).
 		WithHint("give %q the columns of every member in the same order, with the same names, types and collations (all in this database), read the members instead, or opt out with `-- @policy-optout: %s (reason)`", name, pol)
+}
+
+// virtualRead is the refusal of a read of a virtual table, or of a table
+// that one keeps its data in.
+func virtualRead(q *template.QueryTemplate, vr viewRead, pol string) diagnostics.Diagnostic {
+	if vr.unknown {
+		return diagnostics.Errorf(diagnostics.CodePolicyViewRead, q.HeaderSpan,
+			"query reads %q, and its CREATE VIRTUAL TABLE statement does not say which relations it reads: policy %q cannot rule out a designated table behind it",
+			vr.view, pol).
+			WithHint("sqletch reads the statements of `fts5` and `fts5vocab`: write every option with its full name (`content=`) and no comment; or add %q to the policy's `tables:`, or opt out with `-- @policy-optout: %s (reason)`", vr.view, pol)
+	}
+	d := diagnostics.Errorf(diagnostics.CodePolicyViewRead, q.HeaderSpan,
+		"query reads %q, which returns data of policy-designated table %q: policy %q cannot scope a read through it",
+		vr.view, vr.table, pol)
+	if vr.content != nil {
+		return d.WithHint("join the designated table by rowid, in a SELECT without an outer join, subquery or CTE: `FROM %[1]s JOIN %[2]s ON %[2]s.%[3]s = %[1]s.rowid`; or add %[1]q to the policy's `tables:` (it must expose the columns the predicate names), or opt out with `-- @policy-optout: %[4]s (reason)`", vr.view, vr.table, vr.content.Columns[0], pol)
+	}
+	return d.WithHint("read %q directly, or opt out with `-- @policy-optout: %s (reason)`", vr.table, pol)
 }
 
 // CatalogRelations is what the catalog check reads of one snapshot,
@@ -574,9 +602,12 @@ func (rel *CatalogRelations) Catalog() *cache.Catalog {
 // (overreadDeep): a view read only there is a read too. A name is
 // matched to every catalog view sharing its "may" key, whatever its
 // schema, and a CTE of the same name does not hide the view: both err
-// towards refusing.
+// towards refusing. A table that returns rows of other relations by its
+// definition is judged like a view, unless joined says that the query
+// reads only those of its rows that the policy scopes.
 func viewReadFor(p *Policy, may func(string) string, relationsVersion, readsVersion int, rel *CatalogRelations, kind dialect.StmtKind,
-	rels []topRel, deep []dialect.TableRef, over map[string]bool, conflict conflictArm, nested []dialect.NestedDML) (viewRead, bool) {
+	rels []topRel, deep []dialect.TableRef, over map[string]bool, conflict conflictArm, nested []dialect.NestedDML,
+	joined func(*cache.Table) bool) (viewRead, bool) {
 
 	if rel == nil {
 		return viewRead{}, false
@@ -676,6 +707,17 @@ func viewReadFor(p *Policy, may func(string) string, relationsVersion, readsVers
 				continue
 			}
 			v := c.tbl
+			if v != nil && !v.IsView && v.ReadsUnknown {
+				return viewRead{view: v.Name, unknown: true, virtual: true}, true
+			}
+			if v != nil && !v.IsView {
+				for _, r := range v.Reads {
+					scoped := v.ContentRowid != nil && v.ContentRowid.Table == r && joined(v)
+					if p.designates(may, r.Name) && !scoped {
+						return viewRead{view: v.Name, table: r.Name, virtual: true, content: v.ContentRowid}, true
+					}
+				}
+			}
 			if v == nil || !v.IsView {
 				if vr, ok := shares(c.name); ok {
 					return vr, true

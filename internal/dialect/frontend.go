@@ -568,6 +568,18 @@ type ParseError struct {
 
 func (e *ParseError) Error() string { return fmt.Sprintf("parse error at %d: %s", e.Pos, e.Msg) }
 
+// ColumnEquality is a condition `a.x = b.y` between two qualified columns.
+type ColumnEquality struct{ Left, Right ColRef }
+
+// ColumnEqualities is an optional Tree capability of a dialect whose
+// catalog can hold cache.Table.ContentRowid: the equalities that are true
+// in every row the FROM and WHERE clauses of a SELECT let through, whatever
+// its other conditions are. nil for a set operation, for a statement with
+// an outer join, and where the facade is not certain.
+type ColumnEqualities interface {
+	ColumnEqualities() []ColumnEquality
+}
+
 // ConflictDeleter is an optional Tree capability: HasConflictDelete
 // reports a statement whose conflict handling DELETES an existing row
 // (MySQL `REPLACE`, F10; SQLite `INSERT OR REPLACE` / `REPLACE INTO` /

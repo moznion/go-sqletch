@@ -1386,6 +1386,62 @@ server, `TestMySQLPolicyMergeTableCLI`, `TestMySQLPolicyMergeTableColumns`,
 `TestMySQLPolicyMergeTableTypes` and `TestMySQLMergeTableHiddenColumns`.
 The relation model (testing.md §7.5) draws the order of the columns too.
 
+### 11.52 A virtual table over another table (SQLite)
+
+An FTS5 table with external content stores an index alone: with
+`CREATE VIRTUAL TABLE docs USING fts5(body, content='notes',
+content_rowid='id')`, a read of `docs` returns the rows of `notes`. An
+`fts5vocab` table returns the words of an FTS5 table, and the shadow tables
+in which a virtual table keeps its data (`docs_data`, `docs_content`) hold
+the text or its index.
+
+The SQLite snapshot records for each of these tables what it reads
+(`cache.Table.Reads`, as for a view, closed over views and over each other):
+for a virtual table the relations its stored `CREATE VIRTUAL TABLE`
+statement names, for a shadow table its virtual table. Only the modules
+`fts5` and `fts5vocab` are known. Another module, an option that is not
+written with its full name (FTS5 takes `c=notes` for `content=notes`), a
+comment or a U+FEFF among the arguments and a content table outside the
+snapshot make the table unknown (`ReadsUnknown`), and so does a kind of
+relation that `PRAGMA table_list` does not report as a table, view, virtual
+or shadow table. The snapshot uses PRAGMA statements alone: in a query, a
+table of the schema named `pragma_table_list` hides the table-valued form.
+
+A query that reads such a table over a designated one, or an unknown one,
+is refused with `SQLETCH134`, unless the policy designates the table it
+names. One form is accepted, because the policy scopes it:
+
+```sql
+SELECT n.id, d.body
+FROM docs AS d JOIN notes AS n ON n.id = d.rowid
+WHERE d.body MATCH :q
+```
+
+Each row of `docs` is the row of `notes` with the same rowid, and `notes`
+carries the conjunct. The snapshot records the content table and the
+columns that hold its rowid (`cache.Table.ContentRowid`): the `INTEGER
+PRIMARY KEY` column, and `rowid` unless a column has that name. It does so
+only when the content is an ordinary table and `content_rowid` names such a
+column. `policy.contentJoined` accepts the read when all of this holds:
+
+- The statement is a SELECT without a set operation, a CTE or an outer
+  join, and its FROM clause names every relation the statement reads, each
+  under a name of its own.
+- It reads the virtual table once, and that table is not named `rowid`: FTS5
+  adds a hidden column of the table's own name, which hides the rowid.
+- One whole conjunct of its WHERE clause or of an ON clause is the equality
+  of the two rowids (`dialect.ColumnEqualities`), in every shape that holds
+  the virtual table.
+
+Everything else is refused, `n.id IN (SELECT d.rowid FROM docs …)`
+included. What FTS5 computes over the whole index (`bm25`, the `rank`
+column) depends on the rows of every tenant, as it does for a designated
+FTS5 table.
+
+Pinned by `virtual_table_test.go` and `TestPolicy_SQLiteFTS5Content`, whose
+answers the engine judges (with and without the rows of another tenant), and
+`TestPolicy_SQLiteFTS5RowidNames`.
+
 ## 12. Mandatory acknowledgment (`require_annotation`)
 
 **Status: settled 2026-09-16 (D7).** §6.2 made *disabling* a policy
@@ -2300,6 +2356,7 @@ without an edge too:
 | | 2 | also the relations without columns |
 | MySQL | 1 | the members of every MERGE table |
 | SQLite | 1 | every table and view but those named `sqlite_…` |
+| | 2 | also what a virtual table reads (§11.52) |
 
 A catalog without the field, or with an older version, was written under
 other rules. Nothing in it tells what it leaves out (a partitioned parent,

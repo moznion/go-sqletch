@@ -376,7 +376,10 @@ filtered, err := q.FilterUsers(ctx,
   view to the policy's `tables:` or opting out changes what is scoped, so ask
   first. On PostgreSQL the same holds for a child table or partition of a
   scoped table, for its parent, and for a table that has a child in common
-  with it: read the table the policy names.
+  with it: read the table the policy names. On SQLite it holds for an FTS5
+  table with `content='<scoped table>'`: join the scoped table by rowid
+  (`FROM docs AS d JOIN notes AS n ON n.id = d.rowid WHERE d.body MATCH :q`),
+  in a `SELECT` without an outer join, CTE or `IN (SELECT …)`.
 - `q.WithTx(tx)` runs queries in a transaction.
 - Every query method has an `Explain<Query>` sibling that returns the plan.
   With `runtime.ExplainOptions{Analyze: true}` the statement really runs and

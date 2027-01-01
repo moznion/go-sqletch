@@ -353,6 +353,30 @@ VIEW` on the view and a right on the tables behind it), delete
 deletion it keeps the committed record. A function called by a view
 is not followed: if it reads a designated table, nothing reports it.
 
+### FTS5 tables over another table (SQLite)
+
+An FTS5 table with `content='notes'` returns the rows of `notes`. With a
+policy on `notes`, sqletch refuses a query that reads the FTS5 table, its
+shadow tables (`docs_data`) or an `fts5vocab` table over it with
+`SQLETCH134`. Join the policy's table by rowid instead: the policy is added
+to it, and each row of the FTS5 table is joined to the row it comes from.
+
+```sql
+SELECT n.id, d.body
+FROM docs AS d JOIN notes AS n ON n.id = d.rowid
+WHERE d.body MATCH :q
+```
+
+The query must be a SELECT without an outer join, a CTE or a subquery that
+reads a table, and it may read the FTS5 table once. The column in the join
+is the `INTEGER PRIMARY KEY` of the content table, or its `rowid`. Rewrite
+`n.id IN (SELECT rowid FROM docs WHERE docs MATCH :q)` as this join. You can
+also store `tenant_id` in the FTS5 table and list that table in the policy.
+
+sqletch reads the `CREATE VIRTUAL TABLE` statement. It refuses the table
+under every policy when an option is abbreviated (`c=notes`), the arguments
+hold a comment, or the content table is not in the schema.
+
 ### MERGE tables (MySQL)
 
 A table with `ENGINE=MERGE` returns the rows of the tables in its `UNION`

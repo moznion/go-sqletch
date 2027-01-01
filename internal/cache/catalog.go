@@ -75,6 +75,14 @@ type Catalog struct {
 	Tables        []Table   `json:"tables"`
 }
 
+// ContentRowid names the table whose rows another table returns, and the
+// columns of it that hold the rowid, in lower case where the engine names
+// them (`rowid`) and as declared otherwise.
+type ContentRowid struct {
+	Table   RelName  `json:"table"`
+	Columns []string `json:"columns"`
+}
+
 // Inherit is one relation and the relations it inherits from directly,
 // sorted by (schema, name).
 type Inherit struct {
@@ -147,14 +155,19 @@ type Table struct {
 	// Reads lists, for a view, every relation its body reads, directly
 	// or through other views, sorted by (schema, name). ReadsUnknown
 	// marks a view whose body the snapshot could not read; whoever asks
-	// what it reads must assume anything.
+	// what it reads must assume anything. Both are also set for a table
+	// that returns rows of other relations by its definition (SQLite: a
+	// virtual table, and the tables a virtual table keeps its data in).
 	Reads        []RelName `json:"reads,omitempty"`
 	ReadsUnknown bool      `json:"reads_unknown,omitempty"`
 	// ColumnsHidden marks a MERGE table (MySQL) with more columns than
 	// Cols: the server hides those the snapshot account has no right on.
 	// omitempty keeps every other catalog byte-identical.
-	ColumnsHidden bool     `json:"columns_hidden,omitempty"`
-	Cols          []Column `json:"cols"`
+	ColumnsHidden bool `json:"columns_hidden,omitempty"`
+	// ContentRowid is set for a table whose every row is the row of
+	// another table with the same rowid (SQLite: FTS5 external content).
+	ContentRowid *ContentRowid `json:"content_rowid,omitempty"`
+	Cols         []Column      `json:"cols"`
 }
 
 type Column struct {
@@ -389,7 +402,8 @@ func (c *Catalog) SetViewReadsVersion(version int) {
 // body could not be read. Reads becomes the closure through views (a
 // name that is itself a view of this catalog contributes what that view
 // reads, and stays listed), and a view reading an unknown view is
-// unknown too. A catalog without views is left untouched.
+// unknown too. A table that is no view takes part when direct or unknown
+// holds it. Other tables, and ViewReads without a view, are left untouched.
 func (c *Catalog) SetViewReads(direct map[uint32][]RelName, unknown map[uint32]bool) {
 	byName := map[RelName]*Table{}
 	views := false
@@ -398,13 +412,13 @@ func (c *Catalog) SetViewReads(direct map[uint32][]RelName, unknown map[uint32]b
 		byName[RelName{t.Schema, t.Name}] = t
 		views = views || t.IsView
 	}
-	if !views {
-		return
+	reader := func(t *Table) bool { return t.IsView || direct[t.OID] != nil || unknown[t.OID] }
+	if views {
+		c.ViewReads = true
 	}
-	c.ViewReads = true
 	for i := range c.Tables {
 		t := &c.Tables[i]
-		if !t.IsView {
+		if !reader(t) {
 			continue
 		}
 		seen := map[RelName]bool{}
@@ -418,7 +432,7 @@ func (c *Catalog) SetViewReads(direct map[uint32][]RelName, unknown map[uint32]b
 				continue
 			}
 			seen[n] = true
-			if v := byName[n]; v != nil && v.IsView && !visited[v.OID] {
+			if v := byName[n]; v != nil && reader(v) && !visited[v.OID] {
 				visited[v.OID] = true
 				opaque = opaque || unknown[v.OID]
 				stack = append(stack, direct[v.OID]...)

@@ -1598,6 +1598,64 @@ func (t *tree) NotNullConjuncts() []dialect.ColRef {
 	return out
 }
 
+// ColumnEqualities implements dialect.ColumnEqualities. An equality is one
+// whole conjunct of the WHERE clause or of a join's ON clause.
+func (t *tree) ColumnEqualities() []dialect.ColumnEquality {
+	sel, ok := t.first().(*rsql.SelectStatement)
+	if !ok || sel.Compound != nil || sel.Source == nil {
+		return nil
+	}
+	var nodes []rsql.Expr
+	flattenConjunctNodes(sel.WhereExpr, &nodes)
+	if !innerJoinConjuncts(sel.Source, &nodes) {
+		return nil
+	}
+	column := func(e rsql.Expr) (dialect.ColRef, bool) {
+		q, ok := e.(*rsql.QualifiedRef)
+		if !ok || q.Star.IsValid() || q.Schema != nil || q.Table == nil || q.Column == nil {
+			return dialect.ColRef{}, false
+		}
+		return dialect.ColRef{Fields: []string{q.Table.Name, q.Column.Name}, Loc: t.b(exprPos(e))}, true
+	}
+	var out []dialect.ColumnEquality
+	for _, n := range nodes {
+		eq, ok := n.(*rsql.BinaryExpr)
+		if !ok || eq.Op != rsql.EQ {
+			continue
+		}
+		l, lok := column(eq.X)
+		r, rok := column(eq.Y)
+		if lok && rok {
+			out = append(out, dialect.ColumnEquality{Left: l, Right: r})
+		}
+	}
+	return out
+}
+
+// innerJoinConjuncts collects the ON conjuncts of a FROM tree. It fails on
+// an outer join, whose ON clause filters no row of the preserved side.
+func innerJoinConjuncts(src rsql.Source, out *[]rsql.Expr) bool {
+	switch v := src.(type) {
+	case *rsql.QualifiedTableName:
+		return true
+	case *rsql.ParenSource:
+		return v.Alias == nil && innerJoinConjuncts(v.X, out)
+	case *rsql.JoinClause:
+		if jt := joinType(v.Operator); jt != dialect.JoinInner && jt != dialect.JoinCross {
+			return false
+		}
+		switch on := v.Constraint.(type) {
+		case nil, *rsql.UsingConstraint:
+		case *rsql.OnConstraint:
+			flattenConjunctNodes(on.X, out)
+		default:
+			return false
+		}
+		return innerJoinConjuncts(v.X, out) && innerJoinConjuncts(v.Y, out)
+	}
+	return false
+}
+
 func flattenConjunctNodes(e rsql.Expr, out *[]rsql.Expr) {
 	switch v := e.(type) {
 	case nil:

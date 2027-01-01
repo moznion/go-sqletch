@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	sqlite3 "github.com/ncruces/go-sqlite3"
@@ -191,9 +192,9 @@ func (o *Oracle) Snapshot(ctx context.Context) (*cache.Catalog, error) {
 		return nil, err
 	}
 	cat := &cache.Catalog{}
-	for _, rel := range rels {
+	for i, rel := range rels {
 		tbl := cache.Table{Schema: "main", Name: rel.name, OID: uint32(len(cat.Tables) + 1), IsView: rel.isView}
-		if err := o.tableColumns(rel.name, &tbl); err != nil {
+		if rels[i].rowidAlias, err = o.tableColumns(rel.name, &tbl); err != nil {
 			return nil, err
 		}
 		cat.Tables = append(cat.Tables, tbl)
@@ -205,22 +206,60 @@ func (o *Oracle) Snapshot(ctx context.Context) (*cache.Catalog, error) {
 
 // setViewReads records what each view reads (cache.Table.Reads). SQLite
 // keeps no dependency catalog, so the names come from the view's stored
-// CREATE VIEW text; a body this frontend cannot parse is unknown.
+// CREATE VIEW text; a body this frontend cannot parse is unknown. A virtual
+// table can return the rows of other relations too, which its stored
+// statement says, and its shadow tables hold what it indexes: each of them
+// reads the virtual table.
 func setViewReads(cat *cache.Catalog, rels []relInfo) {
 	// SQLite resolves relation names ASCII-case-insensitively: spell a
 	// name the way the catalog does, so that a view over a view is
 	// followed.
 	canon := map[string]string{}
-	for _, t := range cat.Tables {
+	at := map[string]int{}
+	for i, t := range cat.Tables {
 		canon[dialect.ASCIILower(t.Name)] = t.Name
+		at[dialect.ASCIILower(t.Name)] = i
 	}
 	direct := map[uint32][]cache.RelName{}
 	unknown := map[uint32]bool{}
 	for i, rel := range rels {
+		oid := cat.Tables[i].OID
+		switch rel.kind {
+		case relVirtual:
+			vt, ok := parseVirtualTable(rel.sql)
+			for _, name := range vt.reads {
+				j, found := at[dialect.ASCIILower(name)]
+				if !found {
+					ok = false // an internal table, or none
+					continue
+				}
+				direct[oid] = append(direct[oid], cache.RelName{Schema: "main", Name: cat.Tables[j].Name})
+				if vt.content != "" && rels[j].holdsRowid(vt.contentRowid) {
+					cat.Tables[i].ContentRowid = &cache.ContentRowid{Table: direct[oid][0], Columns: rels[j].rowidNames()}
+				}
+			}
+			if !ok {
+				unknown[oid] = true
+			}
+			continue
+		case relShadow:
+			// The engine takes the part before the last underscore for
+			// the name of the virtual table.
+			owner, found := at[dialect.ASCIILower(rel.name[:max(strings.LastIndexByte(rel.name, '_'), 0)])]
+			if !found || rels[owner].kind != relVirtual {
+				unknown[oid] = true
+				continue
+			}
+			direct[oid] = []cache.RelName{{Schema: "main", Name: cat.Tables[owner].Name}}
+			continue
+		case relTable, relView:
+		default:
+			unknown[oid] = true
+			continue
+		}
 		if !rel.isView {
 			continue
 		}
-		oid := cat.Tables[i].OID
 		refs, ok := viewBodyTables(rel.sql)
 		if !ok {
 			unknown[oid] = true
@@ -268,6 +307,38 @@ type relInfo struct {
 	name   string
 	isView bool
 	sql    string // the stored CREATE statement
+	kind   string // the engine's type of the relation: relVirtual, …
+	// What names the rowid: the INTEGER PRIMARY KEY column, or "", and
+	// whether `rowid` does (the table has one and no column of that name).
+	rowidAlias string
+	rowid      bool
+}
+
+// Types that PRAGMA table_list reports.
+const (
+	relTable   = "table"
+	relView    = "view"
+	relVirtual = "virtual"
+	relShadow  = "shadow"
+)
+
+// rowidNames lists the names that stand for the rowid of an ordinary table.
+func (r relInfo) rowidNames() []string {
+	var out []string
+	if r.kind != relTable {
+		return nil
+	}
+	if r.rowidAlias != "" {
+		out = append(out, r.rowidAlias)
+	}
+	if r.rowid {
+		out = append(out, "rowid")
+	}
+	return out
+}
+
+func (r relInfo) holdsRowid(column string) bool {
+	return slices.ContainsFunc(r.rowidNames(), func(n string) bool { return dialect.ASCIIEqualFold(n, column) })
 }
 
 // The engine reserves names that begin with "sqlite_" (ASCII
@@ -276,20 +347,66 @@ type relInfo struct {
 // table or view named sqliteX from the catalog, and with it the chain
 // from a view over it to the tables behind (design 14 §16).
 func (o *Oracle) relations() ([]relInfo, error) {
-	stmt, err := o.prepareOne(
-		`SELECT name, type, sql FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite\_%' ESCAPE '\' ORDER BY name`)
+	type listed struct {
+		kind         string
+		withoutRowid bool
+	}
+	list := map[string]listed{}
+	if err := o.pragma("table_list", "", func(stmt *sqlite3.Stmt) { // schema, name, type, ncol, wr, strict
+		list[stmt.ColumnText(1)] = listed{stmt.ColumnText(2), stmt.ColumnInt(4) != 0}
+	}); err != nil {
+		return nil, err
+	}
+	stmt, err := o.prepareOne(`SELECT name, type, sql FROM main.sqlite_master
+WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite\_%' ESCAPE '\' ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = stmt.Close() }()
 	var rels []relInfo
 	for stmt.Step() {
-		rels = append(rels, relInfo{name: stmt.ColumnText(0), isView: stmt.ColumnText(1) == "view", sql: stmt.ColumnText(2)})
+		l := list[stmt.ColumnText(0)]
+		rels = append(rels, relInfo{name: stmt.ColumnText(0), isView: stmt.ColumnText(1) == "view", sql: stmt.ColumnText(2),
+			kind: l.kind, rowid: !l.withoutRowid})
 	}
-	return rels, stmt.Err()
+	if err := stmt.Err(); err != nil {
+		return nil, err
+	}
+	for i := range rels {
+		if err := o.pragma("table_xinfo", rels[i].name, func(stmt *sqlite3.Stmt) { // cid, name, …
+			if dialect.ASCIILower(stmt.ColumnText(1)) == "rowid" {
+				rels[i].rowid = false
+			}
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return rels, nil
 }
 
-func (o *Oracle) tableColumns(table string, out *cache.Table) error {
+// pragma calls row for every row of a pragma about the main database or
+// about one relation of it. It is always the PRAGMA statement: in a query, a
+// table of the schema named pragma_… takes the place of the table-valued
+// function.
+func (o *Oracle) pragma(name, relation string, row func(*sqlite3.Stmt)) error {
+	sql := "PRAGMA main." + name
+	if relation != "" {
+		sql += "('" + strings.ReplaceAll(relation, "'", "''") + "')"
+	}
+	stmt, err := o.prepareOne(sql)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = stmt.Close() }()
+	for stmt.Step() {
+		row(stmt)
+	}
+	return stmt.Err()
+}
+
+// tableColumns appends the columns of table to out and returns the name of
+// the one that is the rowid, or "".
+func (o *Oracle) tableColumns(table string, out *cache.Table) (rowid string, err error) {
 	// Only a genuine rowid alias gets the implicit-NOT-NULL and
 	// auto-assigned (defaulted) treatment below, and `pragma table_info`
 	// alone cannot tell one apart. `INTEGER PRIMARY KEY DESC` is NOT a
@@ -310,24 +427,16 @@ func (o *Oracle) tableColumns(table string, out *cache.Table) error {
 	// composite, and WITHOUT ROWID primary keys.
 	hasPKIndex, err := o.hasPrimaryKeyIndex(table)
 	if err != nil {
-		return err
-	}
-	stmt, err := o.prepareOne(`SELECT name, type, "notnull", dflt_value IS NOT NULL, pk FROM pragma_table_info(?)`)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = stmt.Close() }()
-	if err := stmt.BindText(1, table); err != nil {
-		return err
+		return "", err
 	}
 	att := int16(0)
-	for stmt.Step() {
+	err = o.pragma("table_info", table, func(stmt *sqlite3.Stmt) { // cid, name, type, notnull, dflt_value, pk
 		att++
-		name := stmt.ColumnText(0)
-		declType := stmt.ColumnText(1)
-		notNull := stmt.ColumnInt(2) != 0
-		hasDefault := stmt.ColumnInt(3) != 0
-		pk := stmt.ColumnInt(4)
+		name := stmt.ColumnText(1)
+		declType := stmt.ColumnText(2)
+		notNull := stmt.ColumnInt(3) != 0
+		hasDefault := stmt.ColumnType(4) != sqlite3.NULL
+		pk := stmt.ColumnInt(5)
 		typOID := uint32(0)
 		if tr, ok := AffinityRef(declType); ok {
 			typOID = tr.OID
@@ -342,8 +451,11 @@ func (o *Oracle) tableColumns(table string, out *cache.Table) error {
 			NotNull:    notNull || rowidAlias,
 			HasDefault: hasDefault || rowidAlias,
 		})
-	}
-	return stmt.Err()
+		if rowidAlias {
+			rowid = name
+		}
+	})
+	return rowid, err
 }
 
 // hasPrimaryKeyIndex reports whether the table has a materialized
@@ -353,20 +465,11 @@ func (o *Oracle) tableColumns(table string, out *cache.Table) error {
 // alias itself, so its absence is the signal that a single INTEGER
 // PRIMARY KEY really is the rowid.
 func (o *Oracle) hasPrimaryKeyIndex(table string) (bool, error) {
-	stmt, err := o.prepareOne(`SELECT origin FROM pragma_index_list(?)`)
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = stmt.Close() }()
-	if err := stmt.BindText(1, table); err != nil {
-		return false, err
-	}
-	for stmt.Step() {
-		if stmt.ColumnText(0) == "pk" {
-			return true, stmt.Err()
-		}
-	}
-	return false, stmt.Err()
+	found := false
+	err := o.pragma("index_list", table, func(stmt *sqlite3.Stmt) { // seq, name, unique, origin, partial
+		found = found || stmt.ColumnText(3) == "pk"
+	})
+	return found, err
 }
 
 func (o *Oracle) ServerVersion(ctx context.Context) (string, error) {
