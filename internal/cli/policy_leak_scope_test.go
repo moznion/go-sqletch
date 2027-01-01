@@ -460,6 +460,13 @@ var hiddenReadsPostgres = []string{
 var hiddenReadsMySQL = []string{
 	"SELECT h.secret AS s0 FROM (SELECT 1 AS `having`) AS q LEFT JOIN orders AS h ON q.having = 1 AND h.v @in(:ks)",
 	"SELECT h.secret AS s0 FROM (SELECT 1 AS `having`) AS q LEFT JOIN orders AS h ON q.having = 1 AND (h.tenant_id = :tid) @in(:ks)",
+	// After a name and a dot, digits start a column name.
+	"SELECT h.secret AS s0 FROM orders AS h JOIN (SELECT b.id, b.k AS `1limit`, b.k AS `1case`, b.k AS `1` FROM acc AS b) AS a ON a.id = h.acc_id WHERE a.1limit = 1 OR h.v = 0",
+	"SELECT h.secret AS s0 FROM orders AS h JOIN (SELECT b.id, b.k AS `1limit`, b.k AS `1case`, b.k AS `1` FROM acc AS b) AS a ON a.id = h.acc_id WHERE a.1case = 1 OR h.v = 0",
+	"SELECT h.secret AS s0 FROM orders AS h JOIN (SELECT b.id, b.k AS `1limit`, b.k AS `1case`, b.k AS `1` FROM acc AS b) AS a ON a.id = h.acc_id WHERE h.tenant_id = :tid AND a.1limit = 1 OR h.v = 0",
+	"SELECT h.secret AS s0 FROM orders AS h JOIN (SELECT b.id, b.k AS `1limit`, b.k AS `1case`, b.k AS `1` FROM acc AS b) AS `group` ON group.id = h.acc_id WHERE group.1 = 1 OR h.v = 0",
+	"SELECT h.secret AS s0 FROM orders AS h JOIN (SELECT b.id, b.k AS `1limit`, b.k AS `1case`, b.k AS `1` FROM acc AS b) AS `group` ON group.id = h.acc_id WHERE group.1limit = @end_date OR h.v = 0",
+	"SELECT h.secret AS s0 FROM (SELECT b.id, b.k AS `1limit`, b.k AS `1case`, b.k AS `1` FROM acc AS b) AS a LEFT JOIN orders AS h ON h.acc_id = a.1limit OR h.v = 0",
 	"SELECT h.secret AS s0 FROM orders AS h WHERE h.v = @limit OR h.v = 0",
 	"SELECT h.secret AS s0 FROM orders AS h WHERE h.v = 1 + @a.group OR h.v = 0",
 	"SELECT h.secret AS s0 FROM orders AS h WHERE h.tenant_id = :tid AND h.v = @order OR h.v = 0",

@@ -1412,6 +1412,15 @@ the query (SQLETCH125) and Enforce credits nothing (SQLETCH124).
 
 Pinned by `TestInOperandConjunct_On`.
 
+### 11.41 Column names that start with a digit (MySQL)
+
+MySQL reads `o.1limit` as the column `1limit`. The lexer returns it as one
+name (design 01 §1), so the digits do not split off a clause word, a
+`CASE` or an `OR` that the clause scanners would act on, and a reserved
+word before the dot (`group.1`) is a qualifier (§11.15). Pinned by
+`keyword_name_test.go`, `TestMySQLLexer_DigitNameMatchesServer` and, by
+execution, by the entries for these names in `hiddenReadsMySQL`.
+
 ## 12. Mandatory acknowledgment (`require_annotation`)
 
 **Status: settled 2026-09-16 (D7).** §6.2 made *disabling* a policy

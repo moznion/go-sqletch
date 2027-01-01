@@ -241,16 +241,17 @@ func (Profile) NextToken(src []byte, pos int) (dialect.Token, error) {
 	case c == ';':
 		return mk(dialect.KindSemicolon, pos+1)
 
+	case c == '.' && identEndsAt(src, pos, 1):
+		return mk(dialect.KindOther, pos+1)
+	case isDigit(c) && pos > 0 && src[pos-1] == '.' && identEndsAt(src, pos-1, 1):
+		return mk(dialect.KindIdent, identRunEnd(src, pos))
+
 	case isDigit(c) || (c == '.' && pos+1 < len(src) && isDigit(src[pos+1])):
 		kind, end := lexNumberOrIdent(src, pos)
 		return mk(kind, end)
 
 	case isIdentStart(c):
-		i := pos
-		for i < len(src) && isIdentCont(src[i]) {
-			i++
-		}
-		return mk(dialect.KindIdent, i)
+		return mk(dialect.KindIdent, identRunEnd(src, pos))
 
 	case isOpChar(c):
 		i := pos
@@ -327,6 +328,43 @@ func lexBacktick(src []byte, pos int) (int, error) {
 	return 0, &dialect.LexError{Pos: pos, Msg: "unterminated quoted identifier"}
 }
 
+// identRunEnd returns the end of the identifier characters at i.
+func identRunEnd(src []byte, i int) int {
+	for i < len(src) && isIdentCont(src[i]) {
+		i++
+	}
+	return i
+}
+
+// identEndsAt reports whether an identifier ends at pos, the offset of a
+// dot. The dot then separates a qualified name, and the characters after
+// it are a name even if they start with a digit or look like a number:
+// `o.1limit` and `o.1e5` are columns, for the server and for TiDB. With
+// white space before the dot, and after a number, `.1` is a number.
+//
+// dots is how many further dots the name may hold: one, because a name
+// has at most three parts (`db.table.column`).
+func identEndsAt(src []byte, pos, dots int) bool {
+	start := pos
+	for start > 0 && isIdentCont(src[start-1]) {
+		start--
+	}
+	switch {
+	case start == pos:
+		// TiDB reads a name here; the server refuses the statement.
+		return pos > 0 && src[pos-1] == '`'
+	case start > 0 && src[start-1] == ':':
+		return false // a parameter
+	case !isDigit(src[start]):
+		return true
+	case dots > 0 && start > 0 && src[start-1] == '.' && identEndsAt(src, start-1, dots-1):
+		return true // the middle of `a.1.b`
+	}
+	// A number that ends before pos leaves an identifier: `1e5abc`.
+	kind, end := lexNumberOrIdent(src, start)
+	return kind == dialect.KindIdent || end < pos
+}
+
 // lexNumberOrIdent lexes the token starting at a digit (or a `.`
 // followed by one) the way the TiDB frontend does, mirroring the
 // server's MY_LEX_NUMBER_IDENT:
@@ -343,12 +381,6 @@ func lexBacktick(src []byte, pos int) (int, error) {
 // The old loop absorbed every `.` and always ended a number at the first
 // non-digit, splitting identifiers like `1abc` into number + identifier.
 func lexNumberOrIdent(src []byte, pos int) (dialect.TokenKind, int) {
-	identEnd := func(i int) int {
-		for i < len(src) && isIdentCont(src[i]) {
-			i++
-		}
-		return i
-	}
 	if src[pos] == '0' && pos+1 < len(src) {
 		var digit func(byte) bool
 		switch src[pos+1] {
@@ -365,7 +397,7 @@ func lexNumberOrIdent(src []byte, pos int) (dialect.TokenKind, int) {
 			if i > pos+2 && (i >= len(src) || !isIdentCont(src[i])) {
 				return dialect.KindNumber, i
 			}
-			return dialect.KindIdent, identEnd(pos)
+			return dialect.KindIdent, identRunEnd(src, pos)
 		}
 	}
 	digits := func(i int) int {
@@ -394,7 +426,7 @@ func lexNumberOrIdent(src []byte, pos int) (dialect.TokenKind, int) {
 				return dialect.KindNumber, end
 			}
 			if i < len(src) && isIdentCont(src[i]) {
-				return dialect.KindIdent, identEnd(i)
+				return dialect.KindIdent, identRunEnd(src, i)
 			}
 			return dialect.KindNumber, i
 		}
