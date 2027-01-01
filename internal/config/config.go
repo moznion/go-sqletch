@@ -523,10 +523,10 @@ func Load(path string) (Config, []diagnostics.Diagnostic) {
 	}
 
 	// The write-path escape policy (SQLETCH306); see pathEscapeDiags.
-	checkPath := func(field, p string, warnAbsolute bool) {
-		diags = append(diags, cfg.pathEscapeDiags(field, p, warnAbsolute)...)
+	checkPath := func(field, p string, absolute absolutePath) {
+		diags = append(diags, cfg.pathEscapeDiags(field, p, absolute)...)
 	}
-	checkPath("cache.path", cfg.Cache.Path, true)
+	checkPath("cache.path", cfg.Cache.Path, absoluteWarns)
 	// For SQLite, database.dsn is a FILE PATH that generate/check creates
 	// and opens, so a committed in-tree-looking path that escapes the
 	// project is the same clone-and-run redirection risk as the output
@@ -557,10 +557,10 @@ func Load(path string) (Config, []diagnostics.Diagnostic) {
 					"database.dsn %q cannot be proven to stay inside the project directory (unsupported `file:` authority or percent-escape): a cloned repository could otherwise redirect the SQLite database to an arbitrary location", dsn).
 					WithHint("use a project-relative `file:` path with no authority, an absolute path, or `:memory:`"))
 			default:
-				checkPath("database.dsn", u.Path, false)
+				checkPath("database.dsn", u.Path, absoluteAllowed)
 			}
 		default:
-			checkPath("database.dsn", dsn, false)
+			checkPath("database.dsn", dsn, absoluteAllowed)
 		}
 	}
 
@@ -825,21 +825,6 @@ func resolvesOutsideRoot(root, target string) (string, bool) {
 	return "", false
 }
 
-// InsideProject reports whether a configured path, relative or absolute,
-// leads into the project directory once symlinks are followed.
-func (c Config) InsideProject(p string) bool {
-	root, err := filepath.Abs(c.Dir)
-	if err != nil {
-		return false
-	}
-	target, err := filepath.Abs(c.Abs(filepath.FromSlash(p)))
-	if err != nil {
-		return false
-	}
-	_, outside := resolvesOutsideRoot(root, target)
-	return !outside
-}
-
 // resolveExistingPrefix resolves symlinks over the longest existing prefix
 // of path (the leaf usually does not exist yet — it is what sqletch is about
 // to create) and rejoins the not-yet-existing remainder lexically, so a
@@ -1053,6 +1038,15 @@ func (c Config) matchEscapes(pat, match string) (string, bool) {
 	return "", false
 }
 
+// absolutePath is what pathEscapeDiags makes of an absolute path.
+type absolutePath int
+
+const (
+	absoluteAllowed absolutePath = iota
+	absoluteWarns
+	absoluteRefused
+)
+
 // pathEscapeDiags is the write-path policy for a configured directory:
 // cache.path, a target's output.path, and a SQLite database.dsn all
 // drive writes, so a committed relative path climbing out of the
@@ -1062,21 +1056,27 @@ func (c Config) matchEscapes(pat, match string) (string, bool) {
 // escapes — the symlink-aware pass closes that (a cloned repo can
 // commit `link -> /outside` and point the field at `link/...`).
 //
-// warnAbsolute distinguishes the two kinds of path this policy covers.
-// For generated-output paths an absolute path is a deliberate operator
-// choice that only WARNS ("output belongs in the repo"). For a SQLite
+// absolute says what an absolute path is. A target's output.path is
+// refused: the committed config names it, not the person who runs sqletch,
+// and the run would write Go code into another project. cache.path only
+// WARNS. For a SQLite
 // database.dsn an absolute path is entirely normal — a dev database
 // legitimately lives outside the tree (often /tmp) and is not
 // generated output — so it must be accepted silently; only the sneaky
 // in-tree-LOOKING escapes (relative `..`, symlinked directory) are the
 // committed-repo attack vector worth refusing there.
-func (c Config) pathEscapeDiags(field, p string, warnAbsolute bool) []diagnostics.Diagnostic {
+func (c Config) pathEscapeDiags(field, p string, absolute absolutePath) []diagnostics.Diagnostic {
 	span := diagnostics.Span{File: c.Path}
 	if p == "" {
 		return nil
 	}
 	if filepath.IsAbs(p) {
-		if warnAbsolute {
+		switch absolute {
+		case absoluteRefused:
+			return []diagnostics.Diagnostic{diagnostics.Errorf(diagnostics.CodePathEscape, span,
+				"%s %q is an absolute path: generated code is written inside the project directory only, because a cloned repository could otherwise overwrite files anywhere on the machine", field, p).
+				WithHint("write the path relative to the directory of sqletch.yaml; a path that starts with a capture becomes absolute where the capture matches no directory")}
+		case absoluteWarns:
 			return []diagnostics.Diagnostic{diagnostics.Warnf(diagnostics.CodePathEscape, span,
 				"%s %q is an absolute path: sqletch will write outside the project directory", field, p).
 				WithHint("prefer a project-relative path so generated output stays inside the repository")}

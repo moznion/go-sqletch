@@ -19,9 +19,8 @@ type ResolvedTarget struct {
 	// Package is the generated package name (captures substituted).
 	Package string
 	// Path is the output directory as written in the config (captures
-	// substituted): project-relative and slash-separated unless the
-	// user spelled an absolute path. Use Config.Abs for filesystem
-	// access and Slug for a derived-output namespace.
+	// substituted): project-relative and slash-separated. Use Abs for
+	// filesystem access and Slug for a derived-output namespace.
 	Path string
 	// Files are the template files, absolute and sorted.
 	Files []string
@@ -33,9 +32,8 @@ func (t ResolvedTarget) Abs(c Config) string { return c.Abs(filepath.FromSlash(t
 // Slug is the target's identity inside the derived-output trees
 // (.sqletch/explain/<slug>/…, .sqletch/expanded/<slug>/…). It mirrors
 // the output path so the tree is readable, with the escapes a path
-// component cannot carry folded away — an absolute or climbing path
-// (only reachable via the absolute-output warning) must not send a
-// derived write out of .sqletch/.
+// component cannot carry folded away, so that no path can send a derived
+// write out of .sqletch/.
 func (t ResolvedTarget) Slug() string {
 	slug := filepath.ToSlash(t.Path)
 	slug = strings.TrimPrefix(slug, "/")
@@ -117,8 +115,11 @@ func (c Config) validateTarget(span diagnostics.Span, i int, t Target) []diagnos
 		}
 	}
 
+	// A path that is absolute as written stays so whatever a capture holds.
+	if !t.Output.HasCaptureRefs() || filepath.IsAbs(t.Output.Path) {
+		diags = append(diags, c.pathEscapeDiags(id+".output.path", t.Output.Path, absoluteRefused)...)
+	}
 	if !t.Output.HasCaptureRefs() {
-		diags = append(diags, c.pathEscapeDiags(id+".output.path", t.Output.Path, true)...)
 		if d, bad := packageDiag(span, id, t.Output.Package); bad {
 			diags = append(diags, d)
 		}
@@ -238,12 +239,10 @@ func (c Config) ResolveTargets() (Resolution, []diagnostics.Diagnostic) {
 					// writes, so they get the checks a `$`-free output
 					// already got at load.
 					if t.Output.HasCaptureRefs() {
-						if ds := c.pathEscapeDiags(id+".output.path", outPath, true); len(ds) > 0 {
+						if ds := c.pathEscapeDiags(id+".output.path", outPath, absoluteRefused); len(ds) > 0 {
 							diags = append(diags, ds...)
-							if diagnostics.HasErrors(ds) {
-								rejected[outPath] = true
-								continue
-							}
+							rejected[outPath] = true
+							continue
 						}
 						if d, bad := packageDiag(span, id, pkg); bad {
 							diags = append(diags, d)

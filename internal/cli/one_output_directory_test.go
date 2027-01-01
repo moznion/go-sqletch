@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"maps"
 	"os"
@@ -121,13 +122,11 @@ func TestGenerate_TwoSpellingsOfANewDirectory(t *testing.T) {
 		return "  - queries: [\"app/" + dir + "/queries/q.sql\"]\n    output: {package: gen, path: \"" + path + "\"}\n"
 	}
 	for _, tc := range []struct {
-		name     string
-		warm     bool
-		absolute bool
+		name string
+		warm bool
 	}{
 		{name: "cold"},
 		{name: "warm", warm: true},
-		{name: "cold, one path absolute", absolute: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := writeFanOutProject(t, "targets:\n"+target("signup", "out/gen")+expansion)
@@ -142,11 +141,7 @@ func TestGenerate_TwoSpellingsOfANewDirectory(t *testing.T) {
 					}
 				}
 			}
-			second := "out/Gen"
-			if tc.absolute {
-				second = filepath.ToSlash(filepath.Join(cfg.Dir, "out", "Gen"))
-			}
-			cfg = addTarget(t, cfg, target("signin", second))
+			cfg = addTarget(t, cfg, target("signin", "out/Gen"))
 			before := fileContents(t, cfg.Dir)
 
 			// check creates no directory, so it cannot see the collision.
@@ -201,27 +196,59 @@ func TestGenerate_OutputDirectoryComesBeforeTheCache(t *testing.T) {
 	}
 }
 
-// A directory outside the project is not created ahead of the other writes:
-// a run that fails before the generated code leaves none behind.
-func TestGenerate_OutsideDirectoryIsNotCreatedEarly(t *testing.T) {
-	outside := filepath.Join(t.TempDir(), "gen")
+// An output directory that a capture makes absolute is refused before
+// anything is created or written, the valid target's output included. check
+// refuses it too.
+func TestRun_AbsoluteOutputAfterSubstitution(t *testing.T) {
 	cfg := writeFanOutProject(t, `targets:
   - queries: ["app/signin/queries/q.sql"]
-    output: {package: gen, path: "`+filepath.ToSlash(outside)+`"}
+    output: {package: gen, path: "gen"}
+  - queries: ["(**)/app/signup/queries/q.sql"]
+    output: {package: gen, path: "$1/sqletch-test-absolute-output"}
 `)
-	query := filepath.Join(cfg.Dir, "app", "signin", "queries", "q.sql")
-	if err := os.WriteFile(query, []byte(strings.Replace(nativeCLIQuery, "u.nick", "u.no_such_column", 1)), 0o644); err != nil {
-		t.Fatal(err)
+	before := fileContents(t, cfg.Dir)
+	for _, mode := range []Mode{ModeGenerate, ModeCheck} {
+		res, err := Run(context.Background(), cfg, mode, RunOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !hasCode(res.Diags, diagnostics.CodePathEscape) || !diagnostics.HasErrors(res.Diags) {
+			t.Errorf("mode %v: want the SQLETCH306 error, got %+v", mode, res.Diags)
+		}
+		if after := fileContents(t, cfg.Dir); !maps.Equal(before, after) {
+			t.Errorf("mode %v: the refused run wrote files: %v", mode, slices.Sorted(maps.Keys(after)))
+		}
+		if _, err := os.Lstat(filepath.Join(cfg.Dir, "gen")); !os.IsNotExist(err) {
+			t.Errorf("mode %v: the refused run created gen: %v", mode, err)
+		}
 	}
-	res, err := Run(context.Background(), cfg, ModeGenerate, RunOptions{})
+}
+
+// The command refuses a path that is absolute as written although the output
+// holds a capture, with exit code 1 and nothing written.
+func TestGenerateCommand_AbsoluteOutputPath(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "gen")
+	cfg := writeFanOutProject(t, "")
+	raw, err := os.ReadFile(cfg.Path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !diagnostics.HasErrors(res.Diags) {
-		t.Fatalf("the query was meant to be refused: %+v", res.Diags)
+	if err := os.WriteFile(cfg.Path, []byte(strings.Replace(string(raw), "path: $1/gen", "path: "+filepath.ToSlash(outside)+"/$1", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := fileContents(t, cfg.Dir)
+	var out, errW bytes.Buffer
+	if code := Generate(context.Background(), cfg.Path, false, RunOptions{}, &out, &errW); code != ExitDiagnostics {
+		t.Errorf("exit code %d, want %d", code, ExitDiagnostics)
+	}
+	if !strings.Contains(errW.String(), "error[SQLETCH306]") {
+		t.Errorf("want the SQLETCH306 error, got %s", errW.String())
+	}
+	if !maps.Equal(before, fileContents(t, cfg.Dir)) {
+		t.Error("the refused run wrote into the project")
 	}
 	if _, err := os.Lstat(outside); !os.IsNotExist(err) {
-		t.Errorf("a failed run created a directory outside the project: %v", err)
+		t.Errorf("the refused run created the directory outside the project: %v", err)
 	}
 }
 

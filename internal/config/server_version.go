@@ -64,7 +64,7 @@ func (c *Config) readServerVersionFile(span diagnostics.Span) (string, []diagnos
 			"%s %q is an absolute path: the version file must be inside the project directory, so a cloned repository cannot make sqletch read a file elsewhere on the machine", field, p).
 			WithHint("put the file in the repository and give a project-relative path")}
 	}
-	if d := c.pathEscapeDiags(field, p, false); d != nil {
+	if d := c.pathEscapeDiags(field, p, absoluteAllowed); d != nil {
 		return "", d
 	}
 	f, err := os.Open(c.Abs(filepath.FromSlash(p)))

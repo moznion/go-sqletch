@@ -153,8 +153,11 @@ performs, so they are validated (`SQLETCH306`) — at `Load` for a
 is the first moment the written path exists (design 19 §4): a **relative** path escaping
 the project directory via `..` is an **error** (a committed relative
 path climbing out of the repo is the clone-and-run write-redirection
-vector), while an **absolute** path is a deliberate operator choice and
-only **warns**; in-tree relative paths are unaffected. Symlinks are
+vector); in-tree relative paths are unaffected. An **absolute**
+`output.path` is an **error** too, also one inside the project, with a
+capture in it, or absolute only because a leading capture matched no
+directory: the committed config names it, not the person who runs
+sqletch. An absolute `cache.path` only **warns**. Symlinks are
 followed for this judgement, and only a component that does not exist is
 taken as one the run will create. A component that exists and cannot be
 resolved — a dangling link, a loop, a link the system would open but
@@ -261,9 +264,7 @@ Rules:
   codegen emits. The derived trees under `.sqletch/explain` and
   `.sqletch/expanded` are not compared: they are not committed.
 - **Leftovers follow the sweep.** A `*.gen.go` file is left over
-  exactly where `generate` would remove it; an output directory
-  outside the project is never swept, so only the files `generate`
-  writes there are compared.
+  exactly where `generate` would remove it.
 - **Missing counts.** A project that has never run `generate` has
   every file missing and fails.
 - **After everything else.** The comparison is reported only when the

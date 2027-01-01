@@ -3,7 +3,6 @@ package config
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/moznion/go-sqletch/internal/diagnostics"
@@ -14,7 +13,6 @@ import (
 func TestResolveTargets_SameDirectoryTwoSpellings(t *testing.T) {
 	for _, tc := range []struct {
 		name, first, second string
-		relativeDir         bool
 		collide             bool
 	}{
 		{name: "dot segment", first: "gen", second: "./gen", collide: true},
@@ -22,8 +20,6 @@ func TestResolveTargets_SameDirectoryTwoSpellings(t *testing.T) {
 		{name: "back out of a directory", first: "gen", second: "x/../gen", collide: true},
 		{name: "through a link", first: "real/gen", second: "link/gen", collide: true},
 		{name: "through a link to a directory", first: "real", second: "link", collide: true},
-		{name: "absolute", first: "gen", second: "{abs}/gen", collide: true},
-		{name: "absolute, relative config", first: "gen", second: "{abs}/gen", relativeDir: true, collide: true},
 		{name: "two directories", first: "gen", second: "gen2"},
 		{name: "one below the other", first: "gen", second: "gen/sub"},
 		{name: "the same spelling merges", first: "./gen", second: "./gen"},
@@ -39,18 +35,8 @@ func TestResolveTargets_SameDirectoryTwoSpellings(t *testing.T) {
 				t.Fatal(err)
 			}
 			symlink(t, "real", filepath.Join(cfg.Dir, "link"))
-			spell := func(p string) string {
-				if rest, ok := strings.CutPrefix(p, "{abs}"); ok {
-					return filepath.ToSlash(cfg.Dir) + rest
-				}
-				return p
-			}
-			cfg.Targets[0].Output.Path = spell(tc.first)
-			cfg.Targets[1].Output.Path = spell(tc.second)
-			if tc.relativeDir {
-				t.Chdir(cfg.Dir)
-				cfg.Dir = "."
-			}
+			cfg.Targets[0].Output.Path = tc.first
+			cfg.Targets[1].Output.Path = tc.second
 			res, diags := cfg.ResolveTargets()
 			if got := diagWith(diags, diagnostics.CodeTargetCollision, "under different spellings"); got != tc.collide {
 				t.Errorf("SQLETCH315 = %v, want %v; %+v", got, tc.collide, diags)

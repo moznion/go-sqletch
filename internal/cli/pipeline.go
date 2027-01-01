@@ -391,7 +391,7 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 			return nil, err
 		}
 		if mode == ModeGenerate {
-			d, err := createOutputDirs(cfg, resolution.Targets, false)
+			d, err := createOutputDirs(cfg, resolution.Targets)
 			if err != nil {
 				return nil, err
 			}
@@ -671,7 +671,7 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 				in.ExpandedShapes = shapes
 				if mode == ModeGenerate {
 					// The first write of a run that did not connect.
-					shared, err := createOutputDirs(cfg, resolution.Targets, false)
+					shared, err := createOutputDirs(cfg, resolution.Targets)
 					if err != nil {
 						return nil, err
 					}
@@ -711,9 +711,8 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 		return res, nil
 	}
 	if mode == ModeGenerate {
-		// Those outside the project too, before the first generated file is
-		// written or removed.
-		d, err := createOutputDirs(cfg, resolution.Targets, true)
+		// The first write of a run that neither connected nor expanded.
+		d, err := createOutputDirs(cfg, resolution.Targets)
 		if err != nil {
 			return nil, err
 		}
@@ -746,11 +745,9 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 				return nil, err
 			}
 		}
-		d, err := removeStaleGenerated(cfg, t, files)
-		if err != nil {
+		if err := removeStaleGenerated(cfg, t, files); err != nil {
 			return nil, err
 		}
-		res.Diags = append(res.Diags, d...)
 	}
 	if diagnostics.HasErrors(res.Diags) {
 		return res, nil
@@ -1070,14 +1067,11 @@ var errSharedOutputDir = errors.New("two targets share an output directory")
 
 // createOutputDirs creates the targets' output directories and then reports
 // those that are one directory (sharedOutputDirs), which the filesystem
-// tells only once they exist. generate calls it before it writes anything,
-// without the directories outside the project: those are created only when
-// the generated code is written (outside = true).
-func createOutputDirs(cfg config.Config, targets []config.ResolvedTarget, outside bool) ([]diagnostics.Diagnostic, error) {
+// tells only once they exist. generate calls it before it writes anything.
+// Every path was checked to stay inside the project when it was loaded or
+// resolved (SQLETCH306).
+func createOutputDirs(cfg config.Config, targets []config.ResolvedTarget) ([]diagnostics.Diagnostic, error) {
 	for _, t := range targets {
-		if !outside && !cfg.InsideProject(t.Path) {
-			continue
-		}
 		if err := os.MkdirAll(t.Abs(cfg), 0o755); err != nil {
 			return nil, err
 		}
@@ -1120,22 +1114,14 @@ next:
 //
 // Only `*.gen.go` is ever removed: every file sqletch emits ends in
 // that suffix (pinned by a codegen test), so a hand-written file in the
-// same directory is never touched, and neither is a subdirectory. An
-// output directory OUTSIDE the project (the absolute path config.Load
-// only warns about) is skipped with a warning rather than swept:
-// deleting files outside the repository sqletch was pointed at is not
-// something a committed config gets to ask for.
-func removeStaleGenerated(cfg config.Config, t config.ResolvedTarget, written map[string][]byte) ([]diagnostics.Diagnostic, error) {
+// same directory is never touched, and neither is a subdirectory. The
+// directory is inside the project: an output.path that leaves it is
+// refused (SQLETCH306).
+func removeStaleGenerated(cfg config.Config, t config.ResolvedTarget, written map[string][]byte) error {
 	dir := t.Abs(cfg)
-	if outsideProject(cfg, t.Path) {
-		return []diagnostics.Diagnostic{diagnostics.Warnf(diagnostics.CodePathEscape,
-			diagnostics.Span{File: cfg.Path},
-			"output %q is outside the project directory, so stale generated files there are not removed", t.Path).
-			WithHint("move the output inside the project so sqletch can keep it consistent, or delete obsolete *.gen.go files yourself")}, nil
-	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".gen.go") {
@@ -1145,10 +1131,10 @@ func removeStaleGenerated(cfg config.Config, t config.ResolvedTarget, written ma
 			continue
 		}
 		if err := os.Remove(filepath.Join(dir, e.Name())); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return nil, nil
+	return nil
 }
 
 // staleGenerated is `check`'s read-only counterpart of generate's write
@@ -1163,10 +1149,6 @@ func removeStaleGenerated(cfg config.Config, t config.ResolvedTarget, written ma
 // verified: without the comparison, a template, schema or config change
 // (a policy added to sqletch.yaml) that was never followed by generate
 // left the old code in place under a green check.
-//
-// Leftovers are reported only where generate sweeps them: an output
-// directory outside the project is never swept, so a *.gen.go there
-// that this run does not produce is not sqletch's to judge.
 func staleGenerated(cfg config.Config, t config.ResolvedTarget, files map[string][]byte) ([]diagnostics.Diagnostic, error) {
 	dir := t.Abs(cfg)
 	report := func(name, format string) diagnostics.Diagnostic {
@@ -1192,9 +1174,6 @@ func staleGenerated(cfg config.Config, t config.ResolvedTarget, files map[string
 			diags = append(diags, report(name,
 				"generated file %s is out of date: `sqletch generate` writes different content for the current templates, schema and config, so the code on disk is not the code this check verified"))
 		}
-	}
-	if outsideProject(cfg, t.Path) {
-		return diags, nil
 	}
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {

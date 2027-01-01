@@ -133,7 +133,7 @@ It returns `[]ResolvedTarget{Package, Path, Files}` plus diagnostics:
 | Situation | Code | Severity |
 |---|---|---|
 | pattern matches no file | `SQLETCH316` | **warning** (a monorepo app may not exist yet; a target with no files emits nothing at all) |
-| expanded `output.path` escapes the project | `SQLETCH306` | error |
+| expanded `output.path` is absolute or escapes the project | `SQLETCH306` | error |
 | expanded `output.package` is not a Go identifier | `SQLETCH301` | error |
 | one file matched by two targets | `SQLETCH314` | error |
 | two targets → same path, different package | `SQLETCH315` | error |
@@ -163,17 +163,14 @@ compares them, and refuses before that write. The path checks
   directory exists.
 - An empty output directory can remain when `generate` stops after
   creating it, this refusal included.
-- A directory outside the project (an absolute `output.path`) is created
-  only when the generated code is written. Two such paths that name one
-  missing directory are refused before any generated file is written, but
-  after the cache and the expanded SQL.
 
 Targets are ordered by expanded path, and files within a target are
 sorted — determinism is not conditional on directory order.
 
 `output.path` validation moves from `Load` to resolution whenever it
 contains `$`: the final path is not knowable offline. A `$`-free path
-is still checked at load, so the common config fails early.
+is still checked at load, so the common config fails early, and so does
+a path that is absolute as written, whatever its captures hold.
 
 ## 5. Pipeline
 
@@ -210,13 +207,11 @@ the target path as a heading when more than one target is present.
 after writing a target, any `*.gen.go` in its directory that this run
 did not write is removed — a deleted query no longer leaves a stale
 method compiled into the package. Only `*.gen.go` is ever removed,
-never a hand-written file, never a directory. A target whose path is
-outside the project directory (the absolute-path case `Load` only
-warns about) is **skipped with a warning**: sqletch does not delete
-files outside the repository it was pointed at. `check` never
-deletes. Targets that vanish entirely (a captured directory removed)
-are not tracked — with the `path: $1/gen` idiom the generated
-directory is inside the captured directory and disappears with it.
+never a hand-written file, never a directory, and never outside the
+project, where no target can write. `check` never deletes. Targets that
+vanish entirely (a captured directory removed) are not tracked — with
+the `path: $1/gen` idiom the generated directory is inside the captured
+directory and disappears with it.
 
 ## 6. LSP
 
