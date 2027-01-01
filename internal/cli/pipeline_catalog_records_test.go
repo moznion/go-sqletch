@@ -277,7 +277,7 @@ func TestCatalogDifference_ViewRecordVersion(t *testing.T) {
 	}{
 		{"first view", catalog(0, false), catalog(2, true), "the database has relation app.v, the cache does not"},
 		{"last view", catalog(2, true), catalog(0, false), "the cache lists relation app.v, the database does not"},
-		{"older rules", catalog(0, true), catalog(2, true), "view reads record version 0"},
+		{"older rules", catalog(0, true), catalog(2, true), "view reads record version 1"},
 	} {
 		if got := catalogDifference(tc.committed, tc.live); !strings.Contains(got, tc.want) {
 			t.Errorf("%s: difference %q does not say %q", tc.name, got, tc.want)

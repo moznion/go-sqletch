@@ -166,12 +166,12 @@ func catalogDifference(committed, live *cache.Catalog) string {
 }
 
 // recordDifference names a difference of a record's version
-// (cache.Catalog.Nullability, Inheritance, ViewReadsVersion): the committed
+// (cache.Catalog.Nullability, Inheritance, ViewReadsRecord): the committed
 // catalog was written under other snapshot rules, whatever else differs. A
-// catalog without views states no ViewReadsVersion, so that one counts only
+// catalog without views has no record of their reads, so that one counts only
 // between two catalogs that hold views: otherwise the schema differs.
 func recordDifference(committed, live *cache.Catalog) (string, bool) {
-	committedViews, liveViews := committed.ViewReadsVersion, live.ViewReadsVersion
+	committedViews, liveViews := committed.ViewReadsRecord(), live.ViewReadsRecord()
 	if isView := func(t cache.Table) bool { return t.IsView }; !slices.ContainsFunc(committed.Tables, isView) || !slices.ContainsFunc(live.Tables, isView) {
 		committedViews, liveViews = 0, 0
 	}

@@ -150,7 +150,11 @@ type Table struct {
 	// what it reads must assume anything.
 	Reads        []RelName `json:"reads,omitempty"`
 	ReadsUnknown bool      `json:"reads_unknown,omitempty"`
-	Cols         []Column  `json:"cols"`
+	// ColumnsHidden marks a MERGE table (MySQL) with more columns than
+	// Cols: the server hides those the snapshot account has no right on.
+	// omitempty keeps every other catalog byte-identical.
+	ColumnsHidden bool     `json:"columns_hidden,omitempty"`
+	Cols          []Column `json:"cols"`
 }
 
 type Column struct {
@@ -353,7 +357,16 @@ func (c *Catalog) ForeignDescendants() map[RelName]bool {
 // HasViewReads reports whether the catalog records what every view reads
 // under the rules of the given version or later ones.
 func (c *Catalog) HasViewReads(version int) bool {
-	return c.ViewReads && max(c.ViewReadsVersion, 1) >= version
+	return c.ViewReads && c.ViewReadsRecord() >= version
+}
+
+// ViewReadsRecord returns the version of the record of what the views read:
+// 0 without one, and 1 for one that states no version.
+func (c *Catalog) ViewReadsRecord() int {
+	if !c.ViewReads {
+		return 0
+	}
+	return max(c.ViewReadsVersion, 1)
 }
 
 // SetViewReadsVersion states the version of the rules behind the record
