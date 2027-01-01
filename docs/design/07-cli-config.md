@@ -300,12 +300,17 @@ column types with nullability, maximal SQL. No DB, no recompilation.
 structure reserves them.)
 
 `--analyze` checks everything that needs no database first: the targets,
-the policies, whether a named query exists, and for every selected query
+the policies, whether every named query exists, and for every selected query
 the same catalog-free sequence `generate` and `check` run
 (`cli.scanChecks`). Any error there ends the command before the database
 is acquired, because acquiring it resets its schema. `--enumerate`
 connects to nothing and still prints the shapes of a query whose policy
 could not be woven.
+
+In every mode, a name on the command line that no query has ends the
+command with exit 1 before anything is printed; the message lists the
+missing names (`cli.allNamesFound`). `explain` without a flag looks for
+them in the data of the last `generate`.
 
 Both enumerating modes are capped — `--enumerate` at 4096 shapes,
 `--analyze` at 64 (it plans each shape against the DB) — and

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -121,6 +122,7 @@ func Explain(ctx context.Context, configPath string, queryNames []string, opts E
 	// each under its target, rather than picking one arbitrarily.
 	var targets []string
 	byTarget := map[string][]explainData{}
+	found := map[string]bool{}
 	err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -148,26 +150,24 @@ func Explain(ctx context.Context, configPath string, queryNames []string, opts E
 			targets = append(targets, target)
 		}
 		byTarget[target] = append(byTarget[target], ed)
+		found[name] = true
 		return nil
 	})
 	if err != nil {
 		fmt.Fprintf(errW, "sqletch: no explain data (run `sqletch generate` first): %v\n", err)
 		return ExitEnvironment
 	}
+	if !allNamesFound(queryNames, found, errW) {
+		return ExitDiagnostics
+	}
 	sort.Strings(targets)
-	printed := 0
 	for _, t := range targets {
 		if len(targets) > 1 {
 			fmt.Fprintf(out, "# target %s\n", t)
 		}
 		for _, ed := range byTarget[t] {
 			printExplain(out, ed)
-			printed++
 		}
-	}
-	if printed == 0 {
-		fmt.Fprintf(errW, "sqletch: no matching queries\n")
-		return ExitDiagnostics
 	}
 	return ExitOK
 }
@@ -344,7 +344,37 @@ func wovenTemplates(cfg config.Config, drv driver, queryNames []string, verify b
 		PrintDiags(errW, res, false)
 		return nil, nil, ExitDiagnostics, false
 	}
+	found := map[string]bool{}
+	for _, q := range queries {
+		found[q.Name] = true
+	}
+	if !allNamesFound(queryNames, found, errW) {
+		return nil, nil, ExitDiagnostics, false
+	}
 	return queries, res, ExitOK, true
+}
+
+// allNamesFound is explain's one rule for the query names of the command
+// line, in every mode: each must exist, and without names at least one
+// query must. It reports what is missing. A partial report with exit 0
+// would hide a misspelled name, and --analyze would reset the database
+// for it.
+func allNamesFound(names []string, found map[string]bool, errW io.Writer) bool {
+	var missing []string
+	for _, n := range names {
+		if !found[n] && !slices.Contains(missing, n) {
+			missing = append(missing, n)
+		}
+	}
+	switch {
+	case len(missing) > 0:
+		fmt.Fprintf(errW, "sqletch: no matching queries: %s\n", strings.Join(missing, ", "))
+		return false
+	case len(found) == 0:
+		fmt.Fprintf(errW, "sqletch: no matching queries\n")
+		return false
+	}
+	return true
 }
 
 func explainEnumerate(cfg config.Config, queryNames []string, capN int, out, errW io.Writer) int {
@@ -352,10 +382,6 @@ func explainEnumerate(cfg config.Config, queryNames []string, capN int, out, err
 	queries, capped, code, ok := wovenTemplates(cfg, drv, queryNames, false, errW)
 	if !ok {
 		return code
-	}
-	if len(queries) == 0 {
-		fmt.Fprintf(errW, "sqletch: no matching queries\n")
-		return ExitDiagnostics
 	}
 	for _, q := range queries {
 		keys, truncated := shape.EnumerateExpand(q, capN, drv.expandIn)
@@ -418,10 +444,6 @@ func explainAnalyze(ctx context.Context, cfg config.Config, queryNames []string,
 	queries, capped, code, ok := wovenTemplates(cfg, drv, queryNames, true, errW)
 	if !ok {
 		return code
-	}
-	if len(queries) == 0 {
-		fmt.Fprintf(errW, "sqletch: no matching queries\n")
-		return ExitDiagnostics
 	}
 	// No drift sink: explain --analyze reads plans and writes no cache
 	// entries, so there is nothing for a mismatched server to

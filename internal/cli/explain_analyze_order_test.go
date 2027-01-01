@@ -24,6 +24,8 @@ func TestExplainAnalyze_ChecksBeforeTheReset(t *testing.T) {
 		planned bool
 	}{
 		{name: "no such query", names: []string{"ListUser"}, query: query, want: "no matching queries"},
+		{name: "one of two names", names: []string{"ListUsers", "ListUser"}, query: query, want: "no matching queries: ListUser\n"},
+		{name: "each missing name once", names: []string{"b", "ListUsers", "a", "b"}, query: query, want: "no matching queries: b, a\n"},
 		{name: "scan error", query: query + "\nSELECT 1;\n", want: string(diagnostics.CodeMultipleStatements)},
 		{
 			name:  "a second statement in a construct",
@@ -43,6 +45,7 @@ func TestExplainAnalyze_ChecksBeforeTheReset(t *testing.T) {
 			want:   string(diagnostics.CodePolicyUnweavable),
 		},
 		{name: "a sound project", names: []string{"ListUsers"}, query: query, planned: true},
+		{name: "a repeated name", names: []string{"ListUsers", "ListUsers"}, query: query, planned: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -78,5 +81,44 @@ func TestExplainAnalyze_ChecksBeforeTheReset(t *testing.T) {
 				t.Errorf("plans were printed:\n%s", out.String())
 			}
 		})
+	}
+}
+
+// Every mode of explain refuses a list of names that is not met in full,
+// and prints nothing: a part of the report would hide the misspelled name.
+func TestExplain_EveryNamedQueryMustExist(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := writeSQLiteProject(t, dir, "3", "dev.sqlite3")
+	if err := os.WriteFile(filepath.Join(dir, "queries", "q.sql"), []byte(
+		"-- name: ListUsers :many\nSELECT u.id FROM users AS u;\n\n-- name: CountUsers :many\nSELECT u.id FROM users AS u WHERE u.id = 1;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errW bytes.Buffer
+	if code := Generate(context.Background(), cfgPath, false, RunOptions{AllowDestructive: true}, &out, &errW); code != ExitOK {
+		t.Fatalf("generate: exit %d\n%s", code, errW.String())
+	}
+	for _, opts := range []ExplainOptions{{}, {Enumerate: true}} {
+		for _, tc := range []struct {
+			names   []string
+			missing string
+		}{
+			{nil, ""},
+			{[]string{"ListUsers", "CountUsers", "ListUsers"}, ""},
+			{[]string{"ListUsers", "ListUser"}, "ListUser"},
+			{[]string{"ListUser"}, "ListUser"},
+		} {
+			out.Reset()
+			errW.Reset()
+			code := Explain(context.Background(), cfgPath, tc.names, opts, &out, &errW)
+			if tc.missing == "" {
+				if code != ExitOK || !strings.Contains(out.String(), "ListUsers") || !strings.Contains(out.String(), "CountUsers") {
+					t.Errorf("%+v %q: exit %d\n%s%s", opts, tc.names, code, out.String(), errW.String())
+				}
+				continue
+			}
+			if want := "sqletch: no matching queries: " + tc.missing + "\n"; code != ExitDiagnostics || errW.String() != want || out.Len() != 0 {
+				t.Errorf("%+v %q: exit %d, want %d with %q and no report\n%s%s", opts, tc.names, code, ExitDiagnostics, want, out.String(), errW.String())
+			}
+		}
 	}
 }
