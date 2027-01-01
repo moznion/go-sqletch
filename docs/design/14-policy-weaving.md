@@ -2146,7 +2146,8 @@ the bundled parser refuses (`JSON_TABLE`) is read by its tokens. Every
 `FROM` and `JOIN` outside `EXTRACT(…)` and `TRIM(…)` must lead to a
 qualified name, a CTE of the body, a subquery or `JSON_TABLE`, and no
 other place may name a relation of the database; otherwise the view is
-unknown. So is a view whose body has a bare name that is no CTE of it.
+unknown. That includes a body of this kind with an alias equal to the
+name of the database, which reads like the database: rename the alias. So is a view whose body has a bare name that is no CTE of it.
 For an account that sees everything, both sources name the same
 relations, and the usage rows also the members of a MERGE table (§11.51).
 A name of the body that
