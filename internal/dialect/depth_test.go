@@ -6,10 +6,14 @@ import (
 	"math/rand/v2"
 	"os"
 	"os/exec"
+	"reflect"
 	"strings"
 	"testing"
 
 	pg_query "github.com/pganalyze/pg_query_go/v6"
+	"github.com/pingcap/tidb/pkg/parser"
+	_ "github.com/pingcap/tidb/pkg/parser/test_driver"
+	rsql "github.com/rqlite/sql"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/moznion/go-sqletch/internal/dialect"
@@ -45,6 +49,18 @@ func TestParseDepth(t *testing.T) {
 		{"SELECT f(1, 2, 3+4)", 6}, // a comma in a bracket is that list's
 		{"SELECT 1, 2 UNION SELECT 1, 2", 4},
 		{"SELECT 1, 2 UNION SELECT 1, 2 EXCEPT SELECT 1, 2 INTERSECT SELECT 3", 6},
+		{"SELECT 1, +++1, 2", 4},        // three operators for a parser
+		{"SELECT 1, 2 FROM a, b, c", 7}, // SELECT 2 FROM and the join
+		{"SELECT 1 FROM (a, b, c)", 9},
+		{"SELECT 1 FROM ((a, b), c)", 10},
+		{"SELECT 1 FROM a JOIN (b, c)", 9},
+		{"SELECT 1 FROM f(1, 2, 3) WHERE a IN (1, 2, 3)", 10}, // lists again
+		{"SELECT 1 FROM (VALUES (1, 2), (3, 4)) v", 8},
+		{"SELECT 1 FROM (SELECT 1, 2, 3) v", 7},
+		{"SELECT 1 FROM (WITH c AS (SELECT 1), d AS (SELECT 1), e AS (SELECT 1) SELECT 1) v", 12},
+		{"SELECT 1 FROM a with, b with, c", 10}, // no subquery starts here
+		{"select 1 from a, b, c", 8},
+		{"SELECT 1 FROM a, b; SELECT 1, 2, 3", 6},
 		{"SELECT 1; SELECT 1+1; SELECT 1", 4},
 		{"SELECT ((((1", 6}, // not closed
 		{"SELECT 1))))+1", 4},
@@ -61,6 +77,10 @@ func TestParseDepth(t *testing.T) {
 	if err := dialect.CheckParseDepth(postgres.Profile{}, deep); !errors.As(err, &pe) || pe.Pos < 9_000 || pe.Pos > 11_000 {
 		t.Errorf("want an error near byte 10,000, got %v", err)
 	}
+	// Brackets that nobody closed count as soon as they open.
+	if err := dialect.CheckParseDepth(postgres.Profile{}, strings.Repeat("(", 50_000)); !errors.As(err, &pe) || pe.Pos != dialect.MaxParseDepth {
+		t.Errorf("want an error at the first bracket that is too much, got %v", err)
+	}
 	if got := dialect.ParseDepth(postgres.Profile{}, "SELECT a[1, 2, 3+4]"); got != 6 {
 		t.Errorf("subscript: got %d, want 6", got)
 	}
@@ -76,6 +96,7 @@ func TestParseDepth(t *testing.T) {
 func TestParseDepth_BoundsTheTreeOfPostgres(t *testing.T) {
 	rng := rand.New(rand.NewPCG(1, 2))
 	pick := func(s ...string) string { return s[rng.IntN(len(s))] }
+	prefix := func(n int) string { return strings.Repeat(pick("+", "- ", "NOT "), rng.IntN(n)+1) }
 	var expr func(n int) string
 	query := func(n int) string {
 		q := "SELECT " + expr(n/3)
@@ -96,7 +117,7 @@ func TestParseDepth_BoundsTheTreeOfPostgres(t *testing.T) {
 			return pick("a", "1", "'s'", "t.a", "NULL")
 		}
 		e := expr(0)
-		switch rng.IntN(9) {
+		switch rng.IntN(10) {
 		case 0:
 			e = "(" + expr(n-1) + ")"
 		case 1:
@@ -109,6 +130,8 @@ func TestParseDepth_BoundsTheTreeOfPostgres(t *testing.T) {
 			e = "ARRAY[" + expr(n/2) + ", " + expr(n/3) + "]"
 		case 5:
 			e = "(a IN (1, " + expr(n/2) + "))"
+		case 7:
+			e = "(" + prefix(3*n) + "a)"
 		case 6:
 			e = "(SELECT 1" + strings.Repeat(pick(", 2 UNION SELECT 1", " EXCEPT ALL SELECT 1"), rng.IntN(n)+1) + ", 2)"
 		}
@@ -156,17 +179,156 @@ func messageHeight(m protoreflect.Message) int {
 	return high + 1
 }
 
+// Where a comma nests the trees of the parsers, the estimate grows with
+// the list; where items are siblings, neither does.
+func TestParseDepth_CommaLists(t *testing.T) {
+	heights := map[string]func(sql string) (int, error){
+		"postgres": func(sql string) (int, error) {
+			res, err := pg_query.Parse(sql)
+			if err != nil {
+				return 0, err
+			}
+			return messageHeight(res.ProtoReflect()), nil
+		},
+		"mysql": func(sql string) (int, error) {
+			stmts, _, err := parser.New().ParseSQL(sql)
+			return pointerHeight(reflect.ValueOf(stmts)), err
+		},
+		"sqlite": func(sql string) (int, error) {
+			stmts, err := rsql.NewParser(strings.NewReader(sql)).ParseStatements()
+			return pointerHeight(reflect.ValueOf(stmts)), err
+		},
+	}
+	nesting := map[string]bool{}
+	for _, form := range []struct{ name, before, item, after string }{
+		{"select list", "SELECT 1", ", 2", " FROM t"},
+		{"from", "SELECT 1 FROM t", ", t", ""},
+		{"from in a bracket", "SELECT 1 FROM (t", ", t", ")"},
+		{"from in a second bracket", "SELECT 1 FROM t, (t", ", t", ")"},
+		{"from in a joined bracket", "SELECT 1 FROM t JOIN (t", ", t", ") ON 1 = 1"},
+		{"update tables in a bracket", "UPDATE (t", ", t", ") SET a = 1"},
+		{"from of a subquery", "SELECT (SELECT 1 FROM t", ", t", ")"},
+		{"from with joins", "SELECT 1 FROM t", " JOIN t, t", ""},
+		{"from behind update", "UPDATE t SET a = 1 FROM t", ", t", ""},
+		{"delete using", "DELETE FROM t USING t", ", t", ""},
+		{"update tables", "UPDATE t", ", t", " SET a = 1"},
+		{"delete tables", "DELETE t", ", t", " FROM t"},
+		{"set", "UPDATE t SET a = 1", ", a = 1", ""},
+		{"row set", "UPDATE t SET (a", ", a", ") = (SELECT 1)"},
+		{"group by", "SELECT 1 FROM t GROUP BY a", ", a", ""},
+		{"rollup", "SELECT 1 FROM t GROUP BY ROLLUP (a", ", a", ")"},
+		{"grouping sets", "SELECT 1 FROM t GROUP BY GROUPING SETS ((a)", ", (a)", ")"},
+		{"order by", "SELECT 1 FROM t ORDER BY a", ", a", ""},
+		{"distinct on", "SELECT DISTINCT ON (a", ", a", ") 1 FROM t"},
+		{"in", "SELECT 1 FROM t WHERE a IN (1", ", 1", ")"},
+		{"row", "SELECT 1 FROM t WHERE (a", ", a", ") = (1, 2)"},
+		{"arguments", "SELECT f(1", ", 1", ")"},
+		{"arguments in from", "SELECT 1 FROM f(1", ", 1", ")"},
+		{"coalesce", "SELECT COALESCE(1", ", 1", ")"},
+		{"concat order", "SELECT GROUP_CONCAT(a ORDER BY a", ", a", ") FROM t"},
+		{"array", "SELECT ARRAY[1", ", 1", "]"},
+		{"partition", "SELECT count(a) OVER (PARTITION BY a", ", a", ") FROM t"},
+		{"windows", "SELECT 1 FROM t WINDOW w AS (PARTITION BY a)", ", w AS (PARTITION BY a)", ""},
+		{"with", "WITH c AS (SELECT 1)", ", c AS (SELECT 1)", " SELECT 1"},
+		{"with columns", "WITH c (a", ", a", ") AS (SELECT 1) SELECT 1"},
+		{"rows", "INSERT INTO t (a) VALUES (1)", ", (1)", ""},
+		{"columns", "INSERT INTO t (a", ", a", ") VALUES (1)"},
+		{"values in from", "SELECT 1 FROM (VALUES (1)", ", (1)", ") AS v"},
+		{"upsert", "INSERT INTO t (a) VALUES (1) ON CONFLICT (a) DO UPDATE SET a = 1", ", a = 1", ""},
+		{"duplicate key", "INSERT INTO t (a) VALUES (1) ON DUPLICATE KEY UPDATE a = 1", ", a = 1", ""},
+		{"returning", "DELETE FROM t RETURNING a", ", a", ""},
+		{"locking", "SELECT 1 FROM t FOR UPDATE OF t", ", t", ""},
+		{"using columns", "SELECT 1 FROM t JOIN t USING (a", ", a", ")"},
+		{"index hints", "SELECT 1 FROM t USE INDEX (a", ", a", ")"},
+		{"table columns", "CREATE TABLE t (a int", ", a int", ")"},
+		{"view columns", "CREATE VIEW v (a", ", a", ") AS SELECT 1"},
+	} {
+		parsed := 0
+		for _, d := range depthDialects {
+			at := func(n int) (height, estimate int) {
+				sql := form.before + strings.Repeat(form.item, n) + form.after
+				height, err := heights[d.name](sql)
+				if err != nil {
+					return -1, 0
+				}
+				return height, dialect.ParseDepth(d.profile, sql)
+			}
+			short, estShort := at(3)
+			long, estLong := at(103)
+			if short < 0 || long < 0 {
+				continue
+			}
+			parsed++
+			if long == short {
+				continue
+			}
+			nesting[d.name+" "+form.name] = true
+			if estLong-estShort < 100 {
+				t.Errorf("%s: %s: 100 more items make the tree %d higher, the estimate says %d", d.name, form.name, long-short, estLong-estShort)
+			}
+		}
+		if parsed == 0 {
+			t.Errorf("%s: no dialect parses it", form.name)
+		}
+	}
+	if !nesting["sqlite from"] || !nesting["mysql from"] {
+		t.Errorf("comma joins do not nest: the comparison shows nothing (%v)", nesting)
+	}
+	t.Logf("lists that nest: %v", nesting)
+}
+
+// pointerHeight is the longest chain of pointers to syntax nodes in a tree
+// of Go structs.
+func pointerHeight(v reflect.Value) int {
+	high := 0
+	switch v.Kind() {
+	case reflect.Interface:
+		if !v.IsNil() {
+			return pointerHeight(v.Elem())
+		}
+	case reflect.Pointer:
+		if pkg := v.Type().Elem().PkgPath(); !v.IsNil() && (strings.HasSuffix(pkg, "parser/ast") || strings.HasSuffix(pkg, "rqlite/sql")) {
+			return 1 + pointerHeight(v.Elem())
+		}
+	case reflect.Struct:
+		for i := range v.NumField() {
+			high = max(high, pointerHeight(v.Field(i)))
+		}
+	case reflect.Slice:
+		for i := range v.Len() {
+			high = max(high, pointerHeight(v.Index(i)))
+		}
+	}
+	return high
+}
+
 // deepParses are the calls that a parser would recurse too deeply in,
 // each with n levels.
 func deepParses(fe dialect.Frontend) map[string]func(n int) error {
-	parse := func(sql string) error { _, err := fe.Parse(sql); return err }
+	parse := func(sql string) error {
+		tree, err := fe.Parse(sql)
+		if err != nil {
+			return err
+		}
+		// The walks over the tree recurse as well.
+		for v, i := reflect.ValueOf(&tree).Elem(), 0; i < v.NumMethod(); i++ {
+			if v.Method(i).Type().NumIn() == 0 {
+				v.Method(i).Call(nil)
+			}
+		}
+		return nil
+	}
 	plus := func(n int) string { return "1" + strings.Repeat("+1", n) }
 	return map[string]func(n int) error{
-		"operators":   func(n int) error { return parse("SELECT " + plus(n)) },
-		"postfix":     func(n int) error { return parse("SELECT a" + strings.Repeat(" ISNULL", n)) },
-		"set ops":     func(n int) error { return parse("SELECT 1, 2" + strings.Repeat(" UNION SELECT 1, 2", n)) },
-		"joins":       func(n int) error { return parse("SELECT 1 FROM t" + strings.Repeat(" CROSS JOIN t", n)) },
-		"in brackets": func(n int) error { return parse("SELECT f(1, " + plus(n) + ")") },
+		"operators":    func(n int) error { return parse("SELECT " + plus(n)) },
+		"postfix":      func(n int) error { return parse("SELECT a" + strings.Repeat(" ISNULL", n)) },
+		"set ops":      func(n int) error { return parse("SELECT 1, 2" + strings.Repeat(" UNION SELECT 1, 2", n)) },
+		"joins":        func(n int) error { return parse("SELECT 1 FROM t" + strings.Repeat(" CROSS JOIN t", n)) },
+		"comma joins":  func(n int) error { return parse("SELECT 1 FROM t" + strings.Repeat(", t", n)) },
+		"join group":   func(n int) error { return parse("SELECT 1 FROM (t" + strings.Repeat(", t", n) + ")") },
+		"operator run": func(n int) error { return parse("SELECT " + strings.Repeat("+", n) + "1") },
+		"open":         func(n int) error { return parse("SELECT " + strings.Repeat("(", n)) },
+		"in brackets":  func(n int) error { return parse("SELECT f(1, " + plus(n) + ")") },
 		"bracket runs": func(n int) error {
 			return parse("SELECT " + strings.Repeat("(", 20) + "1" + strings.Repeat(strings.Repeat("+1", n/20)+")", 20))
 		},
@@ -195,7 +357,7 @@ func TestFrontend_DeepSQLIsAParseError(t *testing.T) {
 	}
 	for _, d := range depthDialects {
 		for name, call := range deepParses(d.frontend) {
-			err := call(60_000)
+			err := call(1_000_000)
 			var pe *dialect.ParseError
 			if !errors.As(err, &pe) || !strings.Contains(pe.Msg, "nests too deeply") || pe.Pos == 0 {
 				t.Errorf("%s: %s: want the depth reported at the token that is too much, got %.200v", d.name, name, err)
@@ -204,6 +366,7 @@ func TestFrontend_DeepSQLIsAParseError(t *testing.T) {
 			// but must come back.
 			_ = call(dialect.MaxParseDepth - 20)
 			_ = call((dialect.MaxParseDepth - 20) / 2)
+			_ = call((dialect.MaxParseDepth - 20) / 3)
 		}
 	}
 }

@@ -139,10 +139,13 @@ neither libpg_query's C stack nor a Go stack can be recovered, so the
 language server would die with the text still in the editor. The check
 bounds the height of the tree from the tokens alone: an item of a
 comma-separated list is at most as high as its tokens plus the highest
-bracket in it, and set operations nest across items. More than 10,000 is
-an ordinary parse error (`SQLETCH100`). libpg_query overflows an 8 MB
-stack from about 20,000 nested operators on, each of which has one token or
-more. Lists of any length stay legal.
+bracket in it. Set operations nest across items, and so does the comma of
+a `FROM` list, which the SQLite and MySQL parsers read as a join; a run of
+operator characters counts its length, since it can be many operators
+(`+++1`). More than 10,000 is an ordinary parse error (`SQLETCH100`).
+libpg_query overflows an 8 MB stack from about 20,000 nested operators on,
+the walks over SQLite's tree from about 600,000 joins on. Lists of values
+of any length stay legal.
 
 pg_query gives start locations only. We do **not** compute node end
 offsets; every check that would need extents is instead formulated as

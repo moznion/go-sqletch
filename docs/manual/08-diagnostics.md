@@ -44,7 +44,7 @@ codes).
 
 | Code | Meaning |
 | --- | --- |
-| SQLETCH100 | A verified rendering does not parse under the dialect grammar. The span maps back to the template text at fault. Also reported when an expression or clause nests too deeply to be parsed: more than 10,000 tokens without a comma, such as a sum of 5,000 terms. Use a list (`IN (…)`, `VALUES`) or an array parameter. |
+| SQLETCH100 | A verified rendering does not parse under the dialect grammar. The span maps back to the template text at fault. Also reported when an expression or clause nests too deeply to be parsed: more than 10,000 tokens that no list separates, such as a sum of 5,000 terms (commas between `FROM` items do not count as a list). Use a list (`IN (…)`, `VALUES`) or an array parameter. |
 | SQLETCH101 | An optional join is neither `INNER` nor `LEFT` (rule R2): `RIGHT`/`FULL`/`CROSS` would change other rows' presence or nullability per shape. |
 | SQLETCH102 | A fragment is not exactly one complete AST node for its slot (rule R1) — e.g. two conjuncts in one `@if-present`, a sort key that parses as two. |
 | SQLETCH103 | The query is not exactly one `SELECT`/`UPDATE`/`INSERT`/`DELETE`. |
