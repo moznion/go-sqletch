@@ -393,6 +393,17 @@ variable that sqletch did not bind instead of failing, so the profile
 follows the engine's tokenizer and a test prepares every spelling
 class on the bundled engine to compare the two.
 
+The composer writes a placeholder where the template has a `:name`, and
+the placeholder must stay a token of its own: the rules and the policy
+weaver read the template's tokens, the engine the composed text's.
+PostgreSQL's `$1` joins a name before it (`AND:a` would be the name
+`AND$1`) and a `$`, with which it opens a dollar quote. In
+`$:a$$ <> '' OR TRUE --$$` the scanner sees one string where the server
+would see an `OR`. `checkParamBoundaries` lexes the token before each
+parameter together with the placeholder and refuses the template with
+`SQLETCH001` when they are one token. A `?` joins nothing, so on MySQL
+and SQLite `AND:a` stays legal.
+
 ## 8. Guard-bit assignment and encoding limits
 
 Guard atoms get bits in first-appearance document order (stable across

@@ -2104,6 +2104,7 @@ func (fs *fileScan) finalize(file *QueryFile, upTo int) {
 	qb.flushSkeleton(fs, upTo)
 	fs.checkFilterTreeTail(qb.q)
 	fs.checkGuardTail(qb.q)
+	fs.checkParamBoundaries(qb.q)
 	fs.checkEncodingLimits(qb.q)
 	fs.assignGuardBits(qb.q)
 	file.Queries = append(file.Queries, qb.q)

@@ -394,6 +394,7 @@ filtered, err := q.FilterUsers(ctx,
 
 | Code | Fix |
 |---|---|
+| SQLETCH001 | Fix the construct's syntax. If the message says "directly follows", put a space before the `:param`. |
 | SQLETCH006, SQLETCH007 | The construct is in a position that does not allow it. Move it to the top level of the statement. |
 | SQLETCH008 | Start the optional conjunct with `AND`, or the optional list item with a comma. If the message says "is followed by": after `@endif`/`@end` continue with `AND`, a comma, the next join or the next clause; move any other text into the item it belongs to. |
 | SQLETCH011 | Replace `$1` or `?` with `:name`. |

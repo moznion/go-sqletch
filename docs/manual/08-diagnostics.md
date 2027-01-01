@@ -15,7 +15,7 @@ codes).
 
 | Code | Meaning |
 | --- | --- |
-| SQLETCH001 | Malformed or unterminated construct (`@if-present` without `@endif`, bad argument list, `@in` without `(:param)`, …). |
+| SQLETCH001 | Malformed or unterminated construct (`@if-present` without `@endif`, bad argument list, `@in` without `(:param)`, …). Also, on PostgreSQL, a `:param` written directly after a name or a `$` (`AND:id`): the placeholder `$1` would become part of that token. Put a space before the parameter. |
 | SQLETCH002 | Guard, case, key, predicate, and parameter names must be `snake_case` identifiers. |
 | SQLETCH003 | A statement without a `-- name: Name :annotation` header. Every query needs one. |
 | SQLETCH004 | Two queries share a name. Names are global across all template files. |
