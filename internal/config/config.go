@@ -465,6 +465,9 @@ func Load(path string) (Config, []diagnostics.Diagnostic) {
 	if cfg.Expansion.MaxShapes == 0 {
 		cfg.Expansion.MaxShapes = 256
 	}
+	if cfg.Expansion.MaxShapes < 1 {
+		invalid("static_expansion.max_shapes must be positive")
+	}
 	if cfg.Verification.MaxShapes == 0 {
 		cfg.Verification.MaxShapes = DefaultVerificationMaxShapes
 	}
