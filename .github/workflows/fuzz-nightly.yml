@@ -164,7 +164,21 @@ jobs:
           (`go test -fuzz … -test.fuzzcachedir=<checkout>` reads it as is).
           EOF
           fi
-          cp -R "$NEW"/. .
+          # The artifacts come from jobs that ran fuzzed code, and this job
+          # may write the repository. Take the corpus files only: a regular
+          # file with Go's corpus name (16 hex digits) directly in a
+          # directory named like a target. Nothing else may land here, above
+          # all no .git/config or .git/hooks, which the git commands below
+          # would obey.
+          (cd "$NEW" && find . -mindepth 2 -maxdepth 2 -type f) | LC_ALL=C sort |
+            while IFS= read -r f; do
+              if [[ "$f" =~ ^\./(Fuzz[A-Za-z0-9_]+)/[0-9a-f]{16}$ ]]; then
+                mkdir -p "${BASH_REMATCH[1]}"
+                cp "$NEW/$f" "$f"
+              else
+                echo "::warning::ignored a file that is no corpus entry"
+              fi
+            done
           git add -A
           if git diff --cached --quiet; then
             echo "corpus unchanged"

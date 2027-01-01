@@ -27,8 +27,9 @@ jobs:
       - name: contrib/otel tests (separate module, doc 18 adapter)
         run: go test -C contrib/otel ./...
       - name: Format check (goimports via gofmt-compatible output)
+        # The golang.org/x/tools version of tools/maporder/go.mod.
         run: |
-          go run golang.org/x/tools/cmd/goimports@latest -l . | tee /tmp/fmt.out
+          go run golang.org/x/tools/cmd/goimports@v0.54.0 -l . | tee /tmp/fmt.out
           test ! -s /tmp/fmt.out
 
   e2e:
@@ -82,7 +83,9 @@ jobs:
           go-version-file: "go.mod"
       - uses: golangci/golangci-lint-action@v10.0.0
         with:
-          version: latest
+          # The minimum that CLAUDE.md names. Raise it by hand: Dependabot
+          # updates the action, not this.
+          version: v2.15.0
           args: --build-tags devdb
       # Loops over a map that could decide an output (testing.md §8.1,
       # tools/maporder/README.md). The analyzer is its own module.
