@@ -1669,8 +1669,12 @@ after the flat pass, every parenthesized region that starts with
 or a sublink — as a query of its own, recursively. The flat pass is
 unchanged, so a core's WHERE still sees every token of its
 parenthesized subexpressions; the nested pass only re-attributes the
-inner tokens (`branchOf`) to the innermost core. A region that does
-not parse as a query keeps its tokens with the enclosing core.
+inner tokens (`branchOf`) to the innermost core. The tokens of a region
+that does not parse as a query belong to no core, so a designated read
+in it is `SQLETCH125` (Enforce: `SQLETCH124`). They do not stay with the
+enclosing core: when that core reads only derived tables, it has no
+relation of its own that could collide under rule 2 below, and its WHERE
+would be credited for the nested read.
 
 The lexical scan finds cores the AST does not list (sublinks), so the
 two lists cannot be matched by index as §13.2 does. They are matched
@@ -1683,8 +1687,8 @@ by **relation location** instead:
    when its AST core maps to a lexical `SELECT` core, and no OTHER AST
    core has a relation in that same lexical core.
 
-Rule 2 is what makes a mis-split loud: if the lexical scan failed to
-open a nested core, its relations land in the enclosing lexical core,
+Rule 2 is what makes a mis-split loud: if the lexical scan did not
+recognize a nested core, its relations land in the enclosing lexical core,
 two AST cores collide, and the occurrence is `SQLETCH125` (Enforce:
 `SQLETCH124`) — never a conjunct in the enclosing core's WHERE. The
 woven statement is re-parsed and must yield the same cores with the

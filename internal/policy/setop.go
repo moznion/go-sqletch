@@ -123,14 +123,21 @@ func scanSetOp(profile dialect.LexerProfile, q *template.QueryTemplate) setOpSca
 // and its tokens are re-attributed to them in branchOf. The flat pass
 // is untouched by this — the enclosing core's WHERE scan already saw
 // every token of the region. A region that does not parse as a query
-// is rolled back whole: its tokens stay with the enclosing core, so an
-// AST core living there collides with the enclosing one and is refused,
-// never woven into the enclosing core's WHERE.
+// leaves its tokens with no core (disown), so a relation read there is
+// refused. They must not stay with the enclosing core: one that reads no
+// base table of its own would be taken for the relation's core, and its
+// WHERE credited for the nested read.
 func (p *setOpParser) nested() {
+	// The scan of an enclosing region records the regions in it once more.
+	// Each is parsed once, after every region around it.
+	done := map[int]bool{}
 	for qi := 0; qi < len(p.regions); qi++ {
 		r := p.regions[qi]
+		if done[r.i] {
+			continue
+		}
+		done[r.i] = true
 		nBranches, nRegions := len(p.out.branches), len(p.regions)
-		p.saved = map[int]int{}
 		p.i, p.failed = r.i, false
 		p.query(r.d)
 		if !p.failed {
@@ -139,19 +146,22 @@ func (p *setOpParser) nested() {
 			}
 		}
 		if p.failed {
-			for off, prev := range p.saved {
-				if prev < 0 {
-					delete(p.out.branchOf, off)
-				} else {
-					p.out.branchOf[off] = prev
-				}
-			}
+			p.disown(r)
 			p.out.branches = p.out.branches[:nBranches]
 			p.regions = p.regions[:nRegions]
 		}
-		p.saved = nil
 	}
 	p.failed = false
+}
+
+// disown removes every token of region r from branchOf. A query nested
+// in r that parses on its own takes its tokens back when its turn comes.
+func (p *setOpParser) disown(r nestedRegion) {
+	for i := r.i; i < len(p.elems) && p.elems[i].depth >= r.d; i++ {
+		if e := p.elems[i]; e.item == nil && !e.synth {
+			delete(p.out.branchOf, e.abs)
+		}
+	}
 }
 
 // startsQuery reports whether the element at index i opens a query: a
@@ -170,22 +180,6 @@ func (p *setOpParser) startsQuery(i int) bool {
 		return e.ident("SELECT") || e.ident("WITH") || e.ident("TABLE") || e.ident("VALUES")
 	}
 	return false
-}
-
-// attribute records the core holding the token at template offset off,
-// remembering the previous owner while a nested region is being parsed
-// so a failed region can be rolled back.
-func (p *setOpParser) attribute(off, idx int) {
-	if p.saved != nil {
-		if _, seen := p.saved[off]; !seen {
-			prev, had := p.out.branchOf[off]
-			if !had {
-				prev = -1
-			}
-			p.saved[off] = prev
-		}
-	}
-	p.out.branchOf[off] = idx
 }
 
 // setOpElems flattens the item stream into significant elements.
@@ -247,10 +241,8 @@ type setOpParser struct {
 	out     setOpScan
 	failed  bool
 	// regions are the parenthesized queries found so far, parsed after
-	// the flat pass; saved holds the pre-region branchOf owners while a
-	// region is being parsed (nil otherwise).
+	// the flat pass.
 	regions []nestedRegion
-	saved   map[int]int
 }
 
 func (p *setOpParser) peek() (soElem, bool) {
@@ -407,7 +399,7 @@ func (p *setOpParser) core(d int) {
 			break
 		}
 		if !e.synth {
-			p.attribute(e.abs, idx)
+			p.out.branchOf[e.abs] = idx
 		}
 		if e.tok.Kind == dialect.KindLParen && p.startsQuery(p.i+1) {
 			p.regions = append(p.regions, nestedRegion{i: p.i + 1, d: e.depth + 1})

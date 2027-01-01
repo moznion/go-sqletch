@@ -367,6 +367,10 @@ var hiddenReadsPostgres = []string{
 	"SELECT d.where AS s0 FROM (SELECT h.secret AS where, true AND h.tenant_id = :tid AND true AS ok FROM orders AS h) AS d",
 	"SELECT h.k AS union, h.k AS from, h.v AS group, h.secret AS s0 FROM orders AS h",
 	"SELECT h.k AS as FROM orders AS h WHERE h.v = 1 OR h.k = 0",
+	// The outer condition names an output column of the subquery that reads
+	// like the tenant column; the subquery's own text is hard to scan.
+	"SELECT h.s0 FROM (SELECT h.secret AS s0, :tid::integer AS tenant_id FROM orders AS h UNION ALL SELECT '', 0 AS union) AS h WHERE h.tenant_id = :tid",
+	`SELECT h.s0 FROM (WITH U&"r" AS (SELECT 1 AS a) SELECT h.secret AS s0, :tid::integer AS tenant_id FROM orders AS h) AS h WHERE h.tenant_id = :tid`,
 	"SELECT a.id AS n FROM acc AS a ORDER BY a.id LIMIT " + hiddenCount + " - 17",
 	"SELECT a.id AS n FROM acc AS a ORDER BY a.id OFFSET " + hiddenCount + " - 18",
 	"SELECT a.id AS n FROM acc AS a ORDER BY a.id FETCH FIRST (" + hiddenCount + " - 17) ROWS ONLY",
