@@ -27,6 +27,7 @@ func TestGuardExec_TempRefused(t *testing.T) {
 		"CREATE TEMP TRIGGER x AFTER INSERT ON m BEGIN SELECT 1; END",
 		"CREATE TRIGGER temp.x AFTER INSERT ON m BEGIN SELECT 1; END",
 		"CREATE VIRTUAL TABLE temp.json_each USING fts5(a)",
+		"CREATE /* a */ VIEW temp /* b */ . -- c\n n AS SELECT a FROM m",
 		"CREATE VIRTUAL TABLE 'temp'.json_each USING fts5(a)",
 	} {
 		t.Run(stmt, func(t *testing.T) {
@@ -93,6 +94,32 @@ func TestGuardExec_TempSchemaCheckedAfterEachStatement(t *testing.T) {
 	r, ok := g.Exec(first + " CREATE TABLE b (x);").(*FileAccessError)
 	if !ok || !r.Temp || r.Target != "left_behind" || r.Pos != 0 {
 		t.Fatalf("got %+v", r)
+	}
+}
+
+// writable_schema makes a temp view without any create action; the
+// script stops at the INSERT, before the view can be loaded.
+func TestGuardExec_TempThroughWritableSchema(t *testing.T) {
+	const view = " VALUES ('view', 'm', 'm', 0, 'CREATE VIEW m AS SELECT 2 AS a');\n"
+	for _, table := range []string{"sqlite_temp_schema", "sqlite_temp_master", "temp.sqlite_temp_master", "temp.sqlite_master", `"TEMP".sqlite_schema`} {
+		insert := "INSERT INTO " + table + view
+		const before = "CREATE TABLE m (a INTEGER); INSERT INTO m VALUES (1);\nPRAGMA writable_schema = ON;\n"
+		const after = "PRAGMA writable_schema = RESET;"
+
+		// The engine: the view hides the table.
+		free := tempGuard(t)
+		if err := free.conn.Exec(before + insert + after); err != nil {
+			t.Fatalf("%s: %v", table, err)
+		}
+		if got := countRows(t, free.conn, "SELECT a FROM m"); got != 2 {
+			t.Fatalf("%s: m returns %d, want the view's 2", table, got)
+		}
+
+		g := tempGuard(t)
+		r, ok := g.Exec(before + insert + after).(*FileAccessError)
+		if !ok || !r.Temp || r.Pos != len(before) || r.Target != "m" {
+			t.Errorf("%s: got %+v, want the refusal at the INSERT", table, r)
+		}
 	}
 }
 

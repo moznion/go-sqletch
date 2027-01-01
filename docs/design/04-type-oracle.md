@@ -93,9 +93,10 @@ every query on the connection, the catalog snapshot reads `main` alone,
 and a policy would judge the hidden relation. The authorizer denies the
 create actions of the temp schema (`SQLITE_CREATE_TEMP_*`, and the plain
 ones with the schema name `temp`). SQLite reports `CREATE TRIGGER temp.x
-ON t` as a trigger of `main`, so `sqlite_temp_master` must also be empty
-after each statement. `ALTER TABLE` cannot move a relation to another
-schema.
+ON t` as a trigger of `main`, and with `PRAGMA writable_schema` an
+`INSERT INTO sqlite_temp_schema` creates a view without any create
+action, so `sqlite_temp_master` must also be empty after each statement.
+`ALTER TABLE` cannot move a relation to another schema.
 
 A `file:` DSN's `_pragma` parameters are repo SQL too, and the driver
 runs them inside `Open`. `AcquireSQLite` therefore takes them out of
