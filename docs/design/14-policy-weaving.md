@@ -2322,6 +2322,10 @@ relation carry can be either, and is refused; a qualified one is not.
 Occurrences are told apart by schema and name: `INSERT INTO reporting.t
 SELECT … FROM app.t` only writes `reporting.t`, which no policy governs
 without a row-modifying conflict arm, and passes when `app.t` is held.
+The target of an `INSERT` in a PostgreSQL `WITH` entry is only written
+too, and a name the statement defines is no read of a target of that
+name (`WITH t AS (…) INSERT INTO t … SELECT … FROM t`). A target that the
+statement also reads, in any clause, is refused.
 
 A view of the snapshot that reads such a relation is refused for the
 same reason: a PostgreSQL view over a foreign table, or over a user's

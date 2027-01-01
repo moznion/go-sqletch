@@ -94,10 +94,11 @@ func EnforceWithRelations(profile dialect.LexerProfile, fe dialect.Frontend, pol
 	// catch-the-weaver role the conjunct re-derivation below plays.
 	may, _ := dialect.RelationFolds(profile)
 	inherits := dialect.TablesInherit(profile)
-	over, overNested, overRefs := overreadDeep(profile, fe, q, deep)
+	over, overNested, overNamed := overreadDeep(profile, fe, q, deep)
+	named := append([]namedRelations{{deep, tree.NestedDML()}}, overNamed...)
 	nested := append(tree.NestedDML(), overNested...)
 	applies := func(p *Policy) bool {
-		if _, ok := viewReadFor(p, may, inherits, rel, kind, rels, deep, over, overRefs, conflict, nested); ok {
+		if _, ok := viewReadFor(p, may, inherits, rel, kind, rels, deep, over, named, conflict, nested); ok {
 			return true
 		}
 		return analyzeApplicability(p, may, kind, rels, deep, conflict, nested).active || len(designatedOverread(p, may, over, kind)) > 0
@@ -181,7 +182,7 @@ func EnforceWithRelations(profile dialect.LexerProfile, fe dialect.Frontend, pol
 		if _, ok := optOutFor(q, p.Name); ok {
 			continue
 		}
-		if vr, ok := viewReadFor(p, may, inherits, rel, kind, rels, deep, over, overRefs, conflict, nested); ok {
+		if vr, ok := viewReadFor(p, may, inherits, rel, kind, rels, deep, over, named, conflict, nested); ok {
 			d := diagnostics.Errorf(diagnostics.CodePolicyViewRead, q.HeaderSpan,
 				"query reads view %q, which reads policy-designated table %q: policy %q cannot scope a read through a view",
 				vr.view, vr.table, p.Name)
@@ -561,10 +562,10 @@ func (rel *CatalogRelations) Catalog() *cache.Catalog {
 // matched to every catalog view sharing its "may" key, whatever its
 // schema, and a CTE of the same name does not hide the view: both err
 // towards refusing. A governed name the snapshot does not hold is
-// reported too (outside); overRefs are the relations each non-maximal
-// rendering names.
+// reported too (outside); named is what each rendering names, the
+// maximal one included.
 func viewReadFor(p *Policy, may func(string) string, inherits bool, rel *CatalogRelations, kind dialect.StmtKind,
-	rels []topRel, deep []dialect.TableRef, over map[string]bool, overRefs [][]dialect.TableRef, conflict conflictArm, nested []dialect.NestedDML) (viewRead, bool) {
+	rels []topRel, deep []dialect.TableRef, over map[string]bool, named []namedRelations, conflict conflictArm, nested []dialect.NestedDML) (viewRead, bool) {
 
 	if rel == nil {
 		return viewRead{}, false
@@ -700,21 +701,35 @@ func viewReadFor(p *Policy, may func(string) string, inherits bool, rel *Catalog
 	}
 	// Names the snapshot does not hold. Here the schema is part of the
 	// name, so what is only written is told from what is read: `INSERT
-	// INTO reporting.t SELECT … FROM app.t` reads app.t alone.
+	// INTO reporting.t SELECT … FROM app.t` reads app.t alone. A name the
+	// statement defines itself counts for neither, and the target of a
+	// nested INSERT is only written. A conflict arm that modifies rows and
+	// a nested UPDATE or DELETE keep their target among the reads, as for
+	// a designated table.
 	target := map[cache.RelName]int{}
 	for _, r := range rels {
 		if r.Table != "" && (r.DMLTarget || kind == dialect.StmtInsert) {
 			target[cache.RelName{Schema: r.Schema, Name: r.Table}]++
 		}
 	}
-	for _, named := range append([][]dialect.TableRef{deep}, overRefs...) {
-		count := map[cache.RelName]int{}
-		for _, r := range named {
-			count[cache.RelName{Schema: r.Schema, Name: r.Name}]++
+	for _, in := range named {
+		read := map[cache.RelName]int{}
+		for _, r := range in.deep {
+			if !r.Local {
+				read[cache.RelName{Schema: r.Schema, Name: r.Name}]++
+			}
 		}
-		for _, r := range named {
+		for n, c := range target {
+			read[n] -= c
+		}
+		for _, d := range in.nested {
+			if d.Kind == dialect.StmtInsert && !d.Upsert {
+				read[cache.RelName{Schema: d.Schema, Name: d.Table}]--
+			}
+		}
+		for _, r := range in.deep {
 			n := cache.RelName{Schema: r.Schema, Name: r.Name}
-			governed := (target[n] > 0 && writes) || (count[n] > target[n] && reads) || nestedRel[n]
+			governed := (target[n] > 0 && writes) || (read[n] > 0 && reads) || nestedRel[n]
 			if !governed || !rel.outside(r) || p.designates(may, r.Name) {
 				continue
 			}

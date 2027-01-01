@@ -604,6 +604,13 @@ func analyzeApplicability(p *Policy, may func(string) string, kind dialect.StmtK
 	return a
 }
 
+// namedRelations is what one rendering names: its relations
+// (Tree.DeepTables) and its data-modifying CTEs (Tree.NestedDML).
+type namedRelations struct {
+	deep   []dialect.TableRef
+	nested []dialect.NestedDML
+}
+
 // overreadDeep returns the set of base-table names, keyed by the
 // profile's "may" relation key, that some
 // non-maximal verified rendering reads more often than the maximal
@@ -625,10 +632,9 @@ func analyzeApplicability(p *Policy, may func(string) string, kind dialect.StmtK
 // only in a non-first @choose alternative must be refused like one in
 // the maximal rendering (finding F9).
 //
-// The third is every relation those renderings name, one list for each:
-// one can name another schema's relation under a name the maximal
-// rendering also has.
-func overreadDeep(profile dialect.LexerProfile, fe dialect.Frontend, q *template.QueryTemplate, maxDeep []dialect.TableRef) (map[string]bool, []dialect.NestedDML, [][]dialect.TableRef) {
+// The third is what each of those renderings names: one can name another
+// schema's relation under a name the maximal rendering also has.
+func overreadDeep(profile dialect.LexerProfile, fe dialect.Frontend, q *template.QueryTemplate, maxDeep []dialect.TableRef) (map[string]bool, []dialect.NestedDML, []namedRelations) {
 	may, _ := dialect.RelationFolds(profile)
 	base := map[string]int{}
 	for _, tr := range maxDeep {
@@ -636,7 +642,7 @@ func overreadDeep(profile dialect.LexerProfile, fe dialect.Frontend, q *template
 	}
 	over := map[string]bool{}
 	var nested []dialect.NestedDML
-	var refs [][]dialect.TableRef
+	var refs []namedRelations
 	note := func(r ast.Rendering, err error) {
 		if err != nil {
 			return
@@ -645,10 +651,11 @@ func overreadDeep(profile dialect.LexerProfile, fe dialect.Frontend, q *template
 		if perr != nil || t.StmtCount() != 1 {
 			return
 		}
-		nested = append(nested, t.NestedDML()...)
+		dml := t.NestedDML()
+		nested = append(nested, dml...)
 		cur := map[string]int{}
 		deep := t.DeepTables()
-		refs = append(refs, deep)
+		refs = append(refs, namedRelations{deep, dml})
 		for _, tr := range deep {
 			cur[may(tr.Name)]++
 		}

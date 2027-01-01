@@ -54,6 +54,8 @@ func TestEnforceOutside_Refused(t *testing.T) {
 	updateOnly.Kinds = []dialect.StmtKind{dialect.StmtUpdate}
 	deleteOnly := all
 	deleteOnly.Kinds = []dialect.StmtKind{dialect.StmtDelete}
+	selectOnly := all
+	selectOnly.Kinds = []dialect.StmtKind{dialect.StmtSelect}
 	for _, tc := range []struct {
 		dialect, sql, name string
 		pol                Policy
@@ -87,6 +89,21 @@ func TestEnforceOutside_Refused(t *testing.T) {
 		{"postgres", "INSERT INTO ext.twice (id) WITH c AS (SELECT t.id FROM ext.twice AS t) SELECT c.id FROM c", "ext.twice", all},
 		{"sqlite", `INSERT INTO "temp".log (id) SELECT l.id FROM "temp".log AS l`, "temp.log", all},
 		{"postgres", "WITH d AS (DELETE FROM public.far RETURNING id) INSERT INTO ext.far (id) SELECT d.id FROM d", "public.far", deleteOnly},
+		// A nested INSERT's target that something else reads too, and a
+		// conflict arm.
+		{"postgres", "WITH d AS (INSERT INTO ext.far (id) SELECT f.id FROM ext.far AS f RETURNING id) SELECT d.id FROM d", "ext.far", all},
+		{"postgres", "WITH d AS (INSERT INTO ext.far (id) VALUES (1) RETURNING id) SELECT f.id FROM ext.far AS f", "ext.far", all},
+		{"postgres", "WITH d AS (INSERT INTO ext.far (id) VALUES (1) RETURNING (SELECT max(f.id) FROM ext.far AS f) AS id) SELECT d.id FROM d", "ext.far", all},
+		{"postgres", "WITH d AS (INSERT INTO ext.far (id) VALUES (1)) INSERT INTO ext.far (id) SELECT f.id FROM ext.far AS f", "ext.far", all},
+		{"postgres", "WITH d AS (INSERT INTO public.far (id) VALUES (1)) SELECT f.id FROM far AS f", "far", all},
+		{"postgres", "WITH d AS (INSERT INTO ext.far (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET id = 2) SELECT 1 AS id", "ext.far", all},
+		{"postgres", "WITH d AS (INSERT INTO ext.far (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET id = 2) SELECT 1 AS id", "ext.far", updateOnly},
+		{"postgres", "WITH d AS (INSERT INTO ext.far (id) VALUES (1)), e AS (DELETE FROM ext.far) SELECT 1 AS id", "ext.far", deleteOnly},
+		{"postgres", "WITH d AS (INSERT INTO ext.far (id) VALUES (1) RETURNING id) SELECT d.id FROM d\n@choose(sort)\n@case(up)\nORDER BY (SELECT max(a.id) FROM accounts AS a)\n@case(far)\nORDER BY (SELECT max(f.id) FROM ext.far AS f)\n@default\nORDER BY d.id\n@end", "ext.far", all},
+		{"postgres", "WITH e AS (DELETE FROM ext.far) SELECT 1 AS id", "ext.far", selectOnly}, // as for a designated table
+		{"postgres", "WITH d AS (INSERT INTO ext.far (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET id = 2 RETURNING id) SELECT d.id FROM d", "ext.far", selectOnly},
+		// The WITH entry reads the target it is named like.
+		{"postgres", "WITH far AS (SELECT f.id FROM far AS f) INSERT INTO far (id) SELECT x.id FROM far AS x", "far", all},
 		{"postgres", "SELECT f.id FROM twice AS f", "twice", all}, // either of two relations
 		{"postgres", "SELECT f.id FROM ext.twice AS f", "ext.twice", all},
 		{"postgres", "WITH far AS (SELECT 1 AS id) UPDATE far SET id = 2", "far", updateOnly}, // a target is never the WITH entry
@@ -126,6 +143,15 @@ func TestEnforceOutside_Accepted(t *testing.T) {
 		{"sqlite", "SELECT v.id FROM with_view AS v LIMIT 1", all},
 		{"postgres", "INSERT INTO ext.twice (id) SELECT a.id FROM public.twice AS a", all},
 		{"postgres", "WITH d AS (DELETE FROM public.twice RETURNING id) INSERT INTO ext.twice (id) SELECT d.id FROM d", deleteOnly},
+		// A WITH entry of the target's name is no read of the target.
+		{"postgres", "WITH far AS (SELECT 1 AS id) INSERT INTO far (id) SELECT x.id FROM far AS x", all},
+		{"sqlite", "WITH log AS (SELECT 1 AS id) INSERT INTO log (id) SELECT x.id FROM log AS x", all},
+		{"mysql", "INSERT INTO log (id) WITH log AS (SELECT 1 AS id) SELECT x.id FROM log AS x", all},
+		// Nor is the target of a nested INSERT.
+		{"postgres", "WITH d AS (INSERT INTO ext.far (id) VALUES (1)) SELECT 1 AS id", all},
+		{"postgres", "WITH d AS (INSERT INTO ext.far (id) VALUES (1) ON CONFLICT DO NOTHING RETURNING id) SELECT d.id FROM d", all},
+		{"postgres", "WITH d AS (INSERT INTO ext.far (id) VALUES (1)), e AS (INSERT INTO ext.far (id) VALUES (2)) INSERT INTO ext.far (id) VALUES (3)", all},
+		{"postgres", "WITH d AS (INSERT INTO ext.far (id) VALUES (1) RETURNING id) SELECT d.id FROM d\n@choose(sort)\n@case(up)\nORDER BY d.id\n@default\nORDER BY d.id DESC\n@end", all},
 		{"mysql", "WITH c AS (SELECT a.id FROM accounts AS a) SELECT c.id FROM c LIMIT 1", all},
 		{"mysql", "WITH c AS (SELECT 1 AS id), d AS (SELECT c.id FROM c) SELECT d.id FROM d WHERE d.id IN (SELECT c.id FROM c) LIMIT 1", all},
 		{"mysql", "WITH RECURSIVE c AS (SELECT 1 AS id UNION ALL SELECT c.id + 1 FROM c WHERE c.id < 3) SELECT c.id FROM c LIMIT 1", all},
