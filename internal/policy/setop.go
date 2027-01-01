@@ -71,7 +71,14 @@ type soElem struct {
 	depth  int    // paren depth OUTSIDE the token ('(' and ')' included)
 	dotted bool   // part of a qualified name (after a '.' or before one)
 	paren  bool   // groupOpensParen of the token
+	label  bool   // a name because it follows AS (dialect.NameAfterAS)
 	item   template.Item
+}
+
+// keyword reports whether e is a bare identifier token that can be a
+// clause keyword: no part of a qualified name and no label.
+func (e soElem) keyword() bool {
+	return e.item == nil && e.tok.Kind == dialect.KindIdent && !e.dotted && !e.label
 }
 
 func (e soElem) ident(up string) bool {
@@ -187,10 +194,12 @@ func setOpElems(profile dialect.LexerProfile, q *template.QueryTemplate) ([]soEl
 	var out []soElem
 	depth := 0
 	prevDot := false
+	var label dialect.NameAfterAS
 	for _, it := range q.Items {
 		s, isSkel := it.(*template.Skeleton)
 		if !isSkel {
 			prevDot = false
+			label.Reset()
 			out = append(out, soElem{item: it, depth: depth, abs: it.Raw().Start})
 			continue
 		}
@@ -209,7 +218,7 @@ func setOpElems(profile dialect.LexerProfile, q *template.QueryTemplate) ([]soEl
 			case dialect.KindWhitespace, dialect.KindLineComment, dialect.KindBlockComment:
 				continue
 			}
-			e := soElem{tok: tok, abs: s.Span.Start + tok.Start, synth: s.Synth, dotted: prevDot}
+			e := soElem{tok: tok, abs: s.Span.Start + tok.Start, synth: s.Synth, dotted: prevDot, label: label.Next(tok)}
 			prevDot = tok.Kind == dialect.KindOther && tok.Text == "."
 			if tok.Kind == dialect.KindIdent {
 				e.up = dialect.ASCIIUpper(tok.Text)
@@ -398,7 +407,7 @@ func (p *setOpParser) core(d int) {
 		}
 		if e.depth < d ||
 			(e.depth == d && e.tok.Kind == dialect.KindSemicolon) ||
-			(e.depth == d && e.tok.Kind == dialect.KindIdent && !e.dotted && setOpKeywords[e.up]) {
+			(e.depth == d && e.keyword() && setOpKeywords[e.up]) {
 			break
 		}
 		if !e.synth {
@@ -411,7 +420,7 @@ func (p *setOpParser) core(d int) {
 			b.where = ex.result()
 			ex = nil
 		}
-		if ex == nil && e.depth == d && e.tok.Kind == dialect.KindIdent && !e.dotted {
+		if ex == nil && e.depth == d && e.keyword() {
 			switch {
 			case e.up == "FROM":
 				sawFrom = true

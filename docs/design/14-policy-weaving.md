@@ -1325,6 +1325,22 @@ Pinned by `keyword_name_test.go` and, by execution, by the entries for
 these forms in `hiddenReadsMySQL` and `hiddenReadsPostgres`
 (`TestPolicyWeaveNoLeak_Statements_*`).
 
+### 11.16 A word after AS is a label, not a clause keyword
+
+PostgreSQL accepts every reserved word as an output label:
+`SELECT o.id AS where, …`. A reader that takes the label for the clause
+keyword reads the rest of the select or RETURNING list as the WHERE, and
+policy text between two ANDs there would be credited although it filters
+nothing. `dialect.NameAfterAS` is the one test of this. The template
+scanner's clause tracking, `whereClause` and the set-operation scan
+(statement cores, CTE bodies, FROM subqueries, sublinks) use it; the last
+one also for the labels `from`, `union` and `group`. `AS` itself is a
+name after a dot (`o.as`) and after another AS (`o.id AS as`), and the
+word behind it is a keyword again.
+
+Pinned by `label_keyword_test.go` and, by execution, by the label entries
+of `hiddenReadsPostgres` (`TestPolicyWeaveNoLeak_Statements_Postgres`).
+
 ### 11.17 A join word ends an ON only where a join follows
 
 PostgreSQL accepts LEFT, RIGHT, FULL, INNER, CROSS and NATURAL as
