@@ -140,8 +140,9 @@ a container port on every interface of its host unless told otherwise.
 Two rules keep the database off the network; `devdb/container.go` is
 the one place both live.
 
-- **Loopback-only ports.** `devdb.LoopbackPublish` binds every
-  published port (PostgreSQL 5432; MySQL 3306 and 33060) to
+- **Loopback-only ports.** The container publishes one port, the one
+  sqletch connects to (PostgreSQL 5432, MySQL 3306; not MySQL's X
+  protocol port 33060), and `devdb.LoopbackPublish` binds it to
   `127.0.0.1`, with a host port Docker picks. It does so only when the
   host at which testcontainers reaches published ports
   (`DockerProvider.DaemonHost`, the value `Container.Host` returns) is
@@ -150,7 +151,7 @@ the one place both live.
   in a container itself (docker-in-docker, where the host is the bridge
   gateway), `TESTCONTAINERS_HOST_OVERRIDE` — means the daemon publishes
   on another machine's interfaces, where a loopback binding cannot be
-  reached from the sqletch process. There the ports stay on all
+  reached from the sqletch process. There the port stays on all
   interfaces of the daemon's host and the password is the only
   protection.
 - **Random password.** Each container gets its own password: 128 bits

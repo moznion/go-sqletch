@@ -50,13 +50,14 @@ func acquireMySQL(ctx context.Context, cfg Config) (*gomysqlclient.Conn, string,
 			image = "mysql:" + cfg.ServerVersion
 		}
 		// Loopback-only ports and a random password (container.go). The
-		// image gives root the same password; 33060 is the X protocol
-		// port the module exposes beside 3306.
+		// image gives root the same password. The module also exposes
+		// 33060, the X protocol port; nothing here speaks it, so only
+		// 3306 is published.
 		password, err := containerPassword()
 		if err != nil {
 			return nil, "", func() {}, err
 		}
-		publish, err := LoopbackPublish(ctx, "3306/tcp", "33060/tcp")
+		publish, err := LoopbackPublish(ctx, "3306/tcp")
 		if err != nil {
 			return nil, "", func() {}, fmt.Errorf("start MySQL dev database container: %w", err)
 		}
@@ -64,6 +65,7 @@ func acquireMySQL(ctx context.Context, cfg Config) (*gomysqlclient.Conn, string,
 			tcmysql.WithDatabase("sqletch"),
 			tcmysql.WithUsername("sqletch"),
 			tcmysql.WithPassword(password),
+			exposeOnly("3306/tcp"),
 			publish,
 		)
 		if err != nil {
@@ -138,6 +140,16 @@ func acquireMySQL(ctx context.Context, cfg Config) (*gomysqlclient.Conn, string,
 		}
 	}
 	return conn, dsn, closeAll, nil
+}
+
+// exposeOnly replaces the container ports a testcontainers module asks
+// to publish. It is passed after the module's own options, which are
+// applied first.
+func exposeOnly(ports ...string) testcontainers.ContainerCustomizer {
+	return testcontainers.CustomizeRequestOption(func(req *testcontainers.GenericContainerRequest) error {
+		req.ExposedPorts = ports
+		return nil
+	})
 }
 
 // SQLModeError signals that the MySQL dev database session runs with a
