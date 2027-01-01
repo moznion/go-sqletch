@@ -36,8 +36,14 @@ func serverComments(file, content, serverVersion string) (string, error) {
 	open := -1 // start of the executed comment around pos
 	for pos := 0; ; {
 		rest := src[pos:]
+		closes := open >= 0 && bytes.HasPrefix(rest, []byte("*/"))
+		if (closes || TiDBCommentAt(src, pos) || bytes.HasPrefix(rest, []byte("/*!"))) &&
+			bytes.HasSuffix(src[:pos], []byte("--")) {
+			// The spaces would make the dashes open a line comment.
+			return refuse(pos, "a comment directly behind two dashes")
+		}
 		switch {
-		case open >= 0 && bytes.HasPrefix(rest, []byte("*/")):
+		case closes:
 			blank(pos, pos+2)
 			open = -1
 			pos += 2
@@ -100,6 +106,12 @@ func serverComments(file, content, serverVersion string) (string, error) {
 			return string(out), nil
 		}
 		pos = tok.End
+		if open >= 0 && tok.Kind == dialect.KindOperator {
+			// The profile reads `+*/` as one operator.
+			if end := strings.Index(tok.Text, "*/"); end >= 0 {
+				pos = tok.Start + end
+			}
+		}
 	}
 }
 
