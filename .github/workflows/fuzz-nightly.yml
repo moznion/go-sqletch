@@ -170,15 +170,20 @@ jobs:
           # directory named like a target. Nothing else may land here, above
           # all no .git/config or .git/hooks, which the git commands below
           # would obey.
-          (cd "$NEW" && find . -mindepth 2 -maxdepth 2 -type f) | LC_ALL=C sort |
-            while IFS= read -r f; do
-              if [[ "$f" =~ ^\./(Fuzz[A-Za-z0-9_]+)/[0-9a-f]{16}$ ]]; then
-                mkdir -p "${BASH_REMATCH[1]}"
-                cp "$NEW/$f" "$f"
-              else
-                echo "::warning::ignored a file that is no corpus entry"
-              fi
-            done
+          # One cp per batch: there are tens of thousands of files. -type f
+          # takes no symbolic link, and find does not descend into one.
+          entry='\./Fuzz[A-Za-z0-9_]+/[0-9a-f]{16}'
+          dest=$PWD
+          (
+            cd "$NEW"
+            export LC_ALL=C
+            find . -regextype posix-extended -type f -regex "$entry" -print0 |
+              xargs -0 -r cp --parents -t "$dest" --
+            others=$(find . -regextype posix-extended ! -type d ! \( -type f -regex "$entry" \) -printf x | wc -c)
+            if [ "$others" -gt 0 ]; then
+              echo "::warning::ignored $others files that are no corpus entries"
+            fi
+          )
           git add -A
           if git diff --cached --quiet; then
             echo "corpus unchanged"
