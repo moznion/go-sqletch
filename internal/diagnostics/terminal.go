@@ -3,6 +3,7 @@ package diagnostics
 import (
 	"fmt"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -15,34 +16,68 @@ import (
 // visibly (`\x1b`, `\u202e`) and leave everything else as it is, so
 // every output path passes foreign text through one of them (design 07
 // §3). The JSON output does not: its strings are data.
+//
+// A CI runner reads commands from the same output: GitHub's takes a line
+// for one when `::name …::` follows nothing but blanks, and `##[name]`
+// anywhere in a line; Azure Pipelines has `##vso[`. The first character
+// of these is written as `\x3a` or `\x23`.
 
 // EscapeLine is for text that belongs on one line, such as a name: a
-// line break and a tab are escaped too.
-func EscapeLine(s string) string { return escapeControls(s, false) }
+// line break and a tab are escaped too. A name can be the first text of
+// an output line with more behind it, so a `::` at its start is escaped
+// whatever follows.
+func EscapeLine(s string) string { return escapeControls(s, asName) }
 
 // EscapeText is for text with lines of its own, such as SQL or a query
-// plan: line breaks (LF and CRLF) and tabs stay.
-func EscapeText(s string) string { return escapeControls(s, true) }
+// plan: line breaks (LF and CRLF) and tabs stay. So does a `::` at the
+// start of a line that no second one follows, such as a cast.
+func EscapeText(s string) string { return escapeControls(s, asLines) }
 
-// continuation starts every line after the first of a message. Without
-// it the message would decide what a line of the output starts with, and
-// some readers act on that (a CI runner on `::error::`).
+// continuation starts every line after the first of a message. It marks
+// them, and keeps a `::` in the message from starting an output line.
 const continuation = "\n    | "
 
 // EscapeMessage is for a message, hint or error that may have several
-// lines: as EscapeText, with each further line marked as a continuation.
+// lines and follows other text: line breaks and tabs stay, with each
+// further line marked as a continuation.
 func EscapeMessage(s string) string {
-	s = EscapeText(strings.TrimRight(s, "\r\n"))
+	s = escapeControls(strings.TrimRight(s, "\r\n"), behindText)
 	return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\n", continuation)
 }
 
-func escapeControls(s string, lines bool) string {
+type escapeMode int
+
+const (
+	asName     escapeMode = iota // EscapeLine
+	asLines                      // EscapeText
+	behindText                   // no line of s starts an output line
+)
+
+// escapeControls escapes s. Each pos is an offset in s at which a
+// character starts (or len(s)); it becomes that character's offset in
+// the result.
+func escapeControls(s string, mode escapeMode, pos ...*int) string {
+	lines := mode != asName
+	from := make([]int, len(pos))
+	for k, p := range pos {
+		from[k] = *p
+	}
 	var b strings.Builder
-	done := 0 // s[:done] is written
+	done := 0         // s[:done] is written
+	lineStart := true // only blanks since the line began
 	for i := 0; i < len(s); {
+		for k, at := range from {
+			if at == i {
+				*pos[k] = b.Len() + i - done
+			}
+		}
 		r, size := utf8.DecodeRuneInString(s[i:])
 		var esc string
 		switch {
+		case r == ':' && lineStart && startsCommand(s[i:], mode):
+			esc = `\x3a`
+		case r == '#' && startsBracketCommand(s[i:]):
+			esc = `\x23`
 		case r == utf8.RuneError && size == 1:
 			// Not UTF-8: 0x80-0x9f alone is a control to an 8-bit terminal.
 			esc = fmt.Sprintf(`\x%02x`, s[i])
@@ -58,6 +93,7 @@ func escapeControls(s string, lines bool) string {
 		case controlsTerminal(r):
 			esc = fmt.Sprintf(`\u%04x`, r)
 		}
+		lineStart = esc == "" && (r == '\n' || lineStart && unicode.IsSpace(r)) //nolint:forbidigo // the blanks a runner drops are Unicode's, no engine reads this
 		if esc != "" {
 			b.WriteString(s[done:i])
 			b.WriteString(esc)
@@ -65,11 +101,33 @@ func escapeControls(s string, lines bool) string {
 		}
 		i += size
 	}
+	for k, at := range from {
+		if at == len(s) {
+			*pos[k] = b.Len() + len(s) - done
+		}
+	}
 	if done == 0 {
 		return s
 	}
 	b.WriteString(s[done:])
 	return b.String()
+}
+
+// startsBracketCommand reports that s begins with a command of the form
+// that counts anywhere in a line.
+func startsBracketCommand(s string) bool {
+	return strings.HasPrefix(s, "##[") || strings.HasPrefix(s, "##vso[")
+}
+
+// startsCommand reports that s, the rest of a text from its first
+// non-blank on, can be read as `::name …::`.
+func startsCommand(s string, mode escapeMode) bool {
+	rest, ok := strings.CutPrefix(s, "::")
+	if !ok || mode == behindText {
+		return false
+	}
+	line, _, _ := strings.Cut(rest, "\n")
+	return mode == asName || strings.Contains(line, "::")
 }
 
 // controlsTerminal reports the characters beyond ASCII that act instead

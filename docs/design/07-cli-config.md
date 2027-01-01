@@ -368,14 +368,19 @@ help: move this predicate inside @if-present(organization_id)
   can hold characters that a terminal obeys. `internal/diagnostics/terminal.go`
   is the one place that makes them visible, as `\x1b` or `\u202e`: the
   C0 and C1 controls, DEL, the line and paragraph separators, the
-  bidirectional controls and bytes that are not UTF-8. Everything else is
-  shown as it is. `EscapeLine` is for a name, `EscapeText` for text with
-  lines of its own, such as SQL (LF, CRLF and tabs stay), and
-  `EscapeMessage` for messages and errors: their further lines start with
-  `    | `, so foreign text never decides how an output line begins. The
-  diagnostics renderer and every print of foreign text in
-  `internal/cli/commands.go` use them, whether or not the output is a
-  terminal. The caret is placed by the escaped text.
+  bidirectional controls and bytes that are not UTF-8. `EscapeLine` is
+  for a name, `EscapeText` for text with lines of its own, such as SQL
+  (LF, CRLF and tabs stay), and `EscapeMessage` for messages and errors:
+  their further lines start with `    | `. A CI runner reads commands
+  from the same output, so the first character of these is escaped too
+  (`\x3a`, `\x23`): a `::` that only blanks precede in the output line,
+  and `##[` and `##vso[` anywhere. `EscapeText` leaves a `::` that no
+  second one follows in the line, such as a cast. Everything else is
+  shown as it is. The diagnostics renderer and every print of foreign
+  text in `internal/cli/commands.go` use these functions, whether or not
+  the output is a terminal. The caret is placed by the escaped text and
+  covers whole characters, also for a span that begins or ends inside
+  one.
   `TestTerminalOutput_IsEscaped` holds one case per output path.
 - `--json` (a persistent root flag; earlier drafts of this doc called
   it `--format json`) emits one JSON object per line per diagnostic for

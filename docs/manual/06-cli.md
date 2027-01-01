@@ -14,7 +14,9 @@ JSON lines on stderr), `--version` (print the version and exit).
 
 Control characters and bidirectional controls in file names, SQL,
 database errors and query plans are printed visibly (`\x1b`, `\u202e`),
-also when the output goes to a file. Diagnostics under `--json` are
+also when the output goes to a file. So are the texts that a CI runner
+takes for a command: a `::name::` at the start of a line is printed as
+`\x3a:name::`, `##[` as `\x23#[`. Diagnostics under `--json` are
 JSON strings and follow JSON's escaping only.
 
 `generate` and `check` also take `--lint`: run the

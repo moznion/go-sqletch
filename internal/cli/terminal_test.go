@@ -157,10 +157,16 @@ func TestTerminalOutput_IsEscaped(t *testing.T) {
 	}
 }
 
-// No string of a committed explain file starts an output line, which a
-// CI runner could take for a command.
-func TestExplain_PlantedLineBreaks(t *testing.T) {
-	const s = "x\n::error::planted"
+// No string of a committed explain file becomes a command of a CI
+// runner: GitHub's takes a line for one that has "::" after nothing but
+// blanks, and "##[" anywhere.
+func TestExplain_PlantedCommands(t *testing.T) {
+	for _, s := range []string{"x\n::error::planted", "::error::planted", "x ##[error]planted"} {
+		t.Run(s, func(t *testing.T) { testPlantedCommand(t, s) })
+	}
+}
+
+func testPlantedCommand(t *testing.T, s string) {
 	d := explainData{
 		Name: s, ShapeCount: s, Guards: []string{s}, Chooses: []string{s}, Params: []string{s}, Columns: []string{s}, MaximalSQL: s,
 		Policies: []policyCoverage{{Name: s, Status: "opted_out", Reason: s}, {Name: s, Status: "woven", Conjuncts: []string{s, s}}},
@@ -168,9 +174,8 @@ func TestExplain_PlantedLineBreaks(t *testing.T) {
 	var out bytes.Buffer
 	printExplain(&out, d)
 	for line := range strings.Lines(out.String()) {
-		if strings.HasPrefix(line, "::") {
-			t.Errorf("a planted line starts an output line:\n%s", out.String())
-			break
+		if strings.HasPrefix(strings.TrimSpace(line), "::") || strings.Contains(line, "##[") {
+			t.Errorf("a planted command: %q", line)
 		}
 	}
 }

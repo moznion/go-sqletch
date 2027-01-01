@@ -397,6 +397,13 @@ func excerptLine(src []byte, lineStart, lineEnd, start, capEnd int) (text string
 		lineEnd--
 		start, capEnd = min(start, lineEnd), min(capEnd, lineEnd)
 	}
+	// A span can begin or end inside a character. The caret covers whole
+	// ones.
+	if start < lineEnd {
+		_, last := runeAt(src, lineStart, lineEnd, max(start, capEnd-1))
+		start, _ = runeAt(src, lineStart, lineEnd, start)
+		capEnd = last
+	}
 	winStart, winEnd, caretEnd := lineStart, lineEnd, capEnd
 	if lineEnd-lineStart > excerptFullMaxBytes {
 		// Windowed: never rune-count or copy beyond the window, so cost is
@@ -407,16 +414,33 @@ func excerptLine(src []byte, lineStart, lineEnd, start, capEnd int) (text string
 	}
 
 	// The line is foreign text (terminal.go), and the caret is placed
-	// under what is shown, so each part is escaped before it is counted.
-	// A tab stays, as one column.
-	before, span, tail := EscapeText(string(src[winStart:start])), EscapeText(string(src[start:caretEnd])), EscapeText(string(src[caretEnd:winEnd]))
+	// under what is shown, so it is counted in the escaped text. A tab
+	// stays, as one column. The line number stands before the text.
+	from, to := start-winStart, caretEnd-winStart
+	text = escapeControls(string(src[winStart:winEnd]), behindText, &from, &to)
+	prefixRunes, caretRunes = utf8.RuneCountInString(text[:from]), max(utf8.RuneCountInString(text[from:to]), 1)
 	if winStart > lineStart {
-		before = "…" + before
+		text = "…" + text
+		prefixRunes++
 	}
 	if winEnd < lineEnd {
-		tail += "…"
+		text += "…"
 	}
-	return before + span + tail, utf8.RuneCountInString(before), max(utf8.RuneCountInString(span), 1)
+	return text, prefixRunes, caretRunes
+}
+
+// runeAt returns the bounds of the character that holds src[pos], within
+// [lo,hi). A byte that is no part of a valid one stands alone.
+func runeAt(src []byte, lo, hi, pos int) (start, end int) {
+	for start = pos; start >= lo && start > pos-utf8.UTFMax; start-- {
+		if utf8.RuneStart(src[start]) {
+			if _, size := utf8.DecodeRune(src[start:hi]); start+size > pos {
+				return start, start + size
+			}
+			break
+		}
+	}
+	return pos, pos + 1
 }
 
 // backRunes returns the byte offset n runes before pos, not crossing lo.
