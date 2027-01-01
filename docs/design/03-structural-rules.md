@@ -425,8 +425,13 @@ A WITH body of the statement, and a derived table that is not LATERAL, do
 not see the statement's own relations (`ColRef.Detached`): their names are
 not judged.
 
+An unqualified table name that several schemas have counts as having only
+the columns of all those tables when an optional join certainly has the
+name: the engine would refuse two candidates as ambiguous.
+
 Known limits: a name stays unreported beside a subquery item whose columns
-are not known. A SQLite generated column of a subquery's table is not in
+are not known, and beside one whose unqualified name also means a table of
+another schema that has the column. A SQLite generated column of a subquery's table is not in
 the catalog, so its bare name is reported when an uncovered optional join
 has a column of that name; qualify it.
 

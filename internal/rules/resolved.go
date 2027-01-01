@@ -125,6 +125,7 @@ func CheckResolved(profile dialect.LexerProfile, q *template.QueryTemplate, maxR
 					"unqualified column %q matches %d relations; qualify it", name, len(cands)))
 				continue
 			}
+			cands = res.settle(cr, name, cands)
 			if len(cands) == 0 {
 				// A GROUP BY item that is the name and nothing else reads a
 				// column first and an output column second, never a row.
@@ -297,6 +298,10 @@ type resolver struct {
 	// `qualifier.*` select item, with its qualifier as written: R2 judges
 	// those, so R3 leaves them.
 	starItems map[int][]string
+	// mergedNames holds the folded names that the FROM joins merge with
+	// USING; mergedAny says that a NATURAL join merges others.
+	mergedNames map[string]bool
+	mergedAny   bool
 	// readsRow reports whether the engine can read an unqualified name
 	// that is no column as a relation's row (dialect.RowReferences).
 	readsRow func(string) bool
@@ -337,6 +342,8 @@ func newResolver(profile dialect.LexerProfile, q *template.QueryTemplate, maxR a
 	for _, n := range res.names.ImplicitColumns {
 		res.implicit[res.colFold(n)] = true
 	}
+	using, natural := maxTree.MergedColumns()
+	res.mergedNames, res.mergedAny = res.nameSet(using), natural
 	derived := maxTree.DerivedRels()
 	for _, rr := range maxTree.Relations() {
 		ri := &relInfo{RelRef: rr}
@@ -496,6 +503,7 @@ func (res *resolver) outerCandidates(cr dialect.ColRef, name string, refGuards [
 	if len(cands) == 0 {
 		return res.unlistedCandidates(cr, name, refGuards, false, res.scopeContains(cr.ScopeAliases, name))
 	}
+	cands = res.settle(cr, name, cands)
 	if slices.ContainsFunc(cands, func(rel *relInfo) bool { return !uncovered(rel, refGuards) }) {
 		return nil
 	}
@@ -621,6 +629,27 @@ func (res *resolver) col(tbl *cache.Table, name string) *cache.Column {
 		}
 	}
 	return nil
+}
+
+// settle narrows cands, the relations that may have the column, to those
+// that certainly have it (hasColumn), when there is one: a relation whose
+// name can also mean a table without the column then does not have it, or
+// the name would be ambiguous. A name that a join merges is not ambiguous,
+// and keeps them all.
+func (res *resolver) settle(cr dialect.ColRef, name string, cands []*relInfo) []*relInfo {
+	if res.mergedAny || res.mergedNames[res.colFold(name)] {
+		return cands
+	}
+	var certain []*relInfo
+	for _, rel := range res.visible(cr) {
+		if has, _ := res.hasColumn(rel, name); has {
+			certain = append(certain, rel)
+		}
+	}
+	if len(cands) == 0 || len(certain) == 0 {
+		return cands
+	}
+	return certain
 }
 
 // columnCandidates returns every relation of rels an unqualified column

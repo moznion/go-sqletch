@@ -507,6 +507,7 @@ func TestMergingJoins_PartlyKnownColumns(t *testing.T) {
 		{"a stated schema with the column", from("archive.plain", "orgs", ""), nil},
 		{"a stated schema without the column", from("public.plain", "orgs", ""), []string{"postgres", "mysql", "sqlite"}},
 		{"a name in two schemas beside an optional table without the column", from("plain", "tag_view", ""), nil},
+		{"a name in two schemas beside a table that can have a generated column", from("plain", "tags", ""), nil},
 		{"an optional name in two schemas", from("docs", "plain", ""), []string{"postgres", "mysql", "sqlite"}},
 		{"an optional name in two schemas, settled by a later table", from("docs", "plain", "CROSS JOIN orgs "), []string{"sqlite"}},
 

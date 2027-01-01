@@ -1089,6 +1089,18 @@ var shapeCases = []shapeCase{
 		src: "SELECT d.id FROM sh_docs AS d JOIN (sh_tags) AS k ON k.id = d.id\n@if-present(org)\nJOIN (sh_orgs) AS j ON j.oid = :org\n@endif\nWHERE j.oid = 1",
 	},
 	{
+		name: "a name in a subquery that one of two same-named tables has", dialects: []string{"postgres"}, code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_plain AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = :org\n@endif\nWHERE EXISTS (SELECT 1 FROM sh_tags AS t WHERE t.id = tenant_id)",
+	},
+	{
+		name: "a name that an optional CTE states and one of two same-named tables has", dialects: []string{"postgres"}, code: diagnostics.CodeScopeViolation,
+		src: "WITH q AS (SELECT 1 AS tenant_id) SELECT d.id FROM sh_plain AS d\n@if-present(org)\nJOIN q ON d.id = :org\n@endif\nWHERE tenant_id = 1",
+	},
+	{
+		name: "a name in a subquery beside an optional table without the column", dialects: []string{"postgres"},
+		src: "SELECT d.nid FROM sh_notes AS d\n@if-present(tag)\nJOIN sh_tags AS g ON g.label = :tag\n@endif\nWHERE EXISTS (SELECT 1 FROM sh_docs AS t WHERE t.id = tenant_id)",
+	},
+	{
 		name: "the subquery under the same guard", dialects: shapeAll,
 		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = d.org_id AND o.oid = :org\n@endif\nWHERE TRUE\n@if-present(org)\nAND EXISTS (SELECT 1 FROM sh_tags AS t WHERE t.label = tenant_id AND t.id = :org)\n@endif\nORDER BY d.id",
 	},

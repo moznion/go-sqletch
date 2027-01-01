@@ -29,11 +29,18 @@ func TestR3_NamesOnlyAnOptionalJoinCanHave(t *testing.T) {
 		{Schema: "s", Name: "orgs", Cols: cols("oid", "oname")},
 		{Schema: "s", Name: "tags", Cols: cols("tid", "label")},
 		{Schema: "s", Name: "blocks", Cols: cols("bid", "owner")},
+		{Schema: "s", Name: "plain", Cols: cols("id")},
+		{Schema: "z", Name: "plain", Cols: cols("id", "oname")},
+		{Schema: "s", Name: "notes", Cols: cols("id", "oname")},
+		{Schema: "z", Name: "notes", Cols: cols("id", "oname")},
 	}}
 	all := []string{"postgres", "mysql", "sqlite"}
 	pg, sq := all[:1], all[2:]
 	where := func(cond string) string {
 		return "SELECT d.id FROM docs AS d\n@if-present(x)\nJOIN orgs AS o ON o.oid = :x\n@endif\nWHERE TRUE AND " + cond
+	}
+	twice := func(rel, cond string) string {
+		return strings.Replace(where(cond), "FROM docs AS d", "FROM "+rel+" AS d", 1)
 	}
 	opt := func(join, head, tail string) string {
 		return "SELECT " + head + " FROM docs AS d\n@if-present(x)\nJOIN " + join + " ON d.id = :x\n@endif\n" + tail
@@ -132,6 +139,17 @@ func TestR3_NamesOnlyAnOptionalJoinCanHave(t *testing.T) {
 		{"ORDER BY the name of an expression", pg, nil, cte("SELECT * FROM orgs", "d.id + 1", "ORDER BY \"?column?\"")},
 		{"ORDER BY the name of a scalar subquery", pg, nil, cte("SELECT 1 AS tid", "(SELECT t.tid FROM tags AS t LIMIT 1)", "ORDER BY tid")},
 		{"an optional join alias spelled like its table", sq, sq, "SELECT d.id FROM docs AS d\n@if-present(x)\nJOIN (orgs) AS orgs ON orgs.oid = :x\n@endif\nWHERE orgs.oid = 1"},
+		{"a name in two schemas, one with the column", all, all, twice("plain", "EXISTS (SELECT 1 FROM tags AS t WHERE t.label = oname)")},
+		{"a stated schema without the column", all, all, twice("s.plain", "EXISTS (SELECT 1 FROM tags AS t WHERE t.label = oname)")},
+		{"a stated schema with the column", all, nil, twice("z.plain", "EXISTS (SELECT 1 FROM tags AS t WHERE t.label = oname)")},
+		{"a name in two schemas, both with the column", all, nil, twice("notes", "EXISTS (SELECT 1 FROM tags AS t WHERE t.label = oname)")},
+		{"a name in two schemas beside a required table with the column", all, nil, strings.Replace(twice("plain", "EXISTS (SELECT 1 FROM tags AS t WHERE t.label = oname)"), "WHERE TRUE", "JOIN notes AS n ON TRUE WHERE TRUE", 1)},
+		{"a name in two schemas beside an optional table without the column", all, nil, strings.Replace(twice("plain", "EXISTS (SELECT 1 FROM tags AS t WHERE t.label = oname)"), "JOIN orgs AS o ON o.oid", "JOIN tags AS o ON o.tid", 1)},
+		{"a name in two schemas beside an optional CTE that states it", all, all, "WITH q AS (SELECT 1 AS oname) SELECT d.id FROM plain AS d\n@if-present(x)\nJOIN q ON d.id = :x\n@endif\nWHERE oname = 1"},
+		{"a name in two schemas beside an optional CTE that states another", all, nil, "WITH q AS (SELECT 1 AS other) SELECT d.id FROM plain AS d\n@if-present(x)\nJOIN q ON d.id = :x\n@endif\nWHERE oname = 1"},
+		{"a name in two schemas beside an optional CTE that may have it", all, nil, "WITH q AS (SELECT * FROM orgs) SELECT d.id FROM plain AS d\n@if-present(x)\nJOIN q ON d.id = :x\n@endif\nWHERE oname = 1"},
+		{"a name in two schemas that the optional join merges", all[1:], nil, "SELECT d.id FROM plain AS d\n@if-present(x)\nJOIN orgs AS o USING (oname)\n@endif\nWHERE EXISTS (SELECT 1 FROM tags AS t WHERE t.label = oname)\n@if-present(x)\nAND d.id = :x\n@endif\n"},
+		{"a name in two schemas that an optional NATURAL join merges", sq, nil, "SELECT d.id FROM plain AS d\n@if-present(x)\nNATURAL JOIN orgs AS o\n@endif\nWHERE EXISTS (SELECT 1 FROM tags AS t WHERE t.label = oname)\n@if-present(x)\nAND d.id = :x\n@endif\n"},
 		{"WHERE beside an output alias", pg, pg, cte("SELECT * FROM orgs", "d.id + 1 AS n", "WHERE n = 1")},
 		{"a stated name of an optional CTE", all, all, cte("SELECT 1 AS score", "score", "")},
 		{"a stated name of an optional CTE, in a subquery", all, all, cte("SELECT 1 AS score", "d.id", "WHERE EXISTS (SELECT 1 FROM tags AS t WHERE t.tid = score)")},
