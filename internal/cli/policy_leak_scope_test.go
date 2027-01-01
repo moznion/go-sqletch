@@ -519,6 +519,15 @@ var hiddenReadsMySQL = []string{
 
 // hiddenReadsSQLite adds SQLite-only positions and spellings.
 var hiddenReadsSQLite = []string{
+	// An alias on parentheses around one table replaces the table's name, so
+	// the other item named h is the only one; around a join it does not.
+	"SELECT j.secret AS s0 FROM (orders AS h) AS j CROSS JOIN (SELECT 1 AS tenant_id) AS h",
+	"SELECT j.secret AS s0 FROM ((orders AS h)) AS j CROSS JOIN (SELECT 1 AS tenant_id) AS h",
+	"SELECT j.secret AS s0 FROM (orders) AS j CROSS JOIN (SELECT 1 AS tenant_id) AS orders",
+	"SELECT j.secret AS s0 FROM (orders AS h) AS j CROSS JOIN (SELECT 1 AS tenant_id) AS h WHERE h.tenant_id = :tid",
+	"SELECT g.secret AS s0 FROM acc AS a CROSS JOIN (SELECT 1 AS tenant_id) AS h LEFT JOIN (orders AS h) AS g ON g.acc_id = a.id",
+	"SELECT h.secret AS s0 FROM (orders AS h JOIN acc AS a ON h.acc_id = a.id) AS j",
+	"SELECT h.secret AS s0 FROM (orders AS h) AS H",
 	"SELECT a.id AS n FROM acc AS a ORDER BY a.id LIMIT " + hiddenCount + " - 17",
 	"SELECT a.id AS n FROM acc AS a ORDER BY a.id LIMIT 100 OFFSET " + hiddenCount + " - 18",
 	"SELECT a.id AS n FROM acc AS a ORDER BY a.id LIMIT " + hiddenCount + " - 18, 100",

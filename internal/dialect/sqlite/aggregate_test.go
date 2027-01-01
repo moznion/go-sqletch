@@ -214,6 +214,32 @@ func TestAggregateFuncs_MatchEngine(t *testing.T) {
 	}
 }
 
+// An alias on parentheses around one table replaces the table's name; the
+// members of an aliased join keep theirs.
+func TestRelations_JoinAliasHidden(t *testing.T) {
+	for sql, want := range map[string][]bool{
+		"SELECT 1 FROM (a) AS q":                                   {true},
+		"SELECT 1 FROM (a AS x) AS q":                              {true},
+		"SELECT 1 FROM ((a AS x)) AS q":                            {true},
+		"SELECT 1 FROM ((a AS x) AS y JOIN b ON 1) AS q":           {true, false},
+		"SELECT 1 FROM (a AS x) AS X":                              {false},
+		"SELECT 1 FROM (a) AS a":                                   {false},
+		"SELECT 1 FROM (a AS x)":                                   {false},
+		"SELECT 1 FROM (a JOIN b ON 1) AS q":                       {false, false},
+		"SELECT 1 FROM ((a JOIN b ON 1)) AS q":                     {false, false},
+		"SELECT 1 FROM b LEFT JOIN (a AS x) AS q ON 1 JOIN c ON 1": {false, true, false},
+		"SELECT 1 FROM (SELECT 1 FROM a) AS q":                     {false},
+	} {
+		var got []bool
+		for _, r := range parse(t, sql).Relations() {
+			got = append(got, r.JoinAliasHidden)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: got %v, want %v", sql, got, want)
+		}
+	}
+}
+
 func TestRelations_JoinAliased(t *testing.T) {
 	for sql, want := range map[string][]bool{
 		"SELECT 1 FROM a JOIN (b JOIN (c) ON 1) AS q ON 1 JOIN d ON 1": {false, true, true, false},
