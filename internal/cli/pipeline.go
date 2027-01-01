@@ -250,6 +250,12 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 	if diagnostics.HasErrors(res.Diags) {
 		return res, nil
 	}
+	// Before the first write: cache entries and expanded SQL are kept by
+	// output path too, and collide like the directories.
+	if d := sharedOutputDirs(cfg, resolution.Targets); len(d) > 0 {
+		res.Diags = append(res.Diags, d...)
+		return res, nil
+	}
 	scanner := template.NewScanner(profile)
 	var queries []*compiledQuery
 	queryTargets := map[string][]string{} // query name -> output paths defining it
@@ -683,21 +689,18 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 	if diagnostics.HasErrors(res.Diags) {
 		return res, nil
 	}
-	// Every output directory is claimed before the first file is written
-	// or removed: two targets in one directory delete each other's files.
-	var outputs outputDirs
-	for _, t := range resolution.Targets {
-		if mode == ModeGenerate {
+	if mode == ModeGenerate {
+		for _, t := range resolution.Targets {
 			if err := os.MkdirAll(t.Abs(cfg), 0o755); err != nil {
 				return nil, err
 			}
 		}
-		if d := outputs.claim(cfg, t); d != nil {
-			res.Diags = append(res.Diags, *d)
+		// Once more, now that all of them exist, and before the first
+		// generated file is written or removed.
+		if d := sharedOutputDirs(cfg, resolution.Targets); len(d) > 0 {
+			res.Diags = append(res.Diags, d...)
+			return res, nil
 		}
-	}
-	if diagnostics.HasErrors(res.Diags) {
-		return res, nil
 	}
 	var stale []diagnostics.Diagnostic
 	for ti, t := range resolution.Targets {
@@ -1041,32 +1044,33 @@ func nameScopeDiags(cfg config.Config, queryTargets map[string][]string) []diagn
 	return diags
 }
 
-// outputDirs are the output directories a run has reached.
-type outputDirs []struct {
-	path string
-	info os.FileInfo
-}
-
-// claim records t's output directory, or reports the earlier target that
-// has the same one. config.ResolveTargets compares the paths; whether two
-// that differ in case name one directory is known only to the filesystem,
-// so a directory that exists is compared by identity as well.
-func (o *outputDirs) claim(cfg config.Config, t config.ResolvedTarget) *diagnostics.Diagnostic {
-	info, err := os.Stat(t.Abs(cfg))
-	if err != nil {
-		return nil // absent under check: nothing there to confuse
-	}
-	for _, prev := range *o {
-		if os.SameFile(prev.info, info) {
-			d := config.OneDirectoryDiag(diagnostics.Span{File: cfg.Path}, prev.path, t.Path)
-			return &d
-		}
-	}
-	*o = append(*o, struct {
+// sharedOutputDirs reports every target whose output directory is that of
+// an earlier target: each would overwrite and remove the other's files.
+// config.ResolveTargets compares the paths; whether two that differ in
+// case name one directory is known only to the filesystem, so the
+// directories that exist are compared by identity.
+func sharedOutputDirs(cfg config.Config, targets []config.ResolvedTarget) []diagnostics.Diagnostic {
+	type outputDir struct {
 		path string
 		info os.FileInfo
-	}{t.Path, info})
-	return nil
+	}
+	var dirs []outputDir
+	var diags []diagnostics.Diagnostic
+next:
+	for _, t := range targets {
+		info, err := os.Stat(t.Abs(cfg))
+		if err != nil {
+			continue // absent: it holds nothing of another target
+		}
+		for _, prev := range dirs {
+			if os.SameFile(prev.info, info) {
+				diags = append(diags, config.OneDirectoryDiag(diagnostics.Span{File: cfg.Path}, prev.path, t.Path))
+				continue next
+			}
+		}
+		dirs = append(dirs, outputDir{t.Path, info})
+	}
+	return diags
 }
 
 // removeStaleGenerated deletes the *.gen.go files in a target's output

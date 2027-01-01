@@ -2,11 +2,13 @@ package cli
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/moznion/go-sqletch/internal/config"
 	"github.com/moznion/go-sqletch/internal/diagnostics"
 )
 
@@ -62,6 +64,79 @@ func TestGenerate_TwoTargetsInOneDirectory(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A package was generated into gen; then a target for Gen joins, with a
+// query of the same name. The refused run leaves every file as it was:
+// generated code, cache entries and expanded SQL, which are all kept under
+// the output path.
+func TestGenerate_RefusedSecondTargetKeepsEveryFile(t *testing.T) {
+	const second = `  - queries: ["app/signup/queries/q.sql"]
+    output: {package: gen, path: "gen"}
+static_expansion:
+  queries: [SearchUsers]
+`
+	cfg := writeFanOutProject(t, "targets:\n"+second)
+	if !caseInsensitive(t, cfg.Dir) {
+		t.Skip("gen and Gen are two directories here")
+	}
+	mustGenerate(t, cfg)
+	raw, err := os.ReadFile(cfg.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Replace(string(raw), "targets:\n", "targets:\n  - queries: [\"app/signin/queries/q.sql\"]\n    output: {package: gen, path: \"Gen\"}\n", 1)
+	if err := os.WriteFile(cfg.Path, []byte(joined), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	query := filepath.Join(cfg.Dir, "app", "signin", "queries", "q.sql")
+	if err := os.WriteFile(query, []byte(strings.Replace(nativeCLIQuery, "u.nick", "u.nick AS nick", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, diags := config.Load(cfg.Path)
+	if diagnostics.HasErrors(diags) {
+		t.Fatalf("config: %+v", diags)
+	}
+	before := fileContents(t, cfg.Dir)
+	for _, mode := range []Mode{ModeGenerate, ModeCheck} {
+		res, err := Run(context.Background(), cfg, mode, RunOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !hasCode(res.Diags, diagnostics.CodeTargetCollision) {
+			t.Errorf("mode %v: want SQLETCH315, got %+v", mode, res.Diags)
+		}
+		if after := fileContents(t, cfg.Dir); !maps.Equal(before, after) {
+			for name := range after {
+				if before[name] != after[name] {
+					t.Errorf("mode %v: the refused run wrote %s", mode, name)
+				}
+			}
+			for name := range before {
+				if _, ok := after[name]; !ok {
+					t.Errorf("mode %v: the refused run removed %s", mode, name)
+				}
+			}
+		}
+	}
+}
+
+// fileContents maps every file below dir to its content.
+func fileContents(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(p)
+		out[p] = string(b)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
 
 func caseInsensitive(t *testing.T, dir string) bool {
