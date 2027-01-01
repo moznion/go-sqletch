@@ -103,36 +103,46 @@ func TestDerivedOutput_OneRootForEveryCachePath(t *testing.T) {
 		"../PROJECT":       ".",
 		"../PROJECT/":      ".",
 		"../PROJECT/out/c": "out",
+		"ABS":              ".",
+		"ABS/":             ".",
 	} {
 		t.Run(cachePath, func(t *testing.T) {
 			cfg := writeFanOutProject(t, expansionTargets)
-			cfg = withCachePath(t, cfg, strings.ReplaceAll(cachePath, "PROJECT", filepath.Base(cfg.Dir)))
-			mustGenerate(t, cfg)
-			for _, rel := range []string{"expanded/app/signin/gen/SearchUsers", "explain/app/signin/gen/SearchUsers.json"} {
-				if _, err := os.Stat(filepath.Join(cfg.Dir, filepath.FromSlash(root), filepath.FromSlash(rel))); err != nil {
-					t.Error(err)
+			cfg = withCachePath(t, cfg, strings.NewReplacer("PROJECT", filepath.Base(cfg.Dir), "ABS", filepath.ToSlash(cfg.Dir)).Replace(cachePath))
+			check := func(cfg config.Config) {
+				t.Helper()
+				mustGenerate(t, cfg)
+				for _, rel := range []string{"expanded/app/signin/gen/SearchUsers", "explain/app/signin/gen/SearchUsers.json"} {
+					if _, err := os.Stat(filepath.Join(cfg.Dir, filepath.FromSlash(root), filepath.FromSlash(rel))); err != nil {
+						t.Error(err)
+					}
+				}
+				if strings.HasPrefix(cachePath, "ABS") {
+					return // `explain` stops at the warning about an absolute path
+				}
+				var out, errW bytes.Buffer
+				if code := Explain(context.Background(), cfg.Path, nil, ExplainOptions{}, &out, &errW); code != ExitOK || !strings.Contains(out.String(), "SearchUsers") {
+					t.Errorf("explain: exit %d, %s%s", code, out.String(), errW.String())
 				}
 			}
-			var out, errW bytes.Buffer
-			if code := Explain(context.Background(), cfg.Path, nil, ExplainOptions{}, &out, &errW); code != ExitOK || !strings.Contains(out.String(), "SearchUsers") {
-				t.Errorf("explain: exit %d, %s%s", code, out.String(), errW.String())
-			}
+			check(cfg)
 
 			// The same from inside the project, where its directory is "."
 			// and config load refuses every path that climbs out of it.
 			if strings.HasPrefix(cachePath, "../") {
 				return
 			}
+			for _, d := range []string{"expanded", "explain"} {
+				if err := os.RemoveAll(filepath.Join(cfg.Dir, filepath.FromSlash(root), d)); err != nil {
+					t.Fatal(err)
+				}
+			}
 			t.Chdir(cfg.Dir)
 			rel, diags := config.Load(filepath.Base(cfg.Path))
 			if diagnostics.HasErrors(diags) {
 				t.Fatalf("config: %+v", diags)
 			}
-			mustGenerate(t, rel)
-			out.Reset()
-			if code := Explain(context.Background(), rel.Path, nil, ExplainOptions{}, &out, &errW); code != ExitOK || !strings.Contains(out.String(), "SearchUsers") {
-				t.Errorf("explain in the project directory: exit %d, %s%s", code, out.String(), errW.String())
-			}
+			check(rel)
 		})
 	}
 }
