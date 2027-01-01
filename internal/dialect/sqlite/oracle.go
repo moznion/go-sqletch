@@ -352,7 +352,7 @@ func (o *Oracle) relations() ([]relInfo, error) {
 		withoutRowid bool
 	}
 	list := map[string]listed{}
-	if err := o.pragma("table_list", "", func(stmt *sqlite3.Stmt) { // schema, name, type, ncol, wr, strict
+	if err := o.pragma("table_list", func(stmt *sqlite3.Stmt) { // schema, name, type, ncol, wr, strict
 		list[stmt.ColumnText(1)] = listed{stmt.ColumnText(2), stmt.ColumnInt(4) != 0}
 	}); err != nil {
 		return nil, err
@@ -373,7 +373,7 @@ WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite\_%' ESCAPE '\' ORDER B
 		return nil, err
 	}
 	for i := range rels {
-		if err := o.pragma("table_xinfo", rels[i].name, func(stmt *sqlite3.Stmt) { // cid, name, …
+		if err := o.relationPragma("table_xinfo", rels[i].name, func(stmt *sqlite3.Stmt) { // cid, name, …
 			if dialect.ASCIILower(stmt.ColumnText(1)) == "rowid" {
 				rels[i].rowid = false
 			}
@@ -384,16 +384,17 @@ WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite\_%' ESCAPE '\' ORDER B
 	return rels, nil
 }
 
-// pragma calls row for every row of a pragma about the main database or
-// about one relation of it. It is always the PRAGMA statement: in a query, a
-// table of the schema named pragma_… takes the place of the table-valued
-// function.
-func (o *Oracle) pragma(name, relation string, row func(*sqlite3.Stmt)) error {
-	sql := "PRAGMA main." + name
-	if relation != "" {
-		sql += "('" + strings.ReplaceAll(relation, "'", "''") + "')"
-	}
-	stmt, err := o.prepareOne(sql)
+// relationPragma is pragma about one relation of the main database. The
+// name is always passed: the engine accepts an empty one.
+func (o *Oracle) relationPragma(name, relation string, row func(*sqlite3.Stmt)) error {
+	return o.pragma(name+"('"+strings.ReplaceAll(relation, "'", "''")+"')", row)
+}
+
+// pragma calls row for every row of a pragma, with its argument, about the
+// main database. It is always the PRAGMA statement: in a query, a table of
+// the schema named pragma_… takes the place of the table-valued function.
+func (o *Oracle) pragma(call string, row func(*sqlite3.Stmt)) error {
+	stmt, err := o.prepareOne("PRAGMA main." + call)
 	if err != nil {
 		return err
 	}
@@ -430,7 +431,7 @@ func (o *Oracle) tableColumns(table string, out *cache.Table) (rowid string, err
 		return "", err
 	}
 	att := int16(0)
-	err = o.pragma("table_info", table, func(stmt *sqlite3.Stmt) { // cid, name, type, notnull, dflt_value, pk
+	err = o.relationPragma("table_info", table, func(stmt *sqlite3.Stmt) { // cid, name, type, notnull, dflt_value, pk
 		att++
 		name := stmt.ColumnText(1)
 		declType := stmt.ColumnText(2)
@@ -466,7 +467,7 @@ func (o *Oracle) tableColumns(table string, out *cache.Table) (rowid string, err
 // PRIMARY KEY really is the rowid.
 func (o *Oracle) hasPrimaryKeyIndex(table string) (bool, error) {
 	found := false
-	err := o.pragma("index_list", table, func(stmt *sqlite3.Stmt) { // seq, name, unique, origin, partial
+	err := o.relationPragma("index_list", table, func(stmt *sqlite3.Stmt) { // seq, name, unique, origin, partial
 		found = found || stmt.ColumnText(3) == "pk"
 	})
 	return found, err

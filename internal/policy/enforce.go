@@ -499,7 +499,7 @@ func virtualRead(q *template.QueryTemplate, vr viewRead, pol string) diagnostics
 	d := diagnostics.Errorf(diagnostics.CodePolicyViewRead, q.HeaderSpan,
 		"query reads %q, which returns data of policy-designated table %q: policy %q cannot scope a read through it",
 		vr.view, vr.table, pol)
-	if vr.content != nil {
+	if vr.content != nil && len(vr.content.Columns) > 0 { // a catalog file can lack them
 		return d.WithHint("join the designated table by rowid, in a SELECT without an outer join, subquery or CTE: `FROM %[1]s JOIN %[2]s ON %[2]s.%[3]s = %[1]s.rowid`; or add %[1]q to the policy's `tables:` (it must expose the columns the predicate names), or opt out with `-- @policy-optout: %[4]s (reason)`", vr.view, vr.table, vr.content.Columns[0], pol)
 	}
 	return d.WithHint("read %q directly, or opt out with `-- @policy-optout: %s (reason)`", vr.table, pol)

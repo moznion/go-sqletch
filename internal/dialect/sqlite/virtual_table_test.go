@@ -141,6 +141,27 @@ CREATE VIRTUAL TABLE pragma_index_list USING fts5(origin);`)
 	}
 }
 
+// The engine accepts an empty table name: the snapshot holds its columns and
+// its rowid like those of any other table.
+func TestOracle_Snapshot_EmptyTableName(t *testing.T) {
+	conn := testConn(t)
+	if err := conn.Exec(`CREATE TABLE "" (id INTEGER PRIMARY KEY, body TEXT NOT NULL);
+CREATE TABLE named (id INTEGER PRIMARY KEY, body TEXT NOT NULL);`); err != nil {
+		t.Fatal(err)
+	}
+	cat, err := NewOracle(conn).Snapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty, named := cat.Lookup(""), cat.Lookup("named")
+	if empty == nil || named == nil {
+		t.Fatalf("%v, %v", empty, named)
+	}
+	if !reflect.DeepEqual(empty.Cols, named.Cols) {
+		t.Errorf("the table with the empty name has columns %+v, want %+v", empty.Cols, named.Cols)
+	}
+}
+
 // Statements the engine does not store that way, or that no bundled module
 // accepts, are unknown.
 func TestParseVirtualTable_Unknown(t *testing.T) {
