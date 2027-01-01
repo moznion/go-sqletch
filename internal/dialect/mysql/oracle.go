@@ -280,9 +280,26 @@ func (o *Oracle) viewReads(cat *cache.Catalog) error {
 	if err != nil {
 		return err
 	}
-	completeReads(cat, views, defs, direct, unknown)
+	fold, err := o.foldsTableNames()
+	if err != nil {
+		return err
+	}
+	completeReads(cat, fold, views, defs, direct, unknown)
 	cat.SetViewReads(direct, unknown)
+	cat.SetViewReadsVersion(Profile{}.ViewReadsVersion())
 	return nil
+}
+
+// foldsTableNames reports whether the server compares table and database
+// names without case (lower_case_table_names 1 and 2).
+func (o *Oracle) foldsTableNames() (bool, error) {
+	res, err := o.conn.Execute("SELECT @@lower_case_table_names")
+	if err != nil {
+		return false, toOracleError(err)
+	}
+	defer res.Close()
+	n, err := res.GetInt(0, 0)
+	return n != 0, err
 }
 
 // viewDefinition is the body of one view of the database schema.
@@ -291,14 +308,17 @@ type viewDefinition struct{ view, body, schema string }
 // completeReads adds to direct the relations the views' bodies name. A
 // view is unknown when its body is hidden, or names a relation that cat
 // does not hold: another database's, or one hidden from the account. Such
-// a relation can be a view.
-func completeReads(cat *cache.Catalog, views map[string]uint32, defs []viewDefinition, direct map[uint32][]cache.RelName, unknown map[uint32]bool) {
+// a relation can be a view. fold is foldsTableNames.
+func completeReads(cat *cache.Catalog, fold bool, views map[string]uint32, defs []viewDefinition, direct map[uint32][]cache.RelName, unknown map[uint32]bool) {
 	may, _ := dialect.RelationFolds(Profile{})
 	// The body keeps the case a name was written in, which can differ
 	// from the catalog's where the server compares names without case.
+	// Elsewhere such a name is another relation's.
 	held := map[string]cache.RelName{}
-	for _, t := range cat.Tables {
-		held[may(t.Name)] = cache.RelName{Schema: t.Schema, Name: t.Name}
+	if fold {
+		for _, t := range cat.Tables {
+			held[may(t.Name)] = cache.RelName{Schema: t.Schema, Name: t.Name}
+		}
 	}
 	seen := map[uint32]bool{}
 	for _, d := range defs {

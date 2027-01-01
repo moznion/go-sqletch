@@ -78,12 +78,34 @@ func TestCompleteReads(t *testing.T) {
 		}
 	}
 	direct, unknown := viewReadsOf(views, usage)
-	completeReads(cat, views, defs, direct, unknown)
+	completeReads(cat, true, views, defs, direct, unknown)
 	cat.SetViewReads(direct, unknown)
 	for _, tc := range cases {
 		tbl := cat.Lookup(tc.name)
 		if !reflect.DeepEqual(tbl.Reads, tc.reads) || tbl.ReadsUnknown != tc.unknown {
 			t.Errorf("%s: reads %v, unknown %v; want %v, %v", tc.name, tbl.Reads, tbl.ReadsUnknown, tc.reads, tc.unknown)
+		}
+	}
+}
+
+// Where the server tells `Orders` from `orders` (lower_case_table_names
+// 0), a body that names `Orders` next to a visible `orders` names another
+// relation, one hidden from the account.
+func TestCompleteReads_CaseSensitiveServer(t *testing.T) {
+	for _, tc := range []struct {
+		fold    bool
+		reads   string
+		unknown bool
+	}{{false, "Orders", true}, {true, "orders", false}} {
+		cat := &cache.Catalog{Tables: []cache.Table{
+			{Schema: "app", Name: "orders", OID: 1},
+			{Schema: "app", Name: "v", OID: 2, IsView: true},
+		}}
+		direct, unknown := map[uint32][]cache.RelName{}, map[uint32]bool{}
+		completeReads(cat, tc.fold, map[string]uint32{"v": 2}, []viewDefinition{{view: "v", body: "select 1 AS `x` from `app`.`Orders`", schema: "app"}}, direct, unknown)
+		want := []cache.RelName{{Schema: "app", Name: tc.reads}}
+		if !reflect.DeepEqual(direct[2], want) || unknown[2] != tc.unknown {
+			t.Errorf("names fold=%v: reads %v, unknown %v; want %v, %v", tc.fold, direct[2], unknown[2], want, tc.unknown)
 		}
 	}
 }

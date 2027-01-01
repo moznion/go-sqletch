@@ -2081,7 +2081,17 @@ view without a readable body is unknown. In the stored body every table
 and view carries its database, so a bare name is a CTE's. A body that
 the bundled parser refuses (`JSON_TABLE`) is read by its tokens: a
 relation stands after `FROM` or `JOIN`. For an account that sees
-everything, both sources name the same relations.
+everything, both sources name the same relations. A name of the body that
+differs from a relation of the snapshot in case alone is that relation
+only on a server that compares table names without case
+(`lower_case_table_names` 1 or 2); elsewhere the view is unknown. MySQL
+catalogs with views state version 2 of the record; version 1 takes a
+hidden row for none.
+
+A view that the current rules call unknown does not make `generate`
+connect, because every later run would connect too. The hint of the
+refusal says to delete `catalog.json`, which the next `generate` then
+takes again with the rights the account has by then.
 
 All three fields are `omitempty` and set only when the schema has a
 view, so the catalog of a view-free schema keeps its bytes. The native

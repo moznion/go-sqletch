@@ -59,6 +59,11 @@ func (Profile) CTEReferenceScope() bool { return true }
 // (TestMySQLNullabilitySoundnessAdversarial).
 func (Profile) NamedProvenance() bool { return true }
 
+// ViewReadsVersion is the version of the rules of Oracle.viewReads
+// (dialect.ViewReadsRecord). 1 took a usage row hidden from the account
+// for a relation the view does not read; 2 reads the view's body too.
+func (Profile) ViewReadsVersion() int { return 2 }
+
 // InEmptySQL is the arity-0 @in emission (FALSE even for NULL
 // operands; MySQL needs FROM DUAL to attach a WHERE).
 func (Profile) InEmptySQL() string { return "IN (SELECT NULL FROM DUAL WHERE FALSE)" }

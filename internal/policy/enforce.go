@@ -222,7 +222,12 @@ func EnforceWithRelations(profile dialect.LexerProfile, fe dialect.Frontend, pol
 				d = diagnostics.Errorf(diagnostics.CodePolicyViewRead, q.HeaderSpan,
 					"query reads view %q, and the schema snapshot does not say which tables it reads: policy %q cannot rule out a designated table behind it",
 					vr.view, p.Name).
-					WithHint("run `sqletch generate` against the dev database to record what the view reads (on MySQL with an account that has SHOW VIEW on the view and a right on the tables behind it); if the record stays unknown, add %q to the policy's `tables:` or opt out with `-- @policy-optout: %s (reason)`", vr.view, p.Name)
+					WithHint("run `sqletch generate` against the dev database to record what the view reads; or opt out with `-- @policy-optout: %s (reason)`", p.Name)
+				if !vr.outdated {
+					// The snapshot asked and got no answer: generate keeps a
+					// current catalog, so only a deleted one is taken again.
+					d.Hint = fmt.Sprintf("delete `catalog.json` in the cache directory and run `sqletch generate` with a dev database account that may see the view's definition (MySQL: SHOW VIEW on the view and a right on the tables behind it); if the reads stay unknown, add %q to the policy's `tables:` or opt out with `-- @policy-optout: %s (reason)`", vr.view, p.Name)
+				}
 			} else {
 				d = d.WithHint("add %q to the policy's `tables:` (the view must expose the columns the predicate names), read %q directly, or opt out with `-- @policy-optout: %s (reason)`", vr.view, vr.table, p.Name)
 			}
@@ -398,10 +403,12 @@ func onScanFor(profile dialect.LexerProfile, q *template.QueryTemplate, maxR ast
 }
 
 // viewRead is a view the query reads that the policy cannot scope: it
-// reads the designated table, or (unknown) nothing says what it reads.
+// reads the designated table, or (unknown) nothing says what it reads:
+// the catalog has no record under the current rules (outdated), or the
+// snapshot could not tell.
 type viewRead struct {
-	view, table string
-	unknown     bool
+	view, table       string
+	unknown, outdated bool
 	// The remaining kinds are about inheritance (design 14 §17). When
 	// throughView is false, view names a table, not a view.
 	// child: view inherits from the designated table. parent: the
@@ -615,8 +622,8 @@ func viewReadFor(p *Policy, may func(string) string, inherits bool, readsVersion
 				}
 				continue
 			}
-			if !cat.HasViewReads(readsVersion) || v.ReadsUnknown {
-				return viewRead{view: v.Name, unknown: true}, true
+			if outdated := !cat.HasViewReads(readsVersion); outdated || v.ReadsUnknown {
+				return viewRead{view: v.Name, unknown: true, outdated: outdated}, true
 			}
 			for _, r := range v.Reads {
 				if p.designates(may, r.Name) {
