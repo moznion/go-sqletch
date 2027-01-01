@@ -50,7 +50,7 @@ func TestNativeCatalogComments_MatchServer(t *testing.T) {
 		"CREATE TABLE t (id INT, v INT /*!80000 NOT /*T! x */ NULL */)",
 		"CREATE TABLE t (id INT, v VARCHAR(99) DEFAULT '/*!90000 x */' -- /*!90000\n NOT NULL)",
 		"CREATE TABLE t (id INT, v VARCHAR(9) /*!80000 DEFAULT '*/' */ NOT NULL)",
-		"CREATE TABLE t (id INT, v INT DEFAULT (1 /*!80000 +*/ 2) NOT NULL)",
+		"CREATE TABLE t (id INT, v INT NOT NULL CHECK (v < 1 /*!80000 +*/ 2))",
 		"CREATE TABLE t (id INT, v INT /*!90000 DEFAULT ' */ NOT NULL /* ' */)",
 		"CREATE TABLE t (id INT/*!90000 , w INT */, v INT/*!80000 , x INT NOT NULL*/)",
 		"/*!50003 CREATE TABLE t (id INT, v INT NOT NULL) */",
