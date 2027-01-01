@@ -13,14 +13,21 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/moznion/go-sqletch/internal/cache"
 	"github.com/moznion/go-sqletch/internal/devdb"
+	"github.com/moznion/go-sqletch/internal/diagnostics"
 	"github.com/moznion/go-sqletch/internal/dialect"
+	"github.com/moznion/go-sqletch/internal/dialect/mysql"
 	"github.com/moznion/go-sqletch/internal/dialect/postgres"
+	"github.com/moznion/go-sqletch/internal/template"
 )
 
 // ddl writes the model as PostgreSQL DDL plus one row per table that can
 // hold one: table i holds the row with id i.
 func (m relModel) ddl() []string {
+	if m.mysql {
+		return m.mysqlDDL()
+	}
 	ref := func(i int) string {
 		n := m.relName(i)
 		return n.Schema + `."` + n.Name + `"`
@@ -83,6 +90,36 @@ func (m relModel) ddl() []string {
 	return out
 }
 
+// mysqlDDL is ddl for MySQL. Members exist before the MERGE table that
+// lists them, and only MyISAM tables can be members.
+func (m relModel) mysqlDDL() []string {
+	ref := func(i int) string { return "`" + m.rels[i].name + "`" }
+	const cols = " (id BIGINT, tenant_id BIGINT) ENGINE="
+	var tables, merges, views []string
+	for i, r := range m.rels {
+		switch {
+		case r.view && len(r.reads) == 0:
+			views = append(views, "CREATE VIEW "+ref(i)+" AS SELECT -1 AS id, 0 AS tenant_id")
+		case r.view:
+			var arms []string
+			for _, d := range r.reads {
+				arms = append(arms, "SELECT id, tenant_id FROM "+ref(d))
+			}
+			views = append(views, "CREATE VIEW "+ref(i)+" AS "+strings.Join(arms, " UNION ALL "))
+		case r.kind == relMerge:
+			stmt := "CREATE TABLE " + ref(i) + cols + "MERGE"
+			if members := m.members(i); len(members) > 0 {
+				stmt += " UNION=(" + strings.Join(members, ", ") + ")"
+			}
+			merges = append(merges, stmt)
+		default:
+			tables = append(tables, "CREATE TABLE "+ref(i)+cols+"MyISAM",
+				fmt.Sprintf("INSERT INTO %s (id, tenant_id) VALUES (%d, 1)", ref(i), i))
+		}
+	}
+	return slices.Concat(tables, merges, views)
+}
+
 // TestPolicyRelationCoverage_Postgres asks PostgreSQL about the same
 // models. A catalog written by hand cannot show a snapshot that leaves an
 // edge out, and the model itself could be wrong about which relations
@@ -108,15 +145,139 @@ func TestPolicyRelationCoverage_Postgres(t *testing.T) {
 	}
 	defer cleanup()
 
-	var models []relModel
-	for _, c := range fixedRelationCases() {
-		models = append(models, c.m)
-	}
-	for _, data := range relationCorpus(120)[len(models):] {
-		models = append(models, decodeRelModel(data))
-	}
+	c := replayModels(t, engineModels(false, 160), func(m relModel) []uint16 { return buildModel(t, ctx, conn, m) },
+		func() (*cache.Catalog, error) { return postgres.NewOracle(conn).Snapshot(ctx) })
+	c.require(t, []countFloor{
+		{"models built", c.built, 100},
+		{"models with partitions", c.partitions, 10},
+		{"models with multiple inheritance", c.multi, 5},
+		{"models with a name in two schemas", c.twoSchemas, 10},
+		{"reads that return designated rows", c.guarded, 50},
+		{"accepted reads", c.accepted, 50},
+	})
+}
 
-	var built, guarded, refusals, accepted, partitions, multi, twoSchemas int
+// TestPolicyRelationCoverage_MySQL is the same for MySQL, where MERGE
+// tables return their members' rows. It also judges the answers of
+// modelServer, from which the offline cases read their snapshot: both must
+// give the model's closures. A container of its own, like the one above.
+func TestPolicyRelationCoverage_MySQL(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	conn, cleanup, err := devdb.AcquireMySQL(ctx, devdb.Config{ServerVersion: "8.4"})
+	if err != nil {
+		t.Fatalf("start a MySQL container: %v", err)
+	}
+	defer cleanup()
+	res, err := conn.Execute("SELECT DATABASE()")
+	if err != nil {
+		t.Fatal(err)
+	}
+	database, err := res.GetString(0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	database = strings.Clone(database) // GetString aliases pooled buffers
+	res.Close()
+
+	models := engineModels(true, 400)
+	for i := range models {
+		models[i].rels = slices.Clone(models[i].rels) // the fixed cases share one
+		for j := range models[i].rels {
+			models[i].rels[j].schema = database
+		}
+	}
+	var created []string // of the model built before
+	build := func(m relModel) []uint16 {
+		stmts := created
+		created = nil
+		for _, r := range m.rels {
+			kind := "TABLE"
+			if r.view {
+				kind = "VIEW"
+			}
+			created = append(created, "DROP "+kind+" `"+r.name+"`")
+		}
+		for _, s := range slices.Concat(stmts, m.ddl()) {
+			if _, err := conn.Execute(s); err != nil {
+				t.Fatalf("%s: %v\nmodel:\n%s", s, err, m)
+			}
+		}
+		rows := make([]uint16, len(m.rels))
+		for i, r := range m.rels {
+			res, err := conn.Execute("SELECT id FROM `" + r.name + "`")
+			if err != nil {
+				t.Fatalf("read relation %d: %v\n%s", i, err, m)
+			}
+			for k := range res.Values {
+				id, err := res.GetInt(k, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if id >= 0 {
+					rows[i] |= 1 << id
+				}
+			}
+			res.Close()
+		}
+		return rows
+	}
+	c := replayModels(t, models, build, func() (*cache.Catalog, error) { return mysql.NewOracle(conn).Snapshot(ctx) })
+	c.require(t, []countFloor{
+		{"models built", c.built, 80},
+		{"models with MERGE members", c.merge, 20},
+		{"models with a shared member", c.sharedMember, 10},
+		{"reads that return designated rows", c.guarded, 30},
+		{"accepted reads", c.accepted, 50},
+	})
+}
+
+// engineModels are the fixed cases of one engine and, of n corpus inputs,
+// those that decode to that engine.
+func engineModels(mysql bool, n int) []relModel {
+	var all, out []relModel
+	for _, c := range fixedRelationCases() {
+		all = append(all, c.m)
+	}
+	for _, data := range relationCorpus(n)[len(all):] {
+		all = append(all, decodeRelModel(data))
+	}
+	for _, m := range all {
+		if m.mysql == mysql {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+type countFloor struct {
+	name      string
+	got, want int
+}
+
+// replayCounts is what a replay reached.
+type replayCounts struct {
+	built, guarded, refusals, accepted int
+	partitions, multi, twoSchemas      int
+	merge, sharedMember                int
+}
+
+func (c replayCounts) require(t *testing.T, floors []countFloor) {
+	t.Helper()
+	t.Logf("%+v", c)
+	for _, f := range floors {
+		if f.got < f.want {
+			t.Errorf("%s: %d, want at least %d", f.name, f.got, f.want)
+		}
+	}
+}
+
+// replayModels builds each model on an engine and compares as
+// TestPolicyRelationCoverage_Postgres describes. build returns, per
+// relation, the ids a read of it returns (bit i = table i's row).
+func replayModels(t *testing.T, models []relModel, build func(relModel) []uint16, snapshot func() (*cache.Catalog, error)) replayCounts {
+	t.Helper()
+	var n replayCounts
 	for _, m := range models {
 		// What only a hand-written catalog can hold is left out: an old
 		// catalog and a view whose reads are unknown.
@@ -124,24 +285,25 @@ func TestPolicyRelationCoverage_Postgres(t *testing.T) {
 		for i := range m.rels {
 			m.rels[i].unknown = false
 		}
-		rows := buildModel(t, ctx, conn, m)
-		built++
-		if s := m.shape(); s.partition || s.multipleInheritance || s.twoSchemas {
-			if s.partition {
-				partitions++
-			}
-			if s.multipleInheritance {
-				multi++
-			}
-			if s.twoSchemas {
-				twoSchemas++
+		rows := build(m)
+		n.built++
+		s := m.shape()
+		for _, c := range []struct {
+			has   bool
+			count *int
+		}{{s.partition, &n.partitions}, {s.multipleInheritance, &n.multi}, {s.twoSchemas, &n.twoSchemas},
+			{s.merge, &n.merge}, {s.sharedMember, &n.sharedMember}} {
+			if c.has {
+				*c.count++
 			}
 		}
 
 		// The engine judges the model: rows.
 		src := m.rowSources()
 		deps, _ := m.viewDeps()
-		holdsRow := func(i int) bool { return !m.rels[i].view && m.rels[i].kind != relPartitioned }
+		holdsRow := func(i int) bool {
+			return !m.rels[i].view && m.rels[i].kind != relPartitioned && m.rels[i].kind != relMerge
+		}
 		for i, r := range m.rels {
 			var want uint16
 			sources := src[i]
@@ -159,12 +321,12 @@ func TestPolicyRelationCoverage_Postgres(t *testing.T) {
 				}
 			}
 			if rows[i] != want {
-				t.Fatalf("PostgreSQL returns rows %016b from relation %d, the model says %016b\n%s", rows[i], i, want, m)
+				t.Fatalf("the engine returns rows %016b from relation %d, the model says %016b\n%s", rows[i], i, want, m)
 			}
 		}
 
 		// The engine's catalog judges the snapshot.
-		cat, err := postgres.NewOracle(conn).Snapshot(ctx)
+		cat, err := snapshot()
 		if err != nil {
 			t.Fatalf("snapshot: %v\n%s", err, m)
 		}
@@ -176,8 +338,8 @@ func TestPolicyRelationCoverage_Postgres(t *testing.T) {
 		for r := range m.rels {
 			q := m
 			q.form, q.r = formSelect, r
-			f := scanOne(t, q.source())
-			res := Weave(postgres.Profile{}, postgres.Frontend{}, pols, f)
+			f := scanModel(t, q)
+			res := Weave(m.profile(), m.frontend(), pols, f)
 			if len(res.Diags) != 0 {
 				t.Fatalf("the weaver refuses a plain read: %+v\n%s", res.Diags, q)
 			}
@@ -202,7 +364,7 @@ func TestPolicyRelationCoverage_Postgres(t *testing.T) {
 				case rows[r]&protected != 0 && !refused:
 					t.Fatalf("LEAK: relation %d returns rows %016b of tables policy %s designates, and reading it is accepted\n%s", r, rows[r]&protected, p.name, q)
 				case rows[r]&protected != 0:
-					guarded++
+					n.guarded++
 				case refused:
 					// No row of this relation shows the reason. Three
 					// are known. A name stands for the relations of
@@ -211,7 +373,8 @@ func TestPolicyRelationCoverage_Postgres(t *testing.T) {
 					// relation the policy designates by name (a
 					// designated view is scoped only where the query
 					// names it). Or the common row source is a
-					// partitioned table, which holds no row yet.
+					// partitioned table, or a MERGE table
+					// without members, which holds no row.
 					// Anything else is a refusal without a cause.
 					explained := false
 					for c, cand := range m.rels {
@@ -235,30 +398,23 @@ func TestPolicyRelationCoverage_Postgres(t *testing.T) {
 					if !explained {
 						t.Fatalf("relation %d is refused for policy %s, and neither rows nor names give a reason\n%s", r, p.name, q)
 					}
-					refusals++
+					n.refusals++
 				default:
-					accepted++
+					n.accepted++
 				}
 			}
 		}
 	}
-	t.Logf("models %d (partitions %d, multiple inheritance %d, two schemas %d); reads of designated rows refused %d, refused for another reason %d, accepted %d",
-		built, partitions, multi, twoSchemas, guarded, refusals, accepted)
-	for _, c := range []struct {
-		name      string
-		got, want int
-	}{
-		{"models built", built, 100},
-		{"models with partitions", partitions, 10},
-		{"models with multiple inheritance", multi, 5},
-		{"models with a name in two schemas", twoSchemas, 10},
-		{"reads that return designated rows", guarded, 50},
-		{"accepted reads", accepted, 50},
-	} {
-		if c.got < c.want {
-			t.Errorf("%s: %d, want at least %d", c.name, c.got, c.want)
-		}
+	return n
+}
+
+func scanModel(t *testing.T, m relModel) *template.QueryTemplate {
+	t.Helper()
+	f, diags := template.NewScanner(m.profile()).ScanFile("model.sql", []byte(m.source()))
+	if diagnostics.HasErrors(diags) || len(f.Queries) != 1 {
+		t.Fatalf("the model's template does not scan: %+v\n%s", diags, m)
 	}
+	return f.Queries[0]
 }
 
 // buildModel replaces the schemas public and alt with the model and

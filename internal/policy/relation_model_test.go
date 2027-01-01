@@ -9,6 +9,8 @@ import (
 
 	"github.com/moznion/go-sqletch/internal/cache"
 	"github.com/moznion/go-sqletch/internal/dialect"
+	"github.com/moznion/go-sqletch/internal/dialect/mysql"
+	"github.com/moznion/go-sqletch/internal/dialect/postgres"
 )
 
 // The relation model (testing.md §7.5): a small schema of tables, views
@@ -25,6 +27,7 @@ const (
 	relPlain       relKind = iota // an ordinary table; may inherit from ordinary tables
 	relPartitioned                // PARTITION BY; holds no row of its own; may be a partition itself
 	relPartition                  // a leaf partition of a partitioned table
+	relMerge                      // MySQL: ENGINE=MERGE; holds no row of its own, returns its members'
 )
 
 // modelRel is a table or a view. Indexes are positions in relModel.rels:
@@ -34,7 +37,7 @@ type modelRel struct {
 	schema, name string
 	view         bool
 	kind         relKind
-	parents      []int // table: the tables it inherits from, or its partitioned parent
+	parents      []int // table: the tables it inherits from, its partitioned parent, or the MERGE tables that list it
 	reads        []int // view: the relations its body names
 	unknown      bool  // view: nothing says what the body reads
 }
@@ -72,6 +75,7 @@ const (
 )
 
 type relModel struct {
+	mysql  bool // the schema, the query and the snapshot are MySQL's, not PostgreSQL's
 	rels   []modelRel
 	pols   []modelPolicy
 	form   int
@@ -170,7 +174,76 @@ func decodeRelModel(data []byte) relModel {
 		m.age = ageNoViewReads
 	}
 	m.perm = uint8(b.next())
+	if b.next()%4 == 1 {
+		m.toMySQL()
+	}
 	return m
+}
+
+// toMySQL turns a decoded PostgreSQL model into a MySQL one. There,
+// tables share rows through MERGE tables only: a table that had children
+// and no parent lists them as its members, a partitioned table is a MERGE
+// table (without members, since its partitions keep no edge), and every
+// other table is an ordinary one that keeps its edges to MERGE tables. A
+// MERGE table cannot be a member. One database has one schema, and no
+// statement of MySQL modifies data in a CTE. A MySQL catalog has no
+// inheritance record whose absence could be seen.
+func (m *relModel) toMySQL() {
+	m.mysql = true
+	merge := make([]bool, len(m.rels))
+	for i, r := range m.rels {
+		merge[i] = r.kind == relPartitioned
+		for _, p := range r.parents {
+			if len(m.rels[p].parents) == 0 {
+				merge[p] = true
+			}
+		}
+	}
+	for i := range m.rels {
+		r := &m.rels[i]
+		if r.schema == "alt" {
+			prefix := "t"
+			if r.view {
+				prefix = "v"
+			}
+			r.schema, r.name = "public", prefix+fmt.Sprint(i)
+		}
+		if r.view {
+			continue
+		}
+		r.kind = relPlain
+		var parents []int
+		if merge[i] {
+			r.kind = relMerge
+		} else {
+			for _, p := range r.parents {
+				if merge[p] {
+					parents = append(parents, p)
+				}
+			}
+		}
+		r.parents = parents
+	}
+	if m.form == formDeleteCTE {
+		m.form = formSelect
+	}
+	if m.age == ageNoInheritance {
+		m.age = ageCurrent
+	}
+}
+
+func (m relModel) profile() dialect.LexerProfile {
+	if m.mysql {
+		return mysql.Profile{}
+	}
+	return postgres.Profile{}
+}
+
+func (m relModel) frontend() dialect.Frontend {
+	if m.mysql {
+		return mysql.Frontend{}
+	}
+	return postgres.Frontend{}
 }
 
 // modelName names relation i: its own name, the same name in capitals
@@ -216,7 +289,14 @@ func encodeRelModel(m relModel) []byte {
 	}
 	out = append(out, byte(nt-1))
 	for i := range nt {
-		out = append(out, byte(m.rels[i].kind), byte(mask(m.rels[i].parents)), nameByte(i))
+		kind := m.rels[i].kind
+		if kind == relMerge { // toMySQL's two sources of a MERGE table
+			kind = relPartitioned
+			if slices.ContainsFunc(m.rels, func(r modelRel) bool { return slices.Contains(r.parents, i) }) {
+				kind = relPlain
+			}
+		}
+		out = append(out, byte(kind), byte(mask(m.rels[i].parents)), nameByte(i))
 	}
 	out = append(out, byte(len(m.rels)-nt))
 	for i := nt; i < len(m.rels); i++ {
@@ -250,7 +330,11 @@ func encodeRelModel(m relModel) []byte {
 	case ageNoViewReads:
 		age = 7
 	}
-	return append(out, byte(m.form), byte(m.r), byte(m.s), byte(m.optOut), age, m.perm)
+	engine := byte(0)
+	if m.mysql {
+		engine = 1
+	}
+	return append(out, byte(m.form), byte(m.r), byte(m.s), byte(m.optOut), age, m.perm, engine)
 }
 
 func (m relModel) relName(i int) cache.RelName {
@@ -268,8 +352,8 @@ func relNameLess(a, b cache.RelName) int {
 
 // rowSources gives, per table, the set of tables whose rows a read of it
 // returns: every table starts with a row of its own, and a row is handed
-// to each direct parent until nothing changes. No ancestor or descendant
-// list is computed anywhere.
+// to each direct parent (a MERGE table is one of its members) until
+// nothing changes. No ancestor or descendant list is computed anywhere.
 func (m relModel) rowSources() []uint16 {
 	src := make([]uint16, len(m.rels))
 	for i, r := range m.rels {
@@ -351,6 +435,9 @@ type relUse struct {
 
 // query returns the statement and the uses it makes of r and s.
 func (m relModel) query() (sql string, kind dialect.StmtKind, uses []relUse) {
+	if m.mysql {
+		return m.mysqlQuery()
+	}
 	ref := func(i int) string {
 		n := m.relName(i)
 		name := n.Name
@@ -393,6 +480,29 @@ func (m relModel) query() (sql string, kind dialect.StmtKind, uses []relUse) {
 		return "INSERT INTO " + r + " AS r (id, tenant_id) VALUES (1, 1) ON CONFLICT (id) DO UPDATE SET tenant_id = 2", dialect.StmtInsert,
 			[]relUse{{m.r, roleUpsert}}
 	}
+}
+
+// mysqlQuery is query in MySQL's grammar. The uses are the same.
+func (m relModel) mysqlQuery() (sql string, kind dialect.StmtKind, uses []relUse) {
+	pg := m
+	pg.mysql = false
+	sql, kind, uses = pg.query()
+	r, s := m.relName(m.r).Name, m.relName(m.s).Name
+	switch m.form {
+	case formInsert:
+		sql = "INSERT INTO " + r + " (id, tenant_id) VALUES (1, 1)"
+	case formDeleteUsing:
+		sql = "DELETE s FROM " + s + " AS s JOIN " + r + " AS r ON r.id = s.id"
+	case formInsertSelect:
+		sql = "INSERT INTO " + s + " (id, tenant_id) SELECT r.id, r.tenant_id FROM " + r + " AS r"
+	case formUpdateFrom:
+		sql = "UPDATE " + s + " AS s JOIN " + r + " AS r ON r.id = s.id SET s.tenant_id = r.tenant_id"
+	case formUpsert:
+		sql = "INSERT INTO " + r + " (id, tenant_id) VALUES (1, 1) ON DUPLICATE KEY UPDATE tenant_id = 2"
+	default:
+		sql = strings.NewReplacer("public.", "", `"`, "").Replace(sql)
+	}
+	return sql, kind, uses
 }
 
 // governs: does policy p answer for this use (design 14 §D6)? A read
@@ -552,7 +662,7 @@ func (m relModel) catalog(shuffled bool) *cache.Catalog {
 		cat.Tables = append(cat.Tables, cache.Table{
 			Schema: r.schema, Name: r.name, OID: oid(i), IsView: r.view,
 			// The snapshot marks ordinary tables only (relkind 'r').
-			HasChildren: hasChild[i] && r.kind == relPlain,
+			HasChildren: hasChild[i] && r.kind == relPlain && !m.mysql,
 		})
 	}
 	slices.SortFunc(cat.Tables, func(a, b cache.Table) int {
@@ -575,7 +685,15 @@ func (m relModel) catalog(shuffled bool) *cache.Catalog {
 		}
 	}
 	cat.SetViewReads(reads, unknown)
-	cat.SetInherits(inherits)
+	// A MySQL snapshot records nothing where no MERGE table has a member.
+	if !m.mysql || len(inherits) > 0 {
+		cat.SetInherits(inherits)
+	}
+	return m.aged(cat)
+}
+
+// aged takes out of a catalog what its release did not write yet.
+func (m relModel) aged(cat *cache.Catalog) *cache.Catalog {
 	switch m.age {
 	case ageNoInheritance:
 		cat.Inheritance, cat.Inherits = 0, nil
@@ -669,6 +787,7 @@ type modelShape struct {
 	multipleInheritance, sharedChild, deepInheritance bool
 	partition, viewOverView, viewJoin, unknownView    bool
 	constantView, twoSchemas, quotedName              bool
+	merge, sharedMember, viewOverMerge                bool // MySQL
 }
 
 func (m relModel) shape() modelShape {
@@ -683,7 +802,13 @@ func (m relModel) shape() modelShape {
 			s.viewJoin = s.viewJoin || len(r.reads) > 1
 			for _, d := range r.reads {
 				s.viewOverView = s.viewOverView || m.rels[d].view
+				s.viewOverMerge = s.viewOverMerge || m.rels[d].kind == relMerge && src[d] != 1<<d
 			}
+			continue
+		}
+		if m.mysql {
+			s.merge = s.merge || len(r.parents) > 0
+			s.sharedMember = s.sharedMember || len(r.parents) > 1
 			continue
 		}
 		s.partition = s.partition || r.kind == relPartition
@@ -711,14 +836,14 @@ func (m relModel) String() string {
 		case r.view:
 			fmt.Fprintf(&b, " view reads=%v", r.reads)
 		default:
-			fmt.Fprintf(&b, " %s parents=%v", [...]string{"table", "partitioned", "partition"}[r.kind], r.parents)
+			fmt.Fprintf(&b, " %s parents=%v", [...]string{"table", "partitioned", "partition", "merge"}[r.kind], r.parents)
 		}
 		b.WriteByte('\n')
 	}
 	for _, p := range m.pols {
 		fmt.Fprintf(&b, "  %s designates %v kinds=%v\n", p.name, p.designated, p.kinds)
 	}
-	fmt.Fprintf(&b, "  age=%d perm=%d rows=%v\n%s", m.age, m.perm, popcounts(m.rowSources()), m.source())
+	fmt.Fprintf(&b, "  mysql=%v age=%d perm=%d rows=%v\n%s", m.mysql, m.age, m.perm, popcounts(m.rowSources()), m.source())
 	return b.String()
 }
 
