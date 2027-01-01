@@ -284,7 +284,8 @@ An optional join starts at its join keyword, inside the block: write
 `@if-present(x) LEFT JOIN b …`, not `LEFT @if-present(x) JOIN b …`, and
 give the table before the block its alias before the block
 (`SQLETCH008` otherwise). Without the parameter, a `LEFT` left outside
-would apply to the next join.
+would apply to the next join. The join's `ON` or `USING` belongs inside
+the block too.
 
 ### 4a. Optional WHERE conjunct
 

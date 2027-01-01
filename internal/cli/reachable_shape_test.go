@@ -274,6 +274,32 @@ var shapeCases = []shapeCase{
 		src: "SELECT x.v FROM sh_docs AS d\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag " +
 			"CROSS JOIN XMLTABLE('/r' PASSING xml '<r>1</r>' COLUMNS v integer PATH '.') AS x\n@endif\nWHERE d.id = 1",
 	},
+	// MySQL takes a join without ON, and then a later ON for it: the two
+	// ONs behind the block belong to both joins.
+	{
+		name: "the ON of the optional join behind the next join", dialects: []string{"mysql"}, code: diagnostics.CodeNodeIncomplete,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nJOIN sh_tags AS t\n@endif\nJOIN sh_members AS m ON m.user_id = 1 ON m.org_id = d.org_id\n" +
+			"WHERE TRUE\n@if-present(tag)\nAND t.label = :tag\n@endif\nORDER BY d.id",
+	},
+	{
+		name: "the ON of an optional CROSS JOIN behind the next join", dialects: []string{"mysql"}, code: diagnostics.CodeNodeIncomplete,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nCROSS JOIN sh_tags AS t\n@endif\nLEFT JOIN sh_members AS m ON m.user_id = 1 ON m.org_id = d.org_id\n" +
+			"WHERE TRUE\n@if-present(tag)\nAND t.label = :tag\n@endif\nORDER BY d.id",
+	},
+	{
+		name: "stacked ONs in front of the block", dialects: shapeAll[:2],
+		src: "SELECT d.id FROM sh_docs AS d JOIN sh_docs AS e JOIN sh_members AS m ON m.org_id = e.org_id ON e.id = d.id\n@if-present(tag)\nJOIN sh_tags AS t ON t.label = :tag\n@endif\nORDER BY d.id",
+	},
+	{
+		name: "USING inside the block", dialects: []string{"mysql", "sqlite"},
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nLEFT JOIN sh_tags AS t USING (id)\n@endif\nJOIN sh_members AS m ON m.org_id = d.org_id\n" +
+			"WHERE TRUE\n@if-present(tag)\nAND t.label = :tag\n@endif\nORDER BY d.id",
+	},
+	{
+		name: "USING and NATURAL inside the block", dialects: []string{"sqlite"},
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nJOIN sh_tags AS t USING (id)\n@endif\n@if-present(tag_b)\nNATURAL JOIN sh_tags AS t2\n@endif\n" +
+			"WHERE TRUE\n@if-present(tag)\nAND t.label = :tag\n@endif\n@if-present(tag_b)\nAND t2.label = :tag_b\n@endif\nORDER BY d.id",
+	},
 	// Names spelled like a join keyword, and every form of a guarded join.
 	{
 		name: "a name spelled LEFT ends the ON in front", dialects: shapeAll,

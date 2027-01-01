@@ -199,7 +199,10 @@ clause context against the parsed maximal tree:
 - Join item: `ProbeJoinItem` parses `SELECT 1 FROM sqletch_probe_t
   <item>` and requires exactly 2 relations, the first of them still the
   plain probe table (no alias, no schema, no function call), and no
-  WHERE. `SQLETCH102`.
+  WHERE. `SQLETCH102`. On MySQL the item also needs its own `ON` or
+  `USING`: the grammar takes an inner join without one and gives it the
+  second of two `ON`s that follow the next join (`JOIN z JOIN b ON …
+  ON …`), which the shape without `z` has no join for.
 - `@choose` ORDER BY case: `ProbeOrderBy` parses
   `SELECT 1 <case-body>` requiring the body to contribute only an
   ORDER BY clause. `SQLETCH102`.

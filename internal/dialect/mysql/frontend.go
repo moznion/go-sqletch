@@ -150,6 +150,12 @@ func (f Frontend) ProbeJoinItem(item string) error {
 	if rels[1].Join == dialect.JoinBase {
 		return &dialect.ParseError{Pos: 0, Msg: "fragment does not join onto the preceding FROM entry"}
 	}
+	// MySQL takes an inner join without ON and gives it the second of two
+	// ONs that follow a later join (`JOIN z JOIN b ON … ON …`). Without
+	// the item, no join is left for that ON.
+	if rels[1].Join == dialect.JoinCross {
+		return &dialect.ParseError{Pos: 0, Msg: "an optional join needs its own ON or USING"}
+	}
 	return nil
 }
 
