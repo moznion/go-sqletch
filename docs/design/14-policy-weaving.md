@@ -1303,8 +1303,9 @@ every dialect.
 PostgreSQL writes an empty array or jsonb object as `'{}'`, and
 `{}.tags <> '{}'` must not compare with the relation's name. In a quoted
 identifier `{}` is the placeholder (`"{}".tenant_id`). A predicate whose
-only `{}` stands in a literal or comment counts as one without a
-placeholder (§14.1).
+only `{}` stands in a literal counts as one without a placeholder (§D2's
+carve-out, §14.1). A `{}` in a comment is substituted and counts: it keeps
+the conjunct in the `ON` clause of an outer join.
 Validate, Weave and Enforce all take the bound text from `bind`.
 
 ## 12. Mandatory acknowledgment (`require_annotation`)

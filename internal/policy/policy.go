@@ -45,40 +45,37 @@ type Policy struct {
 // Placeholder, and whether it has one. In a string literal `{}` is text of
 // the predicate's own (PostgreSQL writes an empty array or jsonb object as
 // '{}'): substituting there would change what the predicate compares. A
-// double-quoted string of MySQL is such a literal. In a comment it is
-// substituted, but does not count as a reference to the relation.
+// double-quoted string of MySQL is such a literal. A comment is not: `{}`
+// there counts, so it keeps the conjunct in the ON clause of an outer join.
 func (p *Policy) bind(profile dialect.LexerProfile, name string) (string, bool) {
 	src := []byte(p.Predicate)
 	var b strings.Builder
 	found := false
-	code := 0 // start of the text not yet written
-	write := func(to int, counts bool) {
-		seg := p.Predicate[code:to]
-		found = found || counts && strings.Contains(seg, Placeholder)
+	from := 0 // start of the text not yet written
+	write := func(to int) {
+		seg := p.Predicate[from:to]
+		found = found || strings.Contains(seg, Placeholder)
 		b.WriteString(strings.ReplaceAll(seg, Placeholder, name))
-		code = to
+		from = to
 	}
 	for pos := 0; pos < len(src); {
 		tok, err := profile.NextToken(src, pos)
 		if err != nil || tok.Kind == dialect.KindEOF {
 			break // Validate refuses a predicate that does not lex
 		}
-		switch tok.Kind {
-		case dialect.KindString:
-			write(tok.Start, true)
+		if tok.Kind == dialect.KindString {
+			write(tok.Start)
 			b.WriteString(p.Predicate[tok.Start:tok.End])
-			code = tok.End
-		case dialect.KindLineComment, dialect.KindBlockComment:
-			write(tok.Start, true)
-			write(tok.End, false)
+			from = tok.End
 		}
 		pos = tok.End
 	}
-	write(len(src), true)
+	write(len(src))
 	return b.String(), found
 }
 
-// hasPlaceholder reports whether the predicate names the relation.
+// hasPlaceholder reports whether the predicate has a Placeholder outside
+// its string literals.
 func (p *Policy) hasPlaceholder(profile dialect.LexerProfile) bool {
 	_, ok := p.bind(profile, "")
 	return ok

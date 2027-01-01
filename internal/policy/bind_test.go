@@ -7,8 +7,7 @@ import (
 	"github.com/moznion/go-sqletch/internal/dialect"
 )
 
-// The placeholder is substituted in code and quoted names, never in a
-// literal or comment.
+// The placeholder is substituted everywhere but in a string literal.
 func TestPolicyBind(t *testing.T) {
 	pg, my, lite := pgKit.profile, mysqlKit.profile, sqliteKit.profile
 	for _, tc := range []struct {
@@ -22,7 +21,7 @@ func TestPolicyBind(t *testing.T) {
 		{pg, "{}.a <> '{}'", "o.a <> '{}'", true},
 		{pg, "{}.a <> E'\\'{}' AND {}.b <> $x${}$x$", "o.a <> E'\\'{}' AND o.b <> $x${}$x$", true},
 		{pg, "{}.a = 1 /* {} */ AND {}.b -- {}", "o.a = 1 /* o */ AND o.b -- o", true},
-		{pg, "a = 1 -- {}", "a = 1 -- o", false},
+		{pg, "a = 1 -- {}", "a = 1 -- o", true},
 		{pg, "a <> '{}'", "a <> '{}'", false},
 		{pg, "a = 1", "a = 1", false},
 		{my, "{}.a <> \"{}\" AND `{}`.b", "o.a <> \"{}\" AND `o`.b", true},
@@ -50,5 +49,26 @@ func TestWeave_PlaceholderOnlyInLiteral(t *testing.T) {
 	}
 	if diags := enforceOn(t, scanOne(t, src), p); len(diags) != 1 || diags[0].Code != diagnostics.CodePolicyUnscoped {
 		t.Errorf("nested read: %+v, want one SQLETCH124", diags)
+	}
+}
+
+// A `{}` in a comment counts as a reference: the conjunct goes to the ON
+// clause of the join that null-extends the table. In the WHERE clause it
+// would drop the rows without a match.
+func TestWeave_PlaceholderInCommentKeepsOuterJoin(t *testing.T) {
+	for _, tc := range []struct{ pred, want string }{
+		{"tenant_id = 1 /* {} */", "SELECT a.id FROM accounts AS a LEFT JOIN orders AS o ON o.aid = a.id AND (tenant_id = 1 /* o */)"},
+		// The documented place of a predicate without a placeholder (§D2).
+		{"tenant_id = 1", "SELECT a.id FROM accounts AS a LEFT JOIN orders AS o ON o.aid = a.id WHERE (tenant_id = 1)"},
+	} {
+		p := Policy{Name: "p", Tables: []string{"orders"}, Predicate: tc.pred}
+		res := weaveOne(t, "-- name: Q :many\nSELECT a.id FROM accounts AS a LEFT JOIN orders AS o ON o.aid = a.id\n", p)
+		noDiags(t, res)
+		if got := renderSQL(t, res.Query); got != tc.want {
+			t.Errorf("%s:\n got %s\nwant %s", tc.pred, got, tc.want)
+		}
+		if diags := enforceOn(t, res.Query, p); len(diags) != 0 {
+			t.Errorf("%s: enforce: %+v", tc.pred, diags)
+		}
 	}
 }
