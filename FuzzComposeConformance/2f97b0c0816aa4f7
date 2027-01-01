@@ -1,0 +1,2 @@
+go test fuzz v1
+string("-- name:C :many\nFROM@if-present(y)@endif@if-present(b,b0,b01,c8)@endif@if-present(a)@endif@if-present(x)@endif,0''")

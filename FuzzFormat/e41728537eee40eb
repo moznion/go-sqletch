@@ -1,0 +1,2 @@
+go test fuzz v1
+string("-- name:X :many\n1N$!b2nd@when(a='')z@end@when(B=0)8ND bA")

@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("!0b#A7R9c871A1AY92")

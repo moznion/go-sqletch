@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte(")70Z171zy8+1C17227c001")

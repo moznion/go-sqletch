@@ -1,0 +1,2 @@
+go test fuzz v1
+string("--name:A :many\nWHERE#0@choose(a)@case(a)ORDER BY!0A0 0 0A!0!0A!0A0@end0")
