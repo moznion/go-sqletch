@@ -1216,8 +1216,10 @@ users u ON …) AS j`, the members' names stay visible: a conjunct on `o`
 reaches orders, and a second `o` in the FROM clause makes it ambiguous,
 which SQLite rejects. Such a group is woven. Around one table,
 `(orders AS o) AS j`, the alias replaces the table's own name, and `o`
-can be another FROM item. The SQLite facade sets `JoinAliasHidden` for
-that table, unless both names are the same, so the rule above refuses it.
+can be another FROM item. Of nested aliases the outermost counts:
+`((orders AS o) AS j) AS o` is `o` again. The SQLite facade sets
+`JoinAliasHidden` for that table, unless the outermost alias is the
+table's own name, so the rule above refuses it.
 
 Pinned by `weave_joinalias_test.go`, `TestFrontend_JoinAliasHidden`,
 and the devdb counterexample

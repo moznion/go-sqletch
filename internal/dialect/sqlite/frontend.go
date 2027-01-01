@@ -520,8 +520,10 @@ func collectSource(src rsql.Source, join dialect.JoinType, nullable bool, out *[
 			for i := range rels {
 				rels[i].JoinAliased = true
 			}
-			if isTable(v.X) && dialect.ASCIILower(cmp.Or(rels[0].Alias, rels[0].Table)) != dialect.ASCIILower(v.Alias.Name) {
-				rels[0].JoinAliasHidden = true
+			if isTable(v.X) {
+				// Of several aliases the outermost counts: it can give the
+				// name back that an inner one hid.
+				rels[0].JoinAliasHidden = dialect.ASCIILower(cmp.Or(rels[0].Alias, rels[0].Table)) != dialect.ASCIILower(v.Alias.Name)
 			}
 		}
 	case *rsql.QualifiedTableFunctionName:

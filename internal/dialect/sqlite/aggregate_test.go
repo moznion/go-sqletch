@@ -218,10 +218,16 @@ func TestAggregateFuncs_MatchEngine(t *testing.T) {
 // members of an aliased join keep theirs.
 func TestRelations_JoinAliasHidden(t *testing.T) {
 	for sql, want := range map[string][]bool{
-		"SELECT 1 FROM (a) AS q":                                   {true},
-		"SELECT 1 FROM (a AS x) AS q":                              {true},
-		"SELECT 1 FROM ((a AS x)) AS q":                            {true},
-		"SELECT 1 FROM ((a AS x) AS y JOIN b ON 1) AS q":           {true, false},
+		"SELECT 1 FROM (a) AS q":                         {true},
+		"SELECT 1 FROM (a AS x) AS q":                    {true},
+		"SELECT 1 FROM ((a AS x)) AS q":                  {true},
+		"SELECT 1 FROM ((a AS x) AS y JOIN b ON 1) AS q": {true, false},
+		// The outermost alias is the name that counts.
+		"SELECT 1 FROM ((a AS x) AS q) AS x":                       {false},
+		"SELECT 1 FROM (((a) AS q)) AS A":                          {false},
+		"SELECT 1 FROM ((a AS x) AS x) AS q":                       {true},
+		"SELECT 1 FROM (((a AS x) AS q) AS x) AS r":                {true},
+		"SELECT 1 FROM ((a AS x) AS q JOIN b ON 1) AS x":           {true, false},
 		"SELECT 1 FROM (a AS x) AS X":                              {false},
 		"SELECT 1 FROM (a) AS a":                                   {false},
 		"SELECT 1 FROM (a AS x)":                                   {false},
