@@ -206,6 +206,10 @@ func afterOperand(tok dialect.Token, up string, cur bool) bool {
 //     `a = 1 ||-b` lexes `||-` as one token: any operator token
 //     containing `||` counts. Elsewhere `||` is concatenation, binding
 //     tighter than AND, and must not poison idempotence matching.
+//   - `:=`, MySQL's assignment to a user variable. Its right side takes
+//     every AND and OR behind it: `NOT @v := 0 AND p` is
+//     `NOT (@v := (0 AND p))`. The MySQL lexer is the only one that
+//     returns it as an operator.
 //
 // Unlike OR, such a token is NOT a segment separator and stays clause
 // content: the clause extent (the wrap's open parenthesis) must cover it
@@ -216,7 +220,7 @@ func looseOrOperator(tok dialect.Token, up string, dotted, pipesOr bool) bool {
 	case dialect.KindIdent:
 		return up == "XOR" && !dotted
 	case dialect.KindOperator:
-		return pipesOr && strings.Contains(tok.Text, "||")
+		return tok.Text == ":=" || pipesOr && strings.Contains(tok.Text, "||")
 	}
 	return false
 }
