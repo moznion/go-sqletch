@@ -1297,6 +1297,16 @@ another statement than the one Enforce reads.
 Pinned by `TestPolicyWeaveNoLeak_PredicateComment_*`, by execution on
 every dialect.
 
+### 11.31 `{}` in a literal is text
+
+`Policy.bind` substitutes `{}` everywhere except in string literals.
+PostgreSQL writes an empty array or jsonb object as `'{}'`, and
+`{}.tags <> '{}'` must not compare with the relation's name. In a quoted
+identifier `{}` is the placeholder (`"{}".tenant_id`). A predicate whose
+only `{}` stands in a literal or comment counts as one without a
+placeholder (§14.1).
+Validate, Weave and Enforce all take the bound text from `bind`.
+
 ## 12. Mandatory acknowledgment (`require_annotation`)
 
 **Status: settled 2026-09-16 (D7).** §6.2 made *disabling* a policy

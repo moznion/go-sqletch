@@ -62,3 +62,20 @@ func checkPredicates(t *testing.T, d leakDialect, eng leakEngine, preds, stmts [
 func TestPolicyWeaveNoLeak_PredicateComment_SQLite(t *testing.T) {
 	checkPredicates(t, sqliteLeakDialect, newSQLiteLeakEngine(t), commentPredicates, append(commentSetOps, commentStatements...))
 }
+
+// literalPredicates measure the text {} (two characters), which is no
+// placeholder there: with an alias in its place they select every tenant
+// but the caller's.
+var literalPredicates = []string{
+	"({}.tenant_id = :tid) = (length('{}') = 2)",
+	"({}.tenant_id = :tid) = (length('{}') = 2) /* '{}' */",
+}
+
+// quotedPlaceholder puts the placeholder in a quoted identifier, where it
+// is one.
+const quotedPlaceholder = `"{}".tenant_id = :tid`
+
+func TestPolicyWeaveNoLeak_PredicateLiteral_SQLite(t *testing.T) {
+	preds := append([]string{quotedPlaceholder}, literalPredicates...)
+	checkPredicates(t, sqliteLeakDialect, newSQLiteLeakEngine(t), preds, commentStatements)
+}

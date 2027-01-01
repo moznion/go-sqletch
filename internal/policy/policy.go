@@ -41,6 +41,49 @@ type Policy struct {
 	RequireAnnotation bool
 }
 
+// bind returns the predicate with the relation name in place of every
+// Placeholder, and whether it has one. In a string literal `{}` is text of
+// the predicate's own (PostgreSQL writes an empty array or jsonb object as
+// '{}'): substituting there would change what the predicate compares. A
+// double-quoted string of MySQL is such a literal. In a comment it is
+// substituted, but does not count as a reference to the relation.
+func (p *Policy) bind(profile dialect.LexerProfile, name string) (string, bool) {
+	src := []byte(p.Predicate)
+	var b strings.Builder
+	found := false
+	code := 0 // start of the text not yet written
+	write := func(to int, counts bool) {
+		seg := p.Predicate[code:to]
+		found = found || counts && strings.Contains(seg, Placeholder)
+		b.WriteString(strings.ReplaceAll(seg, Placeholder, name))
+		code = to
+	}
+	for pos := 0; pos < len(src); {
+		tok, err := profile.NextToken(src, pos)
+		if err != nil || tok.Kind == dialect.KindEOF {
+			break // Validate refuses a predicate that does not lex
+		}
+		switch tok.Kind {
+		case dialect.KindString:
+			write(tok.Start, true)
+			b.WriteString(p.Predicate[tok.Start:tok.End])
+			code = tok.End
+		case dialect.KindLineComment, dialect.KindBlockComment:
+			write(tok.Start, true)
+			write(tok.End, false)
+		}
+		pos = tok.End
+	}
+	write(len(src), true)
+	return b.String(), found
+}
+
+// hasPlaceholder reports whether the predicate names the relation.
+func (p *Policy) hasPlaceholder(profile dialect.LexerProfile) bool {
+	_, ok := p.bind(profile, "")
+	return ok
+}
+
 // appliesTo reports whether the policy covers the statement kind.
 func (p *Policy) appliesTo(k dialect.StmtKind) bool {
 	if len(p.Kinds) == 0 {
@@ -227,7 +270,7 @@ func validatePredicate(profile dialect.LexerProfile, fe dialect.Frontend, p *Pol
 
 	// Bind the placeholder to a probe name so the predicate lexes and
 	// parses as it will after substitution.
-	bound := strings.ReplaceAll(p.Predicate, Placeholder, "sqletch_probe_t")
+	bound, _ := p.bind(profile, "sqletch_probe_t")
 
 	// Every :param in the predicate must be the declared parameter —
 	// the config declares exactly one — and a declared parameter must

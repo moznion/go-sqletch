@@ -863,7 +863,8 @@ func (w *weaver) applyActive(p *Policy, a applicability, over []string) (*WovenP
 		return fail(w.unweavable(p, w.q.HeaderSpan,
 			"a designated table appears inside a subquery or CTE body sqletch cannot scope (a subquery outside a WHERE/HAVING clause, an ARRAY subquery, a WITH RECURSIVE body, or a nested position this dialect or statement kind does not support)"))
 	}
-	if !strings.Contains(p.Predicate, Placeholder) {
+	hasPlaceholder := p.hasPlaceholder(w.profile)
+	if !hasPlaceholder {
 		for _, occ := range a.topOcc {
 			if occ.nested {
 				// §14.1: with no relation reference, an unqualified column
@@ -900,10 +901,10 @@ func (w *weaver) applyActive(p *Policy, a applicability, over []string) (*WovenP
 		case columnAliasWhy(r) != "":
 			return fail(w.unweavable(p, w.relSpan(r), columnAliasWhy(r)).
 				WithHint("%s, or opt out explicitly with `-- @policy-optout: %s (reason)`", columnAliasHint(r), p.Name))
-		case strings.Contains(p.Predicate, Placeholder) && r.JoinAliasHidden:
+		case hasPlaceholder && r.JoinAliasHidden:
 			return fail(w.unweavable(p, w.relSpan(r), joinAliasWhy(r.Table, boundName(r))).
 				WithHint("%s, or opt out explicitly with `-- @policy-optout: %s (reason)`", joinAliasHint, p.Name))
-		case strings.Contains(p.Predicate, Placeholder) && unquotedFoldChanges(w.profile, boundName(r)):
+		case hasPlaceholder && unquotedFoldChanges(w.profile, boundName(r)):
 			return fail(w.unweavable(p, w.relSpan(r), foldChangeWhy(boundName(r))).
 				WithHint("%s, or opt out explicitly with `-- @policy-optout: %s (reason)`", foldChangeHint, p.Name))
 		case r.NullableSide:
@@ -973,7 +974,7 @@ func (w *weaver) applyActive(p *Policy, a applicability, over []string) (*WovenP
 	// CASE arm) leaves conjunct boundaries and the top-level OR unknown,
 	// so neither the idempotence match nor the wrap decision is sound.
 	whereTargets := whereOcc
-	if !strings.Contains(p.Predicate, Placeholder) {
+	if !hasPlaceholder {
 		whereTargets = a.topOcc
 	}
 	for _, r := range whereTargets {
@@ -986,16 +987,16 @@ func (w *weaver) applyActive(p *Policy, a applicability, over []string) (*WovenP
 	wp := &WovenPolicy{Policy: p}
 	var whereConjs []whereNeed
 	var needs []onNeed
-	if strings.Contains(p.Predicate, Placeholder) {
+	if hasPlaceholder {
 		for _, r := range whereOcc {
-			c := strings.ReplaceAll(p.Predicate, Placeholder, boundName(r.RelRef))
+			c, _ := p.bind(w.profile, boundName(r.RelRef))
 			wp.Conjuncts = append(wp.Conjuncts, c)
 			if !w.wherePresent(r.branch, c) {
 				whereConjs = append(whereConjs, whereNeed{branch: r.branch, conj: c})
 			}
 		}
 		for _, o := range onOcc {
-			c := strings.ReplaceAll(p.Predicate, Placeholder, boundName(o.rel.RelRef))
+			c, _ := p.bind(w.profile, boundName(o.rel.RelRef))
 			wp.Conjuncts = append(wp.Conjuncts, c)
 			if !onPresent(w.profile, o.res, c) {
 				needs = append(needs, onNeed{res: o.res, conj: c})
