@@ -85,10 +85,12 @@ func TestMySQLPolicyMergeTable_OldCatalog(t *testing.T) {
 	defer cleanup()
 	// Both tables are designated here, and the columns mix: the old record
 	// does not say that all_audit is a MERGE table.
+	// The query states the policy's condition itself, so that its cached text
+	// is the one the policy asks for and check needs no database.
 	runPolicyOldCatalog(t, ctx, "mysql", "8.4", dsn, "audit_logs, all_audit", `
 CREATE TABLE audit_logs (tenant_id BIGINT NOT NULL, account_id BIGINT NOT NULL) ENGINE=MyISAM;
 CREATE TABLE all_audit (account_id BIGINT NOT NULL, tenant_id BIGINT NOT NULL) ENGINE=MERGE UNION=(audit_logs);
-`, "-- name: All :many\nSELECT a.account_id FROM all_audit AS a LIMIT 10;\n", "by position", func(cat *cache.Catalog) {
+`, "-- name: All :many\n-- @param tenant_id: bigint\nSELECT a.account_id FROM all_audit AS a WHERE a.tenant_id = :tenant_id LIMIT 10;\n", "by position", func(cat *cache.Catalog) {
 		cat.Inheritance, cat.Inherits = 0, nil
 	})
 	runPolicyOldCatalog(t, ctx, "mysql", "8.4", dsn, "audit_logs", `
