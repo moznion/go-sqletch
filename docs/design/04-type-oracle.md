@@ -538,6 +538,13 @@ characters, not bytes, so a multibyte rendering can still drift the span
 by the count of multibyte runes left of the error — right span shape,
 right verdict; the all-ASCII prefix contributes none of it.)
 
+A rendering is planned, never run. `EXPLAIN (GENERIC_PLAN)` needs
+PostgreSQL's simple query protocol, which runs every statement of its
+text while the prefix covers the first one only. So the bare rendering
+is prepared first, by `Describe` in `check --exhaustive` and by
+`PlanText` itself in `explain --analyze`: the server refuses to prepare
+more than one statement.
+
 ## 5. Cross-rendering agreement (the R2/R9 type half)
 
 After all `Desc`s are in hand (from cache or live):
