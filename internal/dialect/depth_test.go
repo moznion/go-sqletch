@@ -179,26 +179,28 @@ func messageHeight(m protoreflect.Message) int {
 	return high + 1
 }
 
+// depthHeights measure the trees of the parsers.
+var depthHeights = map[string]func(sql string) (int, error){
+	"postgres": func(sql string) (int, error) {
+		res, err := pg_query.Parse(sql)
+		if err != nil {
+			return 0, err
+		}
+		return messageHeight(res.ProtoReflect()), nil
+	},
+	"mysql": func(sql string) (int, error) {
+		stmts, _, err := parser.New().ParseSQL(sql)
+		return pointerHeight(reflect.ValueOf(stmts)), err
+	},
+	"sqlite": func(sql string) (int, error) {
+		stmts, err := rsql.NewParser(strings.NewReader(sql)).ParseStatements()
+		return pointerHeight(reflect.ValueOf(stmts)), err
+	},
+}
+
 // Where a comma nests the trees of the parsers, the estimate grows with
 // the list; where items are siblings, neither does.
 func TestParseDepth_CommaLists(t *testing.T) {
-	heights := map[string]func(sql string) (int, error){
-		"postgres": func(sql string) (int, error) {
-			res, err := pg_query.Parse(sql)
-			if err != nil {
-				return 0, err
-			}
-			return messageHeight(res.ProtoReflect()), nil
-		},
-		"mysql": func(sql string) (int, error) {
-			stmts, _, err := parser.New().ParseSQL(sql)
-			return pointerHeight(reflect.ValueOf(stmts)), err
-		},
-		"sqlite": func(sql string) (int, error) {
-			stmts, err := rsql.NewParser(strings.NewReader(sql)).ParseStatements()
-			return pointerHeight(reflect.ValueOf(stmts)), err
-		},
-	}
 	nesting := map[string]bool{}
 	for _, form := range []struct{ name, before, item, after string }{
 		{"select list", "SELECT 1", ", 2", " FROM t"},
@@ -207,6 +209,16 @@ func TestParseDepth_CommaLists(t *testing.T) {
 		{"from in a second bracket", "SELECT 1 FROM t, (t", ", t", ")"},
 		{"from in a joined bracket", "SELECT 1 FROM t JOIN (t", ", t", ") ON 1 = 1"},
 		{"update tables in a bracket", "UPDATE (t", ", t", ") SET a = 1"},
+		{"update modifiers", "UPDATE LOW_PRIORITY IGNORE (t", ", t", ") SET a = 1"},
+		{"update modifier", "UPDATE IGNORE (t", ", t", ") SET a = 1"},
+		{"delete using a bracket", "DELETE FROM t USING (t", ", t", ")"},
+		{"delete modifiers", "DELETE LOW_PRIORITY QUICK IGNORE t FROM (t", ", t", ")"},
+		{"straight join", "SELECT 1 FROM t STRAIGHT_JOIN (t", ", t", ")"},
+		{"hint", "SELECT 1 FROM /*+ x */ (t", ", t", ")"},
+		{"escaped join", "SELECT 1 FROM {oj (t", ", t", ")}"},
+		{"escaped tables", "SELECT 1 FROM t, {oj (t", ", t", ")}"},
+		{"index hints for clauses", "SELECT 1 FROM t", ", t USE INDEX FOR ORDER BY (a) IGNORE INDEX FOR GROUP BY (a)", ""},
+		{"from with conditions", "SELECT 1 FROM t", ", t JOIN t ON t.a IN (1, 2)", ""},
 		{"from of a subquery", "SELECT (SELECT 1 FROM t", ", t", ")"},
 		{"from with joins", "SELECT 1 FROM t", " JOIN t, t", ""},
 		{"from behind update", "UPDATE t SET a = 1 FROM t", ", t", ""},
@@ -222,6 +234,7 @@ func TestParseDepth_CommaLists(t *testing.T) {
 		{"distinct on", "SELECT DISTINCT ON (a", ", a", ") 1 FROM t"},
 		{"in", "SELECT 1 FROM t WHERE a IN (1", ", 1", ")"},
 		{"row", "SELECT 1 FROM t WHERE (a", ", a", ") = (1, 2)"},
+		{"row behind a modifier", "SELECT STRAIGHT_JOIN (1", ", 1", ") = (1, 2) FROM t"},
 		{"arguments", "SELECT f(1", ", 1", ")"},
 		{"arguments in from", "SELECT 1 FROM f(1", ", 1", ")"},
 		{"coalesce", "SELECT COALESCE(1", ", 1", ")"},
@@ -236,6 +249,17 @@ func TestParseDepth_CommaLists(t *testing.T) {
 		{"values in from", "SELECT 1 FROM (VALUES (1)", ", (1)", ") AS v"},
 		{"upsert", "INSERT INTO t (a) VALUES (1) ON CONFLICT (a) DO UPDATE SET a = 1", ", a = 1", ""},
 		{"duplicate key", "INSERT INTO t (a) VALUES (1) ON DUPLICATE KEY UPDATE a = 1", ", a = 1", ""},
+		{"set of two tables", "UPDATE t, t SET a = 1", ", a = 1", ""},
+		{"set behind a bracket", "UPDATE (t, t) SET a = 1", ", a = 1", ""},
+		{"set of expressions", "UPDATE t SET a = a + 1", ", a = a + 1 + 1", ""},
+		{"group by behind where", "SELECT 1 FROM t, t WHERE a = 1 GROUP BY a", ", a", ""},
+		{"order by behind a group", "SELECT 1 FROM t GROUP BY a HAVING a = 1 ORDER BY a", ", a DESC", " LIMIT 1"},
+		{"order by of a join", "SELECT 1 FROM t JOIN t ON a = b ORDER BY a", ", a", ""},
+		{"select list behind a union", "SELECT 1 FROM t UNION SELECT 1", ", 1", ""},
+		{"rows behind a union", "SELECT 1 FROM t UNION VALUES (1)", ", (1)", ""},
+		{"duplicate key behind a select", "INSERT INTO t (a) SELECT 1 FROM t ON DUPLICATE KEY UPDATE a = 1", ", a = 1", ""},
+		{"upsert behind a select", "INSERT INTO t (a) SELECT 1 FROM t WHERE 1 = 1 ON CONFLICT (a) DO UPDATE SET a = 1", ", a = 1", ""},
+		{"referencing columns", "CREATE TABLE t (a int REFERENCES t (a) ON UPDATE CASCADE", ", a int", ")"},
 		{"returning", "DELETE FROM t RETURNING a", ", a", ""},
 		{"locking", "SELECT 1 FROM t FOR UPDATE OF t", ", t", ""},
 		{"using columns", "SELECT 1 FROM t JOIN t USING (a", ", a", ")"},
@@ -243,11 +267,11 @@ func TestParseDepth_CommaLists(t *testing.T) {
 		{"table columns", "CREATE TABLE t (a int", ", a int", ")"},
 		{"view columns", "CREATE VIEW v (a", ", a", ") AS SELECT 1"},
 	} {
-		parsed := 0
+		parsed, nests, grows := 0, false, false
 		for _, d := range depthDialects {
 			at := func(n int) (height, estimate int) {
 				sql := form.before + strings.Repeat(form.item, n) + form.after
-				height, err := heights[d.name](sql)
+				height, err := depthHeights[d.name](sql)
 				if err != nil {
 					return -1, 0
 				}
@@ -259,9 +283,11 @@ func TestParseDepth_CommaLists(t *testing.T) {
 				continue
 			}
 			parsed++
+			grows = grows || estLong > estShort
 			if long == short {
 				continue
 			}
+			nests = true
 			nesting[d.name+" "+form.name] = true
 			if estLong-estShort < 100 {
 				t.Errorf("%s: %s: 100 more items make the tree %d higher, the estimate says %d", d.name, form.name, long-short, estLong-estShort)
@@ -270,11 +296,123 @@ func TestParseDepth_CommaLists(t *testing.T) {
 		if parsed == 0 {
 			t.Errorf("%s: no dialect parses it", form.name)
 		}
+		// WINDOW can be a name in SQLite and RETURNING in MySQL, so they end
+		// no FROM list there; nor is JOIN … USING told from DELETE … USING.
+		if grows && !nests && form.name != "using columns" && form.name != "windows" && form.name != "returning" {
+			t.Errorf("%s: the estimate grows with a list of siblings", form.name)
+		}
 	}
 	if !nesting["sqlite from"] || !nesting["mysql from"] {
 		t.Errorf("comma joins do not nest: the comparison shows nothing (%v)", nesting)
 	}
 	t.Logf("lists that nest: %v", nesting)
+}
+
+// A word that ends a FROM list in the estimate must not be able to stand
+// inside one for a parser that nests it.
+func TestParseDepth_ClauseWordsInsideFrom(t *testing.T) {
+	accepted := 0
+	for _, word := range []string{"WHERE", "GROUP", "HAVING", "ORDER", "LIMIT", "OFFSET", "FETCH", "FOR", "RETURNING", "WINDOW",
+		"UNION", "INTERSECT", "EXCEPT", "MINUS", "SET", "SELECT", "VALUES", "WITH", "UPDATE", "USING", "IGNORE"} {
+		for _, form := range []string{", t #", ", t AS #", ", # AS t", ", t JOIN t ON t.# = 1", ", t JOIN t ON # = 1", ", t.#", ", # (1)", ", # (t, t)", " JOIN (t #, t #)", ", t JOIN t ON # (a) = 1"} {
+			item := strings.ReplaceAll(form, "#", word)
+			for _, d := range depthDialects {
+				high := func(n int) (height, estimate int) {
+					sql := "SELECT 1 FROM t" + strings.Repeat(item, n)
+					height, err := depthHeights[d.name](sql)
+					if err != nil {
+						return -1, 0
+					}
+					return height, dialect.ParseDepth(d.profile, sql)
+				}
+				short, estShort := high(3)
+				long, estLong := high(103)
+				if short < 0 || long < 0 {
+					continue
+				}
+				accepted++
+				if long-short >= 100 && estLong-estShort < 100 {
+					t.Errorf("%s: %q: 100 more make the tree %d higher, the estimate says %d", d.name, item, long-short, estLong-estShort)
+				}
+			}
+		}
+	}
+	if accepted < 40 {
+		t.Errorf("only %d lists parsed", accepted)
+	}
+}
+
+// Lists of tables in every nesting, for the two parsers that build joins
+// of them.
+func TestParseDepth_BoundsNestedTableLists(t *testing.T) {
+	type grammar struct{ open, close, tables, joins, before, after []string }
+	rng := rand.New(rand.NewPCG(3, 4))
+	pick := func(s []string) string { return s[rng.IntN(len(s))] }
+	var list func(g grammar, n int) string
+	table := func(g grammar, n, oneIn int) string {
+		if n > 0 && rng.IntN(oneIn) == 0 {
+			i := rng.IntN(len(g.open))
+			return g.open[i] + list(g, n-1) + g.close[i]
+		}
+		return pick(g.tables)
+	}
+	list = func(g grammar, n int) string {
+		q, join := table(g, n, 2), ", "
+		for range rng.IntN(40) {
+			if rng.IntN(8) == 0 {
+				join = pick(g.joins)
+			}
+			q += strings.Replace(join, "#", table(g, n, 12), 1)
+			if !strings.Contains(join, "#") {
+				q += table(g, n, 12)
+			}
+		}
+		return q
+	}
+	for _, d := range depthDialects {
+		g, ok := map[string]grammar{
+			"mysql": {
+				open:   []string{"(", "{oj (", "(SELECT 1, 2 FROM ", "(SELECT 1 FROM "},
+				close:  []string{")", ")}", ") AS s", " WHERE a IN (1, 2) ORDER BY 1, 2) s"},
+				tables: []string{"t", "t AS u", "t u", "s.t", "s.where", "`where` `set`", "t offset", "t returning", "t USE INDEX FOR ORDER BY (a)", "t IGNORE INDEX (a, b)"},
+				joins:  []string{", ", " JOIN ", " STRAIGHT_JOIN ", " JOIN # ON a IN (1, 2)", " LEFT JOIN # USING (a, b)"},
+				before: []string{"SELECT 1, 2 FROM ", "UPDATE ", "UPDATE IGNORE ", "UPDATE LOW_PRIORITY ", "DELETE t FROM ", "DELETE FROM t USING ", "SELECT 1 FROM t UNION SELECT 1 FROM "},
+				after:  []string{"", " WHERE a = 1", " ORDER BY a, b", " GROUP BY a, b HAVING a = 1 LIMIT 1, 2", " FOR UPDATE", " UNION SELECT 1, 2 FROM t"},
+			},
+			"sqlite": {
+				open:   []string{"(", "(SELECT 1, 2 FROM ", "(SELECT 1 FROM "},
+				close:  []string{")", ") AS s", " WHERE a IN (1, 2) ORDER BY 1, 2) s"},
+				tables: []string{"t", "t AS u", "t u", "s.t", "[where] AS `set`", "t AS offset", "t INDEXED BY a", "f(1, 2)"},
+				joins:  []string{", ", " JOIN ", " CROSS JOIN ", " JOIN # ON a IN (1, 2)", " LEFT JOIN # USING (a, b)"},
+				before: []string{"SELECT 1, 2 FROM ", "UPDATE t SET a = 1, b = 2 FROM ", "SELECT 1 FROM t UNION SELECT 1 FROM "},
+				after:  []string{"", " WHERE a = 1", " ORDER BY a, b", " GROUP BY a, b HAVING a = 1 LIMIT 1, 2", " UNION SELECT 1, 2 FROM t"},
+			},
+		}[d.name]
+		if !ok {
+			continue // PostgreSQL's FROM list is flat
+		}
+		parsed, highest := 0, 0
+		for range 10_000 {
+			before, after := pick(g.before), pick(g.after)
+			if strings.HasPrefix(before, "UPDATE") && !strings.Contains(before, "SET") {
+				after = " SET a = 1, b = 2" + pick([]string{"", " WHERE a = 1"})
+			}
+			sql := before + list(g, rng.IntN(4)) + after
+			height, err := depthHeights[d.name](sql)
+			if err != nil {
+				continue
+			}
+			parsed++
+			highest = max(highest, height)
+			if bound := dialect.ParseDepth(d.profile, sql) + 8; height > bound {
+				t.Fatalf("%s: a tree of %d nodes, estimated at most %d: %s", d.name, height, bound, sql)
+			}
+		}
+		t.Logf("%s: %d parsed, the highest tree has %d nodes", d.name, parsed, highest)
+		if parsed < 2000 || highest < 60 {
+			t.Errorf("%s: only %d parsed, the highest tree has %d nodes", d.name, parsed, highest)
+		}
+	}
 }
 
 // pointerHeight is the longest chain of pointers to syntax nodes in a tree
@@ -388,6 +526,10 @@ func TestFrontend_LongSQLParses(t *testing.T) {
 			"conditions": "SELECT 1 FROM t WHERE a = 1" + many(" OR a = #", 900),
 			"branches":   "SELECT CASE a" + many(" WHEN # THEN 'x'", 1_500) + " END FROM t",
 			"operators":  "SELECT 1" + many(" + #", 900),
+			"set":        "UPDATE t SET a = 1" + many(", c# = c# + 1 + 1", 2_000),
+			"group by":   "SELECT 1 FROM t WHERE a = 1 GROUP BY a" + many(", a + b + #", 2_000),
+			"order by":   "SELECT 1 FROM t, u ORDER BY a" + many(", a + b + # DESC", 2_000),
+			"union":      "SELECT 1 FROM t UNION SELECT 1" + many(", a + b + #", 2_000) + " FROM t",
 			"with":       "WITH c AS (SELECT 1 AS x)" + many(", c# AS (SELECT x FROM c)", 1_000) + " SELECT x FROM c",
 		} {
 			if _, err := d.frontend.Parse(sql); err != nil {

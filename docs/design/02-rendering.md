@@ -140,7 +140,9 @@ language server would die with the text still in the editor. The check
 bounds the height of the tree from the tokens alone: an item of a
 comma-separated list is at most as high as its tokens plus the highest
 bracket in it. Set operations nest across items, and so does the comma of
-a `FROM` list, which the SQLite and MySQL parsers read as a join; a run of
+a list of tables (`FROM a, b`, `UPDATE IGNORE (a, b)`), which the SQLite and
+MySQL parsers read as a join; the lists of the clauses behind it (`SET`,
+`GROUP BY`, `ORDER BY`) are lists of siblings again. A run of
 operator characters counts its length, since it can be many operators
 (`+++1`). More than 10,000 is an ordinary parse error (`SQLETCH100`).
 libpg_query overflows an 8 MB stack from about 20,000 nested operators on,

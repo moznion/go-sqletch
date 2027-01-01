@@ -32,9 +32,10 @@ func CheckParseDepth(profile LexerProfile, sql string) error {
 //   - a set operation nests across them
 //     (`SELECT 1, 2 UNION SELECT 1, 2 UNION …`);
 //   - a comma between FROM items is a join, which nests to the left like
-//     every other (SQLite, MySQL), so behind a FROM, and behind the UPDATE
-//     of MySQL's `UPDATE a, b SET …`, no comma separates.
-//     The same holds in a bracket that opens a join group: `FROM (a, b)`.
+//     every other (SQLite, MySQL), so it separates nothing. The same holds
+//     between the tables of MySQL's `UPDATE a, b SET …`, and in a bracket
+//     that stands where a table can: `FROM (a, b)`, `UPDATE IGNORE (a, b)`.
+//     A word that only the next clause can start with ends the list.
 //
 // The lexer reads a run of operator characters as one token where a
 // parser can find many (`+++1`), so a run counts its length. Text that
@@ -45,7 +46,8 @@ func parseDepth(profile LexerProfile, sql string, limit int) (depth, pos int) {
 		inner  int // the highest bracket in the current item
 		done   int // the highest finished item
 		setOps int
-		joins  bool // a comma is a join
+		joins  bool // in a list of tables: a comma is a join
+		table  bool // a table comes next
 	}
 	height := func(l level) int { return l.setOps + max(l.done, l.item+l.inner) }
 	open := []level{{}}
@@ -83,8 +85,7 @@ func parseDepth(profile LexerProfile, sql string, limit int) (depth, pos int) {
 				return len(open), tok.Start
 			}
 			cur.item++
-			group := cur.joins && (prev == "FROM" || prev == "UPDATE" || strings.HasSuffix(prev, "JOIN") || prev == "," || prev == "(")
-			open = append(open, level{joins: group})
+			open = append(open, level{joins: cur.table, table: cur.table})
 		case ")", "]", "}":
 			if len(open) > 1 {
 				closeLevel()
@@ -92,6 +93,7 @@ func parseDepth(profile LexerProfile, sql string, limit int) (depth, pos int) {
 		case ",":
 			if cur.joins {
 				cur.item++
+				cur.table = true
 			} else {
 				cur.done, cur.item, cur.inner = max(cur.done, cur.item+cur.inner), 0, 0
 			}
@@ -100,13 +102,23 @@ func parseDepth(profile LexerProfile, sql string, limit int) (depth, pos int) {
 				*cur = level{done: height(*cur)} // the next statement is a sibling
 			}
 		case "UNION", "INTERSECT", "EXCEPT", "MINUS":
-			cur.setOps++
+			cur.setOps++ // the SELECT behind it ends the tables
 		default:
 			switch {
+			case prev == ".": // a name, whatever it is spelled like
+				cur.table = false
+			case text == "UPDATE" && (prev == "FOR" || prev == "KEY" || prev == "ON"):
+				cur.joins, cur.table = false, false // a locking clause, an upsert or a foreign key
 			case text == "FROM" || text == "UPDATE":
-				cur.joins = true
-			case cur.item == 0 && (text == "SELECT" || text == "VALUES" || text == "WITH"):
-				cur.joins = false // a subquery, no join group
+				cur.joins, cur.table = true, true
+			case strings.HasSuffix(text, "JOIN") || text == "USING":
+				cur.table = cur.joins
+			case text == "LOW_PRIORITY" || text == "IGNORE" || prev == "{":
+				// Words in front of a table: modifiers, and the OJ of `{oj a JOIN b}`.
+			case endsTables(profile, prev, text), cur.item == 0 && (text == "SELECT" || text == "VALUES" || text == "WITH"):
+				cur.joins, cur.table = false, false
+			default:
+				cur.table = false
 			}
 			if tok.Kind == KindOperator {
 				cur.item += len(text)
@@ -124,4 +136,23 @@ func parseDepth(profile LexerProfile, sql string, limit int) (depth, pos int) {
 		closeLevel()
 	}
 	return height(open[0]), min(pos, max(len(src)-1, 0))
+}
+
+// endsTables reports whether word, in upper case, starts a clause with a
+// list of its own behind the tables. It must be reserved: a word that can also be a name can
+// stand within the list, and the commas behind it would be joins.
+func endsTables(profile LexerProfile, prev, word string) bool {
+	switch word {
+	case "SET":
+		return true
+	case "SELECT", "VALUES": // of the next operand; rqlite/sql also reads `ON SELECT …`
+		switch prev {
+		case "UNION", "INTERSECT", "EXCEPT", "MINUS", "ALL", "DISTINCT":
+			return true
+		}
+		return false
+	case "FOR":
+		return false // MySQL's `USE INDEX FOR JOIN (…)` belongs to a table
+	}
+	return prev != "FOR" && ClauseKeywordIsReserved(profile, word) // nor does `FOR ORDER BY` end one
 }
