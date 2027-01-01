@@ -413,8 +413,28 @@ func (t *tree) Relations() []dialect.RelRef {
 			collectJoin(s.Table.TableRefs, dialect.JoinBase, false, &out)
 		}
 	}
-	locateRelations(t.sql, out)
+	locateRelations(fromUsing(t.first(), t.sql), out)
 	return out
+}
+
+// fromUsing returns sql for the locator. In `DELETE FROM a, b USING refs`
+// the table references follow USING, and the names in front of it only
+// refer to them: there the USING reads FROM and everything in front of it
+// is blank, with every offset kept.
+func fromUsing(n ast.StmtNode, sql string) string {
+	del, ok := n.(*ast.DeleteStmt)
+	if !ok || !del.IsMultiTable || del.BeforeFrom {
+		return sql
+	}
+	toks := topTokens(sql)
+	i := 0
+	for i < len(toks) && (!isWord(toks[i], "USING") || i > 0 && toks[i-1].Text == ".") {
+		i++
+	}
+	if i == len(toks) {
+		return sql
+	}
+	return strings.Repeat(" ", toks[i].End-len("FROM")) + "FROM" + sql[toks[i].End:]
 }
 
 // writtenName is a relation name as an UPDATE's SET column or a

@@ -534,3 +534,21 @@ func TestMergingJoins_PartlyKnownColumns(t *testing.T) {
 		}
 	}
 }
+
+// The table list of a multi-table DELETE names an optional relation in
+// either spelling, and both are located inside their guard.
+func TestR3_MySQLDeleteListNamesTheOptionalRelation(t *testing.T) {
+	for head, refused := range map[string]bool{
+		"DELETE FROM u, a USING users AS u":              true,
+		"DELETE u, a FROM users AS u":                    true,
+		"DELETE FROM u USING users AS u":                 false,
+		"DELETE FROM users, a USING users":               true,
+		"DELETE FROM u, users.* USING users, users AS u": false,
+	} {
+		src := "-- name: Q :exec\n-- @param x: bigint\n" + head + "\n@if-present(x)\nJOIN audits AS a ON a.id = :x\n@endif\nWHERE TRUE;\n"
+		diags := checkResolvedDialect(t, mysql.Profile{}, mysql.Frontend{}, src)
+		if got := hasCode(diags, diagnostics.CodeScopeViolation); got != refused {
+			t.Errorf("%s: SQLETCH115 = %v, want %v: %+v", head, got, refused, diags)
+		}
+	}
+}

@@ -562,6 +562,14 @@ var shapeCases = []shapeCase{
 		src: "DELETE d, t FROM sh_docs AS d\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nWHERE d.id = :id",
 	},
 	{
+		name: "DELETE FROM the optional relation USING", dialects: []string{"mysql"}, code: diagnostics.CodeScopeViolation,
+		src: "DELETE FROM d, t USING sh_docs AS d\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nWHERE d.id = :id",
+	},
+	{
+		name: "DELETE FROM the other relation USING", dialects: []string{"mysql"},
+		src: "DELETE FROM d USING sh_docs AS d\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nWHERE d.id = :id",
+	},
+	{
 		name: "DELETE from the other relations", dialects: []string{"mysql"},
 		src: "DELETE d, m.* FROM sh_docs AS d JOIN sh_members AS m ON m.org_id = d.org_id\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nWHERE d.id = :id",
 	},

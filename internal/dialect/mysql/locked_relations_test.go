@@ -2,6 +2,8 @@ package mysql
 
 import (
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/moznion/go-sqletch/internal/dialect"
@@ -91,6 +93,33 @@ func TestColumnRefs_DeletedRelations(t *testing.T) {
 	} {
 		if got := relationRefs(parse(t, sql)); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: relation refs = %+v, want %+v", sql, got, want)
+		}
+	}
+}
+
+// In `DELETE FROM … USING …` the relations stand behind USING; the names
+// in front of it only refer to them.
+func TestRelations_DeleteUsing(t *testing.T) {
+	for _, sql := range []string{
+		"DELETE FROM o, u USING ^orgs AS o JOIN ^users AS u ON u.org_id = o.id",
+		"DELETE FROM orgs, users USING ^orgs JOIN ^users USING (org_id) WHERE orgs.id = 1",
+		"DELETE QUICK FROM db.orgs.*, `users` USING db.^orgs, ^`users`",
+		"DELETE FROM o /* using */ USING (^orgs AS o JOIN ^users AS u ON true)",
+		"DELETE FROM db.using USING db.^using",
+		"DELETE orgs, users FROM ^orgs JOIN ^users USING (org_id)",
+		"DELETE FROM ^orgs WHERE id = 1",
+	} {
+		var want, got []int
+		plain := sql
+		for i := strings.IndexByte(plain, '^'); i >= 0; i = strings.IndexByte(plain, '^') {
+			want = append(want, i)
+			plain = plain[:i] + plain[i+1:]
+		}
+		for _, r := range parse(t, plain).Relations() {
+			got = append(got, r.Loc)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: relations at %v, want %v", plain, got, want)
 		}
 	}
 }
