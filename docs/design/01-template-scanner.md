@@ -404,6 +404,21 @@ parameter together with the placeholder and refuses the template with
 `SQLETCH001` when they are one token. A `?` joins nothing, so on MySQL
 and SQLite `AND:a` stays legal.
 
+The same holds around a construct. An inactive fragment emits nothing,
+so the text before it and the text after it touch, and a body is
+trimmed, so the text after the end marker touches the body's last word:
+`r@if-present(q) AND … @endifAND (…)` would be composed as `rAND (…)`
+when `q` is absent, which MySQL reads as the function `RAND`.
+`checkConstructBoundaries` walks the items with every way the text so
+far can end (each case, sort key with and without `DESC`, default, the
+empty fragment) and lexes that end together with the start of each text
+that can follow. Two tokens that would be read as others are
+`SQLETCH001` at the construct. White space before the construct and after
+its end marker always keeps them apart, and a composed text never gets a
+separator of its own for this. The WHERE that the policy weaver synthesizes in
+front of a clause construct gets a blank when it would join the word
+before it (`orders o@order-by(…)`).
+
 ## 8. Guard-bit assignment and encoding limits
 
 Guard atoms get bits in first-appearance document order (stable across

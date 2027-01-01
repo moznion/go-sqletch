@@ -184,7 +184,11 @@ func Weave(profile dialect.LexerProfile, fe dialect.Frontend, pols []Policy, q *
 		case whereKwEnd >= 0:
 			add(whereKwEnd, 2, " "+joined+" AND")
 		case tailStart >= 0:
-			add(tailStart, 2, "WHERE "+joined+" ")
+			lead := ""
+			if joinsTextBefore(profile, q, tailStart) {
+				lead = " "
+			}
+			add(tailStart, 2, lead+"WHERE "+joined+" ")
 		case end >= 0:
 			add(end, 2, " WHERE "+joined)
 		}
@@ -206,6 +210,19 @@ func Weave(profile dialect.LexerProfile, fe dialect.Frontend, pols []Policy, q *
 	}
 	res.Query = woven
 	return res
+}
+
+// joinsTextBefore reports whether a WHERE synthesized at off would join
+// the last token in front of it. Only a clause construct can stand
+// directly behind a name (`orders o@order-by(…)`): it composes a newline
+// of its own, which then comes after the WHERE.
+func joinsTextBefore(profile dialect.LexerProfile, q *template.QueryTemplate, off int) bool {
+	for _, it := range q.Items {
+		if s, ok := it.(*template.Skeleton); ok && !s.Synth && s.Span.End == off {
+			return template.WordWouldJoin(profile, s.Text)
+		}
+	}
+	return false
 }
 
 // whereNeed is one conjunct destined for a WHERE clause: the
