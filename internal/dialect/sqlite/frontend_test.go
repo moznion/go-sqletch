@@ -163,6 +163,23 @@ func TestTargetItems_Values(t *testing.T) {
 	}
 }
 
+func TestReturningItems(t *testing.T) {
+	const sub = "(SELECT o.name FROM orgs AS o)"
+	plain, sublink, star := dialect.ReturningItem{}, dialect.ReturningItem{Sublink: true}, dialect.ReturningItem{Star: true}
+	for sql, want := range map[string][]dialect.ReturningItem{
+		"INSERT INTO t (a) VALUES (1) RETURNING a, " + sub: {plain, sublink},
+		"UPDATE t SET a = 1 RETURNING (" + sub + ") AS x":  {sublink},
+		"DELETE FROM t RETURNING *, " + sub:                {star, sublink},
+		"DELETE FROM t RETURNING " + sub + " || 'x', a":    {plain, plain},
+		"DELETE FROM t": nil,
+		"SELECT " + sub: nil,
+	} {
+		if got := parse(t, sql).(dialect.ReturningRows).ReturningItems(); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: %+v, want %+v", sql, got, want)
+		}
+	}
+}
+
 func TestTopConjunctLocs(t *testing.T) {
 	sql := "SELECT 1 FROM t WHERE 1 AND (t.a = ? OR t.b = ?) AND t.c = ?"
 	locs := parse(t, sql).TopConjunctLocs()

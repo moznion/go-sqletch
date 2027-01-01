@@ -225,8 +225,10 @@ distrusting the whole statement. Mechanics:
   narrows, even when another path exposes it cleanly. On SQLite a body
   that projects a scalar subquery, in its select list or in a row of
   `VALUES`, is hazardous too: the engine attributes the column through the
-  subquery, which yields NULL when no row matches.
-  So is a body that selects columns beside an aggregate without GROUP BY
+  subquery, which yields NULL when no row matches. In the statement's own
+  select list or RETURNING list such an item is nullable; beside a star its
+  position is unknown, and no column narrows from its source
+  (`sublinkColumns`). So is a body that selects columns beside an aggregate without GROUP BY
   (§2c).
 - A LATERAL body can return a column of an OUTER relation, and PostgreSQL
   attributes it to that relation's table, which the body does not mention.

@@ -2112,6 +2112,11 @@ CREATE TABLE tags (
     doc_id INTEGER,
     label  BLOB NOT NULL
 );
+-- ret_orgs is dedicated to the INSERT and DELETE … RETURNING cases.
+CREATE TABLE ret_orgs (
+    id   INTEGER PRIMARY KEY,
+    name TEXT NOT NULL
+);
 CREATE TABLE gens (id INTEGER PRIMARY KEY, org_id INTEGER GENERATED ALWAYS AS (id + 100));
 `
 
@@ -2209,6 +2214,49 @@ FROM tags AS t
 ORDER BY t.id;
 `,
 		note: "a `*` de-aligns the projection so the per-column Sublink flag is unavailable; the sublink column sl is still attributed through to tags.label (BLOB) and must not narrow (audit-21). The subquery matches zero rows → NULL.",
+	},
+	{
+		name: "sublink_in_update_returning",
+		src: `-- name: SublinkInUpdateReturning :many
+UPDATE upd_members SET org_id = 5 WHERE id = 1 RETURNING id, (SELECT m.id FROM upd_members AS m WHERE m.id = 99) AS x;
+`,
+		note:    "RETURNING attributes the subquery to upd_members.id, the target's own NOT NULL column",
+		null:    "x",
+		notNull: "id",
+	},
+	{
+		name: "sublink_in_update_from_returning",
+		src: `-- name: SublinkInUpdateFromReturning :many
+UPDATE upd_members SET org_id = 5 FROM orgs AS o WHERE o.id = upd_members.id RETURNING ((SELECT p.name FROM orgs AS p WHERE p.id = 99)) AS x;
+`,
+		note: "as above with the table of a FROM source",
+		null: "x",
+	},
+	{
+		name: "sublink_beside_a_star_in_returning",
+		src: `-- name: SublinkBesideAStarInReturning :many
+UPDATE upd_members SET org_id = 5 WHERE id = 1 RETURNING *, (SELECT m.id FROM upd_members AS m WHERE m.id = 99) AS x;
+`,
+		note: "the star hides the position of the subquery",
+		null: "x",
+	},
+	{
+		name: "sublink_in_insert_returning",
+		src: `-- name: SublinkInInsertReturning :many
+INSERT INTO ret_orgs (id, name) VALUES (2, 'b') RETURNING name, (SELECT p.name FROM ret_orgs AS p WHERE p.id = 99) AS x;
+`,
+		note:    "as above for INSERT",
+		null:    "x",
+		notNull: "name",
+	},
+	{
+		name: "sublink_in_delete_returning",
+		src: `-- name: SublinkInDeleteReturning :many
+DELETE FROM ret_orgs WHERE id = 1 RETURNING name, (SELECT p.name FROM ret_orgs AS p WHERE p.id = 99) AS x;
+`,
+		note:    "as above for DELETE",
+		null:    "x",
+		notNull: "name",
 	},
 	{
 		name: "view_with_internal_left_join",
@@ -2694,6 +2742,7 @@ func TestSQLiteNullabilitySoundnessAdversarial(t *testing.T) {
 INSERT INTO orgs VALUES (1, 'acme');
 INSERT INTO members VALUES (1, 'a@example.com', 1), (2, 'b@example.com', NULL);
 INSERT INTO upd_members VALUES (1, 5);
+INSERT INTO ret_orgs VALUES (1, 'a');
 INSERT INTO gens (id) VALUES (1);
 -- one tag whose doc has no sibling: the sibling scalar subquery matches
 -- zero rows and yields NULL for its BLOB column.

@@ -1517,6 +1517,28 @@ func (t *tree) TargetItems() []dialect.TargetItem {
 	return out
 }
 
+// ReturningItems implements dialect.ReturningRows: SQLite attributes a
+// RETURNING item through a scalar subquery as it does a select item.
+func (t *tree) ReturningItems() []dialect.ReturningItem {
+	var rc *rsql.ReturningClause
+	switch s := t.first().(type) {
+	case *rsql.InsertStatement:
+		rc = s.ReturningClause
+	case *rsql.UpdateStatement:
+		rc = s.ReturningClause
+	case *rsql.DeleteStatement:
+		rc = s.ReturningClause
+	}
+	if rc == nil {
+		return nil
+	}
+	out := make([]dialect.ReturningItem, len(rc.Columns))
+	for i, c := range rc.Columns {
+		out[i] = dialect.ReturningItem{Star: c.Star.IsValid(), Sublink: isScalarSubquery(c.Expr)}
+	}
+	return out
+}
+
 // valuesItems returns one item per column of a VALUES body. A column is a
 // scalar subquery when it is one in any row: SQLite attributes it through the
 // subquery of some row, and the value of any row can be NULL.
