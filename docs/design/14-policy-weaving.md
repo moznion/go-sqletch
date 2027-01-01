@@ -2079,9 +2079,13 @@ table it leaves out the row that names the table. A missing row is
 therefore no proof: the relations of the body complete the rows, and a
 view without a readable body is unknown. In the stored body every table
 and view carries its database, so a bare name is a CTE's. A body that
-the bundled parser refuses (`JSON_TABLE`) is read by its tokens: a
-relation stands after `FROM` or `JOIN`. For an account that sees
-everything, both sources name the same relations. A name of the body that
+the bundled parser refuses (`JSON_TABLE`) is read by its tokens. Every
+`FROM` and `JOIN` outside `EXTRACT(…)` and `TRIM(…)` must lead to a
+qualified name, a CTE of the body, a subquery or `JSON_TABLE`, and no
+other place may name a relation of the database; otherwise the view is
+unknown. So is a view whose body has a bare name that is no CTE of it.
+For an account that sees everything, both sources name the same
+relations. A name of the body that
 differs from a relation of the snapshot in case alone is that relation
 only on a server that compares table names without case
 (`lower_case_table_names` 1 or 2); elsewhere the view is unknown. MySQL

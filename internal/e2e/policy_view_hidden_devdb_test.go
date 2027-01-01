@@ -54,6 +54,7 @@ func TestMySQLHiddenViewReads(t *testing.T) {
 		"CREATE VIEW v_join AS SELECT a.id, l.action FROM actors AS a, (audit_logs AS l LEFT JOIN actors AS b ON b.id = l.id)",
 		"CREATE VIEW v_cte AS WITH c AS (SELECT id, action FROM audit_logs) SELECT c.id, c.action FROM c WHERE c.id IN (SELECT id FROM actors)",
 		"CREATE VIEW v_json AS SELECT l.id, j.v AS action FROM audit_logs AS l JOIN JSON_TABLE(l.tags, '$[*]' COLUMNS (v VARCHAR(64) PATH '$')) AS j",
+		"CREATE VIEW v_union AS SELECT q.id, q.action FROM ((SELECT j.v AS id, 'x' AS action FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v BIGINT PATH '$')) AS j LIMIT 1) UNION ALL SELECT id, action FROM audit_logs) AS q",
 		"CREATE VIEW v_actors AS SELECT id, name AS action FROM actors",
 		"CREATE VIEW v_const AS SELECT 1 AS id, 'x' AS action",
 		"CREATE USER reader@'%' IDENTIFIED BY 'reader-pw'",
@@ -61,6 +62,7 @@ func TestMySQLHiddenViewReads(t *testing.T) {
 		"CREATE USER partial@'%' IDENTIFIED BY 'partial-pw'",
 		"GRANT SELECT, SHOW VIEW ON sqletch.v_join TO partial@'%'",
 		"GRANT SELECT, SHOW VIEW ON sqletch.v_json TO partial@'%'",
+		"GRANT SELECT, SHOW VIEW ON sqletch.v_union TO partial@'%'",
 		"GRANT SELECT, SHOW VIEW ON sqletch.v_const TO partial@'%'",
 		"GRANT SELECT ON sqletch.actors TO partial@'%'", // audit_logs stays hidden
 	} {
@@ -81,14 +83,14 @@ func TestMySQLHiddenViewReads(t *testing.T) {
 	}{
 		{"", "", map[string]string{
 			"v_logs": "audit_logs", "v_over": "audit_logs v_logs", "v_join": "actors audit_logs", "v_cte": "actors audit_logs",
-			"v_json": "audit_logs", "v_actors": "actors", "v_const": "",
+			"v_json": "audit_logs", "v_union": "audit_logs", "v_actors": "actors", "v_const": "",
 		}},
 		{"reader", "reader-pw", map[string]string{
 			"v_logs": "unknown", "v_over": "unknown", "v_join": "unknown", "v_cte": "unknown",
-			"v_json": "unknown", "v_actors": "unknown", "v_const": "unknown",
+			"v_json": "unknown", "v_union": "unknown", "v_actors": "unknown", "v_const": "unknown",
 		}},
 		{"partial", "partial-pw", map[string]string{
-			"v_join": "actors audit_logs unknown", "v_json": "audit_logs unknown", "v_const": "",
+			"v_join": "actors audit_logs unknown", "v_json": "audit_logs unknown", "v_union": "audit_logs unknown", "v_const": "",
 		}},
 	} {
 		if got := snapshot(tc.user, tc.pw); fmt.Sprint(got) != fmt.Sprint(tc.want) {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/go-mysql-org/go-mysql/client"
@@ -306,9 +307,10 @@ func (o *Oracle) foldsTableNames() (bool, error) {
 type viewDefinition struct{ view, body, schema string }
 
 // completeReads adds to direct the relations the views' bodies name. A
-// view is unknown when its body is hidden, or names a relation that cat
-// does not hold: another database's, or one hidden from the account. Such
-// a relation can be a view. fold is foldsTableNames.
+// view is unknown when its body is hidden or cannot be read whole, or
+// names a relation that cat does not hold: another database's, or one
+// hidden from the account. Such a relation can be a view. fold is
+// foldsTableNames.
 func completeReads(cat *cache.Catalog, fold bool, views map[string]uint32, defs []viewDefinition, direct map[uint32][]cache.RelName, unknown map[uint32]bool) {
 	may, _ := dialect.RelationFolds(Profile{})
 	// The body keeps the case a name was written in, which can differ
@@ -326,11 +328,8 @@ func completeReads(cat *cache.Catalog, fold bool, views map[string]uint32, defs 
 		if !ok || d.body == "" {
 			continue
 		}
-		refs, ok := bodyRelations(d.body)
-		if !ok {
-			continue
-		}
-		seen[oid] = true
+		refs, complete := bodyRelations(d.body, d.schema)
+		seen[oid] = complete
 		for _, r := range refs {
 			if may(r.Schema) == may(d.schema) && cat.LookupQualified(r.Schema, r.Name) == nil {
 				if h, ok := held[may(r.Name)]; ok {
@@ -350,21 +349,13 @@ func completeReads(cat *cache.Catalog, fold bool, views map[string]uint32, defs 
 }
 
 // bodyRelations returns the relations a view's stored body names with
-// their database. A bare name is a CTE's. ok is false when the body does
-// not lex.
-func bodyRelations(body string) (refs []cache.RelName, ok bool) {
-	if t, err := (Frontend{}).Parse(body); err == nil {
-		for _, r := range t.DeepTables() {
-			if r.Schema != "" {
-				refs = append(refs, cache.RelName{Schema: r.Schema, Name: r.Name})
-			}
-		}
-		return refs, true
-	}
-	// The bundled parser lacks some of the server's syntax (JSON_TABLE).
-	// In the stored form every base table and view is written
-	// `database`.`name` after FROM or JOIN, with only opening parentheses
-	// in between.
+// their database. ok is false when that list may leave one out: the body
+// does not lex, or a place where a relation stands holds something this
+// function does not know. schema is the view's database.
+//
+// The server writes every base table and view as `database`.`name`, so a
+// bare name is right only where the body defines it as a CTE.
+func bodyRelations(body, schema string) (refs []cache.RelName, ok bool) {
 	var toks []dialect.Token
 	src, prof := []byte(body), Profile{}
 	for pos := 0; ; {
@@ -380,40 +371,98 @@ func bodyRelations(body string) (refs []cache.RelName, ok bool) {
 		}
 	}
 	text := func(i int) string {
-		if i >= len(toks) {
+		if i < 0 || i >= len(toks) {
 			return ""
 		}
 		return string(src[toks[i].Start:toks[i].End])
 	}
+	// word is an unquoted word in capitals, "" for anything else.
+	word := func(i int) string {
+		if i < 0 || i >= len(toks) || toks[i].Kind != dialect.KindIdent {
+			return ""
+		}
+		return dialect.ASCIIUpper(text(i))
+	}
 	name := func(i int) (string, bool) {
-		if i >= len(toks) || toks[i].Kind != dialect.KindQuotedIdent {
+		if i < 0 || i >= len(toks) || toks[i].Kind != dialect.KindQuotedIdent {
 			return "", false
 		}
 		t := text(i)
 		return strings.ReplaceAll(t[1:len(t)-1], "``", "`"), true
 	}
-	// query says of each open parenthesis whether it encloses a query. In
-	// another one FROM is an argument's: extract(year from `o`.`at`).
-	query := []bool{true}
+	// `c` as (…) and `c` (`x`) as (…)
+	may, _ := dialect.RelationFolds(prof)
+	ctes := map[string]bool{}
 	for i := range toks {
-		switch word := dialect.ASCIIUpper(text(i)); {
+		if n, quoted := name(i); quoted && text(i-1) != "." && (text(i+1) == "(" || word(i+1) == "AS" && text(i+2) == "(") {
+			ctes[may(n)] = true
+		}
+	}
+
+	if t, err := (Frontend{}).Parse(body); err == nil {
+		for _, r := range t.DeepTables() {
+			switch {
+			case r.Schema != "":
+				refs = append(refs, cache.RelName{Schema: r.Schema, Name: r.Name})
+			case !ctes[may(r.Name)]:
+				return refs, false
+			}
+		}
+		return refs, true
+	}
+
+	// The bundled parser lacks some of the server's syntax (JSON_TABLE).
+	// The tokens are read instead, and every FROM and every JOIN must lead
+	// to something known.
+	inRefs := map[int]bool{}  // the first tokens of refs
+	function := []bool{false} // per open parenthesis: EXTRACT( or TRIM(
+	for i := range toks {
+		switch {
 		case toks[i].Kind == dialect.KindLParen:
-			next := dialect.ASCIIUpper(text(i + 1))
-			query = append(query, next == "SELECT" || next == "WITH")
+			w := word(i - 1)
+			function = append(function, w == "EXTRACT" || w == "TRIM")
 			continue
-		case toks[i].Kind == dialect.KindRParen && len(query) > 1:
-			query = query[:len(query)-1]
+		case toks[i].Kind == dialect.KindRParen:
+			if len(function) == 1 {
+				return refs, false
+			}
+			function = function[:len(function)-1]
 			continue
-		case word == "FROM" && query[len(query)-1], word == "JOIN", word == "STRAIGHT_JOIN":
+		case word(i) == "TABLE":
+			return refs, false // the statement TABLE t
+		case word(i) == "FROM" && !function[len(function)-1]:
+		case (word(i) == "JOIN" || word(i) == "STRAIGHT_JOIN") && word(i-1) != "FOR": // USE INDEX FOR JOIN
 		default:
 			continue
 		}
-		for i++; i < len(toks) && toks[i].Kind == dialect.KindLParen; i++ {
+		at := i + 1
+		for text(at) == "(" || word(at) == "LATERAL" {
+			at++
 		}
-		schema, ok1 := name(i)
-		table, ok2 := name(i + 2)
-		if ok1 && ok2 && text(i+1) == "." {
-			refs = append(refs, cache.RelName{Schema: schema, Name: table})
+		switch word(at) {
+		case "SELECT", "WITH", "VALUES", "JSON_TABLE", "DUAL":
+			continue // what these read stands behind a FROM of its own
+		}
+		first, quoted := name(at)
+		second, qualified := name(at + 2)
+		switch {
+		case quoted && qualified && text(at+1) == ".":
+			refs, inRefs[at] = append(refs, cache.RelName{Schema: first, Name: second}), true
+		case quoted && text(at+1) != "." && ctes[may(first)]:
+		default:
+			return refs, false
+		}
+	}
+	// A name of the view's database anywhere else: `db`.`t`.`c` is a column
+	// of a relation found above and `db`.`f`(…) a stored function.
+	for i := range toks {
+		db, ok1 := name(i)
+		rel, ok2 := name(i + 2)
+		if !ok1 || !ok2 || text(i+1) != "." || text(i-1) == "." || inRefs[i] || may(db) != may(schema) || text(i+3) == "(" {
+			continue
+		}
+		if !slices.Contains(refs, cache.RelName{Schema: db, Name: rel}) {
+			return refs, false
 		}
 	}
 	return refs, true
