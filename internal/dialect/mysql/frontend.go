@@ -1143,7 +1143,47 @@ func (t *tree) ColumnRefs() []dialect.ColRef {
 	}
 	v := &colRefVisitor{root: n}
 	n.Accept(v)
-	return append(v.out, t.lockedRelations()...)
+	return slices.Concat(v.out, t.lockedRelations(), t.deletedRelations())
+}
+
+// relationNames reports tables as relation references. locs are their
+// offsets in order; every Loc is -1 when their number differs.
+func relationNames(tables []*ast.TableName, locs []int) []dialect.ColRef {
+	out := make([]dialect.ColRef, len(tables))
+	for i, tn := range tables {
+		cr := dialect.ColRef{Relation: true, Loc: -1}
+		if len(locs) == len(tables) {
+			cr.Loc = locs[i]
+		}
+		if tn.Schema.O != "" {
+			cr.Fields = append(cr.Fields, tn.Schema.O)
+		}
+		cr.Fields = append(cr.Fields, tn.Name.O)
+		out[i] = cr
+	}
+	return out
+}
+
+// deletedRelations reports the table list of a multi-table DELETE
+// (`DELETE o, u FROM …`, `DELETE FROM o, u USING …`): each entry names a
+// relation of the FROM clause, by its alias when it has one.
+func (t *tree) deletedRelations() []dialect.ColRef {
+	del, ok := t.first().(*ast.DeleteStmt)
+	if !ok || !del.IsMultiTable || del.Tables == nil {
+		return nil
+	}
+	return relationNames(del.Tables.Tables, deletedNameLocs(t.sql))
+}
+
+// deletedNameLocs returns the byte offset of each table name (its last
+// part) in the table list of the multi-table DELETE sql.
+func deletedNameLocs(sql string) []int {
+	toks := topTokens(sql)
+	i := slices.IndexFunc(toks, func(t dialect.Token) bool { return isWord(t, "DELETE") }) + 1
+	for i < len(toks) && isWord(toks[i], "LOW_PRIORITY", "QUICK", "IGNORE", "FROM") {
+		i++
+	}
+	return nameListLocs(toks, i)
 }
 
 // lockedRelations reports the table list of the statement's own locking
@@ -1161,35 +1201,31 @@ func (t *tree) lockedRelations() []dialect.ColRef {
 	if !ok || !hasLock(sel) || len(sel.LockInfo.Tables) == 0 {
 		return nil
 	}
-	out := make([]dialect.ColRef, len(sel.LockInfo.Tables))
-	for i, tn := range sel.LockInfo.Tables {
-		cr := dialect.ColRef{Relation: true, Loc: -1}
-		if tn.Schema.O != "" {
-			cr.Fields = append(cr.Fields, tn.Schema.O)
-		}
-		cr.Fields = append(cr.Fields, tn.Name.O)
-		out[i] = cr
-	}
-	if locs := lockedNameLocs(t.sql); len(locs) == len(out) {
-		for i := range out {
-			out[i].Loc = locs[i]
-		}
-	}
-	return out
+	return relationNames(sel.LockInfo.Tables, lockedNameLocs(t.sql))
 }
 
 // lockedNameLocs returns the byte offset of each table name (its last
 // part) in the table list of the last depth-0 `FOR UPDATE OF` /
 // `FOR SHARE OF` of sql.
 func lockedNameLocs(sql string) []int {
+	toks := topTokens(sql)
+	for i := len(toks) - 1; i >= 2; i-- {
+		if isWord(toks[i], "OF") && isWord(toks[i-1], "UPDATE", "SHARE") && isWord(toks[i-2], "FOR") {
+			return nameListLocs(toks, i+1)
+		}
+	}
+	return nil
+}
+
+// topTokens returns the significant tokens of sql outside parentheses.
+func topTokens(sql string) []dialect.Token {
 	src := []byte(sql)
-	profile := Profile{}
 	var toks []dialect.Token
 	depth := 0
 	for pos := 0; ; {
-		tok, err := profile.NextToken(src, pos)
+		tok, err := Profile{}.NextToken(src, pos)
 		if err != nil || tok.Kind == dialect.KindEOF {
-			break
+			return toks
 		}
 		pos = tok.End
 		switch tok.Kind {
@@ -1206,34 +1242,34 @@ func lockedNameLocs(sql string) []int {
 			toks = append(toks, tok)
 		}
 	}
-	isWord := func(i int, words ...string) bool {
-		if i < 0 || i >= len(toks) || toks[i].Kind != dialect.KindIdent {
-			return false
-		}
-		return slices.Contains(words, dialect.ASCIIUpper(toks[i].Text))
-	}
+}
+
+func isWord(t dialect.Token, words ...string) bool {
+	return t.Kind == dialect.KindIdent && slices.Contains(words, dialect.ASCIIUpper(t.Text))
+}
+
+// nameListLocs reads the comma-separated table names that start at
+// toks[i]. A name can be qualified, and in a DELETE end in `.*`.
+func nameListLocs(toks []dialect.Token, i int) []int {
 	isName := func(i int) bool {
 		return i < len(toks) && (toks[i].Kind == dialect.KindIdent || toks[i].Kind == dialect.KindQuotedIdent)
 	}
-	for i := len(toks) - 1; i >= 2; i-- {
-		if !isWord(i, "OF") || !isWord(i-1, "UPDATE", "SHARE") || !isWord(i-2, "FOR") {
-			continue
+	isText := func(i int, text string) bool { return i < len(toks) && toks[i].Text == text }
+	var locs []int
+	for isName(i) {
+		for isText(i+1, ".") && isName(i+2) {
+			i += 2
 		}
-		var locs []int
-		for j := i + 1; isName(j); {
-			// schema.table: the name is the last part.
-			for j+2 < len(toks) && toks[j+1].Text == "." && isName(j+2) {
-				j += 2
-			}
-			locs = append(locs, toks[j].Start)
-			if j+1 >= len(toks) || toks[j+1].Kind != dialect.KindComma {
-				break
-			}
-			j += 2
+		locs = append(locs, toks[i].Start)
+		if isText(i+1, ".") && isText(i+2, "*") {
+			i += 2
 		}
-		return locs
+		if !isText(i+1, ",") {
+			break
+		}
+		i += 2
 	}
-	return nil
+	return locs
 }
 
 type colRefVisitor struct {
@@ -1279,18 +1315,15 @@ func (v *colRefVisitor) Enter(n ast.Node) (ast.Node, bool) {
 			v.hidden = append(v.hidden, nil)
 		}
 	case *ast.ColumnNameExpr:
-		cr := dialect.ColRef{Loc: x.OriginTextPosition(), InSubquery: v.subDepth > 0}
-		if len(v.scopes) > 0 {
-			cr.ScopeAliases = append([]string(nil), v.scopes...)
+		v.column(x.Name, x.OriginTextPosition())
+	case *ast.DefaultExpr: // DEFAULT(col); Accept does not visit the name
+		if x.Name != nil {
+			v.column(x.Name, x.OriginTextPosition())
 		}
-		if x.Name.Schema.O != "" {
-			cr.Fields = append(cr.Fields, x.Name.Schema.O)
+	case *ast.MatchAgainst:
+		for _, c := range x.ColumnNames {
+			v.column(c, x.OriginTextPosition())
 		}
-		if x.Name.Table.O != "" {
-			cr.Fields = append(cr.Fields, x.Name.Table.O)
-		}
-		cr.Fields = append(cr.Fields, x.Name.Name.O)
-		v.out = append(v.out, cr)
 	case *ast.SelectField:
 		if x.WildCard != nil && v.subDepth == 0 {
 			cr := dialect.ColRef{Star: true, Loc: x.Offset}
@@ -1301,6 +1334,21 @@ func (v *colRefVisitor) Enter(n ast.Node) (ast.Node, bool) {
 		}
 	}
 	return n, false
+}
+
+func (v *colRefVisitor) column(name *ast.ColumnName, loc int) {
+	cr := dialect.ColRef{Loc: loc, InSubquery: v.subDepth > 0}
+	if len(v.scopes) > 0 {
+		cr.ScopeAliases = append([]string(nil), v.scopes...)
+	}
+	if name.Schema.O != "" {
+		cr.Fields = append(cr.Fields, name.Schema.O)
+	}
+	if name.Table.O != "" {
+		cr.Fields = append(cr.Fields, name.Table.O)
+	}
+	cr.Fields = append(cr.Fields, name.Name.O)
+	v.out = append(v.out, cr)
 }
 
 func (v *colRefVisitor) Leave(n ast.Node) (ast.Node, bool) {

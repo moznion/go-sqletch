@@ -74,3 +74,23 @@ func TestLockedNameLocs(t *testing.T) {
 		}
 	}
 }
+
+// The table list of a multi-table DELETE names relations of its FROM
+// clause, in both spellings.
+func TestColumnRefs_DeletedRelations(t *testing.T) {
+	type refs = []dialect.ColRef
+	rel := func(loc int, fields ...string) dialect.ColRef {
+		return dialect.ColRef{Fields: fields, Relation: true, Loc: loc}
+	}
+	for sql, want := range map[string]refs{
+		"DELETE u.*, o FROM users AS u JOIN orgs AS o ON true":         {rel(7, "u"), rel(12, "o")},
+		"DELETE LOW_PRIORITY QUICK `o` FROM users AS u JOIN orgs AS o": {rel(26, "o")},
+		"DELETE FROM u, db.orgs.* USING users AS u JOIN db.orgs":       {rel(12, "u"), rel(18, "db", "orgs")},
+		"DELETE /* a, b */ o FROM orgs AS o":                           {rel(18, "o")},
+		"DELETE FROM orgs WHERE id = 1":                                nil,
+	} {
+		if got := relationRefs(parse(t, sql)); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: relation refs = %+v, want %+v", sql, got, want)
+		}
+	}
+}

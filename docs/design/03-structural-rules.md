@@ -149,6 +149,7 @@ report them in `ColumnRefs` and the same R3 check judges them.
 | Row of a relation: `WHERE ou IS NOT NULL`, `count(ou)`, `to_jsonb(ou)`, `(ou).user_id`, `(ou).*`, `user_id(ou)` | PostgreSQL | an unqualified `ColRef` | the relation of that name, when no column has the name |
 | `ou.*` in an expression or in a subquery: `row_to_json(ou.*)`, `EXISTS (SELECT ou.* …)` | PostgreSQL | a `ColRef` with `Star` | the relation of that name, innermost-first like a qualifier |
 | Locking clause table list: `FOR UPDATE OF ou` | PostgreSQL, MySQL | a `ColRef` with `Relation` | the relation of that name in the statement's own FROM |
+| Table list of a multi-table DELETE: `DELETE ou, u FROM …` | MySQL | a `ColRef` with `Relation` | the same |
 
 A top-level `ou.*` select item stays R2's finding and is not reported a
 second time. A locking clause inside a subquery names only that
@@ -277,8 +278,9 @@ optional join's alias is SQLETCH115.
 
 **MySQL locations.** The TiDB parser gives the locked table names no
 offsets. `lockedNameLocs` reads them from the token stream (the names
-after the last depth-0 `FOR UPDATE OF` / `FOR SHARE OF`); the tree
-decides which names are locked. When the two disagree on the count, the
+after the last depth-0 `FOR UPDATE OF` / `FOR SHARE OF`), and
+`deletedNameLocs` those of a DELETE list; the tree decides which names
+are listed. When the two disagree on the count, the
 references are reported at the query header.
 
 Also here: `FOR UPDATE`/`FOR SHARE` (Tree.HasLockingClause) combined

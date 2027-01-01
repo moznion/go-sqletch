@@ -266,7 +266,8 @@ type ColRef struct {
 	Loc        int      // byte offset in the parsed SQL (-1 when the facade cannot tell)
 	InSubquery bool     // inside a sublink/derived table/CTE scope
 	// Relation marks an entry of the table list of the statement's own
-	// locking clause (`FOR UPDATE OF o`): Fields names a relation of the
+	// locking clause (`FOR UPDATE OF o`) or of a MySQL multi-table DELETE
+	// (`DELETE o, u FROM …`): Fields names a relation of the
 	// statement's FROM clause (the alias when it has one), never a
 	// column. A locking clause inside a subquery names only that
 	// subquery's relations and is not reported.

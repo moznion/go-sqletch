@@ -59,6 +59,7 @@ func shapeSchema(d string) []string {
 	left := `"left"`
 	if d == "mysql" {
 		left = "`left`"
+		out = append(out, "CREATE TABLE sh_notes (nid INTEGER NOT NULL, doc_id INTEGER NOT NULL, body VARCHAR(100), FULLTEXT (body))")
 	}
 	out = append(out, "CREATE TABLE sh_kw (id INTEGER NOT NULL PRIMARY KEY, "+left+" INTEGER NOT NULL)")
 	if d == "sqlite" {
@@ -554,5 +555,38 @@ var shapeCases = []shapeCase{
 		name: "NATURAL JOIN of one of two derived tables without an alias", dialects: []string{"postgres", "sqlite"}, code: diagnostics.CodeScopeViolation,
 		src:   "SELECT fid FROM (SELECT 1 AS one)\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = :org\n@endif\nNATURAL JOIN (SELECT fid, tenant_id FROM sh_files)\nORDER BY fid",
 		means: "SELECT fid FROM sh_files WHERE tenant_id = 1 ORDER BY fid",
+	},
+	// Names that the MySQL parser keeps outside its column expressions.
+	{
+		name: "DELETE from the optional relation", dialects: []string{"mysql"}, code: diagnostics.CodeScopeViolation,
+		src: "DELETE d, t FROM sh_docs AS d\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nWHERE d.id = :id",
+	},
+	{
+		name: "DELETE from the other relations", dialects: []string{"mysql"},
+		src: "DELETE d, m.* FROM sh_docs AS d JOIN sh_members AS m ON m.org_id = d.org_id\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nWHERE d.id = :id",
+	},
+	{
+		name: "MATCH over a column of the optional relation", dialects: []string{"mysql"}, code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nJOIN sh_notes AS n ON n.doc_id = d.id AND n.nid = :tag\n@endif\nWHERE MATCH(n.body) AGAINST ('x')",
+	},
+	{
+		name: "MATCH over an unqualified column of the optional relation", dialects: []string{"mysql"}, code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nJOIN sh_notes AS n ON n.doc_id = d.id AND n.nid = :tag\n@endif\nWHERE MATCH(body) AGAINST ('x')",
+	},
+	{
+		name: "MATCH under the same guard", dialects: []string{"mysql"},
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nJOIN sh_notes AS n ON n.doc_id = d.id\n@endif\nWHERE TRUE\n@if-present(tag)\nAND MATCH(n.body) AGAINST (:tag)\n@endif\n",
+	},
+	{
+		name: "DEFAULT of a column of the optional relation", dialects: []string{"mysql"}, code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nJOIN sh_notes AS n ON n.doc_id = d.id AND n.nid = :tag\n@endif\nWHERE DEFAULT(n.body) IS NULL",
+	},
+	{
+		name: "DEFAULT under the same guard", dialects: []string{"mysql"},
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nJOIN sh_notes AS n ON n.doc_id = d.id\n@endif\nWHERE TRUE\n@if-present(tag)\nAND COALESCE(DEFAULT(n.body), '') <> :tag\n@endif\n",
+	},
+	{
+		name: "DEFAULT of a same-named relation inside a subquery", dialects: []string{"mysql"},
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nJOIN sh_notes AS n ON n.doc_id = d.id AND n.nid = :tag\n@endif\nWHERE EXISTS (SELECT 1 FROM sh_notes AS n WHERE DEFAULT(n.body) IS NULL AND n.doc_id = d.id)",
 	},
 }

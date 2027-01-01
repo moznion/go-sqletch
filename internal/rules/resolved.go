@@ -52,7 +52,7 @@ func CheckResolved(profile dialect.LexerProfile, q *template.QueryTemplate, maxR
 		var cands []*relInfo
 		switch {
 		case cr.Relation:
-			// A locking clause names relations of the statement's own
+			// A locking clause or a DELETE list names relations of the statement's own
 			// FROM clause, by alias when there is one — the key byMay
 			// has. Every relation the name MAY be must cover it.
 			cands = res.byMay[res.relMay(field)]
