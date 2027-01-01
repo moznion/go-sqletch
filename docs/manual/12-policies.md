@@ -445,8 +445,9 @@ through all tenant-scoped call sites; construct it explicitly at the
 boundary: `gen.TenantID(claims.TenantID)`. An untyped constant
 (`q.AllAudit(ctx, 1, …)`) still converts implicitly, as untyped
 constants do everywhere in Go. Two policies whose parameters share a
-name but disagree on the Go type are rejected at generation time
-(SQLETCH310), never given a silently different second type.
+name but disagree on the Go type are rejected by `generate` and `check`
+(SQLETCH310), also when both scope one query: align the declared
+`param.type`s, or give one parameter another name.
 
 The residual is an argument given an explicit zero (`TenantID(0)`,
 `""`). That is a deliberate act rather than an oversight; policies

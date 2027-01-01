@@ -467,7 +467,10 @@ decisions:
   query, and every policy, that binds that name, so the value is
   passable across call sites. Parameters that agree on the name but
   resolve to different Go types are `SQLETCH310`, never a silently
-  different second type; likewise a policy type name colliding with a
+  different second type. Policies woven into one query are compared by
+  the types they declare (`codegen.QueryInput.PolicyParamTypes`), since
+  the woven template carries one type per name; an unknown type name
+  agrees with none. Likewise a policy type name colliding with a
   query-generated type (the check runs after all queries have claimed
   their names, in sorted order for determinism).
 - **The driver never sees the named type**: the bind site converts
