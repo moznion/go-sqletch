@@ -634,10 +634,9 @@ func resolvedChecks(drv driver, dialectName string, pols []policy.Policy, q *tem
 	paramTypes := map[string]dialect.TypeRef{}
 	if !drv.annotationsRequired {
 		// Tier 1: the oracle types parameters; agreement is checked
-		// across renderings.
+		// across renderings, the findings of ResolveParamTypes included.
 		diags = append(diags, rules.CheckTypeAgreement(q, rs, descs)...)
-		types, d := rules.ResolveParamTypes(q, rs, descs)
-		diags = append(diags, d...)
+		types, _ := rules.ResolveParamTypes(q, rs, descs)
 		for _, pt := range types {
 			paramTypes[pt.Name] = pt.Type
 		}

@@ -290,7 +290,7 @@ func checkShapeCases(t *testing.T, l *shapeLab) {
 				t.Errorf("want only %s, got %+v\n%s", tc.code, diags, src)
 			}
 			for i, d := range diags {
-				if d.Code == diagnostics.CodeScopeViolation && slices.Contains(diags[:i], d) {
+				if slices.Contains(diags[:i], d) {
 					t.Errorf("reported twice: %+v\n%s", d, src)
 				}
 			}
