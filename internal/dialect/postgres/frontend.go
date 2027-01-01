@@ -1173,6 +1173,14 @@ func (c *refCollector) collect(m protoreflect.Message, sc refScope) {
 			c.selectRefs(v, sc)
 			return
 		}
+		eachChild(m, func(field string, child protoreflect.Message) {
+			if outputClause(field) {
+				c.outputItem(v, child, field == "group_clause", sc)
+				return
+			}
+			c.collect(child, sc)
+		})
+		return
 	}
 	eachChild(m, func(_ string, child protoreflect.Message) {
 		inner := sc
@@ -1200,38 +1208,96 @@ func (c *refCollector) selectRefs(sel *pgquery.SelectStmt, sc refScope) {
 		case "from_clause":
 		case "with_clause":
 			c.collect(child, sc)
-		case "sort_clause", "group_clause", "distinct_clause":
-			c.collect(child, own.sorted(sel, child))
 		default:
+			if outputClause(field) {
+				c.outputItem(sel, child, field == "group_clause", own)
+				return
+			}
 			c.collect(child, own)
 		}
 	})
 }
 
-// sorted is the scope of one ORDER BY, GROUP BY or DISTINCT ON item of
-// sel. An item that is one name and nothing else, in a grouping set too,
-// can read an output column; an expression cannot.
-func (s refScope) sorted(sel *pgquery.SelectStmt, item protoreflect.Message) refScope {
-	if sel.Op != pgquery.SetOperation_SETOP_NONE {
-		return s.with([]dialect.ScopeItem{{}})
-	}
+// outputClause names the clauses whose items can read an output column.
+func outputClause(field string) bool {
+	return field == "sort_clause" || field == "group_clause" || field == "distinct_clause"
+}
+
+// outputItem is collect for one ORDER BY, GROUP BY (grouping) or DISTINCT
+// ON item of sel. An item that is one name and nothing else can read an
+// output column; an expression cannot. GROUP BY takes its items out of
+// grouping sets and of rows written without ROW (see UntypedOutputRefs).
+func (c *refCollector) outputItem(sel *pgquery.SelectStmt, item protoreflect.Message, grouping bool, sc refScope) {
 	n, _ := item.Interface().(*pgquery.Node)
 	if by := n.GetSortBy(); by != nil {
 		n = by.Node
 	}
-	if n.GetColumnRef() == nil && n.GetGroupingSet() == nil {
-		return s
-	}
-	s.outputs = slices.Clone(s.outputs)
-	for _, t := range sel.TargetList {
-		switch rt := t.GetResTarget(); {
-		case rt.GetName() != "":
-			s.outputs = append(s.outputs, rt.Name)
-		case rt.GetVal().GetColumnRef() == nil:
-			return s.with([]dialect.ScopeItem{{}}) // the server names it
+	var parts []*pgquery.Node
+	switch {
+	case sel.Op != pgquery.SetOperation_SETOP_NONE:
+		sc = sc.with([]dialect.ScopeItem{{}})
+	case grouping && n.GetGroupingSet() != nil:
+		parts = n.GetGroupingSet().Content
+	case grouping && n.GetRowExpr().GetRowFormat() == pgquery.CoercionForm_COERCE_IMPLICIT_CAST:
+		parts = n.GetRowExpr().Args
+	case n.GetColumnRef() != nil:
+		names, known := outputNames(sel.TargetList)
+		sc.outputs = slices.Concat(sc.outputs, names)
+		if !known {
+			sc = sc.with([]dialect.ScopeItem{{}})
 		}
 	}
-	return s
+	if parts == nil {
+		c.collect(n.ProtoReflect(), sc)
+		return
+	}
+	for _, p := range parts {
+		c.outputItem(sel, p.ProtoReflect(), true, sc)
+	}
+}
+
+// outputNames returns every name that an output column of a select list can
+// have. known is false when it cannot tell one of them.
+func outputNames(targets []*pgquery.Node) (names []string, known bool) {
+	for _, t := range targets {
+		if name := t.GetResTarget().GetName(); name != "" {
+			names = append(names, name)
+			continue
+		}
+		given, ok := givenNames(t.GetResTarget().GetVal())
+		if !ok {
+			return nil, false
+		}
+		names = append(names, given...)
+	}
+	return names, true
+}
+
+// givenNames returns the names that PostgreSQL can give an output column
+// without an alias (FigureColname). ok is false for an expression that is
+// not judged here.
+func givenNames(n *pgquery.Node) (names []string, ok bool) {
+	last := func(path []*pgquery.Node) ([]string, bool) {
+		if len(path) == 0 {
+			return nil, false
+		}
+		return []string{path[len(path)-1].GetString_().GetSval()}, true
+	}
+	switch {
+	case n.GetColumnRef() != nil:
+		return last(n.GetColumnRef().Fields) // a star gives the names of visible columns
+	case n.GetFuncCall() != nil:
+		return last(n.GetFuncCall().Funcname)
+	case n.GetTypeCast() != nil:
+		// The argument's name, else the type's.
+		arg, known := givenNames(n.GetTypeCast().Arg)
+		typ, ok := last(n.GetTypeCast().GetTypeName().GetNames())
+		return append(arg, typ...), known && ok
+	case n.GetAConst() != nil, n.GetParamRef() != nil, n.GetBoolExpr() != nil, n.GetNullTest() != nil,
+		n.GetAExpr() != nil && n.GetAExpr().Kind != pgquery.A_Expr_Kind_AEXPR_NULLIF:
+		return []string{implicitParamName}, true
+	}
+	return nil, false
 }
 
 // fromRefs collects the references inside one FROM item of a subquery.

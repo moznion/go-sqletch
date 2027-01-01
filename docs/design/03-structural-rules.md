@@ -214,8 +214,8 @@ relation has is judged in this order (`unlistedCandidates`):
 3. The row reading above.
 4. An uncovered optional relation whose names are not known is what it
    reads, because the engine accepted the statement and nothing else can
-   have the name: SQLETCH115. An output alias that the engine can read
-   there, an implicit column (`ctid`, `_rowid`, `rowid`) and, on SQLite, a
+   have the name: SQLETCH115. An output column that the engine can read
+   there, `old`/`new` on PostgreSQL (RETURNING), an implicit column (`ctid`, `_rowid`, `rowid`) and, on SQLite, a
    table in every shape (it can have a generated column, which the catalog
    does not list) rule this out.
 
@@ -398,9 +398,13 @@ a set operation sees one item that can have any name.
 
 | Output aliases of a subquery are readable in | |
 |---|---|
-| PostgreSQL | an ORDER BY, GROUP BY or DISTINCT ON item that is the name and nothing else |
+| PostgreSQL | an ORDER BY, GROUP BY or DISTINCT ON item that is the name and nothing else; GROUP BY also takes items out of grouping sets and of rows without ROW |
 | MySQL | GROUP BY, HAVING, ORDER BY |
 | SQLite | ON and every clause behind the FROM clause |
+
+PostgreSQL names an output column without an alias after its function,
+column or type. The facade reports these names too, and one item that can
+have any name when it does not know the rule for an expression.
 
 A WITH body of the statement, and a derived table that is not LATERAL, do
 not see the statement's own relations (`ColRef.Detached`): their names are

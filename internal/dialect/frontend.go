@@ -299,6 +299,8 @@ type ColRef struct {
 	// over-collect rather than under-collect here: a missing item can have
 	// a valid reference refused. An item without a table can define any
 	// name, so a facade that cannot tell what a clause sees adds one.
+	// Outside a subquery only such an item occurs, and ScopeOutputs holds
+	// the statement's own output names (PostgreSQL facade).
 	Scope []ScopeItem
 	// ScopeOutputs are the output aliases of those scopes' select lists
 	// that the engine can read at the reference.

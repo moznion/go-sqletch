@@ -92,13 +92,16 @@ func CheckResolved(profile dialect.LexerProfile, q *template.QueryTemplate, maxR
 			// MAY name under some server configuration ("may" key) — a
 			// guard on any of them must cover the reference (fail closed).
 			cands = res.named(cr.Fields[:len(cr.Fields)-1])
+			if len(res.byMay[res.relMay(qualifier)]) == 0 {
+				cands = res.having(cands, field) // behindJoinAlias is a guess
+			}
 			if len(cr.Fields) == 2 && res.scopeContains(cr.ScopeAliases, qualifier) {
 				if !res.names.QualifierFallsThrough || res.scopeDefines(cr.Scope, qualifier, field) {
 					continue
 				}
 				// The engine goes on to the enclosing query's relation of
 				// that name, when that one has the column.
-				cands = slices.DeleteFunc(slices.Clone(cands), func(rel *relInfo) bool { return !res.canHave(rel, field) })
+				cands = res.having(cands, field)
 			}
 		default:
 			name := field
@@ -128,7 +131,7 @@ func CheckResolved(profile dialect.LexerProfile, q *template.QueryTemplate, maxR
 			if len(cands) == 0 {
 				// A GROUP BY item that is the name and nothing else reads a
 				// column first and an output column second, never a row.
-				cands = res.unlistedCandidates(name, cr.Loc, refGuards, alias && res.groupByNames[cr.Loc], false)
+				cands = res.unlistedCandidates(cr, name, refGuards, alias && res.groupByNames[cr.Loc], false)
 			}
 		}
 		for _, rel := range cands {
@@ -483,19 +486,28 @@ func (res *resolver) canHave(rel *relInfo, col string) bool {
 	return has || !known || res.implicit[res.colFold(col)]
 }
 
+// having returns the relations among rels that can have the column.
+func (res *resolver) having(rels []*relInfo, col string) []*relInfo {
+	return slices.DeleteFunc(slices.Clone(rels), func(rel *relInfo) bool { return !res.canHave(rel, col) })
+}
+
+// outputDefines reports whether an output column that the engine can read
+// at the reference has the name.
+func (res *resolver) outputDefines(cr dialect.ColRef, name string) bool {
+	return slices.ContainsFunc(cr.ScopeOutputs, func(out string) bool { return res.colFold(out) == res.colFold(name) })
+}
+
 // outerCandidates returns the optional relations of the statement that an
 // unqualified name in a subquery can only read, or nil when something else
 // may define it: an enclosing subquery, or a relation of the statement that
 // the reference can rely on.
 func (res *resolver) outerCandidates(cr dialect.ColRef, name string, refGuards []template.GuardAtom) []*relInfo {
-	same := func(out string) bool { return res.colFold(out) == res.colFold(name) }
-	if !res.hasCatalog || cr.Detached || res.scopeDefines(cr.Scope, "", name) ||
-		slices.ContainsFunc(cr.ScopeOutputs, same) {
+	if !res.hasCatalog || cr.Detached || res.scopeDefines(cr.Scope, "", name) || res.outputDefines(cr, name) {
 		return nil
 	}
 	cands := res.columnCandidates(name)
 	if len(cands) == 0 {
-		return res.unlistedCandidates(name, cr.Loc, refGuards, false, res.scopeContains(cr.ScopeAliases, name))
+		return res.unlistedCandidates(cr, name, refGuards, false, res.scopeContains(cr.ScopeAliases, name))
 	}
 	if slices.ContainsFunc(cands, func(rel *relInfo) bool { return !uncovered(rel, refGuards) }) {
 		return nil
@@ -626,10 +638,14 @@ func (res *resolver) col(tbl *cache.Table, name string) *cache.Column {
 
 // columnCandidates returns every relation an unqualified column
 // reference may bind to: one whose name MAY denote a catalog table
-// (mayTables) having the column.
+// (mayTables) having the column. A CTE that hides a catalog table of its
+// name has the columns it states, not the table's.
 func (res *resolver) columnCandidates(col string) []*relInfo {
 	var out []*relInfo
 	for _, rel := range res.rels {
+		if rel.merged.names != nil && !rel.merged.names[res.colFold(col)] {
+			continue
+		}
 		for _, t := range rel.mayTables {
 			if res.col(t, col) != nil {
 				out = append(out, rel)
@@ -858,7 +874,7 @@ func uncovered(rel *relInfo, refGuards []template.GuardAtom) bool {
 // whatever else can define the name rules it out: an output alias, an
 // implicit column, and on SQLite a generated column of a table, which the
 // catalog does not list.
-func (res *resolver) unlistedCandidates(name string, loc int, refGuards []template.GuardAtom, output, innerRow bool) []*relInfo {
+func (res *resolver) unlistedCandidates(cr dialect.ColRef, name string, refGuards []template.GuardAtom, output, innerRow bool) []*relInfo {
 	folded := res.colFold(name)
 	var stated, unknown []*relInfo
 	generated := false
@@ -866,7 +882,7 @@ func (res *resolver) unlistedCandidates(name string, loc int, refGuards []templa
 		switch optional := uncovered(rel, refGuards); {
 		case !rel.columnsUnknown() && !rel.merged.defined:
 			generated = generated || !optional && res.mergesFirst && rel.canGenerate()
-		case !res.mayDefine(rel, name, loc):
+		case !res.mayDefine(rel, name, cr.Loc):
 		case !optional:
 			return nil
 		case rel.merged.names[folded]:
@@ -889,7 +905,11 @@ func (res *resolver) unlistedCandidates(name string, loc int, refGuards []templa
 			return rows
 		}
 	}
+	if res.readsRow(name) && (folded == "old" || folded == "new") {
+		return nil // can be the row that RETURNING reads
+	}
 	if !res.hasCatalog || generated || res.implicit[folded] ||
+		res.scopeDefines(cr.Scope, "", name) || res.outputDefines(cr, name) ||
 		res.names.AliasInExpression && res.outputAliases[folded] {
 		return nil
 	}

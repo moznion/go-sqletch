@@ -24,6 +24,7 @@ func TestR3_NamesOnlyAnOptionalJoinCanHave(t *testing.T) {
 	}
 	cat := &cache.Catalog{Tables: []cache.Table{
 		{Schema: "s", Name: "docs", Cols: cols("id", "org_id", "title")},
+		{Schema: "s", Name: "articles", Cols: cols("aid", "title")},
 		{Schema: "s", Name: "orgs", Cols: cols("oid", "oname")},
 		{Schema: "s", Name: "tags", Cols: cols("tid", "label")},
 		{Schema: "s", Name: "blocks", Cols: cols("bid", "owner")},
@@ -89,8 +90,23 @@ func TestR3_NamesOnlyAnOptionalJoinCanHave(t *testing.T) {
 
 		{"join alias", sq, sq, "SELECT j.oname FROM docs AS d\n@if-present(x)\nJOIN (orgs) AS j ON d.id = :x\n@endif\n"},
 		{"star of a join alias", sq, sq, "SELECT d.id FROM docs AS d\n@if-present(x)\nJOIN (orgs) AS j ON d.id = :x\n@endif\nWHERE EXISTS (SELECT j.*)"},
+		{"join alias beside a table-valued function", sq, nil, "SELECT json_each.value AS v FROM docs AS d JOIN json_each(d.title)\n@if-present(x)\nJOIN (orgs) AS j ON d.id = :x\n@endif\n"},
+		{"join alias beside a qualified table of a subquery", sq, nil, "SELECT d.id FROM docs AS d\n@if-present(x)\nJOIN (orgs) AS j ON d.id = :x\n@endif\nWHERE EXISTS (SELECT 1 FROM main.tags WHERE main.tags.label = 'a')"},
 		{"join alias of a subquery", sq, nil, "SELECT d.id FROM docs AS d\n@if-present(x)\nJOIN (orgs) AS j ON d.id = :x\n@endif\nWHERE EXISTS (SELECT 1 FROM (tags) AS k WHERE k.label = 'a')"},
+		{"GROUP BY beside an unnamed output", pg, pg, where("EXISTS (SELECT 1, count(*), t.tid + 1, max(t.tid)::text FROM tags AS t GROUP BY t.tid, oname)")},
+		{"expression in a grouping set", pg, pg, where("EXISTS (SELECT t.label AS oname FROM tags AS t GROUP BY t.label, ROLLUP (oname || 'a'))")},
+		{"GROUP BY a row that has an alias", pg, nil, where("EXISTS (SELECT t.label AS oname, t.tid FROM tags AS t GROUP BY (oname, t.tid))")},
+		{"GROUP BY a function's name", pg, nil, where("EXISTS (SELECT oname(t.tid) FROM tags AS t GROUP BY oname)")},
+		{"ORDER BY a name that a cast gives", pg, nil, where("d.id = (SELECT (t.tid + 1)::oname FROM tags AS t ORDER BY oname LIMIT 1)")},
+		{"a CTE that hides a table with the name", all, all, "WITH docs AS (SELECT 1 AS id, 2 AS org_id) SELECT d.id FROM docs AS d\n@if-present(x)\nJOIN articles AS a ON a.aid = :x\n@endif\nWHERE EXISTS (SELECT 1 FROM tags AS t WHERE t.label = title)"},
 		// Relations that the catalog does not describe.
+		{"DISTINCT ON an output alias", pg, nil, cte("SELECT * FROM orgs", "DISTINCT ON (n) d.id + 1 AS n", "")},
+		{"ROLLUP over an output alias", pg, nil, cte("SELECT * FROM orgs", "d.id + 1 AS n", "GROUP BY ROLLUP (n)")},
+		{"GROUP BY a row with an output alias", pg, nil, cte("SELECT * FROM orgs", "d.id + 1 AS n, d.title", "GROUP BY (n, d.title)")},
+		{"ORDER BY a name the server gives an output", pg, nil, cte("SELECT * FROM orgs", "count(*)", "ORDER BY count")},
+		{"the old row in RETURNING", pg, nil, "WITH q AS (SELECT * FROM orgs) UPDATE docs AS d SET title = 'a' FROM tags AS t\n@if-present(x)\nJOIN q ON t.tid = :x\n@endif\nWHERE TRUE RETURNING to_jsonb(old), new"},
+		{"ORDER BY the name of a CASE", pg, nil, cte("SELECT * FROM orgs", "d.id", `WHERE d.id = (SELECT CASE WHEN TRUE THEN t.tid END FROM tags AS t ORDER BY "case" LIMIT 1)`)},
+		{"WHERE beside an output alias", pg, pg, cte("SELECT * FROM orgs", "d.id + 1 AS n", "WHERE n = 1")},
 		{"a stated name of an optional CTE", all, all, cte("SELECT 1 AS score", "score", "")},
 		{"a stated name of an optional CTE, in a subquery", all, all, cte("SELECT 1 AS score", "d.id", "WHERE EXISTS (SELECT 1 FROM tags AS t WHERE t.tid = score)")},
 		{"a stated name that is also a relation's", pg, pg, cte("SELECT 1 AS d", "d", "")},
