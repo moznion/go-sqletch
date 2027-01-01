@@ -15,7 +15,8 @@ import (
 // than the compiler reads it. The functions below write such characters
 // visibly (`\x1b`, `\u202e`) and leave everything else as it is, so
 // every output path passes foreign text through one of them (design 07
-// §3). The JSON output does not: its strings are data.
+// §3). In the JSON output the strings are data: EscapeJSON writes the same
+// characters as JSON escapes, so that they decode to the original text.
 //
 // A CI runner reads commands from the same output: GitHub's takes a line
 // for one when `::name …::` follows nothing but blanks, and `##[name]`
@@ -88,9 +89,10 @@ func escapeControls(s string, mode escapeMode, pos ...*int) string {
 			esc = `\t`
 		case r == '\r':
 			esc = `\r`
-		case r < 0x20 || r == 0x7f:
+		case !controlsTerminal(r):
+		case r < 0x80:
 			esc = fmt.Sprintf(`\x%02x`, r)
-		case controlsTerminal(r):
+		default:
 			esc = fmt.Sprintf(`\u%04x`, r)
 		}
 		lineStart = esc == "" && (r == '\n' || lineStart && unicode.IsSpace(r)) //nolint:forbidigo // the blanks a runner drops are Unicode's, no engine reads this
@@ -130,12 +132,36 @@ func startsCommand(s string, mode escapeMode) bool {
 	return mode == asName || strings.Contains(line, "::")
 }
 
-// controlsTerminal reports the characters beyond ASCII that act instead
-// of showing: the C1 controls, the line and paragraph separators and the
-// bidirectional controls.
+// EscapeJSON writes the characters of controlsTerminal and the first one
+// of a `##[` command in marshaled, unindented JSON as `\u` escapes.
+// Outside its strings such JSON holds none of them, and encoding/json has
+// escaped those below 0x20 already. An object starts its line with `{`,
+// so a `::` is no command there.
+func EscapeJSON(enc []byte) []byte {
+	var out []byte
+	done := 0 // enc[:done] is in out
+	for i := 0; i < len(enc); {
+		r, size := utf8.DecodeRune(enc[i:])
+		if controlsTerminal(r) || r == '#' && startsBracketCommand(string(enc[i:min(i+6, len(enc))])) {
+			out = append(out, enc[done:i]...)
+			out = fmt.Appendf(out, `\u%04x`, r)
+			done = i + size
+		}
+		i += size
+	}
+	if done == 0 {
+		return enc
+	}
+	return append(out, enc[done:]...)
+}
+
+// controlsTerminal reports the characters that act instead of showing:
+// the C0 and C1 controls, DEL, the line and paragraph separators and the
+// bidirectional controls. It is the one definition of the set.
 func controlsTerminal(r rune) bool {
 	switch {
-	case r >= 0x80 && r <= 0x9f,
+	case r < 0x20,
+		r >= 0x7f && r <= 0x9f,
 		r == 0x061c, r == 0x200e, r == 0x200f,
 		r >= 0x2028 && r <= 0x202e,
 		r >= 0x2066 && r <= 0x2069:

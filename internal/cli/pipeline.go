@@ -1150,7 +1150,7 @@ func PrintDiags(w io.Writer, res *Result, jsonFormat bool) {
 				"file": d.Span.File, "line": line, "col": col,
 				"message": d.Message, "hint": d.Hint,
 			})
-			fmt.Fprintln(w, string(enc))
+			fmt.Fprintln(w, string(diagnostics.EscapeJSON(enc)))
 			continue
 		}
 		fmt.Fprintln(w, d.RenderExcerptWith(res.Sources[d.Span.File], lm))

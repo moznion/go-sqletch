@@ -18,8 +18,9 @@ also when the output goes to a file. So are the texts that a CI runner
 takes for a command: a `::name::` at the start of a line is printed as
 `\x3a:name::`, `##[` as `\x23#[`. In printed SQL, a line that starts with
 two casts gets an empty comment in front (`/**/::text::bigint`) and can
-still be executed. Diagnostics under `--json` are
-JSON strings and follow JSON's escaping only.
+still be executed. Under `--json` the same characters are JSON escapes
+(`\u001b`, `\u202e`, `\u0023`), so a JSON parser returns the original
+text.
 
 `generate` and `check` also take `--lint`: run the
 [performance lints](14-performance-lints.md) (`SQLETCHLnnn` warnings)

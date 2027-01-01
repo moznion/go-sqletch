@@ -396,7 +396,10 @@ help: move this predicate inside @if-present(organization_id)
   ships in v0.1. The key set is exactly `code`, `severity`, `file`,
   `line`, `col`, `message`, `hint`; `col` counts **bytes**, unlike the
   excerpt renderer's rune-aligned caret and the LSP's UTF-16 code
-  units. It is a machine contract: `internal/cli/jsondiag_test.go` pins
+  units. The characters that the text output writes visibly are `\u`
+  escapes here (`diagnostics.EscapeJSON`, the same definition of the
+  set), so the decoded strings are the original text. It is a machine
+  contract: `internal/cli/jsondiag_test.go` pins
   the key set field for field, so any change breaks a test rather than
   a downstream editor. `generate` and `check` honour the flag through
   both `PrintDiags` and `printBare`; `explain` does not take it.
