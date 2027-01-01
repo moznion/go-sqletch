@@ -79,6 +79,10 @@ func TestBuildCatalog_RefusesUncertainComments(t *testing.T) {
 		{"four digits", "/*!8000 NOT NULL */", "five digits"},
 		{"nested executable", "/*!80000 NOT /*!80000 NULL */ */", "inside another"},
 		{"nested in a skipped one", "/*!90000 NOT /* x */ NULL */", "a comment inside"},
+		{"two dashes before a TiDB comment", "DEFAULT (1--/*T! */2)", "two dashes"},
+		{"two dashes before an executed one", "DEFAULT (1--/*!80000 2*/)", "two dashes"},
+		{"two dashes before a skipped one", "DEFAULT (1--/*!90000 2*/2)", "two dashes"},
+		{"two dashes before the end", "DEFAULT (/*!80000 1--*/2)", "two dashes"},
 		{"executed, no end", "/*!80000 NOT NULL", "unterminated"},
 		{"skipped, no end", "/*!90000 NOT NULL", "unterminated"},
 		{"TiDB, no end", "/*T! NOT NULL", "unterminated"},
@@ -93,5 +97,34 @@ func TestBuildCatalog_RefusesUncertainComments(t *testing.T) {
 				t.Fatalf("err = %v, want a refusal naming %q", err, tt.want)
 			}
 		})
+	}
+}
+
+// Spaces behind two dashes would open a line comment, and the statements
+// after it would be missing from the catalog without a word.
+func TestBuildCatalog_CommentBehindDashes(t *testing.T) {
+	ddl := "SET @x=1--/*T! */2; CREATE TABLE t (id INT);"
+	cat, err := BuildCatalog([]cache.SchemaFile{{Path: "s.sql", Content: []byte(ddl)}}, "8.4")
+	if err == nil {
+		t.Fatalf("accepted with the tables %+v", cat.Tables)
+	}
+	// One dash, and dashes that end a comment or a string, are no such case.
+	for _, pre := range []string{"SET @x=1-/*T! */2;", "SET @x=1 -- a --\n/*T! */;", "SET @x='--'/*T! */;", "/* --*//*T! */"} {
+		cat, err := BuildCatalog([]cache.SchemaFile{{Path: "s.sql", Content: []byte(pre + " CREATE TABLE t (id INT);")}}, "8.4")
+		if err != nil || len(cat.Tables) != 1 {
+			t.Errorf("%q: catalog %+v, err %v", pre, cat, err)
+		}
+	}
+}
+
+// The closing marker ends an executed comment wherever it stands, behind
+// an operator too.
+func TestBuildCatalog_ExecutedCommentEndsBehindOperator(t *testing.T) {
+	for _, set := range []string{"SET @x=1 /*!80000 +*/ 2;", "SET @x=1 /*!80000 **/ 2;", "SET @x=1 /*!80000 <=*/ 2;"} {
+		ddl := set + " CREATE TABLE t (id INT);"
+		cat, err := BuildCatalog([]cache.SchemaFile{{Path: "s.sql", Content: []byte(ddl)}}, "8.4")
+		if err != nil || len(cat.Tables) != 1 {
+			t.Errorf("%q: catalog %+v, err %v", set, cat, err)
+		}
 	}
 }
