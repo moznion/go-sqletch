@@ -1284,6 +1284,38 @@ Pinned by `bracket_nesting_test.go` and, on real servers,
 `TestPolicyWeaveNoLeak_Brackets_Postgres` and
 `TestPolicyWeaveNoLeak_Braces_MySQL`.
 
+### 11.51 A MERGE table returns its members' rows (MySQL)
+
+A MySQL table with `ENGINE=MERGE` stores nothing: a read returns the rows
+of the MyISAM tables in its `UNION` list, and an UPDATE or DELETE changes
+them. With `orders_2025` designated, `SELECT … FROM all_orders` would
+return its rows with no conjunct.
+
+The MySQL snapshot records each member as inheriting from the MERGE table
+(`cache.Catalog.Inherits`), and the rule of §17.1 refuses the query with
+`SQLETCH134`: a MERGE table over a designated member, a member of a
+designated MERGE table, and two MERGE tables that share a member, each
+also through a view. The member list is read from `SHOW CREATE TABLE`; no
+`information_schema` table holds it. The text is read by tokens, since a
+name can hold a line break. A list that cannot be read fails the
+snapshot. A MERGE table the server itself cannot open (ER_WRONG_MRG_TABLE)
+is left out, because no statement can read it.
+
+The record is made only when a MERGE table exists, so other MySQL catalogs
+keep their bytes, and a MySQL catalog without `Inheritance` is read as one
+without MERGE tables.
+
+Nullability does not read this record. MySQL opens no MERGE table with a
+member that allows NULL in a column the MERGE table declares `NOT NULL`,
+so a `NOT NULL` of the MERGE table holds for the members' rows too.
+
+The native catalog builder refuses such a table in the schema files
+(`SQLETCH215`): it accepts only the engines that store their own rows, and
+no `UNION` or `CONNECTION` option.
+
+Pinned by `merge_table_test.go`, `enforce_merge_test.go` and, on a real
+server, `TestMySQLPolicyMergeTableCLI`.
+
 ## 12. Mandatory acknowledgment (`require_annotation`)
 
 **Status: settled 2026-09-16 (D7).** §6.2 made *disabling* a policy
@@ -2181,7 +2213,8 @@ records that it asked: `Catalog.Inheritance` holds the version of this
 record (`cache.InheritanceVersion`), in the catalog of a schema without
 inheritance too. MySQL partitions and SQLite have no separately named
 child relation; their profiles do not implement
-`dialect.TableInheritance`, and their catalogs carry neither field.
+`dialect.TableInheritance`, and their catalogs carry neither field, except
+a MySQL catalog with a MERGE table (§11.51).
 
 A PostgreSQL catalog without `Inheritance` was written before the
 record existed. Nothing in it tells whether two tables share rows (a

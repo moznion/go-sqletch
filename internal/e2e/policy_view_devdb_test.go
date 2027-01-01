@@ -17,6 +17,7 @@ import (
 	"github.com/moznion/go-sqletch/internal/cache"
 	"github.com/moznion/go-sqletch/internal/cli"
 	"github.com/moznion/go-sqletch/internal/devdb"
+	"github.com/moznion/go-sqletch/internal/dialect/mysql"
 )
 
 // A policy names tables, and a query can read one of them through a
@@ -283,4 +284,84 @@ func TestMySQLPolicyViewCLI(t *testing.T) {
 	}
 	defer cleanup()
 	runPolicyViewCLI(t, ctx, "mysql", "8.4", dsn, "bigint", policyViewSchema("BIGINT", "VARCHAR(64)"))
+}
+
+// A MERGE table returns the rows of its members (design 14 §11.51). The
+// schema is the one above with MyISAM tables, a MERGE table over
+// audit_logs and a view over that.
+func TestMySQLPolicyMergeTableCLI(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	dsn, cleanup, err := devdb.AcquireMySQLDSN(ctx, devdb.Config{
+		DSN:              os.Getenv("SQLETCH_TEST_MYSQL_DSN"),
+		AllowDestructive: true,
+		ServerVersion:    "8.4",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	schema := strings.ReplaceAll(policyViewSchema("BIGINT", "VARCHAR(64)"), " NOT NULL);", " NOT NULL) ENGINE=MyISAM;") + `
+CREATE TABLE archived_audit LIKE audit_logs;
+CREATE TABLE all_audit (id BIGINT NOT NULL, tenant_id BIGINT NOT NULL, action VARCHAR(64) NOT NULL, KEY (id))
+  ENGINE=MERGE UNION=(audit_logs, archived_audit) COMMENT='x
+) UNION=(actors)';
+CREATE VIEW all_audit_v AS SELECT id, action FROM all_audit;
+`
+	// MERGE needs the same keys in every table: audit_logs has a PRIMARY
+	// KEY, which a MERGE table cannot have.
+	schema = strings.Replace(schema, "id BIGINT PRIMARY KEY, tenant_id", "id BIGINT NOT NULL, KEY (id), tenant_id", 1)
+	runPolicyViewCLI(t, ctx, "mysql", "8.4", dsn, "bigint", schema, "all_audit", "all_audit_v")
+}
+
+// MySQL opens no MERGE table whose member allows NULL where the MERGE
+// table does not: the analyzer trusts the MERGE table's NOT NULL for that
+// reason (design 14 §11.51).
+func TestMySQLMergeTableRefusesNullableMember(t *testing.T) {
+	conn, _ := acquireMySQL(t)
+	for _, s := range []string{
+		"CREATE TABLE mm_null (id BIGINT NULL, KEY (id)) ENGINE=MyISAM",
+		"CREATE TABLE mm_all (id BIGINT NOT NULL, KEY (id)) ENGINE=MERGE UNION=(mm_null)",
+	} {
+		if _, err := conn.Execute(s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
+	defer func() { _, _ = conn.Execute("DROP TABLE mm_all, mm_null") }()
+	if _, err := conn.Execute("SELECT id FROM mm_all"); err == nil || !strings.Contains(err.Error(), "1168") {
+		t.Errorf("SELECT from the MERGE table: %v, want ERROR 1168", err)
+	}
+}
+
+// A table name can hold a line break, and SHOW CREATE TABLE prints it as it
+// is: the member list is still read whole.
+func TestMySQLMergeMembersWithLineBreaks(t *testing.T) {
+	conn, _ := acquireMySQL(t)
+	defer func() {
+		_, _ = conn.Execute("DROP TABLE IF EXISTS mb_all, mb_a, `mb\n# b`")
+	}()
+	for _, s := range []string{
+		"CREATE TABLE mb_a (id BIGINT NOT NULL, KEY (id) INVISIBLE) ENGINE=MyISAM",
+		"CREATE TABLE `mb\n# b` LIKE mb_a",
+		"CREATE TABLE mb_all (id BIGINT NOT NULL, KEY (id) INVISIBLE) ENGINE=MERGE UNION=(mb_a, `mb\n# b`)",
+	} {
+		if _, err := conn.Execute(s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
+	cat, err := mysql.NewOracle(conn).Snapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	members := map[string]bool{}
+	for _, in := range cat.Inherits {
+		for _, p := range in.Parents {
+			if p.Name == "mb_all" {
+				members[in.Child.Name] = true
+			}
+		}
+	}
+	if len(members) != 2 || !members["mb_a"] || !members["mb\n# b"] {
+		t.Errorf("members of mb_all: %v", members)
+	}
 }

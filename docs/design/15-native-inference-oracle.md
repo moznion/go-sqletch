@@ -195,7 +195,8 @@ v1 subset:
 - `DROP TABLE IF EXISTS`, `SET`, and other statements with no catalog
   effect in a fresh schema: ignored.
 - Everything else — `ALTER TABLE`, `CREATE VIEW`, generated columns,
-  spatial columns, triggers, `CREATE TABLE … SELECT` — is **fail-closed** (D5) with a
+  spatial columns, triggers, `CREATE TABLE … SELECT`, a table of an engine
+  that does not store its own rows (`MERGE`, `FEDERATED`) — is **fail-closed** (D5) with a
   diagnostic naming the statement and the escape hatches.
 
 The builder's output is a `cache.Catalog` byte-identical (after

@@ -215,6 +215,9 @@ func EnforceWithRelations(profile dialect.LexerProfile, fe dialect.Frontend, pol
 					WithHint("run `sqletch generate` against the dev database to record the inheritance; or opt out with `-- @policy-optout: %s (reason)`", p.Name)
 			}
 			if vr.inheritance() {
+				if !inherits {
+					d = mergeRead(d, vr, name, what, p.Name)
+				}
 				diags = append(diags, d)
 				continue
 			}
@@ -425,6 +428,24 @@ type viewRead struct {
 // inheritance reports whether the refusal is one of the inheritance
 // kinds.
 func (v viewRead) inheritance() bool { return v.child || v.parent || v.shared || v.unrecorded }
+
+// mergeRead words the refusal d for a dialect whose tables share rows
+// through MERGE tables (MySQL) instead of inheritance: the snapshot
+// records a member as inheriting from the MERGE table. name returns the
+// designated table's rows, and what is how the query reaches it.
+func mergeRead(d diagnostics.Diagnostic, vr viewRead, name, what, pol string) diagnostics.Diagnostic {
+	why := ""
+	switch {
+	case vr.child:
+		why = fmt.Sprintf("policy-designated MERGE table %q returns the rows of its member %q", vr.table, name)
+	case vr.parent:
+		why = fmt.Sprintf("the MERGE table %q returns the rows of its member, policy-designated table %q", name, vr.table)
+	default:
+		why = fmt.Sprintf("the MERGE tables %q and %q (policy-designated) share the member %q", name, vr.table, vr.via)
+	}
+	d.Message = fmt.Sprintf("query reads %s, and %s: policy %q cannot scope those rows there", what, why, pol)
+	return d.WithHint("read %q instead, add %q to the policy's `tables:`, or opt out with `-- @policy-optout: %s (reason)`", vr.table, vr.view, pol)
+}
 
 // CatalogRelations is what the catalog check reads of one snapshot,
 // computed once: the inheritance closure in both directions and the
