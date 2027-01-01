@@ -225,7 +225,8 @@ const erWrongMRGTable = 1168
 // stores nothing: it returns, and writes, the rows of the tables in its
 // UNION list, as a PostgreSQL parent returns its children's rows, so each
 // member is recorded as inheriting from it (cache.Catalog.Inherits). Only
-// SHOW CREATE TABLE prints the list.
+// SHOW CREATE TABLE prints the list. It also prints the columns that
+// information_schema hides from the account (cache.Table.ColumnsHidden).
 func (o *Oracle) mergeMembers(cat *cache.Catalog, schema string) error {
 	res, err := o.conn.Execute(mergeTablesQuery)
 	if err != nil {
@@ -250,9 +251,12 @@ func (o *Oracle) mergeMembers(cat *cache.Catalog, schema string) error {
 		if err != nil {
 			return fmt.Errorf("read the members of MERGE table %q: %w", name, toOracleError(err))
 		}
-		members, err := mergeUnion(ddl, schema)
+		columns, members, err := mergeUnion(ddl, schema)
 		if err != nil {
 			return fmt.Errorf("read the members of MERGE table %q: %w", name, err)
+		}
+		if t := cat.LookupQualified(schema, name); t != nil {
+			t.ColumnsHidden = len(t.Cols) != columns
 		}
 		for _, m := range members {
 			direct[m] = append(direct[m], cache.RelName{Schema: schema, Name: name})
@@ -274,32 +278,37 @@ func (o *Oracle) showCreateTable(name string) (string, error) {
 	return strings.Clone(ddl), err
 }
 
-// mergeUnion returns the tables of the UNION option in a MERGE table's
-// SHOW CREATE TABLE text. The table options follow the parenthesis that
-// closes the column list; the text is read by tokens, because a name can
-// hold a line break or a parenthesis. An unqualified member belongs to
-// schema. A text without a closed column list, and anything else after
-// UNION than the printed form, is an error: a member that is not recorded
-// would be read unscoped.
-func mergeUnion(ddl, schema string) ([]cache.RelName, error) {
+// keyWords start the entries of a column list that are no columns. All of
+// them are reserved: the server quotes a column of such a name.
+var keyWords = []string{"PRIMARY", "UNIQUE", "KEY", "INDEX", "FULLTEXT", "SPATIAL", "CONSTRAINT", "CHECK", "FOREIGN"}
+
+// mergeUnion returns the number of columns in a MERGE table's SHOW CREATE
+// TABLE text and the tables of its UNION option. The table options follow
+// the parenthesis that closes the column list; the text is read by tokens,
+// because a name can hold a line break or a parenthesis. An unqualified
+// member belongs to schema. A text without a closed column list, and
+// anything else after UNION than the printed form, is an error: a member
+// that is not recorded would be read unscoped.
+func mergeUnion(ddl, schema string) (int, []cache.RelName, error) {
 	src, prof := []byte(ddl), Profile{}
 	var toks []string // of the table options
 	union := -1
 	depth, options := 0, false
+	columns, item := 0, false // item: the next token starts an entry of the list
 	for pos := 0; ; {
 		if !options && strings.HasPrefix(ddl[pos:], "/*!") {
 			// The lexer refuses executable comments. In the column list the
 			// server prints only attributes in them (`/*!80000 INVISIBLE */`).
 			n := strings.Index(ddl[pos:], "*/")
 			if n < 0 {
-				return nil, fmt.Errorf("unterminated comment in %q", ddl)
+				return columns, nil, fmt.Errorf("unterminated comment in %q", ddl)
 			}
 			pos += n + len("*/")
 			continue
 		}
 		tok, err := prof.NextToken(src, pos)
 		if err != nil {
-			return nil, fmt.Errorf("SHOW CREATE TABLE text %q: %w", ddl, err)
+			return columns, nil, fmt.Errorf("SHOW CREATE TABLE text %q: %w", ddl, err)
 		}
 		if tok.Kind == dialect.KindEOF {
 			break
@@ -310,9 +319,18 @@ func mergeUnion(ddl, schema string) ([]cache.RelName, error) {
 			switch tok.Kind {
 			case dialect.KindLParen:
 				depth++
+				item = depth == 1
 			case dialect.KindRParen:
 				depth--
 				options = depth == 0
+			case dialect.KindComma:
+				item = depth == 1
+			case dialect.KindWhitespace:
+			default:
+				if item && (tok.Kind != dialect.KindIdent || !slices.Contains(keyWords, dialect.ASCIIUpper(text))) {
+					columns++
+				}
+				item = false
 			}
 			continue
 		}
@@ -330,10 +348,10 @@ func mergeUnion(ddl, schema string) ([]cache.RelName, error) {
 		toks = append(toks, text)
 	}
 	if !options {
-		return nil, fmt.Errorf("no closed column list in %q", ddl)
+		return columns, nil, fmt.Errorf("no closed column list in %q", ddl)
 	}
 	if union < 0 {
-		return nil, nil // no member
+		return columns, nil, nil // no member
 	}
 	bad := fmt.Errorf("unexpected UNION option in %q", ddl)
 	rest := toks[union+1:]
@@ -346,19 +364,19 @@ func mergeUnion(ddl, schema string) ([]cache.RelName, error) {
 		return t
 	}
 	if next() != "=" || next() != "(" {
-		return nil, bad
+		return columns, nil, bad
 	}
 	var out []cache.RelName
 	for {
 		name, ok := strings.CutPrefix(next(), "`")
 		if !ok {
-			return nil, bad
+			return columns, nil, bad
 		}
 		m := cache.RelName{Schema: schema, Name: name}
 		sep := next()
 		if sep == "." {
 			if m.Name, ok = strings.CutPrefix(next(), "`"); !ok {
-				return nil, bad
+				return columns, nil, bad
 			}
 			m.Schema, sep = name, next()
 		}
@@ -366,9 +384,9 @@ func mergeUnion(ddl, schema string) ([]cache.RelName, error) {
 		switch sep {
 		case ",":
 		case ")":
-			return out, nil
+			return columns, out, nil
 		default:
-			return nil, bad
+			return columns, nil, bad
 		}
 	}
 }

@@ -9,6 +9,27 @@ import (
 	"github.com/moznion/go-sqletch/internal/cache"
 )
 
+// The column list of the text holds every column, also those
+// information_schema hides from the account; keys and constraints are none.
+func TestMergeUnion_CountsColumns(t *testing.T) {
+	for _, tc := range []struct {
+		name, list string
+		want       int
+	}{
+		{"one", "`a` int", 1},
+		{"commas inside a column", "`a` decimal(10,2) DEFAULT '1,2',\n  `b` enum('x','y'),\n  `c` int DEFAULT (greatest(1,2))", 3},
+		{"keys", "`a` int,\n  `b` int,\n  PRIMARY KEY (`a`,`b`),\n  UNIQUE KEY `u` (`a`),\n  KEY `k` (`a`,`b`),\n  FULLTEXT KEY `f` (`a`),\n  SPATIAL KEY `s` (`b`),\n  CONSTRAINT `c` CHECK ((`a` > 0))", 2},
+		{"invisible", "`a` int,\n  `b` int /*!80023 INVISIBLE */", 2},
+		{"bare names", "a int,\n  keyed int,\n  key k (a)", 2},
+		{"names of keywords", "`key` int,\n  `primary` int", 2},
+	} {
+		n, _, err := mergeUnion("CREATE TABLE `m` (\n  "+tc.list+"\n) ENGINE=MRG_MyISAM UNION=(`a`)", "app")
+		if err != nil || n != tc.want {
+			t.Errorf("%s: %d columns, %v; want %d", tc.name, n, err, tc.want)
+		}
+	}
+}
+
 // mergeUnion reads the UNION list of a MERGE table from the text SHOW
 // CREATE TABLE prints, and refuses a text it cannot read whole.
 func TestMergeUnion(t *testing.T) {
@@ -38,7 +59,7 @@ func TestMergeUnion(t *testing.T) {
 		{name: "not a name", ddl: head + " UNION=(`a`,1)", err: true},
 		{name: "unterminated", ddl: head + " UNION=(`a", err: true},
 	} {
-		got, err := mergeUnion(tc.ddl, "app")
+		_, got, err := mergeUnion(tc.ddl, "app")
 		if (err != nil) != tc.err || !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s: got %v, %v; want %v, error %v", tc.name, got, err, tc.want, tc.err)
 		}

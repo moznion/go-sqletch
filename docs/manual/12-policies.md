@@ -366,9 +366,11 @@ MySQL matches the columns of a MERGE table to its members' by position, not
 by name. A condition on `tenant_id` of the MERGE table tests whatever column
 a member has at that position. Listing the MERGE table therefore helps only
 if it declares the columns of every member under the same names and in the
-same order, and all members are in the same database. Otherwise sqletch
-refuses the query (`SQLETCH134`), also through a view that the policy lists:
-align the column lists, read the members, or opt out. With
+same order, all members are in the same database, and the account in
+`database.dsn` has a right on every column of them. Otherwise sqletch refuses
+the query (`SQLETCH134`), also through a view that the policy lists: align
+the column lists, grant the account `SELECT` on the tables, read the members,
+or opt out. With
 `database.oracle: native`, sqletch refuses the MERGE table in the schema
 file (`SQLETCH215`).
 

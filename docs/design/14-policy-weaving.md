@@ -1348,9 +1348,14 @@ the same names in the same order (`policy.mergeColumns`). Names are compared
 as the server does (`dialect.ColumnFold`). The whole list counts, not the
 columns of the predicate alone: the predicate is SQL text, and a view can
 give a column another name. What the snapshot does not show is refused too:
-a member of another database, a column the account has no right on (the
-positions then have a gap), and a designated view of unknown reads in a
-schema with such a MERGE table. A query on a member is not affected.
+a member of another database, a column the account has no right on, and a
+designated view of unknown reads in a schema with such a MERGE table. A
+hidden column leaves a gap in the positions, or, at the end of the list, a
+visible list shorter than the one `SHOW CREATE TABLE` prints for the MERGE
+table (`cache.Table.ColumnsHidden`). The server opens no MERGE table whose
+member has another number of columns, so a complete list of the MERGE table
+and one of the same length for the member are both complete. A query on a
+member is not affected.
 
 Nullability does not read this record. MySQL opens no MERGE table with a
 member that allows NULL in a column the MERGE table declares `NOT NULL`,
@@ -1361,8 +1366,8 @@ The native catalog builder refuses such a table in the schema files
 no `UNION` or `CONNECTION` option.
 
 Pinned by `merge_table_test.go`, `enforce_merge_test.go` and, on a real
-server, `TestMySQLPolicyMergeTableCLI` and
-`TestMySQLPolicyMergeTableColumns`. The relation model (testing.md §7.5)
+server, `TestMySQLPolicyMergeTableCLI`, `TestMySQLPolicyMergeTableColumns`
+and `TestMySQLMergeTableHiddenColumns`. The relation model (testing.md §7.5)
 draws the order of the columns too.
 
 ## 12. Mandatory acknowledgment (`require_annotation`)

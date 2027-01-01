@@ -150,6 +150,14 @@ func TestEnforceMergeTables_ColumnPositions(t *testing.T) {
 				table(cat, n).Cols = []cache.Column{c[0], {Name: "tenant_id", Att: 3}}
 			}
 		}, read, all, `member "orders"`},
+		// The visible columns agree, and have no gap: only the record says
+		// that more follow.
+		{"hidden trailing columns", func(cat *cache.Catalog) {
+			for _, n := range []string{"orders", "orders_2026", "all_orders"} {
+				table(cat, n).Cols = table(cat, n).Cols[:1]
+			}
+			table(cat, "all_orders").ColumnsHidden = true
+		}, view, all, `may not see every column of "all_orders"`},
 		{"no columns", func(cat *cache.Catalog) { table(cat, "orders").Cols, table(cat, "all_orders").Cols = nil, nil }, read, all, `member "orders"`},
 		{"member outside the snapshot", func(cat *cache.Catalog) {
 			cat.Tables = slices.DeleteFunc(cat.Tables, func(t cache.Table) bool { return t.Name == "orders" })

@@ -43,6 +43,11 @@ func memberColumns(fold func(string) string, mName, tName cache.RelName, m, t *c
 	if m == nil {
 		return "it is not in the schema snapshot"
 	}
+	// The server opens no MERGE table whose member has another number of
+	// columns: with none hidden here, equal lengths show all of t's too.
+	if m.ColumnsHidden {
+		return fmt.Sprintf("the snapshot account may not see every column of %q", mName.Name)
+	}
 	for i := range max(len(m.Cols), len(t.Cols), 1) {
 		// The snapshot leaves out a column the account has no right on.
 		if i >= len(m.Cols) || i >= len(t.Cols) || int(m.Cols[i].Att) != i+1 || int(t.Cols[i].Att) != i+1 {
