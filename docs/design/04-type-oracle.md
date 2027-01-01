@@ -96,6 +96,9 @@ ones with the schema name `temp`). SQLite reports `CREATE TRIGGER temp.x
 ON t` as a trigger of `main`, and with `PRAGMA writable_schema` an
 `INSERT INTO sqlite_temp_schema` creates a view without any create
 action, so `sqlite_temp_master` must also be empty after each statement.
+The check reads it only when `PRAGMA database_list` shows the temp
+database as open: the read would open it, and SQLite then refuses
+`PRAGMA temp_store` inside a transaction.
 `ALTER TABLE` cannot move a relation to another schema.
 
 A `file:` DSN's `_pragma` parameters are repo SQL too, and the driver

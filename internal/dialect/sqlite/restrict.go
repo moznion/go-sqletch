@@ -136,7 +136,14 @@ func createsTemp(action sqlite3.AuthorizerActionCode, schema string) bool {
 // leftInTemp returns a refusal when the temp schema holds anything: what
 // createsTemp does not recognize, such as `CREATE TRIGGER temp.x ON t`,
 // which SQLite reports as a trigger of main.
+//
+// Reading sqlite_temp_master opens the temp database, and SQLite then
+// refuses to change the temporary storage inside a transaction. Nothing
+// is in temp before it is open, so the check reads it only then.
 func (g *Guard) leftInTemp() error {
+	if open, err := g.tempOpen(); err != nil || !open {
+		return err
+	}
 	stmt, _, err := g.conn.Prepare("SELECT name FROM sqlite_temp_master LIMIT 1")
 	if err != nil {
 		return fmt.Errorf("read the temp schema: %w", err)
@@ -146,6 +153,22 @@ func (g *Guard) leftInTemp() error {
 		return &FileAccessError{Action: tempAction, Target: stmt.ColumnText(0), Temp: true}
 	}
 	return stmt.Err()
+}
+
+// tempOpen reports whether the connection has opened its temp database:
+// PRAGMA database_list leaves out one that is not open.
+func (g *Guard) tempOpen() (bool, error) {
+	stmt, _, err := g.conn.Prepare("PRAGMA database_list")
+	if err != nil {
+		return false, fmt.Errorf("list the open databases: %w", err)
+	}
+	defer func() { _ = stmt.Close() }()
+	for stmt.Step() {
+		if stmt.ColumnText(1) == "temp" {
+			return true, nil
+		}
+	}
+	return false, stmt.Err()
 }
 
 // reset forgets any refusal recorded by an earlier statement.

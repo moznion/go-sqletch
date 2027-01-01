@@ -123,6 +123,31 @@ func TestGuardExec_TempThroughWritableSchema(t *testing.T) {
 	}
 }
 
+// The check must not open the temp database itself: SQLite refuses to
+// change the temporary storage inside a transaction once it is open.
+func TestGuardExec_TempCheckOpensNothing(t *testing.T) {
+	const script = `CREATE TABLE m (a INTEGER);
+BEGIN;
+CREATE TABLE n (a INTEGER);
+PRAGMA temp_store = MEMORY;
+COMMIT;
+PRAGMA temp_store = FILE;
+`
+	if err := tempGuard(t).conn.Exec(script); err != nil {
+		t.Fatalf("the engine refuses the script: %v", err)
+	}
+	g := tempGuard(t)
+	if err := g.Exec(script); err != nil {
+		t.Errorf("got %v", err)
+	}
+	// Opened by the script itself, the temp database is still checked.
+	const open = "SELECT count(*) FROM sqlite_temp_master;\n"
+	r, ok := g.Exec(open + "CREATE TRIGGER temp.x AFTER INSERT ON m BEGIN SELECT 1; END;").(*FileAccessError)
+	if !ok || !r.Temp || r.Pos != len(open) {
+		t.Errorf("got %+v, want the refusal of the trigger", r)
+	}
+}
+
 // Outside a schema script the restriction is about files alone.
 func TestRestrict_TempAllowedOutsideScripts(t *testing.T) {
 	g := tempGuard(t)
