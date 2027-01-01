@@ -757,6 +757,11 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 		// files on disk: after an error in any target the findings are
 		// dropped, the error being what the author has to fix first.
 		res.Diags = append(res.Diags, stale...)
+		left, err := leftoverPackages(cfg, resolution.Targets, diagnostics.Error)
+		if err != nil {
+			return nil, err
+		}
+		res.Diags = append(res.Diags, left...)
 		return res, nil
 	}
 	// The committed tree is now exactly the live set: every entry this
@@ -777,6 +782,11 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 		return nil, err
 	}
 	res.Diags = append(res.Diags, explainDiags...)
+	left, err := leftoverPackages(cfg, resolution.Targets, diagnostics.Warning)
+	if err != nil {
+		return nil, err
+	}
+	res.Diags = append(res.Diags, left...)
 	return res, nil
 }
 

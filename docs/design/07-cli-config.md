@@ -247,6 +247,7 @@ the hint ``run `sqletch generate` ``:
 | different bytes | present | `SQLETCH323` (out of date) |
 | absent | present | `SQLETCH323` (missing) |
 | a `*.gen.go` file | absent | `SQLETCH323` (left over) |
+| a generated file in a directory of no target | — | `SQLETCH323` (left over, see below) |
 | any other file, any directory | absent | nothing |
 
 Rules:
@@ -264,8 +265,8 @@ Rules:
   `querier.gen.go`, `enums.gen.go`, `policy.gen.go` and whatever else
   codegen emits. The derived trees under `.sqletch/explain` and
   `.sqletch/expanded` are not compared: they are not committed.
-- **Leftovers follow the sweep.** A `*.gen.go` file is left over
-  exactly where `generate` would remove it.
+- **Leftovers follow the sweep.** In a target's directory, a `*.gen.go`
+  file is left over exactly where `generate` would remove it.
 - **Missing counts.** A project that has never run `generate` has
   every file missing and fails.
 - **After everything else.** The comparison is reported only when the
@@ -274,6 +275,38 @@ Rules:
 - **Read-only and offline.** It reads files and nothing else; a run
   whose cache lookups all hit still opens no database.
 - The language server does not run it.
+
+**Packages of no target.** A target that is removed, moved, or matches no
+template any more leaves its package behind. The package compiles on with
+the SQL of its last run, without a policy added later. `check` reports
+each of its files as a `SQLETCH323` error. `generate` reports the same
+as a warning and deletes nothing: it removes files in the directories of
+its current targets only.
+
+No list of former outputs is kept. `cli.leftoverPackages` walks the
+project directory for `*.gen.go` files whose first line is sqletch's
+header and whose directory no current target writes into.
+
+- **Several configs.** A `*.yaml` or `*.yml` file found on the walk whose
+  top level has the keys `dialect` and `targets` is another sqletch config
+  (`config.IsConfig`). Its targets are resolved, and their directories are
+  not left over. When such a config cannot be loaded or resolved, or a
+  YAML file cannot be read, the run warns at that file and reports no
+  package of no target. The other configs are read only when there is a
+  file in question.
+- **Not searched:** hidden directories, `vendor`, `node_modules`,
+  `testdata`, the cache directory, directories with a `go.mod` or a
+  `sqletch.yaml` of their own, anything behind a symlink, and what the
+  user has no permission to read.
+- **Bounds.** A YAML file larger than a config may be (256 KiB) is no
+  config. Above 200,000 files and directories the search stops with a
+  warning. All reads go through an `os.Root` of the project directory,
+  except that another config is loaded like the run's own.
+- **Not found:** leftovers in the places above, and files whose name or
+  first line was changed.
+- **Found by mistake:** the output of a config that the walk does not
+  see. That is a config above the project directory that writes into it, or
+  one whose name does not end in `.yaml` or `.yml`.
 
 The **verification rendering set** every check builds up front (the
 maximal rendering plus one per additional `@choose` ordinal, per

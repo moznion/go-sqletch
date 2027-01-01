@@ -529,9 +529,11 @@ project through edits and compares every state with a fresh project.
   start and after each edit, and which of these states a run refuses
   (`TestWarmCold_FixedTrajectories`), so a seed cannot come to mean
   another trajectory.
-- **Not compared**: the generated files of an accepted state without
-  any query. A target that matches no file is not tracked (design 19
-  §5), so its earlier package stays until a query returns.
+- **Packages of no target are the one difference**: an accepted state
+  without any query leaves the earlier package in place (design 07
+  §2.1). `generate` must warn about exactly the files that were there and
+  change none, and `check` must report the same files as errors. In every
+  other state such a report is a failure.
 
 One run of a trajectory is about ten `generate` runs, so the target runs
 nightly only; `TestWarmCold_FixedTrajectories` and

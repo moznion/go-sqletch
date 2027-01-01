@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -409,6 +410,21 @@ func checkWarmCold(t *testing.T, data []byte) wcOutcome {
 		want := runState(t, cold, ModeGenerate)
 		out.states++
 
+		// The one thing only an edited project can report: the package of a
+		// target that matches no file any more (design 07 §2.1). generate
+		// names exactly the files it found, and keeps them.
+		var left []string
+		left, got.diags = splitLeftovers(t, got.diags, diagnostics.Warning)
+		var wantLeft []string
+		if want.queries == 0 && !want.errors {
+			wantLeft = slices.Sorted(maps.Keys(before))
+			if d := diffTrees(got.gen, before); d != "" {
+				t.Fatalf("generate changed the package of no target:\n%s\n%s", d, where)
+			}
+		}
+		if !slices.Equal(left, wantLeft) {
+			t.Fatalf("reported as left over: %q, want %q\n%s", left, wantLeft, where)
+		}
 		if !slices.Equal(got.diags, want.diags) {
 			t.Fatalf("the edited project reports\n%s\na fresh project with the same files reports\n%s\n%s",
 				strings.Join(got.diags, "\n"), strings.Join(want.diags, "\n"), where)
@@ -438,9 +454,9 @@ func checkWarmCold(t *testing.T, data []byte) wcOutcome {
 			prevRefused = true
 			continue
 		}
-		// A target that matches no file any more is not tracked
-		// (design 19 §5): its earlier package stays until a query
-		// returns. Every other state is compared file by file.
+		// The package of a target that matches no file any more stays
+		// until a query returns (design 19 §5). Every other state is
+		// compared file by file.
 		if want.queries == 0 {
 			out.emptied++
 		} else if d := diffTrees(got.gen, want.gen); d != "" {
@@ -460,6 +476,14 @@ func checkWarmCold(t *testing.T, data []byte) wcOutcome {
 		// second generate report the same and change nothing.
 		for _, mode := range []Mode{ModeCheck, ModeGenerate, ModeCheck} {
 			again := runState(t, warm, mode)
+			severity := diagnostics.Warning
+			if mode == ModeCheck {
+				severity = diagnostics.Error
+			}
+			left, again.diags = splitLeftovers(t, again.diags, severity)
+			if !slices.Equal(left, wantLeft) {
+				t.Fatalf("a repeated run (mode %d) reports as left over: %q, want %q\n%s", mode, left, wantLeft, where)
+			}
 			if !slices.Equal(again.diags, want.diags) {
 				t.Fatalf("a repeated run (mode %d) reports\n%s\nthe first run reported\n%s\n%s",
 					mode, strings.Join(again.diags, "\n"), strings.Join(want.diags, "\n"), where)
@@ -475,6 +499,24 @@ func checkWarmCold(t *testing.T, data []byte) wcOutcome {
 		}
 	}
 	return out
+}
+
+// splitLeftovers takes the SQLETCH323 of files below gen, which must have
+// the given severity, out of a run's diagnostics and returns these files
+// relative to gen, sorted.
+func splitLeftovers(t *testing.T, diags []string, severity diagnostics.Severity) (files, rest []string) {
+	t.Helper()
+	prefix := fmt.Sprintf("%s|%d|<dir>/gen/", diagnostics.CodeGeneratedStale, severity)
+	for _, d := range diags {
+		if after, ok := strings.CutPrefix(d, prefix); ok && strings.Contains(d, "no target of a sqletch config") {
+			file, _, _ := strings.Cut(after, ":")
+			files = append(files, file)
+			continue
+		}
+		rest = append(rest, d)
+	}
+	slices.Sort(files)
+	return files, rest
 }
 
 func warmColdCorpus(n int) [][]byte {

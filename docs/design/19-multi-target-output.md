@@ -208,10 +208,11 @@ after writing a target, any `*.gen.go` in its directory that this run
 did not write is removed — a deleted query no longer leaves a stale
 method compiled into the package. Only `*.gen.go` is ever removed,
 never a hand-written file, never a directory, and never outside the
-project, where no target can write. `check` never deletes. Targets that
-vanish entirely (a captured directory removed) are not tracked — with
-the `path: $1/gen` idiom the generated directory is inside the captured
-directory and disappears with it.
+project, where no target can write. `check` never deletes. The directory
+of a target that vanished is not swept: `check` reports its generated
+files as `SQLETCH323` errors, `generate` as warnings (design 07 §2.1).
+With the `path: $1/gen` idiom the generated directory is inside the
+captured directory and disappears with it.
 
 ## 6. LSP
 

@@ -266,7 +266,9 @@ applies to all of them and says so (SQLETCH317).
 target's directory that the run did not write, so a deleted or renamed
 query leaves nothing behind. Only `*.gen.go` is removed — hand-written
 neighbours and subdirectories are untouched. `check` never deletes
-anything.
+anything. When you remove or move a target, delete its old directory
+yourself: `generate` warns about it and `check` fails (SQLETCH323, see
+[generated code must be current](06-cli.md#generated-code-must-be-current)).
 
 **Derived output** (`.sqletch/explain/`, `.sqletch/expanded/`) is
 namespaced by target path, so two packages' same-named queries cannot
