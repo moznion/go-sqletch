@@ -127,3 +127,72 @@ func TestPolicy_SQLiteTableFunctionNeighboursAccepted(t *testing.T) {
 		})
 	}
 }
+
+// A policy predicate may not read another relation, and SQLite's function
+// form reads a virtual table. Each refused predicate lets tenant 2's
+// document decide which drafts tenant 1 gets; the functions of the engine
+// stay usable until a relation of the schema takes their name (SQLite then
+// reads the relation).
+func TestPolicy_SQLitePredicateTableFunctions(t *testing.T) {
+	const jsonEach = "CREATE VIRTUAL TABLE json_each USING fts5(value);\n"
+	for _, tc := range []struct {
+		name, predicate, schema string
+		refused                 bool
+	}{
+		{name: "virtual table", predicate: "EXISTS (SELECT 1 FROM docs(:tenant_id) AS d WHERE d.tenant_id = 't2')", refused: true},
+		{name: "virtual table, qualified", predicate: "EXISTS (SELECT 1 FROM main.docs(:tenant_id) AS d WHERE d.tenant_id = 't2')", refused: true},
+		{name: "virtual table as an operand", predicate: "('t2', :tenant_id) IN docs(:tenant_id)", refused: true},
+		{name: "virtual table beside a function", predicate: "EXISTS (SELECT 1 FROM json_each('[1]') AS j, docs(:tenant_id) AS d WHERE d.tenant_id = 't2')", refused: true},
+		{name: "json_each", predicate: "{}.tenant_ref IN (SELECT j.value FROM json_each(:tenant_id) AS j)"},
+		{name: "json_each in capitals", predicate: "{}.tenant_ref IN (SELECT j.value FROM JSON_EACH(:tenant_id) AS j)"},
+		{name: "json_each of the schema", predicate: "{}.tenant_ref IN (SELECT j.value FROM JSON_EACH(:tenant_id) AS j)", schema: jsonEach, refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sql := "SELECT r.id FROM drafts AS r WHERE (" + strings.ReplaceAll(tc.predicate, "{}", "r") + ")"
+			if tc.refused && tc.schema == "" && slices.Equal(fts5Rows(t, sql, true), fts5Rows(t, sql, false)) {
+				t.Fatalf("tenant 2's document does not change the answer: the case shows nothing\n%s", sql)
+			}
+			files := fts5Project(t, "drafts", "-- name: Drafts :many\nSELECT r.id FROM drafts AS r LIMIT 10;\n")
+			files["sqletch.yaml"] = strings.Replace(files["sqletch.yaml"], "{}.tenant_id = :tenant_id", tc.predicate, 1)
+			files["db/schema.sql"] += tc.schema
+			cfg := writeOfflineProject(t, files)
+			judge := func(who string, diags []diagnostics.Diagnostic) {
+				t.Helper()
+				n := 0
+				for _, d := range diags {
+					if d.Code == diagnostics.CodePolicyInvalid && d.Span.File == cfg.Path {
+						n++
+					} else if diagnostics.HasErrors([]diagnostics.Diagnostic{d}) {
+						t.Errorf("%s: unexpected %+v", who, d)
+					}
+				}
+				if want := map[bool]int{true: 1}[tc.refused]; n != want {
+					t.Errorf("%s: %d SQLETCH303, want %d: %+v", who, n, want, diags)
+				}
+			}
+			for _, mode := range []Mode{ModeGenerate, ModeCheck} {
+				res, err := Run(context.Background(), cfg, mode, RunOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var diags []diagnostics.Diagnostic
+				for _, d := range res.Diags {
+					// The refused generate wrote no code.
+					if !tc.refused || d.Code != diagnostics.CodeGeneratedStale {
+						diags = append(diags, d)
+					}
+				}
+				judge(map[Mode]string{ModeGenerate: "generate", ModeCheck: "check"}[mode], diags)
+			}
+			ws, err := NewOfflineChecker(cfg).Check(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var all []diagnostics.Diagnostic
+			for _, ds := range ws.Diags {
+				all = append(all, ds...)
+			}
+			judge("language server", all)
+		})
+	}
+}

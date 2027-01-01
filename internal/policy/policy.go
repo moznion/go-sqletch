@@ -266,9 +266,52 @@ func validatePredicate(profile dialect.LexerProfile, fe dialect.Frontend, p *Pol
 	// so that read would ship completely unscoped. Parse the wrapped
 	// predicate and reject if it introduces ANY relation (audit-12 M9). A
 	// FROM-less scalar subquery introduces no relation and stays valid.
-	if tree, perr := fe.Parse("SELECT 1 WHERE (" + rewritten + "\n)"); perr == nil {
-		if names := relationNames(tree); len(names) > 0 {
-			bad("%s: predicate may reference only the designated relation (via {}) and its own parameters, but it reads relation %q", id, names[0])
+	tree, err := parsePredicate(fe, rewritten)
+	if err != nil {
+		bad("%s: cannot tell which relations the predicate reads: %s", id, probeMsg(err))
+		return diags
+	}
+	if names := relationNames(profile, tree); len(names) > 0 {
+		bad("%s: predicate may reference only the designated relation (via {}) and its own parameters, but it reads relation %q", id, names[0])
+	}
+	return diags
+}
+
+// parsePredicate parses a predicate whose placeholder and parameters are
+// already rewritten, in a FROM-less SELECT.
+func parsePredicate(fe dialect.Frontend, rewritten string) (dialect.Tree, error) {
+	return fe.Parse("SELECT 1 WHERE (" + rewritten + "\n)")
+}
+
+// ShadowedTableFunctions reports the policies whose predicate calls a
+// table-valued function of the engine (dialect.TableFunctions) by a name
+// that a relation of the snapshot carries: the engine then reads that
+// relation, which Validate, without a catalog, took for the function. Like
+// UnknownDesignations it judges the policy set once per run, and a nil rel
+// reports nothing.
+func ShadowedTableFunctions(profile dialect.LexerProfile, fe dialect.Frontend, pols []Policy, rel *CatalogRelations, configPath string) []diagnostics.Diagnostic {
+	if rel == nil {
+		return nil
+	}
+	may, _ := dialect.RelationFolds(profile)
+	var diags []diagnostics.Diagnostic
+	for i := range pols {
+		p := &pols[i]
+		tree, err := parsePredicate(fe, rewriteParams(profile, strings.ReplaceAll(p.Predicate, Placeholder, "sqletch_probe_t")))
+		if err != nil {
+			continue // Validate reported it
+		}
+		for _, tr := range tree.DeepTables() {
+			if !tr.Call {
+				continue
+			}
+			rel.read()
+			if len(rel.named[may(tr.Name)]) > 0 {
+				diags = append(diags, diagnostics.Errorf(diagnostics.CodePolicyInvalid, diagnostics.Span{File: configPath},
+					"%s: predicate calls the table-valued function %q, but the schema has a relation of that name, and the engine reads the relation: a predicate may reference only the designated relation (via {}) and its own parameters", p.Name, tr.Name).
+					WithHint("rename the relation %q, or write the predicate without the function", tr.Name))
+				break
+			}
 		}
 	}
 	return diags
@@ -276,15 +319,16 @@ func validatePredicate(profile dialect.LexerProfile, fe dialect.Frontend, p *Pol
 
 // relationNames returns the sorted, de-duplicated base-table names the
 // tree references anywhere (subqueries included). A name in function form
-// (dialect.TableRef.Call) is left out: a predicate may use a table-valued
-// function (`IN (SELECT value FROM json_each(:ids))`). The predicate is
+// (dialect.TableRef.Call) is left out when it is one of the engine's own
+// table-valued functions (`IN (SELECT value FROM json_each(:ids))`); any
+// other can be a virtual table's. The predicate is
 // wrapped in a FROM-less SELECT, so any name here comes from a subquery
 // the predicate introduced.
-func relationNames(tree dialect.Tree) []string {
+func relationNames(profile dialect.LexerProfile, tree dialect.Tree) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, tr := range tree.DeepTables() {
-		if tr.Name == "" || tr.Call || seen[tr.Name] {
+		if tr.Name == "" || seen[tr.Name] || tr.Call && tr.Schema == "" && dialect.IsTableFunction(profile, tr.Name) {
 			continue
 		}
 		seen[tr.Name] = true

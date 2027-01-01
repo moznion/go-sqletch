@@ -1303,8 +1303,14 @@ catalog has a relation of that name. SQLite catalogs with views state
 version 2 of that record; version 1 has no name in function form.
 
 The policy predicate itself may call a table-valued function
-(`{}.tenant_id IN (SELECT j.value FROM json_each(:ids) AS j)`): the check
-that a predicate reads no other relation leaves `Call` names out.
+(`{}.tenant_id IN (SELECT j.value FROM json_each(:ids) AS j)`). Only the
+engine's own functions that read no relation are accepted
+(`dialect.TableFunctions`: `json_each`, `json_tree`, `jsonb_each`,
+`jsonb_tree`, `generate_series`, without a schema name). Any other name in
+function form can be a virtual table's and is `SQLETCH303`. SQLite reads
+a relation of the schema before a function of the same name, so the run
+compares the called names with the snapshot too
+(`policy.ShadowedTableFunctions`, `SQLETCH303`).
 
 Pinned by `policy_fts5_test.go` (executed on the bundled engine) and
 `tvf_source_test.go`.

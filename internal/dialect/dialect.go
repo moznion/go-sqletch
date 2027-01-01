@@ -180,6 +180,23 @@ func ASCIILower(s string) string {
 	return s
 }
 
+// TableFunctions is implemented by lexer profiles whose dialect writes a
+// read of a table and a call of a table-valued function alike
+// (dialect.TableRef.Call). TableFunction reports whether name, as written,
+// is one of the engine's own functions that return rows made from their
+// arguments alone. A relation of the schema can still carry the name, and
+// the engine then reads the relation.
+type TableFunctions interface {
+	TableFunction(name string) bool
+}
+
+// IsTableFunction reports whether name is such a function of profile's
+// dialect; false for a dialect that implements no TableFunctions.
+func IsTableFunction(profile LexerProfile, name string) bool {
+	p, ok := profile.(TableFunctions)
+	return ok && p.TableFunction(name)
+}
+
 // PipesOr is implemented by lexer profiles whose dialect parses the `||`
 // operator as logical OR — binding LOOSER than AND — under its default
 // configuration (MySQL: unless sql_mode has PIPES_AS_CONCAT). Clause

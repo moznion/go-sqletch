@@ -543,6 +543,7 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 		}
 		return keys
 	}, cfg.Path)...)
+	res.Diags = append(res.Diags, policy.ShadowedTableFunctions(drv.profile, drv.frontend, pols, rel, cfg.Path)...)
 	for _, cq := range queries {
 		types, d, err := resolvedChecks(drv, cfg.Dialect, pols, cq.q, cq.rs, cq.descs, rel, lintOn)
 		if err != nil {

@@ -59,6 +59,17 @@ func (Profile) TrailingJoinQual() bool { return true }
 // in function form (`FROM docs('x')`); 2 records it.
 func (Profile) ViewReadsVersion() int { return 2 }
 
+// TableFunction lists the table-valued functions of the bundled engine
+// that read no relation (dialect.TableFunctions). Every other name in
+// function form can be a virtual table's.
+func (Profile) TableFunction(name string) bool {
+	switch dialect.ASCIILower(name) {
+	case "json_each", "json_tree", "jsonb_each", "jsonb_tree", "generate_series":
+		return true
+	}
+	return false
+}
+
 // InEmptySQL is the arity-0 @in emission (FALSE even for NULL
 // operands; SQLite allows a FROM-less SELECT with WHERE).
 func (Profile) InEmptySQL() string { return "IN (SELECT NULL WHERE 0)" }
