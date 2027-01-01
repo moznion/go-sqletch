@@ -456,6 +456,9 @@ func TestMergingJoins_PartlyKnownColumns(t *testing.T) {
 		return "-- name: Q :many\n-- @param x: integer\nSELECT docs.id FROM docs\n@if-present(x)\nJOIN " + rel + " AS g ON g.label = :x\n@endif\n" +
 			"JOIN orgs ON orgs.oid = docs.id\nJOIN files USING (tenant_id);\n"
 	}
+	opt2 := func(rel, between string) string {
+		return strings.Replace(opt(rel), "JOIN orgs ON orgs.oid = docs.id", between, 1)
+	}
 	const natural = "NATURAL JOIN files"
 	for _, tt := range []struct {
 		name    string
@@ -474,6 +477,15 @@ func TestMergingJoins_PartlyKnownColumns(t *testing.T) {
 		// relation that has the name is the one compared.
 		{"a table that can have a generated column", opt("tags"), []string{"sqlite"}},
 		{"a view has none", opt("tag_view"), nil},
+		{"a generated column in front of unknown columns", opt2("tags", "CROSS JOIN (SELECT * FROM orgs) AS e"), []string{"sqlite"}},
+		{"a generated column in front of unknown columns, NATURAL", strings.Replace(opt2("tags", "CROSS JOIN (SELECT * FROM orgs) AS e"), "JOIN files USING (tenant_id)", natural, 1), []string{"sqlite"}},
+		{"a view in front of unknown columns", opt2("tag_view", "CROSS JOIN (SELECT * FROM orgs) AS e"), nil},
+		{"unknown columns in front of the optional table", strings.Replace(opt2("tags", ""), "FROM docs", "FROM (SELECT * FROM orgs) AS docs", 1), nil},
+
+		// SQLite renames the second one to "k:1".
+		{"a repeated output name", cte("c AS (SELECT 1 AS k, 2 AS K)", natural), []string{"sqlite"}},
+		{"a repeated name in a list", cte("c (k, k) AS (SELECT 1, 2)", natural), []string{"sqlite"}},
+		{"a repeated output name on the right", cte("c AS (SELECT 1 AS k)", "NATURAL JOIN (SELECT 1 AS q, 2 AS q) AS f"), []string{"sqlite"}},
 		{"a CTE has none", "-- name: Q :many\n-- @param x: integer\nWITH tags AS (SELECT 1 AS label) " + strings.SplitN(opt("tags"), "\n", 3)[2], nil},
 	} {
 		for _, d := range []struct {

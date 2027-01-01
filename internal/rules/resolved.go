@@ -423,19 +423,33 @@ func (res *resolver) outputNames(body dialect.Tree, listed int) map[string]bool 
 	if len(items) == 0 {
 		return nil
 	}
-	names := map[string]bool{}
+	stated := make([]string, 0, len(items))
 	for i, ti := range items {
 		switch {
 		case ti.Star:
 			return nil
 		case i < listed:
 		case ti.Name != "":
-			names[res.colFold(ti.Name)] = true
+			stated = append(stated, ti.Name)
 		case len(ti.Column) > 0:
-			names[res.colFold(ti.Column[len(ti.Column)-1])] = true
+			stated = append(stated, ti.Column[len(ti.Column)-1])
 		default:
 			return nil
 		}
+	}
+	return res.nameSet(stated)
+}
+
+// nameSet returns the column-folded set of the output names a statement
+// states, or nil when SQLite gives one of them another name: it renames a
+// repeated one (`k`, `k:1`). The other engines keep both.
+func (res *resolver) nameSet(stated []string) map[string]bool {
+	names := make(map[string]bool, len(stated))
+	for _, n := range stated {
+		names[res.colFold(n)] = true
+	}
+	if res.mergesFirst && len(names) < len(stated) {
+		return nil
 	}
 	return names
 }
@@ -590,16 +604,15 @@ func (res *resolver) definedNames(derived []dialect.SubRel, ctes []dialect.CTEDe
 		if rel.Renamed || len(rel.ColumnAliases) > 0 || rel.JoinColumnsRenamed {
 			continue
 		}
-		rel.merged.names = map[string]bool{}
+		names := res.nameSet(columns)
 		if len(columns) == 0 || res.partialLists {
-			rel.merged.names = res.outputNames(body, len(columns))
+			rest := res.outputNames(body, len(columns))
+			if rest == nil {
+				continue // and the list may not name them all
+			}
+			maps.Copy(names, rest)
 		}
-		if rel.merged.names == nil {
-			continue // and the list may not name them all
-		}
-		for _, c := range columns {
-			rel.merged.names[res.colFold(c)] = true
-		}
+		rel.merged.names = names
 	}
 }
 
@@ -620,12 +633,12 @@ func (res *resolver) relsAt(idx []int) []*relInfo {
 // known can have it, and does not settle the question for a later one; on
 // PostgreSQL and MySQL a later one that has it settles it for both,
 // because two would be ambiguous. On SQLite, which takes the first, an
-// optional table in front of the relation that has the column can have it
-// too: the catalog lists no generated column.
+// optional table in front of the relation that has the column, or may have
+// it, can have it too: the catalog lists no generated column.
 // must says that some relation has the column: USING names it, and the
 // engine has accepted the statement.
 func (res *resolver) mergedFrom(left []*relInfo, name string, must bool, uncovered func(*relInfo) bool) *relInfo {
-	var optional, unknown, generated *relInfo
+	var optional, unknown, generated, front *relInfo
 	for _, rel := range left {
 		has, known := res.hasColumn(rel, name)
 		switch {
@@ -646,10 +659,14 @@ func (res *resolver) mergedFrom(left []*relInfo, name string, must bool, uncover
 			return generated // an unknown one before it has no such column either
 		case !known:
 			must = false
+			front = generated // nil when the unknown one stands first
 		}
 	}
-	if unknown != nil || !must {
+	if unknown != nil {
 		return unknown
+	}
+	if !must {
+		return front
 	}
 	// The catalog lists the column in no relation (a SQLite generated
 	// column).

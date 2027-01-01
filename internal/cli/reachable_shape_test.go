@@ -444,6 +444,19 @@ var shapeCases = []shapeCase{
 		means: "SELECT d.id FROM sh_docs AS d LEFT JOIN sh_gen AS g ON FALSE JOIN (SELECT zone FROM sh_zones) AS e NATURAL JOIN sh_zones AS z ORDER BY d.id",
 	},
 	{
+		name: "USING a generated column of the optional relation before unknown columns", dialects: []string{"sqlite"}, code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nLEFT JOIN sh_gen AS g ON g.gid = d.id AND g.gid > :org\n@endif\n" +
+			"JOIN (SELECT * FROM sh_zones) AS e\nJOIN sh_zones AS z USING (zone)\nORDER BY d.id",
+		means: "SELECT d.id FROM sh_docs AS d LEFT JOIN sh_gen AS g ON FALSE JOIN (SELECT * FROM sh_zones) AS e JOIN sh_zones AS z USING (zone) ORDER BY d.id",
+	},
+	{
+		// The second k is the column "k:1".
+		name: "NATURAL JOIN over a repeated name of an optional CTE", dialects: []string{"sqlite"}, code: diagnostics.CodeScopeViolation,
+		src: "WITH c AS (SELECT 1 AS k, 2 AS k)\nSELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN c ON c.k = :org\n@endif\n" +
+			"NATURAL JOIN (SELECT 3 AS \"k:1\") AS f\nORDER BY d.id",
+		means: "SELECT id FROM sh_docs WHERE id = 0",
+	},
+	{
 		name: "a USING column of an optional CTE behind its column list", dialects: []string{"postgres"}, code: diagnostics.CodeScopeViolation,
 		src: "WITH c (k) AS (SELECT oid, tenant_id FROM sh_orgs)\nSELECT f.fid FROM sh_docs AS d\n@if-present(org)\nJOIN c ON c.k = d.org_id AND c.k = :org\n@endif\n" +
 			"NATURAL JOIN sh_files AS f\nWHERE d.id = :id\nORDER BY f.fid",
