@@ -275,14 +275,16 @@ func validatePredicate(profile dialect.LexerProfile, fe dialect.Frontend, p *Pol
 }
 
 // relationNames returns the sorted, de-duplicated base-table names the
-// tree references anywhere (subqueries included). The predicate is
+// tree references anywhere (subqueries included). A name in function form
+// (dialect.TableRef.Call) is left out: a predicate may use a table-valued
+// function (`IN (SELECT value FROM json_each(:ids))`). The predicate is
 // wrapped in a FROM-less SELECT, so any name here comes from a subquery
 // the predicate introduced.
 func relationNames(tree dialect.Tree) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, tr := range tree.DeepTables() {
-		if tr.Name == "" || seen[tr.Name] {
+		if tr.Name == "" || tr.Call || seen[tr.Name] {
 			continue
 		}
 		seen[tr.Name] = true

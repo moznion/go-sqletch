@@ -925,11 +925,12 @@ func (w *tableWalker) walkSource(src rsql.Source) {
 		}
 		w.walkSource(v.X)
 	case *rsql.QualifiedTableFunctionName:
-		// The TVF name is not a base table, but its arguments can hide a
-		// designated table (a subquery argument, or a ref through an
-		// outer table). Descend into the arguments so such a table is
-		// counted in DeepTables — where, absent from Relations, it reads
-		// as a hidden occurrence the weaver refuses (SQLETCH125).
+		// The name can be a virtual table's: `FROM docs('x')` reads docs
+		// as `FROM docs WHERE docs MATCH 'x'` does. The arguments can hold
+		// a subquery that reads a table. Both are in DeepTables and not in
+		// Relations, so a designated one is a hidden occurrence the weaver
+		// refuses (SQLETCH125).
+		w.addCall(v.Schema, v.Name, true)
 		for _, a := range v.Args {
 			w.walkExpr(a)
 		}
@@ -949,9 +950,9 @@ func (w *tableWalker) walkExpr(e rsql.Expr) {
 		// table READS the policy weaver must see; without this, a
 		// designated table appearing ONLY as an IN operand is missing
 		// from DeepTables and silently reads unscoped (finding H5). The
-		// parenthesized-empty spelling `x IN t()` is the same read. The
-		// `IN (subquery)` / `IN (expr-list)` / `IN tvf(args)` forms are
-		// NOT new base-table refs and fall through to the ordinary walk.
+		// spelling with parentheses, `x IN t()` and `x IN t(args)`, is a
+		// read too. The `IN (subquery)` / `IN (expr-list)` forms are NOT
+		// new base-table refs and fall through to the ordinary walk.
 		if v.Op == rsql.IN || v.Op == rsql.NOTIN {
 			w.walkInRHS(v.Y)
 		} else {
@@ -1005,17 +1006,29 @@ func (w *tableWalker) walkExpr(e rsql.Expr) {
 	// Idents, BindExpr, literals, Raise: no table references.
 }
 
+// addCall records a name written with parentheses where a relation
+// stands; call is dialect.TableRef.Call.
+func (w *tableWalker) addCall(schema, name *rsql.Ident, call bool) {
+	if name == nil {
+		return
+	}
+	ref := dialect.TableRef{Name: name.Name, Loc: name.NamePos.Offset, Call: call}
+	if schema != nil {
+		ref.Schema = schema.Name
+	}
+	w.out = append(w.out, ref)
+}
+
 // walkInRHS records the base table an `expr IN table-name` operand reads.
 // rqlite's parseInExpr shapes the RHS of IN/NOT IN as: a bare *Ident
 // (`x IN t`), a *QualifiedRef with Table=schema and Column=table
 // (`x IN schema.t`), an *ExprList (`x IN (…)` — list OR subquery), or a
-// *Call (`x IN tvf(args)` — a table-valued function, not a base table).
-// A *Call WITHOUT arguments is a table name again: SQLite ignores the
-// empty parentheses and reads `x IN t()` as `x IN t`, for tables, views
-// and CTEs alike. (A table-valued function called that way is reported
-// too, which is the conservative direction.) The other forms are walked
-// as ordinary expressions (the subquery's own FROM tables and the TVF's
-// arguments still surface through walkExpr).
+// *Call (`x IN f(args)`). A *Call names a table too: SQLite ignores empty
+// parentheses and reads `x IN t()` as `x IN t`, for tables, views and CTEs
+// alike, and with arguments f is a table-valued function or a virtual
+// table, whose rows are then read. The other forms are walked as ordinary
+// expressions (the subquery's own FROM tables and a call's arguments
+// still surface through walkExpr).
 func (w *tableWalker) walkInRHS(y rsql.Expr) {
 	switch r := y.(type) {
 	case *rsql.Ident:
@@ -1031,13 +1044,7 @@ func (w *tableWalker) walkInRHS(y rsql.Expr) {
 		}
 		w.walkExpr(y)
 	case *rsql.Call:
-		if len(r.Args) == 0 && r.Name != nil {
-			ref := dialect.TableRef{Name: r.Name.Name, Loc: r.Name.NamePos.Offset}
-			if r.Schema != nil {
-				ref.Schema = r.Schema.Name
-			}
-			w.out = append(w.out, ref)
-		}
+		w.addCall(r.Schema, r.Name, len(r.Args) > 0)
 		w.walkExpr(y)
 	default:
 		w.walkExpr(y)
