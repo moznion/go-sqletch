@@ -825,6 +825,21 @@ func resolvesOutsideRoot(root, target string) (string, bool) {
 	return "", false
 }
 
+// InsideProject reports whether a configured path, relative or absolute,
+// leads into the project directory once symlinks are followed.
+func (c Config) InsideProject(p string) bool {
+	root, err := filepath.Abs(c.Dir)
+	if err != nil {
+		return false
+	}
+	target, err := filepath.Abs(c.Abs(filepath.FromSlash(p)))
+	if err != nil {
+		return false
+	}
+	_, outside := resolvesOutsideRoot(root, target)
+	return !outside
+}
+
 // resolveExistingPrefix resolves symlinks over the longest existing prefix
 // of path (the leaf usually does not exist yet — it is what sqletch is about
 // to create) and rejoins the not-yet-existing remainder lexically, so a

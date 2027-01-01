@@ -152,9 +152,21 @@ The key is the path as written, because it also names the cache entries.
 Two spellings of one directory (`gen` and `./gen`, a path through a
 symlink) therefore do not merge: each target would remove the other's
 `*.gen.go` files, so the second one is refused. Names that differ only in
-case are one directory on some filesystems; `cli.Run` compares the
-directories themselves for that: those that exist before it writes
-anything, and all of them before it writes or removes a generated file.
+case are one directory on some filesystems, which only the filesystem can
+tell, and only of directories that exist. `cli.Run` therefore compares the
+directories themselves. `generate` creates the missing ones right before
+its first write of any kind (cache, expanded SQL, generated code),
+compares them, and refuses before that write. The path checks
+(`SQLETCH306`) come first. Limits:
+
+- `check` creates nothing, so it reports such a pair only when the
+  directory exists.
+- An empty output directory can remain when `generate` stops after
+  creating it, this refusal included.
+- A directory outside the project (an absolute `output.path`) is created
+  only when the generated code is written. Two such paths that name one
+  missing directory are refused before any generated file is written, but
+  after the cache and the expanded SQL.
 
 Targets are ordered by expanded path, and files within a target are
 sorted — determinism is not conditional on directory order.

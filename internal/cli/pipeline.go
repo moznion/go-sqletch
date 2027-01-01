@@ -250,8 +250,10 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 	if diagnostics.HasErrors(res.Diags) {
 		return res, nil
 	}
-	// Before the first write: cache entries and expanded SQL are kept by
-	// output path too, and collide like the directories.
+	// Cache entries and expanded SQL are kept by output path too, and
+	// collide like the directories. Here only directories that exist can be
+	// compared; generate creates the others right before its first write
+	// (createOutputDirs).
 	if d := sharedOutputDirs(cfg, resolution.Targets); len(d) > 0 {
 		res.Diags = append(res.Diags, d...)
 		return res, nil
@@ -388,6 +390,16 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 		if err := store.CheckWritable(refs); err != nil {
 			return nil, err
 		}
+		if mode == ModeGenerate {
+			d, err := createOutputDirs(cfg, resolution.Targets, false)
+			if err != nil {
+				return nil, err
+			}
+			if len(d) > 0 {
+				res.Diags = append(res.Diags, d...)
+				return nil, errSharedOutputDir
+			}
+		}
 		// check --exhaustive first re-verifies the committed tree and
 		// must leave it as it was on a mismatch, a missing env.json
 		// included: there the record is adopted once the verification
@@ -415,8 +427,8 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 		if err == nil {
 			return o, true, nil
 		}
-		if errors.Is(err, errServerDrift) {
-			return nil, false, nil // SQLETCH203 is already in res.Diags
+		if errors.Is(err, errServerDrift) || errors.Is(err, errSharedOutputDir) {
+			return nil, false, nil // SQLETCH203 or 315 is already in res.Diags
 		}
 		d, ok := acquireDiag(cfg, err)
 		if !ok {
@@ -658,6 +670,15 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 			if shapes != nil {
 				in.ExpandedShapes = shapes
 				if mode == ModeGenerate {
+					// The first write of a run that did not connect.
+					shared, err := createOutputDirs(cfg, resolution.Targets, false)
+					if err != nil {
+						return nil, err
+					}
+					if len(shared) > 0 {
+						res.Diags = append(res.Diags, shared...)
+						return res, nil
+					}
 					d, err := writeExpandedFiles(cfg, resolution.Targets[cq.target], cq.q.Name, shapes)
 					if err != nil {
 						return nil, err
@@ -690,14 +711,13 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 		return res, nil
 	}
 	if mode == ModeGenerate {
-		for _, t := range resolution.Targets {
-			if err := os.MkdirAll(t.Abs(cfg), 0o755); err != nil {
-				return nil, err
-			}
+		// Those outside the project too, before the first generated file is
+		// written or removed.
+		d, err := createOutputDirs(cfg, resolution.Targets, true)
+		if err != nil {
+			return nil, err
 		}
-		// Once more, now that all of them exist, and before the first
-		// generated file is written or removed.
-		if d := sharedOutputDirs(cfg, resolution.Targets); len(d) > 0 {
+		if len(d) > 0 {
 			res.Diags = append(res.Diags, d...)
 			return res, nil
 		}
@@ -1042,6 +1062,27 @@ func nameScopeDiags(cfg config.Config, queryTargets map[string][]string) []diagn
 			WithHint("rename one of the queries if only one was meant"))
 	}
 	return diags
+}
+
+// errSharedOutputDir is acquireOracle's signal that two targets share an
+// output directory; the SQLETCH315 is already in the run's diagnostics.
+var errSharedOutputDir = errors.New("two targets share an output directory")
+
+// createOutputDirs creates the targets' output directories and then reports
+// those that are one directory (sharedOutputDirs), which the filesystem
+// tells only once they exist. generate calls it before it writes anything,
+// without the directories outside the project: those are created only when
+// the generated code is written (outside = true).
+func createOutputDirs(cfg config.Config, targets []config.ResolvedTarget, outside bool) ([]diagnostics.Diagnostic, error) {
+	for _, t := range targets {
+		if !outside && !cfg.InsideProject(t.Path) {
+			continue
+		}
+		if err := os.MkdirAll(t.Abs(cfg), 0o755); err != nil {
+			return nil, err
+		}
+	}
+	return sharedOutputDirs(cfg, targets), nil
 }
 
 // sharedOutputDirs reports every target whose output directory is that of
