@@ -309,7 +309,8 @@ could not be woven.
 
 In every mode, a name on the command line that no query has ends the
 command with exit 1 before anything is printed; the message lists the
-missing names (`cli.allNamesFound`). `explain` without a flag looks for
+missing names (`cli.allNamesFound`). Policy and `cli.scanChecks` errors
+of the named queries that do exist are reported with it. `explain` without a flag looks for
 them in the data of the last `generate`.
 
 Both enumerating modes are capped — `--enumerate` at 4096 shapes,

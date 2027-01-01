@@ -340,15 +340,17 @@ func wovenTemplates(cfg config.Config, drv driver, queryNames []string, verify b
 			queries = append(queries, wres.Query)
 		}
 	}
-	if verify && diagnostics.HasErrors(res.Diags) {
-		PrintDiags(errW, res, false)
-		return nil, nil, ExitDiagnostics, false
-	}
 	found := map[string]bool{}
 	for _, q := range queries {
 		found[q.Name] = true
 	}
-	if !allNamesFound(queryNames, found, errW) {
+	// A missing name and an error in another query are reported together.
+	named := allNamesFound(queryNames, found, errW)
+	if diagnostics.HasErrors(res.Diags) && (verify || !named) {
+		PrintDiags(errW, res, false)
+		return nil, nil, ExitDiagnostics, false
+	}
+	if !named {
 		return nil, nil, ExitDiagnostics, false
 	}
 	return queries, res, ExitOK, true

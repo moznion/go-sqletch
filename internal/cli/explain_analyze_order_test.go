@@ -84,6 +84,40 @@ func TestExplainAnalyze_ChecksBeforeTheReset(t *testing.T) {
 	}
 }
 
+// A misspelled name is reported although another query has an error as well:
+// one of the two alone would cost the user a second run. Plain explain reads
+// what generate wrote, so it has no such error to report.
+func TestExplain_MissingNameBesideAnError(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := writeSQLiteProject(t, dir, "3", "dev.sqlite3")
+	if err := os.WriteFile(filepath.Join(dir, "queries", "q.sql"), []byte(
+		"-- name: ListUsers :many\n-- @column n: integer\nSELECT (SELECT count(*) FROM users) AS n;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	yaml, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	yaml = append(yaml, "policies:\n  - name: p\n    tables: [users]\n    predicate: \"{}.status = :t\"\n    param: {name: t, type: text}\n"...)
+	if err := os.WriteFile(cfgPath, yaml, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	db := filepath.Join(dir, "dev.sqlite3")
+	seedSQLiteFile(t, db)
+	for _, opts := range []ExplainOptions{{Analyze: true, AllowDestructive: true}, {Enumerate: true}} {
+		var out, errW bytes.Buffer
+		code := Explain(context.Background(), cfgPath, []string{"ListUser", "ListUsers"}, opts, &out, &errW)
+		got := errW.String()
+		if code != ExitDiagnostics || out.Len() != 0 || !strings.Contains(got, string(diagnostics.CodePolicyUnweavable)) ||
+			strings.Count(got, "sqletch: no matching queries: ListUser\n") != 1 {
+			t.Errorf("%+v: exit %d, want %d with both errors and no report\n%s%s", opts, code, ExitDiagnostics, out.String(), got)
+		}
+		if !sqliteFileHasTable(t, db, "keep") {
+			t.Errorf("%+v: the database was reset", opts)
+		}
+	}
+}
+
 // Every mode of explain refuses a list of names that is not met in full,
 // and prints nothing: a part of the report would hide the misspelled name.
 func TestExplain_EveryNamedQueryMustExist(t *testing.T) {
