@@ -440,6 +440,11 @@ var hiddenReadsPostgres = []string{
 	"EXPLAIN SELECT h.secret FROM orders AS h",
 	"SELECT h.secret AS s0 FROM orders AS h; SELECT h.secret AS s0 FROM orders AS h",
 	"TRUNCATE orders",
+	"SELECT h.secret AS s0 FROM acc AS a LEFT JOIN orders AS h ON h.tenant_id = :tid AND timestamp '2026-01-01' AT TIME ZONE left('UTC', 3) IS NULL OR h.v = 0",
+	"SELECT h.secret AS s0 FROM acc AS a LEFT JOIN orders AS h ON h.tenant_id = :tid AND '5' BETWEEN SYMMETRIC right('9', 1) AND '0' OR h.v = 0",
+	"SELECT h.secret AS s0 FROM acc AS a LEFT JOIN orders AS h ON h.tenant_id = :tid AND 'x' OPERATOR(pg_catalog.=) left('xy', 1) OR h.v = 0",
+	"SELECT h.secret AS s0 FROM (SELECT 'UTC'::text AS set) AS x LEFT JOIN orders AS h ON h.tenant_id = :tid AND timestamp '2026-01-01' AT TIME ZONE set IS NULL OR h.v = 0",
+	"SELECT count(*) AS n FROM orders AS h, (SELECT 'x'::text AS within) AS x WHERE h.secret OPERATOR(pg_catalog.<>) within GROUP BY h.v > 0 AND h.tenant_id = :tid AND true",
 }
 
 // hiddenReadsMySQL adds MySQL-only positions and spellings.

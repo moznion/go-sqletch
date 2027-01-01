@@ -1300,6 +1300,25 @@ Pinned by `keyword_name_test.go` and, by execution, by the entries for
 these forms in `hiddenReadsMySQL` and `hiddenReadsPostgres`
 (`TestPolicyWeaveNoLeak_Statements_*`).
 
+### 11.17 A join word ends an ON only where a join follows
+
+PostgreSQL accepts LEFT, RIGHT, FULL, INNER, CROSS and NATURAL as
+function names, and SET as a column name. The operand position does not
+always tell such a name from the keyword: the reader does not know every
+form that expects an operand (`x AT TIME ZONE left(…)`, `BETWEEN
+SYMMETRIC right(…)`, `x OPERATOR(s.=) left(…)`). A scan that ends the ON
+there does not see an OR behind it.
+
+- A join modifier ends the ON only if another word of a join
+  introduction follows it (`startsJoin`): `LEFT JOIN`, `FULL OUTER JOIN`,
+  `NATURAL LEFT JOIN`. Otherwise it is part of the expression. If a join
+  was missed that way, its JOIN makes the ON unreadable.
+- SET ends the ON only where the dialect reserves it. It follows an ON in
+  MySQL's multi-table UPDATE alone.
+
+Pinned by `join_word_call_test.go` and, by execution, by the entries for
+these forms in `hiddenReadsPostgres`.
+
 ## 12. Mandatory acknowledgment (`require_annotation`)
 
 **Status: settled 2026-09-16 (D7).** §6.2 made *disabling* a policy

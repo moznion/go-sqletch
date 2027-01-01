@@ -31,9 +31,50 @@ var joinKeywords = map[string]bool{
 // lets it be one (`name LIKE offset`); a reserved word cannot be, so it
 // ends the clause there too: the word before it was a complete operand
 // that reads like an operator (`ON o.k = mod ORDER BY …`).
+//
+// SET follows an ON in MySQL's multi-table UPDATE only, where it is
+// reserved. PostgreSQL lets a column have the name, and the operand
+// position is not proof against it there (`AT TIME ZONE set`).
 func endsClause(profile dialect.LexerProfile, up string, expectOperand bool) bool {
-	return (tailKeywords[up] || up == "SET") &&
-		(!expectOperand || dialect.ClauseKeywordIsReserved(profile, up))
+	reserved := dialect.ClauseKeywordIsReserved(profile, up)
+	return up == "SET" && reserved || tailKeywords[up] && (!expectOperand || reserved)
+}
+
+// startsJoin reports whether the join keyword up, which ends at
+// src[end], introduces a join: it is JOIN or STRAIGHT_JOIN itself, or
+// another word of the introduction follows (`LEFT JOIN`, `FULL OUTER
+// JOIN`, `NATURAL LEFT JOIN`). PostgreSQL accepts every other join
+// keyword as a function name (`left(o.s, 1)`), and the operand position
+// does not tell the two apart after an operator that the reader does not
+// know (`AT TIME ZONE`, `BETWEEN SYMMETRIC`, `OPERATOR(s.=)`).
+func startsJoin(profile dialect.LexerProfile, up string, src []byte, end int) bool {
+	if !joinKeywords[up] || up == "JOIN" || up == "STRAIGHT_JOIN" {
+		return joinKeywords[up]
+	}
+	next := nextSignificant(profile, src, end)
+	if next.Kind != dialect.KindIdent {
+		return false
+	}
+	nu := dialect.ASCIIUpper(next.Text)
+	return joinKeywords[nu] || nu == "OUTER"
+}
+
+// nextSignificant returns the first token from src[pos] on that is no
+// white space and no comment; KindEOF when there is none or the text
+// does not lex.
+func nextSignificant(profile dialect.LexerProfile, src []byte, pos int) dialect.Token {
+	for {
+		tok, err := profile.NextToken(src, pos)
+		if err != nil {
+			return dialect.Token{Kind: dialect.KindEOF}
+		}
+		switch tok.Kind {
+		case dialect.KindWhitespace, dialect.KindLineComment, dialect.KindBlockComment:
+			pos = tok.End
+			continue
+		}
+		return tok
+	}
 }
 
 // infixOperandKeywords are word-form binary/prefix operators after which
@@ -96,21 +137,7 @@ func (w *withinGroup) isGroup(up string, expectOperand, dotted, paren bool) bool
 // groupOpensParen reports whether the word up, which ends at src[end],
 // is GROUP directly before an opening parenthesis.
 func groupOpensParen(profile dialect.LexerProfile, src []byte, up string, end int) bool {
-	if up != "GROUP" {
-		return false
-	}
-	for {
-		tok, err := profile.NextToken(src, end)
-		if err != nil {
-			return false
-		}
-		switch tok.Kind {
-		case dialect.KindWhitespace, dialect.KindLineComment, dialect.KindBlockComment:
-			end = tok.End
-			continue
-		}
-		return tok.Kind == dialect.KindLParen
-	}
+	return up == "GROUP" && nextSignificant(profile, src, end).Kind == dialect.KindLParen
 }
 
 // caseNest tracks CASE … END nesting at a clause's own paren depth
@@ -862,10 +889,10 @@ func joinOn(profile dialect.LexerProfile, q *template.QueryTemplate, relOff int,
 					}
 					// A join modifier ends the ON only in OPERATOR position;
 					// in operand position it is a column (see afterOperand,
-					// audit-15/16). SET ends a MySQL multi-table UPDATE's
-					// join list, the ON being followed by SET not WHERE
-					// (audit-14).
-					if !expectOperand && joinKeywords[up] || endsClause(profile, up, expectOperand) {
+					// audit-15/16), and only where a join follows it. SET
+					// ends a MySQL multi-table UPDATE's join list, the ON
+					// being followed by SET not WHERE (audit-14).
+					if !expectOperand && startsJoin(profile, up, src, tok.End) || endsClause(profile, up, expectOperand) {
 						return finish()
 					}
 					if up == "BETWEEN" {
@@ -915,7 +942,7 @@ func onEndsBefore(profile dialect.LexerProfile, rest []template.Item) bool {
 				return true
 			case dialect.KindIdent:
 				up := dialect.ASCIIUpper(tok.Text)
-				return joinKeywords[up] || up == "ON" || up == "USING" || up == "WHERE" ||
+				return startsJoin(profile, up, src, tok.End) || up == "ON" || up == "USING" || up == "WHERE" ||
 					endsClause(profile, up, false)
 			}
 			return false
