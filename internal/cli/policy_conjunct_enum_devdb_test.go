@@ -20,3 +20,11 @@ func TestPolicyWeaveNoLeak_Conjuncts_Postgres(t *testing.T) {
 func TestPolicyWeaveNoLeak_Conjuncts_MySQL(t *testing.T) {
 	requireConjuncts(t, mysqlLeakDialectFor(), newMySQLLeakEngine(t), 2000)
 }
+
+func TestConjunctBatches_Postgres(t *testing.T) {
+	requireConjBatches(t, postgresLeakDialect, newPostgresLeakEngine(t))
+}
+
+func TestConjunctBatches_MySQL(t *testing.T) {
+	requireConjBatches(t, mysqlLeakDialectFor(), newMySQLLeakEngine(t))
+}

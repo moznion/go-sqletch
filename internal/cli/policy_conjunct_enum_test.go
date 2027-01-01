@@ -370,7 +370,9 @@ type conjContext struct {
 }
 
 func conjContexts(d leakDialect, from string) []conjContext {
-	const cols = "SELECT h.id AS n, w.k AS m FROM "
+	// Every context returns three columns of the same types, so that
+	// evalBatch can compare all of them whatever statements share a batch.
+	const cols = "SELECT h.id AS n, w.k AS m, TRUE AS ok FROM "
 	preserved := cols + "orders AS h LEFT JOIN words AS w ON §"
 	cs := []conjContext{
 		{"WHERE", cols + from + " CROSS JOIN orders AS h WHERE §", "", []string{"", " ORDER BY 1", " GROUP BY 1, 2", " LIMIT 1000"}},
@@ -383,10 +385,10 @@ func conjContexts(d leakDialect, from string) []conjContext {
 		cs = append(cs, conjContext{"RIGHT JOIN ON", cols + "orders AS h RIGHT JOIN words AS w ON §", "", []string{"", " WHERE w.k = 1"}})
 	}
 	if d.name != "mysql" { // a set operation is refused there (SQLETCH103)
-		cs = append(cs, conjContext{"UNION branch", cols + from + " CROSS JOIN orders AS h WHERE §", "", []string{" UNION ALL SELECT a.id, a.id FROM acc AS a"}})
+		cs = append(cs, conjContext{"UNION branch", cols + from + " CROSS JOIN orders AS h WHERE §", "", []string{" UNION ALL SELECT a.id, a.id, TRUE FROM acc AS a"}})
 	}
 	if d.name == "postgres" { // the one dialect that takes any word as an output label
-		sel := "SELECT h.id AS n, w.k AS m, 1 AS where, TRUE AND § AND TRUE AS ok FROM " + from + " CROSS JOIN orders AS h"
+		sel := "SELECT h.id AS n, w.k AS where, TRUE AND § AND TRUE AS ok FROM " + from + " CROSS JOIN orders AS h"
 		cs = append(cs, conjContext{"select list", sel, sel + " WHERE " + conjT, []string{""}})
 	}
 	for i := range cs {
@@ -605,6 +607,9 @@ func (r *conjRun) eval(state string, stmts []string, batch int) []conjAnswer {
 	return out
 }
 
+// evalBatch answers with every column of each statement, like a
+// statement on its own: the two are compared with each other when only
+// one of a pair shared a batch.
 func (r *conjRun) evalBatch(stmts []string, out []conjAnswer) error {
 	if len(stmts) == 1 {
 		_, rows, err := r.eng.query(stmts[0], nil)
@@ -615,7 +620,7 @@ func (r *conjRun) evalBatch(stmts []string, out []conjAnswer) error {
 	}
 	arms := make([]string, len(stmts))
 	for i, s := range stmts {
-		arms[i] = fmt.Sprintf("SELECT %d AS i, d%d.n, d%d.m FROM (\n%s\n) AS d%d", i, i, i, s, i)
+		arms[i] = fmt.Sprintf("SELECT %d AS i, d%d.* FROM (\n%s\n) AS d%d", i, i, s, i)
 	}
 	_, got, err := r.eng.query(strings.Join(arms, "\nUNION ALL\n"), nil)
 	if err != nil {
@@ -849,6 +854,55 @@ func requireConjuncts(t *testing.T, d leakDialect, eng leakEngine, floor int) {
 			t.Errorf("no statement with %q was judged: %s", u, why[u])
 		}
 	}
+}
+
+// requireConjBatches checks the batching itself: the statements of all
+// contexts fit in one batch, each has the same answer there, on its own
+// and beside a statement the engine refuses, and a statement that
+// differs in its last column alone has another answer.
+func requireConjBatches(t *testing.T, d leakDialect, eng leakEngine) {
+	t.Helper()
+	g := conjGrammarFor(d)
+	g.create(t, d, eng)
+	r := &conjRun{t: t, d: d, eng: eng}
+	var stmts []string
+	cs := conjContexts(d, g.from)
+	for _, c := range cs {
+		s := conjRename(d, strings.Replace(c.text, "§", conjV, 1)+c.tails[0])
+		changed := strings.Replace(s, "TRUE AS ok", "FALSE AS ok", 1)
+		if changed == s {
+			t.Fatalf("%s: no column ok", c.name)
+		}
+		stmts = append(stmts, s, changed)
+	}
+	one := make([]conjAnswer, len(stmts))
+	if err := r.evalBatch(stmts, one); err != nil {
+		t.Fatalf("the contexts do not fit in one batch: %v", err)
+	}
+	alone := r.eval("", stmts, 1)
+	// The refused statement splits its batch unevenly: some neighbors end
+	// up alone, others stay together.
+	split := r.eval("", append([]string{"SELECT nosuch FROM nosuch"}, stmts...), len(stmts)+1)
+	if split[0].err == nil {
+		t.Fatal("the engine accepts the broken statement")
+	}
+	for i, s := range stmts {
+		if alone[i].err != nil || split[i+1].err != nil {
+			t.Fatalf("%v, %v\n%s", alone[i].err, split[i+1].err, s)
+		}
+		if one[i].rows != alone[i].rows || split[i+1].rows != alone[i].rows {
+			t.Errorf("the answer depends on the batch\n%s\nbatch: %q\nsplit: %q\nalone: %q", s, one[i].rows, split[i+1].rows, alone[i].rows)
+		}
+	}
+	for i, c := range cs {
+		if one[2*i].rows == one[2*i+1].rows {
+			t.Errorf("%s: a change of the column ok alone is not seen", c.name)
+		}
+	}
+}
+
+func TestConjunctBatches_SQLite(t *testing.T) {
+	requireConjBatches(t, sqliteLeakDialect, newSQLiteLeakEngine(t))
 }
 
 func TestPolicyWeaveNoLeak_Conjuncts_SQLite(t *testing.T) {

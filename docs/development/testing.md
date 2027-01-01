@@ -564,6 +564,9 @@ enumerates the expression.
   tenant has a row. A statement that fails only as woven is a failure
   too. No scanner of `internal/policy` takes part.
 - **Statements run in batches**, each one a derived table of a UNION ALL.
+  Every context returns the same columns and all of them are compared;
+  `TestConjunctBatches_*` checks that an answer does not depend on the
+  batch.
   The first finding of each kind and form is repeated with the statement
   on its own.
 - **What was not judged is counted** per context: refused by another
