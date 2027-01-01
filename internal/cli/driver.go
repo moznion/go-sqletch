@@ -46,8 +46,10 @@ type driver struct {
 	// staleEntry, when set, rejects a committed oracle entry the
 	// dialect's current Describe could not have written, so it is
 	// re-described like a miss (design 26 D4). Every cache read goes
-	// through loadOracleEntry, which applies it.
-	staleEntry func(*cache.OracleEntry) bool
+	// through loadOracleEntry, which applies it. The catalog is the
+	// committed one, nil when there is none (every entry is then
+	// re-described).
+	staleEntry func(*cache.Catalog, *cache.OracleEntry) bool
 	// epochNeutral, when set, says a reset of the dev database gives
 	// its objects new identities (PostgreSQL OIDs): it returns a copy of
 	// a catalog, and a function copying an entry described against that
@@ -173,6 +175,7 @@ func driverFor(cfg config.Config) driver {
 			explain:             runtime.ExplainMySQL,
 			expandIn:            true,
 			annotationsRequired: true,
+			staleEntry:          mysql.StaleEntry,
 			acquire: func(ctx context.Context, cfg config.Config, schema []cache.SchemaFile, allowDestructive bool, det *devdb.Detected) (dialect.Oracle, func(), error) {
 				if cfg.NativeOracle() {
 					// No server is ever contacted: det stays empty and
@@ -202,7 +205,7 @@ func driverFor(cfg config.Config) driver {
 		writableName: postgres.TypeMap{}.WritableName,
 		style:        runtime.StyleDollar,
 		explain:      runtime.ExplainPostgres,
-		staleEntry:   postgres.StaleEntry,
+		staleEntry:   func(_ *cache.Catalog, e *cache.OracleEntry) bool { return postgres.StaleEntry(e) },
 		epochNeutral: postgres.EpochNeutral,
 		acquire: func(ctx context.Context, cfg config.Config, schema []cache.SchemaFile, allowDestructive bool, det *devdb.Detected) (dialect.Oracle, func(), error) {
 			conn, cleanup, err := devdb.Acquire(ctx, devdb.Config{
@@ -223,9 +226,9 @@ func driverFor(cfg config.Config) driver {
 // loadOracleEntry is the one committed-cache read of an oracle entry
 // for pipeline.Run and the OfflineChecker: the store's key comparison,
 // then the dialect's staleness rule.
-func loadOracleEntry(drv driver, store *cache.Store, ref cache.OracleRef, fp, renderedSQL string) (*cache.OracleEntry, bool) {
+func loadOracleEntry(drv driver, store *cache.Store, cat *cache.Catalog, ref cache.OracleRef, fp, renderedSQL string) (*cache.OracleEntry, bool) {
 	e, ok := store.LoadOracle(ref, fp, renderedSQL)
-	if !ok || (drv.staleEntry != nil && drv.staleEntry(e)) {
+	if !ok || (drv.staleEntry != nil && drv.staleEntry(cat, e)) {
 		return nil, false
 	}
 	return e, true

@@ -218,8 +218,10 @@ Input: rendered SQL (one shape). Steps:
    subquery scopes is a *rule* relaxation; an oracle cannot relax —
    it must answer or refuse.)
 3. Expand stars in catalog order, an unqualified one over the relations in
-   written order, and refuse it where the parser lost that order (a
-   parenthesized `RIGHT JOIN` inside a longer join); type direct references
+   written order. The parser exchanges the operands of a parenthesized
+   `RIGHT JOIN` inside a longer join; the order then comes from a second
+   parse with every right join written as a left one (`writtenJoins`), which
+   the parser leaves in place. Type direct references
    from the catalog; match `-- @column` hints to remaining output positions;
    any expression column without a hint is refused (D3).
 4. Count `?` placeholders and emit that many zero `TypeRef`s — the

@@ -25,20 +25,20 @@ func TestLoadOracleEntry_StaleIsMiss(t *testing.T) {
 
 	preDesign := cache.OracleEntry{Params: []cache.EntryType{{OID: 16400, Name: "event_kind"}}}
 	save(preDesign)
-	if _, ok := loadOracleEntry(pg, store, ref, "fp", "SELECT"); ok {
+	if _, ok := loadOracleEntry(pg, store, nil, ref, "fp", "SELECT"); ok {
 		t.Error("postgres: a pre-design user-defined-type entry must miss")
 	}
 	// MySQL type codes carry flag bits above 16384; the rule is
 	// PostgreSQL's alone.
-	if _, ok := loadOracleEntry(my, store, ref, "fp", "SELECT"); !ok {
+	if _, ok := loadOracleEntry(my, store, nil, ref, "fp", "SELECT"); !ok {
 		t.Error("mysql: the staleness rule must not apply")
 	}
 
 	save(cache.OracleEntry{Params: []cache.EntryType{{OID: 16400, Name: "event_kind", Schema: "public", Kind: "e", Labels: []string{"A"}}}})
-	if _, ok := loadOracleEntry(pg, store, ref, "fp", "SELECT"); !ok {
+	if _, ok := loadOracleEntry(pg, store, nil, ref, "fp", "SELECT"); !ok {
 		t.Error("postgres: a described entry must hit")
 	}
-	if _, ok := loadOracleEntry(pg, store, ref, "other-fp", "SELECT"); ok {
+	if _, ok := loadOracleEntry(pg, store, nil, ref, "other-fp", "SELECT"); ok {
 		t.Error("the store's key comparison still applies")
 	}
 }

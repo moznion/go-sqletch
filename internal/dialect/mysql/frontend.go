@@ -47,36 +47,71 @@ func (Frontend) Parse(sql string) (dialect.Tree, error) {
 // JOIN d ON …`, into `c LEFT JOIN b` (ast.NewCrossJoin), and nothing in the
 // tree tells. The tree then has fewer right joins than the text has the word.
 func joinsInWrittenOrder(sql string, stmts []ast.StmtNode) bool {
+	words, ok := rightJoinWords(sql)
+	if !ok {
+		return false
+	}
+	v := rightJoins{}
+	if len(words) > 0 {
+		for _, s := range stmts {
+			s.Accept(v)
+		}
+	}
+	return len(v) >= len(words)
+}
+
+// rightJoinWords returns the offsets of the word RIGHT where it can be a join's;
+// ok is false when the text does not lex.
+func rightJoinWords(sql string) (words []int, ok bool) {
 	prof, src := Profile{}, []byte(sql)
-	n := 0
-	right := false // the token before is the word RIGHT
-	dot := false   // the token before is a dot: a name follows
+	right := -1  // where the token before starts, if it is the word RIGHT
+	dot := false // the token before is a dot: a name follows
 	for pos := 0; ; {
 		tok, err := prof.NextToken(src, pos)
 		if err != nil {
-			return false
+			return nil, false
 		}
 		pos = tok.End
 		switch tok.Kind {
 		case dialect.KindWhitespace, dialect.KindLineComment, dialect.KindBlockComment:
 			continue
 		}
-		if right && tok.Kind != dialect.KindLParen { // RIGHT(s, n) is a function
-			n++
+		if right >= 0 && tok.Kind != dialect.KindLParen { // RIGHT(s, n) is a function
+			words = append(words, right)
 		}
 		if tok.Kind == dialect.KindEOF {
-			break
+			return words, true
 		}
-		right = !dot && tok.Kind == dialect.KindIdent && dialect.ASCIIUpper(tok.Text) == "RIGHT"
+		right = -1
+		if !dot && tok.Kind == dialect.KindIdent && dialect.ASCIIUpper(tok.Text) == "RIGHT" {
+			right = tok.Start
+		}
 		dot = tok.Text == "."
 	}
-	v := rightJoins{}
-	if n > 0 {
-		for _, s := range stmts {
-			s.Accept(v)
-		}
+}
+
+// writtenJoins returns the FROM clause of the SELECT statement sql with its
+// relations in the order of the text. It parses the text with every right join
+// written as a left one, whose operands the parser leaves in place, so the
+// result tells the order and nothing about null extension.
+func writtenJoins(sql string) (*ast.TableRefsClause, bool) {
+	words, ok := rightJoinWords(sql)
+	if !ok {
+		return nil, false
 	}
-	return len(v) >= n
+	text := []byte(sql)
+	for _, at := range words {
+		copy(text[at:], "LEFT ") // as long as RIGHT: every offset stays
+	}
+	stmts, err := parseSQL(string(text))
+	if err != nil || len(stmts) != 1 {
+		return nil, false
+	}
+	s, ok := stmts[0].(*ast.SelectStmt)
+	if !ok || s.From == nil {
+		return nil, false
+	}
+	return s.From, true
 }
 
 // rightJoins collects the right joins of a tree, each once however often a

@@ -108,9 +108,7 @@ The discipline, relative to the server backend:
   (`SQLETCH214` otherwise). Direct column references are typed from
   the catalog with no annotation. `-- @param` stays mandatory exactly
   as on the server backend.
-- **Subqueries, derived tables, `ENUM`/`SET` projections, and `SELECT *`
-  over a parenthesized `RIGHT JOIN` inside a longer join
-  (`a CROSS JOIN (b RIGHT JOIN c ON …) LEFT JOIN d ON …`) are
+- **Subqueries, derived tables, and `ENUM`/`SET` projections are
   outside the modeled subset** and refused with `SQLETCH214`; the
   diagnostic names the rewrite or the escape hatch. Refusing more
   than the server is the design: the native backend never guesses.
