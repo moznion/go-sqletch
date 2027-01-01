@@ -1284,6 +1284,19 @@ Pinned by `bracket_nesting_test.go` and, on real servers,
 `TestPolicyWeaveNoLeak_Brackets_Postgres` and
 `TestPolicyWeaveNoLeak_Braces_MySQL`.
 
+### 11.30 A predicate may end in a line comment
+
+A predicate is spliced as `(predicate)` into a line of the query. When
+its last token is a line comment (`-- …`, `# …` on MySQL), the weaver
+writes a newline before the closing parenthesis
+(`dialect.CloseLineComment`, which construct bodies use too), so the
+comment ends with the predicate. Otherwise it would take in the
+parenthesis and the rest of the template's line, and the engine would run
+another statement than the one Enforce reads.
+
+Pinned by `TestPolicyWeaveNoLeak_PredicateComment_*`, by execution on
+every dialect.
+
 ## 12. Mandatory acknowledgment (`require_annotation`)
 
 **Status: settled 2026-09-16 (D7).** §6.2 made *disabling* a policy

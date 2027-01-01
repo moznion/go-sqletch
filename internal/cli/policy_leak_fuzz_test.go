@@ -649,6 +649,8 @@ type leakCase struct {
 	// keyCollision is set by judgeCase: an INSERT whose only mention of
 	// orders is its target (see there).
 	keyCollision bool
+	// predicate replaces both spellings of leakPolicies.
+	predicate string
 }
 
 func (g *leakGen) generate() leakCase {
@@ -1085,6 +1087,9 @@ func judgeCaseShapes(t *testing.T, d leakDialect, eng leakEngine, lc leakCase, v
 	t.Helper()
 	lc.src = d.rename(lc.src)
 	pols := leakPolicies(d, variant)
+	if lc.predicate != "" {
+		pols[0].Predicate = lc.predicate
+	}
 	drv := driverFor(config.Config{Dialect: d.name})
 
 	f, diags := template.NewScanner(drv.profile).ScanFile("q.sql", []byte(lc.src))

@@ -2056,30 +2056,14 @@ func (qb *queryBuilder) flushSkeleton(fs *fileScan, upTo int) {
 	qb.skelStart = -1
 }
 
-// closeLineComment returns body with a newline appended when its last
-// token is a line comment, and body itself otherwise. Trimming a body
-// removes the newline that ends such a comment, and the text composed
-// directly after a body (a list separator, ` DESC`, a closing
-// parenthesis, the skeleton text on the terminator's line) would then
-// be read by the engine as part of the comment. BodySpan keeps naming
-// the trimmed text; the newline stands at the offset just past it.
+// closeLineComment ends a line comment that closes body
+// (dialect.CloseLineComment). Trimming a body removes the newline that
+// ends such a comment, and the text composed directly after a body (a
+// list separator, ` DESC`, a closing parenthesis, the skeleton text on
+// the terminator's line) would then belong to the comment. BodySpan keeps
+// naming the trimmed text; the newline stands at the offset just past it.
 func (fs *fileScan) closeLineComment(body string) string {
-	src := []byte(body)
-	last := dialect.KindEOF
-	for pos := 0; pos < len(src); {
-		tok, err := fs.profile.NextToken(src, pos)
-		if err != nil || tok.Kind == dialect.KindEOF || tok.End <= pos {
-			break
-		}
-		if tok.Kind != dialect.KindWhitespace {
-			last = tok.Kind
-		}
-		pos = tok.End
-	}
-	if last == dialect.KindLineComment {
-		return body + "\n"
-	}
-	return body
+	return dialect.CloseLineComment(fs.profile, body)
 }
 
 // trimEdges trims whitespace-only edges of src[start:end], returning

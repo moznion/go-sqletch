@@ -149,7 +149,7 @@ func Weave(profile dialect.LexerProfile, fe dialect.Frontend, pols []Policy, q *
 		seq++
 	}
 	for _, agg := range onAggs {
-		joined := joinParenthesized(agg.conjs)
+		joined := joinParenthesized(profile, agg.conjs)
 		if agg.res.cs.hasOR {
 			add(agg.res.cs.start, 0, "(")
 			add(agg.res.cs.end, 1, ") AND "+joined)
@@ -168,7 +168,7 @@ func Weave(profile dialect.LexerProfile, fe dialect.Frontend, pols []Policy, q *
 		byBranch[n.branch] = append(byBranch[n.branch], n.conj)
 	}
 	for _, b := range branchOrder {
-		joined := joinParenthesized(byBranch[b])
+		joined := joinParenthesized(profile, byBranch[b])
 		// The statement's own WHERE slot, or (inside a set operation) the
 		// branch core's — the same four cases either way.
 		whereKwEnd, tailStart, end, where := q.WhereKwEnd, q.TailStart, q.StmtEnd, w.where
@@ -409,11 +409,13 @@ func (w *weaver) verifySetOpWeave(fe dialect.Frontend, woven *template.QueryTemp
 
 // joinParenthesized joins conjunct texts into splice-ready SQL, each
 // occurrence wrapped in its own parentheses (see the assembly comment
-// in Weave).
-func joinParenthesized(conjs []string) string {
+// in Weave). A predicate that ends in a line comment gets a newline, or
+// the comment would take in the closing parenthesis and the query text
+// behind it.
+func joinParenthesized(profile dialect.LexerProfile, conjs []string) string {
 	wrapped := make([]string, len(conjs))
 	for i, c := range conjs {
-		wrapped[i] = "(" + c + ")"
+		wrapped[i] = "(" + dialect.CloseLineComment(profile, c) + ")"
 	}
 	return strings.Join(wrapped, " AND ")
 }
