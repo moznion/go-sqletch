@@ -2,6 +2,7 @@ package devdb
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -38,6 +39,19 @@ const fakeMySQLPassword = "s3cret-dev-password"
 // the server asks for.
 func startFakeMySQL(t *testing.T, cert *tls.Certificate, switchTo string, sessions int) *fakeMySQL {
 	t.Helper()
+	return startFakeMySQLScript(t, fakeScript{cert: cert, switchTo: switchTo}, sessions)
+}
+
+// fakeScript is what the fake server does in each session.
+type fakeScript struct {
+	cert     *tls.Certificate
+	switchTo string
+	greeting string // an error sent in place of the handshake
+	refusal  string // the login error's text; "" is Access denied
+}
+
+func startFakeMySQLScript(t *testing.T, script fakeScript, sessions int) *fakeMySQL {
+	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -50,7 +64,7 @@ func startFakeMySQL(t *testing.T, cert *tls.Certificate, switchTo string, sessio
 			if err != nil {
 				return
 			}
-			f.done <- serveFakeMySQL(c, cert, switchTo)
+			f.done <- serveFakeMySQL(c, script)
 		}
 	}()
 	return f
@@ -67,9 +81,15 @@ func (f *fakeMySQL) session(t *testing.T) fakeSession {
 	}
 }
 
-func serveFakeMySQL(c net.Conn, cert *tls.Certificate, switchTo string) (s fakeSession) {
+func serveFakeMySQL(c net.Conn, script fakeScript) (s fakeSession) {
+	cert, switchTo := script.cert, script.switchTo
 	defer func() { _ = c.Close() }()
 	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+	if script.greeting != "" {
+		_ = writeFakePacket(c, 0, []byte("\xff\x10\x04"+script.greeting))
+		_, _ = io.Copy(io.Discard, c)
+		return s
+	}
 
 	// PROTOCOL_41 | SECURE_CONNECTION | CONNECT_WITH_DB, PLUGIN_AUTH.
 	lower, upper := uint16(0x0200|0x8000|0x0008), uint16(0x0008)
@@ -112,7 +132,7 @@ func serveFakeMySQL(c net.Conn, cert *tls.Certificate, switchTo string) (s fakeS
 			return s
 		}
 	}
-	_ = writeFakePacket(conn, seq+1, []byte("\xff\x15\x04#28000Access denied"))
+	_ = writeFakePacket(conn, seq+1, []byte("\xff\x15\x04#28000"+cmp.Or(script.refusal, "Access denied")))
 	_, _ = io.Copy(io.Discard, conn)
 	return s
 }
@@ -220,9 +240,6 @@ func TestAcquireMySQL_ServerWithoutTLS(t *testing.T) {
 			f := startFakeMySQL(t, nil, "", 2)
 			err := dialFakeMySQL(t, f, params)
 			s := f.session(t)
-			if !bytes.Contains(s.plain, []byte("dev\x00")) && login {
-				s = f.session(t) // the retry without TLS
-			}
 			if got := bytes.Contains(s.plain, []byte("dev\x00")); got != login {
 				t.Errorf("login sent in clear text = %v, want %v (err %v)", got, login, err)
 			}
@@ -230,6 +247,60 @@ func TestAcquireMySQL_ServerWithoutTLS(t *testing.T) {
 				t.Errorf("err = %v, want %q", err, want)
 			}
 		})
+	}
+}
+
+// Whether a server offers TLS is what its handshake says on the
+// connection of the login. An error text that reads like a server
+// without TLS changes nothing, and no second connection is made, which
+// could reach another server.
+func TestAcquireMySQL_FallbackDecidedByTheHandshake(t *testing.T) {
+	const text = "the MySQL Server does not support TLS required by the client"
+	cert := selfSignedCert(t)
+	for _, params := range []string{"?tls=preferred", "?tls=skip-verify&allowFallbackToPlaintext=true"} {
+		for name, script := range map[string]fakeScript{
+			"login error":               {cert: cert, refusal: text},
+			"error before a handshake":  {cert: cert, greeting: text},
+			"login error without TLS":   {refusal: text},
+			"ordinary login, no TLS":    {},
+			"ordinary login, TLS there": {cert: cert},
+		} {
+			t.Run(name+params, func(t *testing.T) {
+				f := startFakeMySQLScript(t, script, 2)
+				err := dialFakeMySQL(t, f, params)
+				s := f.session(t)
+				if want := script.cert != nil && script.greeting == ""; s.tls != want {
+					t.Errorf("TLS = %v, want %v (err %v)", s.tls, want, err)
+				}
+				if script.cert != nil && bytes.Contains(s.plain, []byte("dev\x00")) {
+					t.Error("a login was sent in clear text to a server that offers TLS")
+				}
+				select {
+				case s := <-f.done:
+					t.Errorf("a second connection was made; login in clear text: %v", bytes.Contains(s.plain, []byte("dev\x00")))
+				case <-time.After(100 * time.Millisecond):
+				}
+			})
+		}
+	}
+}
+
+// Only a protocol 10 handshake with its capabilities says that a server
+// has no TLS. Every other first packet leaves TLS required.
+func TestLacksTLS(t *testing.T) {
+	body := "8.4.0\x00" + "\x01\x00\x00\x00" + "abcdefgh\x00"
+	for packet, want := range map[string]bool{
+		"\x0a" + body + "\x08\x82": true,
+		"\x0a" + body + "\x08\x8a": false, // CLIENT_SSL
+		"\x0a" + body + "\x08":     false, // cut short
+		"\x0a" + "8.4.0":           false,
+		"\x09" + body + "\x08\x82": false,
+		"\xff" + body + "\x08\x82": false, // an error packet
+		"":                         false,
+	} {
+		if got := lacksTLS([]byte(packet)); got != want {
+			t.Errorf("lacksTLS(%q) = %v, want %v", packet, got, want)
+		}
 	}
 }
 
@@ -252,9 +323,6 @@ func TestAcquireMySQL_ClearTextPassword(t *testing.T) {
 			f := startFakeMySQL(t, tc.cert, tc.switchTo, 2)
 			err := dialFakeMySQL(t, f, tc.params)
 			s := f.session(t)
-			if !bytes.Contains(append(s.plain, s.encrypted...), []byte("dev\x00")) {
-				s = f.session(t)
-			}
 			if got := bytes.Contains(append(s.plain, s.encrypted...), []byte(fakeMySQLPassword)); got != tc.sent {
 				t.Errorf("password sent = %v, want %v (err %v)", got, tc.sent, err)
 			}

@@ -4,19 +4,20 @@ package devdb
 
 import (
 	"context"
-	"os"
 	"strings"
 	"testing"
 	"time"
 )
 
 // On a real server, the session has a TLS cipher exactly when the DSN's
-// tls setting says so. The server's certificate is its own, so tls=true
-// must fail on it.
+// tls setting says so. The expectations are those of the container's
+// server, which accepts both and has a certificate of its own, so tls=true
+// must fail on it: a server of SQLETCH_TEST_MYSQL_DSN can be set up in
+// another way.
 func TestAcquireMySQL_TLSOnARealServer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	dsn, cleanup, err := AcquireMySQLDSN(ctx, Config{DSN: os.Getenv("SQLETCH_TEST_MYSQL_DSN"), AllowDestructive: true})
+	dsn, cleanup, err := AcquireMySQLDSN(ctx, Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
