@@ -17,6 +17,7 @@ import (
 	"github.com/moznion/go-sqletch/internal/cache"
 	"github.com/moznion/go-sqletch/internal/cli"
 	"github.com/moznion/go-sqletch/internal/devdb"
+	"github.com/moznion/go-sqletch/internal/dialect/mysql"
 )
 
 // A policy names tables, and a query can read one of them through a
@@ -329,5 +330,38 @@ func TestMySQLMergeTableRefusesNullableMember(t *testing.T) {
 	defer func() { _, _ = conn.Execute("DROP TABLE mm_all, mm_null") }()
 	if _, err := conn.Execute("SELECT id FROM mm_all"); err == nil || !strings.Contains(err.Error(), "1168") {
 		t.Errorf("SELECT from the MERGE table: %v, want ERROR 1168", err)
+	}
+}
+
+// A table name can hold a line break, and SHOW CREATE TABLE prints it as it
+// is: the member list is still read whole.
+func TestMySQLMergeMembersWithLineBreaks(t *testing.T) {
+	conn, _ := acquireMySQL(t)
+	defer func() {
+		_, _ = conn.Execute("DROP TABLE IF EXISTS mb_all, mb_a, `mb\n# b`")
+	}()
+	for _, s := range []string{
+		"CREATE TABLE mb_a (id BIGINT NOT NULL, KEY (id) INVISIBLE) ENGINE=MyISAM",
+		"CREATE TABLE `mb\n# b` LIKE mb_a",
+		"CREATE TABLE mb_all (id BIGINT NOT NULL, KEY (id) INVISIBLE) ENGINE=MERGE UNION=(mb_a, `mb\n# b`)",
+	} {
+		if _, err := conn.Execute(s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
+	cat, err := mysql.NewOracle(conn).Snapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	members := map[string]bool{}
+	for _, in := range cat.Inherits {
+		for _, p := range in.Parents {
+			if p.Name == "mb_all" {
+				members[in.Child.Name] = true
+			}
+		}
+	}
+	if len(members) != 2 || !members["mb_a"] || !members["mb\n# b"] {
+		t.Errorf("members of mb_all: %v", members)
 	}
 }

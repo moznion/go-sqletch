@@ -1296,7 +1296,8 @@ The MySQL snapshot records each member as inheriting from the MERGE table
 `SQLETCH134`: a MERGE table over a designated member, a member of a
 designated MERGE table, and two MERGE tables that share a member, each
 also through a view. The member list is read from `SHOW CREATE TABLE`; no
-`information_schema` table holds it. A list that cannot be read fails the
+`information_schema` table holds it. The text is read by tokens, since a
+name can hold a line break. A list that cannot be read fails the
 snapshot. A MERGE table the server itself cannot open (ER_WRONG_MRG_TABLE)
 is left out, because no statement can read it.
 

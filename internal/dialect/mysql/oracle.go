@@ -273,25 +273,47 @@ func (o *Oracle) showCreateTable(name string) (string, error) {
 }
 
 // mergeUnion returns the tables of the UNION option in a MERGE table's
-// SHOW CREATE TABLE text. The server prints the table options on the last
-// line (a line break in a comment is escaped), and an unqualified member
-// belongs to schema. Anything else after UNION than the printed form is an
-// error: a member that is not recorded would be read unscoped.
+// SHOW CREATE TABLE text. The table options follow the parenthesis that
+// closes the column list; the text is read by tokens, because a name can
+// hold a line break or a parenthesis. An unqualified member belongs to
+// schema. A text without a closed column list, and anything else after
+// UNION than the printed form, is an error: a member that is not recorded
+// would be read unscoped.
 func mergeUnion(ddl, schema string) ([]cache.RelName, error) {
-	opts := []byte(ddl[strings.LastIndexByte(ddl, '\n')+1:])
-	prof := Profile{}
-	var toks []string
+	src, prof := []byte(ddl), Profile{}
+	var toks []string // of the table options
 	union := -1
+	depth, options := 0, false
 	for pos := 0; ; {
-		tok, err := prof.NextToken(opts, pos)
+		if !options && strings.HasPrefix(ddl[pos:], "/*!") {
+			// The lexer refuses executable comments. In the column list the
+			// server prints only attributes in them (`/*!80000 INVISIBLE */`).
+			n := strings.Index(ddl[pos:], "*/")
+			if n < 0 {
+				return nil, fmt.Errorf("unterminated comment in %q", ddl)
+			}
+			pos += n + len("*/")
+			continue
+		}
+		tok, err := prof.NextToken(src, pos)
 		if err != nil {
-			return nil, fmt.Errorf("table options %q: %w", opts, err)
+			return nil, fmt.Errorf("SHOW CREATE TABLE text %q: %w", ddl, err)
 		}
 		if tok.Kind == dialect.KindEOF {
 			break
 		}
-		text := string(opts[tok.Start:tok.End])
+		text := string(src[tok.Start:tok.End])
 		pos = tok.End
+		if !options {
+			switch tok.Kind {
+			case dialect.KindLParen:
+				depth++
+			case dialect.KindRParen:
+				depth--
+				options = depth == 0
+			}
+			continue
+		}
 		switch tok.Kind {
 		case dialect.KindWhitespace:
 			continue
@@ -305,10 +327,13 @@ func mergeUnion(ddl, schema string) ([]cache.RelName, error) {
 		}
 		toks = append(toks, text)
 	}
+	if !options {
+		return nil, fmt.Errorf("no closed column list in %q", ddl)
+	}
 	if union < 0 {
 		return nil, nil // no member
 	}
-	bad := fmt.Errorf("unexpected UNION option in %q", opts)
+	bad := fmt.Errorf("unexpected UNION option in %q", ddl)
 	rest := toks[union+1:]
 	next := func() string {
 		if len(rest) == 0 {
