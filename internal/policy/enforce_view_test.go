@@ -172,6 +172,11 @@ func TestEnforceViews_NestedDML(t *testing.T) {
 	wantCodes(t, upd, enforceViews(t, upd, viewCatalog(), onlyDelete))
 	ups := "-- name: Q :many\nWITH d AS (INSERT INTO recent_orders (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET id = 2 RETURNING id) SELECT d.id FROM d\n"
 	wantCodes(t, ups, enforceViews(t, ups, viewCatalog(), onlyDelete))
+	// So does a view it reads.
+	use := "-- name: Q :many\nWITH d AS (DELETE FROM accounts USING recent_orders r WHERE r.id = accounts.id RETURNING accounts.id) SELECT d.id FROM d\n"
+	wantCodes(t, use, enforceViews(t, use, viewCatalog(), onlyDelete), diagnostics.CodePolicyViewRead)
+	from := "-- name: Q :many\nWITH d AS (UPDATE accounts SET id = r.id FROM recent_orders r RETURNING accounts.id) SELECT d.id FROM d\n"
+	wantCodes(t, from, enforceViews(t, from, viewCatalog(), onlyDelete))
 	onlyUpdate := tenantPolicy()
 	onlyUpdate.Kinds = []dialect.StmtKind{dialect.StmtUpdate}
 	wantCodes(t, ups, enforceViews(t, ups, viewCatalog(), onlyUpdate), diagnostics.CodePolicyViewRead)

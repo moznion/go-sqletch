@@ -478,6 +478,12 @@ type applicability struct {
 	// the policy active regardless of the outer kind, and it is never
 	// weavable (SQLETCH125; Enforce: SQLETCH124).
 	nestedHit *dialect.NestedDML
+	// nestedRead is the first designated table that a nested UPDATE or
+	// DELETE reads under a policy that governs that statement's reads but
+	// not the outer one's (those are hidden); "" when there is none. It is
+	// never weavable, like nestedHit, and nestedReader is the statement.
+	nestedRead   string
+	nestedReader *dialect.NestedDML
 }
 
 // coversNested reports whether the policy covers a nested DML's kind:
@@ -559,6 +565,20 @@ func analyzeApplicability(p *Policy, may func(string) string, kind dialect.StmtK
 			break
 		}
 	}
+	// What it reads decides which rows it writes, so a read answers to
+	// its kind like one in a top-level UPDATE/DELETE (design 14 §D6).
+	if !p.governsReads(kind) {
+		for i := range nested {
+			if !p.governsReads(nested[i].Kind) {
+				continue
+			}
+			for _, r := range nested[i].Reads {
+				if a.nestedRead == "" && p.designates(may, r.Name) {
+					a.nestedRead, a.nestedReader = r.Name, &nested[i]
+				}
+			}
+		}
+	}
 	topCount := map[string]int{}
 	for _, r := range rels {
 		if r.Table != "" && p.designates(may, r.Table) {
@@ -598,7 +618,7 @@ func analyzeApplicability(p *Policy, may func(string) string, kind dialect.StmtK
 		_, conflictTarget := updateConflictTarget(p, may, kind, rels, conflict)
 		a.active = len(a.topOcc) > 0 || (a.hidden && p.governsReads(kind)) || conflictTarget
 	}
-	if a.nestedHit != nil {
+	if a.nestedHit != nil || a.nestedRead != "" {
 		a.active = true
 	}
 	return a
@@ -833,6 +853,10 @@ func (w *weaver) applyActive(p *Policy, a applicability, over []string) (*WovenP
 		// whatever the outer kind (finding F9, owner decision 2026-10-21).
 		return fail(w.unweavable(p, w.q.HeaderSpan,
 			fmt.Sprintf("designated table %q is the target of a data-modifying CTE (%s inside WITH), which modifies rows sqletch cannot scope", d.Table, nestedDMLVerb(*d))))
+	}
+	if a.nestedRead != "" {
+		return fail(w.unweavable(p, w.q.HeaderSpan,
+			fmt.Sprintf("designated table %q is read by a data-modifying CTE (%s inside WITH); the rows it returns decide which rows are written, and sqletch cannot scope that read", a.nestedRead, nestedDMLVerb(*a.nestedReader))))
 	}
 	if w.kind == dialect.StmtInsert {
 		if len(a.topOcc) > 0 && w.conflict.governedBy(p) {

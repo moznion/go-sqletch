@@ -371,6 +371,8 @@ filtered, err := q.FilterUsers(ctx,
   own type, such as `gen.TenantID(id)`. The compiler adds the predicate, so do
   not add it to the template. A policy for `select` also scopes a table that
   an `UPDATE` or `DELETE` only reads (`DELETE … USING orders`).
+  An `UPDATE` or `DELETE` inside `WITH` that reads the table is `SQLETCH125`
+  under a policy for its own kind, too: make it a statement of its own.
 - A view over a table that a policy scopes cannot be read (`SQLETCH134`): the
   predicate cannot be added inside the view. Read the table itself. Adding the
   view to the policy's `tables:` or opting out changes what is scoped, so ask

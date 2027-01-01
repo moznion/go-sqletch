@@ -628,6 +628,15 @@ statement's target stays under its own kind alone:
 The target of a data-modifying CTE counts as a CTE-body occurrence here,
 as it does under an outer SELECT.
 
+**Reads of a data-modifying CTE.** A nested UPDATE/DELETE is judged like a
+top-level one: what it reads answers to its own kind or `select`, whatever
+the outer kind. `NestedDML.Reads` lists those relations: everything in the
+statement's text but its target, and everything in the bodies of the CTEs
+it names, because their rows decide what it writes. A designated one makes
+the policy active, and the statement is refused (`SQLETCH125`, Enforce
+`SQLETCH124`). `viewReadFor` applies the same rule to views and to tables
+that share rows with a designated one.
+
 The non-maximal-rendering scan (`designatedOverread`) follows the same
 rule. The facades mark the target with `RelRef.DMLTarget`, and an
 unmarked relation counts as read. A MySQL multi-table statement marks a
@@ -2037,7 +2046,7 @@ table: a read needs `governsReads`, a write target the statement's own
 kind, an INSERT target a row-modifying conflict arm
 (`conflictArm.governedBy`), the target of SQLite `UPDATE OR REPLACE`
 also delete coverage, and the target of a data-modifying CTE that CTE's
-own kind (`Policy.coversNested`).
+own kind (`Policy.coversNested`), as do the relations it reads.
 
 A query that carries `-- @policy-optout` for P is exempt, and a view
 read makes P apply to the query, so that opt-out is not `SQLETCH126`.

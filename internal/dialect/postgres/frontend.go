@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -414,7 +415,51 @@ func (t *tree) NestedDML() []dialect.NestedDML {
 	}
 	var out []dialect.NestedDML
 	collectNestedDML(n.ProtoReflect(), true, &out)
+	if len(out) == 0 {
+		return nil
+	}
+	bodies := map[string][]dialect.TableRef{}
+	collectCTEBodies(n.ProtoReflect(), bodies)
+	for i := range out {
+		out[i].Reads = withCTEReads(out[i].Reads, bodies)
+		slices.SortStableFunc(out[i].Reads, func(x, y dialect.TableRef) int { return cmp.Compare(x.Loc, y.Loc) })
+	}
 	return out
+}
+
+// collectCTEBodies maps the name of every CTE under m to the relations
+// its bodies name; definitions of one name are taken together.
+func collectCTEBodies(m protoreflect.Message, out map[string][]dialect.TableRef) {
+	if cte, ok := m.Interface().(*pgquery.CommonTableExpr); ok {
+		refs := out[cte.Ctename]
+		collectRangeVars(m, &refs)
+		out[cte.Ctename] = refs
+	}
+	m.Range(func(fd protoreflect.FieldDescriptor, val protoreflect.Value) bool {
+		switch {
+		case fd.IsList() && fd.Kind() == protoreflect.MessageKind:
+			l := val.List()
+			for i := 0; i < l.Len(); i++ {
+				collectCTEBodies(l.Get(i).Message(), out)
+			}
+		case fd.Kind() == protoreflect.MessageKind && !fd.IsMap():
+			collectCTEBodies(val.Message(), out)
+		}
+		return true
+	})
+}
+
+// withCTEReads appends to refs what the CTEs they name read, and the CTEs
+// those name, each CTE once.
+func withCTEReads(refs []dialect.TableRef, bodies map[string][]dialect.TableRef) []dialect.TableRef {
+	seen := map[string]bool{}
+	for i := 0; i < len(refs); i++ {
+		if r := refs[i]; r.Schema == "" && !seen[r.Name] {
+			seen[r.Name] = true
+			refs = append(refs, bodies[r.Name]...)
+		}
+	}
+	return refs
 }
 
 // collectNestedDML appends every INSERT/UPDATE/DELETE statement message
@@ -425,6 +470,13 @@ func collectNestedDML(m protoreflect.Message, root bool, out *[]dialect.NestedDM
 		d := dialect.NestedDML{Kind: kind, Upsert: upsert, Loc: -1}
 		if rv != nil {
 			d.Table, d.Schema, d.Loc = rv.Relname, rv.Schemaname, int(rv.Location)
+		}
+		var refs []dialect.TableRef
+		collectRangeVars(m, &refs)
+		for _, r := range refs {
+			if r.Loc != d.Loc {
+				d.Reads = append(d.Reads, r)
+			}
 		}
 		*out = append(*out, d)
 	}
