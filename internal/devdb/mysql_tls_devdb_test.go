@@ -4,6 +4,7 @@ package devdb
 
 import (
 	"context"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -12,9 +13,13 @@ import (
 // On a real server, the session has a TLS cipher exactly when the DSN's
 // tls setting says so. The expectations are those of the container's
 // server, which accepts both and has a certificate of its own, so tls=true
-// must fail on it: a server of SQLETCH_TEST_MYSQL_DSN can be set up in
-// another way.
+// must fail on it. A server of SQLETCH_TEST_MYSQL_DSN can be set up in
+// another way, and a machine that names one need not have Docker, so the
+// test is skipped there.
 func TestAcquireMySQL_TLSOnARealServer(t *testing.T) {
+	if os.Getenv("SQLETCH_TEST_MYSQL_DSN") != "" {
+		t.Skip("needs the container's own server")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	dsn, cleanup, err := AcquireMySQLDSN(ctx, Config{})

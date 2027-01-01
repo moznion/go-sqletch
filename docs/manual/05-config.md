@@ -125,7 +125,9 @@ policies:                      # cross-query policies (see the policies chapter)
   A MySQL DSN is encrypted only when it says so: `tls=true` (the
   server's certificate is verified), `tls=skip-verify` (it is not) or
   `tls=preferred` (TLS when the server offers it). With the first two, a
-  server without TLS is refused. A server that asks for the password in
+  server without TLS is refused, unless the DSN also has
+  `allowFallbackToPlaintext=true`: the login is then not encrypted there,
+  as with `preferred`. A server that asks for the password in
   clear text gets it only inside TLS, over a unix socket, or when the
   DSN has `allowCleartextPasswords=true`. Other parameters, such as
   `parseTime`, have no effect on this connection.
