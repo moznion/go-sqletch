@@ -1061,7 +1061,7 @@ func (t *tree) ColumnRefs() []dialect.ColRef {
 		return nil
 	}
 	var out []dialect.ColRef
-	collectColRefs(n.ProtoReflect(), nil, nil, false, &out)
+	collectColRefs(n.ProtoReflect(), nil, false, &out)
 	return append(out, t.lockedRelations()...)
 }
 
@@ -1099,22 +1099,14 @@ func (t *tree) lockedRelations() []dialect.ColRef {
 
 // collectColRefs walks the statement collecting every ColumnRef.
 // InSubquery is set (coarsely) for every descendant of a SubLink /
-// derived table / CTE. scopes carries the effective FROM names of the
-// enclosing subquery scopes (ScopeAliases): at a subquery boundary the
-// names are appended ONLY when descending into that subquery's own
-// select body (pointer-identity match), never into a sibling field such
-// as a SubLink test expression, whose references belong to the enclosing
-// scope and must stay checkable.
-//
-// enclosing carries the scope that surrounds the CURRENT select before
-// its own FROM names were added, i.e. what a non-lateral WITH-clause body
-// may legally see. A CTE body cannot reference the FROM items of the
-// select that uses it, so descending into a select's with_clause resets
-// the scope to enclosing — otherwise the using-select's FROM names (e.g.
-// the CTE name itself) would leak in and wrongly shadow a same-named
-// guarded top-level relation for a correlated CTE-body reference.
-func collectColRefs(m protoreflect.Message, scopes, enclosing []string, inSub bool, out *[]dialect.ColRef) {
-	if v, ok := m.Interface().(*pgquery.ColumnRef); ok {
+// derived table / CTE body. scopes carries the effective FROM names of
+// the enclosing subquery scopes (ScopeAliases) that are visible at m. A
+// SubLink's test expression belongs to the enclosing scope: it is a
+// sibling of the subquery's body, so it gets neither.
+func collectColRefs(m protoreflect.Message, scopes []string, inSub bool, out *[]dialect.ColRef) {
+	var body *pgquery.Node
+	switch v := m.Interface().(type) {
+	case *pgquery.ColumnRef:
 		cr := dialect.ColRef{Loc: int(v.Location), InSubquery: inSub}
 		if len(scopes) > 0 {
 			cr.ScopeAliases = append([]string(nil), scopes...)
@@ -1129,83 +1121,88 @@ func collectColRefs(m protoreflect.Message, scopes, enclosing []string, inSub bo
 		}
 		*out = append(*out, cr)
 		return
-	}
-	var innerSelect *pgquery.Node
-	var withClause *pgquery.WithClause
-	switch v := m.Interface().(type) {
 	case *pgquery.SubLink:
-		innerSelect = v.Subselect
+		body = v.Subselect
 	case *pgquery.RangeSubselect:
-		innerSelect = v.Subquery
+		body = v.Subquery
 	case *pgquery.CommonTableExpr:
-		innerSelect = v.Ctequery
+		body = v.Ctequery
 	case *pgquery.SelectStmt:
-		withClause = v.WithClause
+		if inSub {
+			collectSelectRefs(v, scopes, out)
+			return
+		}
 	}
+	eachChild(m, func(_ string, child protoreflect.Message) {
+		n, ok := child.Interface().(*pgquery.Node)
+		collectColRefs(child, scopes, inSub || ok && body != nil && n == body, out)
+	})
+}
+
+// collectSelectRefs is collectColRefs for the SELECT of a subquery. Its
+// own FROM names shadow same-named enclosing relations, but only where
+// they are visible: not in its WITH bodies, and in its FROM items only as
+// collectFromRefs says. (A set operation has no FROM of its own; each
+// operand is a SELECT with its own names.)
+func collectSelectRefs(sel *pgquery.SelectStmt, scopes []string, out *[]dialect.ColRef) {
+	var names []string
+	for _, item := range sel.FromClause {
+		collectFromRefs(item, scopes, names, out)
+		fromNames(item, &names)
+	}
+	own := slices.Concat(scopes, names)
+	eachChild(sel.ProtoReflect(), func(field string, child protoreflect.Message) {
+		switch field {
+		case "from_clause":
+		case "with_clause":
+			collectColRefs(child, scopes, true, out)
+		default:
+			collectColRefs(child, own, true, out)
+		}
+	})
+}
+
+// collectFromRefs collects the references inside one FROM item of a
+// subquery. left holds the names of the items before it. PostgreSQL shows
+// them to a function call and to a LATERAL subquery only, and a join's ON
+// reads that join's two sides and nothing beside it. Anywhere else such a
+// name is looked up in the enclosing query.
+func collectFromRefs(item *pgquery.Node, scopes, left []string, out *[]dialect.ColRef) {
+	switch {
+	case item.GetJoinExpr() != nil:
+		je := item.GetJoinExpr()
+		var sides []string
+		collectFromRefs(je.Larg, scopes, left, out)
+		fromNames(je.Larg, &sides)
+		collectFromRefs(je.Rarg, scopes, slices.Concat(left, sides), out)
+		fromNames(je.Rarg, &sides)
+		if je.Quals != nil {
+			collectColRefs(je.Quals.ProtoReflect(), slices.Concat(scopes, sides), true, out)
+		}
+	case item.GetRangeSubselect() != nil && !item.GetRangeSubselect().Lateral,
+		item.GetRangeTableSample() != nil:
+		collectColRefs(item.ProtoReflect(), scopes, true, out)
+	default:
+		collectColRefs(item.ProtoReflect(), slices.Concat(scopes, left), true, out)
+	}
+}
+
+// eachChild calls fn for every message directly under m, with the name of
+// the field that holds it.
+func eachChild(m protoreflect.Message, fn func(field string, child protoreflect.Message)) {
 	m.Range(func(fd protoreflect.FieldDescriptor, val protoreflect.Value) bool {
 		if fd.Kind() != protoreflect.MessageKind || fd.IsMap() {
 			return true
 		}
-		childScopes, childEnclosing := scopes, enclosing
-		// InSubquery is per-child, not per-node: a SubLink's Testexpr (the
-		// IN/ANY/ALL left operand) lives in the OUTER scope even though it
-		// is a sibling field of the subquery body, so only the child that
-		// IS the subquery body (innerSelect) crosses the boundary. Marking
-		// every child in-subquery would hide the LHS from R3, which skips
-		// in-subquery references (see rules/resolved.go).
-		childInSub := inSub
 		if !fd.IsList() {
-			msg := val.Message().Interface()
-			if innerSelect != nil {
-				if n, ok := msg.(*pgquery.Node); ok && n == innerSelect {
-					// Descending into the subquery's own body: its FROM
-					// names shadow same-named enclosing relations, and the
-					// scope that enclosed this boundary becomes the new
-					// with-clause visibility floor.
-					childScopes = appendFromNames(scopes, innerSelect)
-					childEnclosing = scopes
-					childInSub = true
-				}
-			}
-			if withClause != nil {
-				if w, ok := msg.(*pgquery.WithClause); ok && w == withClause {
-					// CTE bodies see only the enclosing scope, never this
-					// select's own FROM names.
-					childScopes = enclosing
-					childEnclosing = enclosing
-				}
-			}
+			fn(string(fd.Name()), val.Message())
+			return true
 		}
-		if fd.IsList() {
-			l := val.List()
-			for i := 0; i < l.Len(); i++ {
-				collectColRefs(l.Get(i).Message(), childScopes, childEnclosing, childInSub, out)
-			}
-		} else {
-			collectColRefs(val.Message(), childScopes, childEnclosing, childInSub, out)
+		for i, l := 0, val.List(); i < l.Len(); i++ {
+			fn(string(fd.Name()), l.Get(i).Message())
 		}
 		return true
 	})
-}
-
-// appendFromNames returns scopes extended with the effective FROM names
-// (alias else relation name) of node's SELECT, if any. Set-operation
-// branch FROMs are deliberately not descended: under-collecting a name
-// only leaves the pre-existing sound check in place, whereas an extra
-// name would wrongly suppress one.
-func appendFromNames(scopes []string, node *pgquery.Node) []string {
-	sel := node.GetSelectStmt()
-	if sel == nil {
-		return scopes
-	}
-	var names []string
-	for _, item := range sel.FromClause {
-		fromNames(item, &names)
-	}
-	if len(names) == 0 {
-		return scopes
-	}
-	return append(append([]string(nil), scopes...), names...)
 }
 
 func fromNames(node *pgquery.Node, out *[]string) {
@@ -1237,6 +1234,14 @@ func fromNames(node *pgquery.Node, out *[]string) {
 		}
 	case node.GetRangeFunction() != nil:
 		if a := node.GetRangeFunction().Alias; a != nil && a.Aliasname != "" {
+			*out = append(*out, a.Aliasname)
+		}
+	case node.GetRangeTableFunc() != nil:
+		if a := node.GetRangeTableFunc().Alias; a != nil && a.Aliasname != "" {
+			*out = append(*out, a.Aliasname)
+		}
+	case node.GetJsonTable() != nil:
+		if a := node.GetJsonTable().Alias; a != nil && a.Aliasname != "" {
 			*out = append(*out, a.Aliasname)
 		}
 	case node.GetRangeTableSample() != nil:

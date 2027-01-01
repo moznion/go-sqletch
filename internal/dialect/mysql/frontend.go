@@ -1304,15 +1304,39 @@ type colRefVisitor struct {
 	// top-level select's FROM is never pushed (n == root).
 	scopes []string
 	marks  []int
-	// hidden stacks the FROM frames temporarily removed while a WITH
-	// clause's CTE bodies are walked: a non-lateral CTE body cannot see
-	// the FROM items of the select that defines it, so its own select's
-	// frame (pushed on Enter) is set aside for the duration of the WITH
-	// clause and restored on Leave.
+	// visible says, for the parts of a subquery's FROM clause that do not
+	// see all of its names, which ones they see (fromScopes).
+	visible map[ast.Node][]string
+	// hidden stacks the FROM frames set aside while a part of a select is
+	// walked that sees other names than the rest of it: a WITH clause
+	// (none of them) and the nodes in visible.
 	hidden [][]string
 }
 
+// narrow sets the current select's frame aside and shows names instead;
+// widen undoes it. The root select has no frame: nothing to hide.
+func (v *colRefVisitor) narrow(names []string) {
+	if len(v.marks) == 0 {
+		v.hidden = append(v.hidden, nil)
+		return
+	}
+	m := v.marks[len(v.marks)-1]
+	v.hidden = append(v.hidden, append([]string(nil), v.scopes[m:]...))
+	v.scopes = append(v.scopes[:m], names...)
+}
+
+func (v *colRefVisitor) widen() {
+	last := len(v.hidden) - 1
+	if len(v.marks) > 0 {
+		v.scopes = append(v.scopes[:v.marks[len(v.marks)-1]], v.hidden[last]...)
+	}
+	v.hidden = v.hidden[:last]
+}
+
 func (v *colRefVisitor) Enter(n ast.Node) (ast.Node, bool) {
+	if names, ok := v.visible[n]; ok {
+		v.narrow(names)
+	}
 	switch x := n.(type) {
 	case *ast.SubqueryExpr:
 		v.subDepth++
@@ -1320,21 +1344,17 @@ func (v *colRefVisitor) Enter(n ast.Node) (ast.Node, bool) {
 		if n != v.root {
 			v.subDepth++
 			v.marks = append(v.marks, len(v.scopes))
-			v.scopes = append(v.scopes, selectFromNames(x)...)
+			if x.From != nil {
+				if v.visible == nil {
+					v.visible = map[ast.Node][]string{}
+				}
+				v.scopes = append(v.scopes, fromScopes(x.From.TableRefs, nil, v.visible)...)
+			}
 		}
 	case *ast.WithClause:
 		// CTE bodies see only the enclosing scope, never the FROM names
-		// of the select that defines the WITH. Set aside that select's
-		// own frame (the current top frame) while its CTE bodies are
-		// walked; Leave(*ast.WithClause) restores it. The root select
-		// pushes no frame, so a top-level WITH has nothing to hide.
-		if len(v.marks) > 0 {
-			m := v.marks[len(v.marks)-1]
-			v.hidden = append(v.hidden, append([]string(nil), v.scopes[m:]...))
-			v.scopes = v.scopes[:m]
-		} else {
-			v.hidden = append(v.hidden, nil)
-		}
+		// of the select that defines the WITH.
+		v.narrow(nil)
 	case *ast.ColumnNameExpr:
 		v.column(x.Name, x.OriginTextPosition())
 	case *ast.DefaultExpr: // DEFAULT(col); Accept does not visit the name
@@ -1418,32 +1438,53 @@ func (v *colRefVisitor) Leave(n ast.Node) (ast.Node, bool) {
 			v.marks = v.marks[:last]
 		}
 	case *ast.WithClause:
-		last := len(v.hidden) - 1
-		v.scopes = append(v.scopes, v.hidden[last]...)
-		v.hidden = v.hidden[:last]
+		v.widen()
+	}
+	if _, ok := v.visible[n]; ok {
+		v.widen()
 	}
 	return n, true
 }
 
-// selectFromNames returns the effective FROM names (alias else table)
-// of a select's own FROM clause. Set-operation branches are not
-// descended (under-collection is sound; see dialect.ColRef.ScopeAliases).
-func selectFromNames(sel *ast.SelectStmt) []string {
-	if sel == nil || sel.From == nil {
-		return nil
-	}
-	var rels []dialect.RelRef
-	collectJoin(sel.From.TableRefs, dialect.JoinBase, false, &rels)
-	names := make([]string, 0, len(rels))
-	for _, r := range rels {
-		switch {
-		case r.Alias != "":
-			names = append(names, r.Alias)
-		case r.Table != "":
-			names = append(names, r.Table)
+// fromScopes returns the effective names (alias else table) of the
+// relations under node, a part of a FROM clause, in text order. It records
+// in visible what a derived table and a join's ON see of them: a derived
+// table nothing, or the items before it (left) when it is LATERAL, and an
+// ON its own join's two sides. MySQL looks any other name up in the
+// enclosing query.
+func fromScopes(node ast.ResultSetNode, left []string, visible map[ast.Node][]string) []string {
+	switch v := node.(type) {
+	case *ast.Join:
+		if v == nil || v.Left == nil {
+			return nil
+		}
+		names := fromScopes(v.Left, left, visible)
+		if v.Right != nil {
+			names = append(names, fromScopes(v.Right, slices.Concat(left, names), visible)...)
+		}
+		if v.On != nil {
+			visible[v.On] = slices.Clone(names)
+		}
+		return names
+	case *ast.TableSource:
+		switch src := v.Source.(type) {
+		case *ast.Join:
+			return fromScopes(src, left, visible)
+		case *ast.TableName:
+			if v.AsName.O == "" {
+				return []string{src.Name.O}
+			}
+		default:
+			visible[v] = nil
+			if v.Lateral {
+				visible[v] = left
+			}
+		}
+		if v.AsName.O != "" {
+			return []string{v.AsName.O}
 		}
 	}
-	return names
+	return nil
 }
 
 // DeepTables walks the whole statement and collects every TableName —

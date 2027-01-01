@@ -603,4 +603,76 @@ var shapeCases = []shapeCase{
 		name: "DEFAULT of a same-named relation inside a subquery", dialects: []string{"mysql"},
 		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nJOIN sh_notes AS n ON n.doc_id = d.id AND n.nid = :tag\n@endif\nWHERE EXISTS (SELECT 1 FROM sh_notes AS n WHERE DEFAULT(n.body) IS NULL AND n.doc_id = d.id)",
 	},
+	// A subquery's own relation t hides the optional join t only where its
+	// FROM clause shows it. sh_members has no doc_id, so the engine proves
+	// which one is read.
+	{
+		name: "subquery scope: a derived table beside the same name", dialects: []string{"postgres", "mysql"}, code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nWHERE EXISTS (SELECT 1 FROM sh_members AS t, (SELECT t.doc_id AS q) AS x WHERE x.q = d.id)",
+	},
+	{
+		name: "subquery scope: a derived table joined to the same name", dialects: shapeAll, code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nWHERE EXISTS (SELECT 1 FROM sh_members AS t JOIN (SELECT t.doc_id AS q) AS x ON x.q = d.id)",
+	},
+	{
+		name: "subquery scope: an ON beside the same name", dialects: []string{"postgres", "mysql"}, code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nWHERE EXISTS (SELECT 1 FROM sh_members AS t, sh_docs AS x JOIN sh_docs AS y ON y.id = t.doc_id)",
+	},
+	{
+		name: "subquery scope: an ON before the same name", dialects: []string{"postgres", "mysql"}, code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nWHERE EXISTS (SELECT 1 FROM sh_docs AS x JOIN sh_docs AS y ON y.id = t.doc_id JOIN sh_members AS t ON TRUE)",
+	},
+	{
+		name: "subquery scope: a subquery in an ON beside the same name", dialects: []string{"postgres", "mysql"}, code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nWHERE EXISTS (SELECT 1 FROM sh_members AS t, sh_docs AS x JOIN sh_docs AS y ON EXISTS (SELECT 1 WHERE y.id = t.doc_id))",
+	},
+	{
+		name: "subquery scope: LATERAL before the same name", dialects: []string{"postgres", "mysql"}, code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nWHERE EXISTS (SELECT 1 FROM LATERAL (SELECT t.doc_id AS q) AS x, sh_members AS t WHERE x.q = d.id)",
+	},
+	{
+		name: "subquery scope: a function call before the same name", dialects: []string{"postgres"}, code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nWHERE EXISTS (SELECT 1 FROM generate_series(1, t.doc_id) AS g, sh_members AS t)",
+	},
+	{
+		name: "subquery scope: TABLESAMPLE beside the same name", dialects: []string{"postgres"}, code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nWHERE EXISTS (SELECT 1 FROM sh_members AS t, sh_docs AS y TABLESAMPLE SYSTEM (t.doc_id))",
+	},
+	{
+		name: "subquery scope: LATERAL behind the same name", dialects: []string{"postgres", "mysql"},
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nWHERE EXISTS (SELECT 1 FROM sh_members AS t, LATERAL (SELECT t.org_id AS q) AS x WHERE x.q = d.org_id)",
+	},
+	{
+		name: "subquery scope: LATERAL in a join behind the same name", dialects: []string{"postgres", "mysql"},
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nWHERE EXISTS (SELECT 1 FROM sh_members AS t JOIN sh_docs AS y ON y.org_id = t.org_id JOIN LATERAL (SELECT t.org_id AS q) AS x ON x.q = d.org_id)",
+	},
+	{
+		name: "subquery scope: LATERAL in a parenthesized join behind the same name", dialects: []string{"postgres", "mysql"},
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nWHERE EXISTS (SELECT 1 FROM sh_members AS t, (sh_docs AS y JOIN LATERAL (SELECT t.org_id AS q) AS x ON x.q = y.org_id))",
+	},
+	{
+		name: "subquery scope: an ON over the same name", dialects: shapeAll,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nWHERE EXISTS (SELECT 1 FROM sh_docs AS x JOIN sh_members AS t ON t.org_id = x.org_id JOIN sh_docs AS y ON y.org_id = t.org_id)",
+	},
+	{
+		name: "subquery scope: WHERE behind a derived table", dialects: shapeAll,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nWHERE EXISTS (SELECT 1 FROM sh_members AS t, (SELECT org_id FROM sh_docs) AS x WHERE x.org_id = t.org_id)",
+	},
+	{
+		name: "subquery scope: the same name inside the derived table", dialects: shapeAll,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nWHERE EXISTS (SELECT 1 FROM sh_docs AS y, (SELECT t.org_id FROM sh_members AS t) AS x WHERE x.org_id = y.org_id)",
+	},
+	{
+		name: "subquery scope: a function call behind the same name", dialects: []string{"postgres"},
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nWHERE EXISTS (SELECT 1 FROM sh_members AS t, generate_series(1, t.org_id) AS g)",
+	},
+	{
+		name: "subquery scope: a table function of the same name", dialects: []string{"postgres"},
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\nWHERE EXISTS (SELECT 1 FROM XMLTABLE('/r' PASSING xml '<r>1</r>' COLUMNS v integer PATH '.') AS t WHERE t.v = d.id)",
+	},
+	{
+		name: "subquery scope: the same name in both operands of a set operation", dialects: shapeAll,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = d.id AND t.label = :tag\n@endif\n" +
+			"WHERE d.id IN (SELECT t.id FROM sh_tags AS t UNION SELECT t.doc_id FROM sh_tags AS t)",
+	},
 }

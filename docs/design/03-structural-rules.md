@@ -320,10 +320,23 @@ and is still checked: dropping it would be a genuine R3 soundness hole,
 regression-pinned by `TestCheckResolved_R3_CorrelatedSubqueryRef`
 (`... EXISTS (SELECT 1 FROM audits a WHERE a.user_id = ou.user_id)`
 where `ou` is the guarded top-level join must fire `SQLETCH115`).
-Facades deliberately **under-collect** the scope set — set-operation
-branch FROMs are omitted, and a SubLink test expression keeps the
-enclosing scope — so a missing name only leaves the sound check in
-place; an extra name would be the only way to wrongly suppress one. The
+The set holds only the names **visible at the reference**, which are not
+all of a subquery's FROM names:
+
+| Position in the subquery | Names it sees |
+|---|---|
+| select list, WHERE and the other clauses | all of the FROM clause |
+| a WITH body, a derived table, `TABLESAMPLE` arguments | none |
+| a `LATERAL` derived table, a table function call | the FROM items before it |
+| a join's `ON` (PostgreSQL, MySQL) | that join's two sides |
+| a join's `ON` (SQLite) | all of the FROM clause |
+| the test expression in front of `IN`/`ANY`/`ALL` | the enclosing query's |
+
+The engines look any other name up in the enclosing query, so in
+`FROM audits AS o, (SELECT o.id) AS d` the inner `o.id` reads an outer
+`o`. Where a facade is not sure it **under-collects**: a missing name only
+leaves the sound check in place; an extra name would be the only way to
+wrongly suppress one. The
 per-shape EXPLAIN property test remains the mechanical backstop.
 
 Still a limitation: **unqualified** refs inside subquery scopes are
