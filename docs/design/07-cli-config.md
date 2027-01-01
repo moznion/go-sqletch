@@ -304,9 +304,13 @@ header and whose directory no current target writes into.
   except that another config is loaded like the run's own.
 - **Not found:** leftovers in the places above, and files whose name or
   first line was changed.
-- **Found by mistake:** the output of a config that the walk does not
-  see. That is a config above the project directory that writes into it, or
-  one whose name does not end in `.yaml` or `.yml`.
+- **Found by mistake:**
+  - The output of a config that the walk does not see. That is a config
+    above the project directory that writes into it, or one whose name does
+    not end in `.yaml` or `.yml`.
+  - A copy of generated files kept elsewhere in the project, for example
+    as a fixture. Keep it under `testdata` or a hidden directory, or
+    outside the project.
 
 The **verification rendering set** every check builds up front (the
 maximal rendering plus one per additional `@choose` ordinal, per

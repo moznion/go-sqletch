@@ -54,6 +54,9 @@ directories with their own `go.mod` or `sqletch.yaml`, and links. With
 several configs in one project, each one's output is recognised as long as
 the config's name ends in `.yaml` or `.yml` and it lies inside the project
 directory; when one of them is broken, the run warns and skips this search.
+A copy of generated files kept elsewhere in the project, for example as a
+fixture, is reported too: keep it under `testdata` or a hidden directory,
+or outside the project.
 
 The comparison reads files only and needs no database: with a complete
 committed cache `check` stays offline. It runs after every other check
