@@ -185,6 +185,12 @@ a committed `.sqletch/explain/r -> /` plus `output.path:
 r/home/runner/.docker` would otherwise atomically replace a file
 outside the repository). `cli.explainWriter` is that seam.
 
+Every match of a `schema.files` pattern is held to the same boundary, for
+reading: `Config.ExpandGlobs` refuses a match outside the project
+directory with `SQLETCH306`, and it returns the cleaned path that it
+checked. The order and the duplicates of the list follow the patterns as
+written, because both are part of the schema fingerprint.
+
 The loaded config carries its own canonical hash — a config
 change that affects renderings or keys (dialect, server_version,
 schema) invalidates cache naturally through the fingerprint.

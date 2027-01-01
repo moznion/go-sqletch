@@ -980,6 +980,14 @@ func (c Config) ExpandGlobs(patterns []string) ([]string, error) {
 		}
 	}
 	sort.Strings(out)
+	// Hand out the path that was checked, not the spelling it was checked
+	// under: for `link/../x` with a symlink `link`, filepath.Clean names
+	// the project's own x and the system a file beside the link's target.
+	// Order and duplicates are settled above, on the patterns as written,
+	// because both decide how the schema is applied and fingerprinted.
+	for i, m := range out {
+		out[i] = filepath.Clean(m)
+	}
 	return out, nil
 }
 
