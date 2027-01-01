@@ -1330,7 +1330,9 @@ readers count the INTERVALs whose unit has not been read yet
 AND read while one is open sets the OR flag of §11.7: nothing in the
 clause is credited and it is wrapped when it is woven. An interval that is
 wrongly counted as open, such as MySQL's function `INTERVAL(a, b, c)`,
-costs a redundant conjunct.
+costs a redundant conjunct. An ON that ends with an INTERVAL or BETWEEN
+open is wrapped too, because the conjunct woven behind it would read as a
+part of that form.
 
 A unit closes the interval only in operator position: in `INTERVAL day
 DAY` the first word is a column.

@@ -730,6 +730,13 @@ func joinOn(profile dialect.LexerProfile, q *template.QueryTemplate, relOff int,
 	var within withinGroup
 	finish := func() joinOnResult {
 		col.flush()
+		// A conjunct woven behind an ON that leaves an INTERVAL or BETWEEN
+		// open (MySQL's function INTERVAL(…), a PostgreSQL column named
+		// between) would read as a part of it. In parentheses the ON
+		// leaves nothing open.
+		if col.intervals > 0 || col.between > 0 {
+			col.cs.hasOR = true
+		}
 		res.cs = col.cs
 		if inOn && !cases.balanced() {
 			res.cs.lexOK = false

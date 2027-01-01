@@ -118,6 +118,30 @@ func TestIntervalQuantity_ClosedIntervalKeepsTheCredit(t *testing.T) {
 	}
 }
 
+// A name that is read as an INTERVAL or BETWEEN without its end stays
+// open. The conjunct is woven behind an ON, so the ON is wrapped: without
+// the parentheses the conjunct would read as a part of the open form and
+// Enforce would refuse the query.
+func TestIntervalQuantity_OpenEndOfAnOnIsWrapped(t *testing.T) {
+	const from = "SELECT o.id FROM acc a LEFT JOIN orders o ON "
+	for _, tail := range []string{"", " WHERE a.id > 0", " LEFT JOIN acc b ON b.id = a.id"} {
+		checkMySQLWrapped(t, from+"o.k = INTERVAL(0, 1)"+tail, from+"(o.k = INTERVAL(0, 1)) AND (o.tenant_id = ?)"+tail)
+
+		if strings.Contains(tail, "JOIN") {
+			continue // a last column spelled like an operator hides the join: refused
+		}
+		src := "-- name: Q :many\n" + from + "o.k = between" + tail + "\n"
+		res := weaveOne(t, src, tenantPolicy())
+		noDiags(t, res)
+		if got, want := renderSQL(t, res.Query), from+"(o.k = between) AND (o.tenant_id = $1)"+tail; got != want {
+			t.Errorf("woven\n got: %s\nwant: %s", got, want)
+		}
+		if ds := enforceOn(t, res.Query, tenantPolicy()); len(ds) != 0 {
+			t.Errorf("enforcement rejects the woven output: %+v", ds)
+		}
+	}
+}
+
 func TestIntervalQuantity_DialectsWithOne(t *testing.T) {
 	for _, tc := range []struct {
 		p    dialect.LexerProfile
