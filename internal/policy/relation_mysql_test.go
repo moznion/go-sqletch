@@ -41,7 +41,7 @@ func (s *modelServer) answer(query string) (*gomysql.Resultset, error) {
 		return rows([]string{"DATABASE()"}, [][]any{{"public"}})
 	case strings.Contains(query, "FROM information_schema.columns"):
 		for _, i := range byName {
-			for c, col := range []string{"id", "tenant_id"} {
+			for c, col := range m.columns(i) {
 				view := 0
 				if m.rels[i].view {
 					view = 1
@@ -86,7 +86,7 @@ func (s *modelServer) answer(query string) (*gomysql.Resultset, error) {
 		if query != "SHOW CREATE TABLE `"+r.name+"`" {
 			continue
 		}
-		ddl := "CREATE TABLE `" + r.name + "` (\n  `id` bigint DEFAULT NULL,\n  `tenant_id` bigint DEFAULT NULL\n" +
+		ddl := "CREATE TABLE `" + r.name + "` (\n  `" + strings.Join(m.columns(i), "` bigint DEFAULT NULL,\n  `") + "` bigint DEFAULT NULL\n" +
 			") ENGINE=MRG_MyISAM DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
 		if members := m.members(i); len(members) > 0 {
 			ddl += " UNION=(" + strings.Join(members, ",") + ")"

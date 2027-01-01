@@ -1336,6 +1336,21 @@ A MySQL catalog without the current relations record (§17.2) can hold a
 MERGE table whose members it does not name, so every undesignated name is
 refused on it.
 
+MySQL maps the columns of a MERGE table to a member's by position and
+compares their types alone. With a member `(tenant_id, account_id)` and a
+MERGE table `(account_id, tenant_id)`, `tenant_id = 1` on the MERGE table
+selects the rows of account 1, whatever their tenant, so a conjunct on a
+designated MERGE table scopes nothing. A query on a designated MERGE table,
+or on a designated view over one, is therefore refused with `SQLETCH134`
+unless the MERGE table and every member have the same number of columns with
+the same names in the same order (`policy.mergeColumns`). Names are compared
+as the server does (`dialect.ColumnFold`). The whole list counts, not the
+columns of the predicate alone: the predicate is SQL text, and a view can
+give a column another name. What the snapshot does not show is refused too:
+a member of another database, a column the account has no right on (the
+positions then have a gap), and a designated view of unknown reads in a
+schema with such a MERGE table. A query on a member is not affected.
+
 Nullability does not read this record. MySQL opens no MERGE table with a
 member that allows NULL in a column the MERGE table declares `NOT NULL`,
 so a `NOT NULL` of the MERGE table holds for the members' rows too.
@@ -1345,7 +1360,9 @@ The native catalog builder refuses such a table in the schema files
 no `UNION` or `CONNECTION` option.
 
 Pinned by `merge_table_test.go`, `enforce_merge_test.go` and, on a real
-server, `TestMySQLPolicyMergeTableCLI`.
+server, `TestMySQLPolicyMergeTableCLI` and
+`TestMySQLPolicyMergeTableColumns`. The relation model (testing.md §7.5)
+draws the order of the columns too.
 
 ## 12. Mandatory acknowledgment (`require_annotation`)
 

@@ -255,6 +255,20 @@ func RelationsVersion(profile LexerProfile) int {
 	return 0
 }
 
+// MergeTables is implemented by lexer profiles whose engine has MERGE
+// tables (MySQL): the snapshot records a member as inheriting from the
+// MERGE table (cache.Catalog.Inherits), whose columns the engine maps to
+// the member's by position, not by name.
+type MergeTables interface {
+	MergeTables() bool
+}
+
+// HasMergeTables reports whether profile's engine has MERGE tables.
+func HasMergeTables(profile LexerProfile) bool {
+	p, ok := profile.(MergeTables)
+	return ok && p.MergeTables()
+}
+
 // NullabilityRecord is implemented by lexer profiles whose catalog
 // snapshot states under which rules it read the facts the nullability
 // analyzer narrows from (cache.Catalog.Nullability, PostgreSQL). A

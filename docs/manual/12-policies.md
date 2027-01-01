@@ -358,8 +358,17 @@ is not followed: if it reads a designated table, nothing reports it.
 A table with `ENGINE=MERGE` returns the rows of the tables in its `UNION`
 list. A policy on one of them does not scope a query on the MERGE table,
 so sqletch refuses that query with `SQLETCH134`, as it refuses a query on
-a member when only the MERGE table is designated. List every table of the
-union that queries name in the policy's `tables:`, or opt out. With
+a member when only the MERGE table is designated. Read the members, or list
+every table of the union that queries name in the policy's `tables:`, or
+opt out.
+
+MySQL matches the columns of a MERGE table to its members' by position, not
+by name. A condition on `tenant_id` of the MERGE table tests whatever column
+a member has at that position. Listing the MERGE table therefore helps only
+if it declares the columns of every member under the same names and in the
+same order, and all members are in the same database. Otherwise sqletch
+refuses the query (`SQLETCH134`), also through a view that the policy lists:
+align the column lists, read the members, or opt out. With
 `database.oracle: native`, sqletch refuses the MERGE table in the schema
 file (`SQLETCH215`).
 
