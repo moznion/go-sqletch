@@ -39,6 +39,12 @@ func TestStaleEntry(t *testing.T) {
 		// A name that is not the catalog's table.
 		{"a CTE", "WITH zones AS (SELECT 1) SELECT *" + join, "SELECT *" + turned, false},
 		{"another database", "SELECT * FROM dupes AS d CROSS JOIN (orgs AS o RIGHT JOIN other.zones AS z ON 1 = 1) LEFT JOIN wirey AS w ON 1 = 1", "SELECT *" + turned, false},
+		// The server lists the right table first, which is no exchange.
+		{"natural", "SELECT * FROM dupes AS d CROSS JOIN (orgs AS o NATURAL RIGHT JOIN zones AS z) LEFT JOIN wirey AS w ON 1 = 1", "SELECT *" + turned, false},
+		{"natural elsewhere", "SELECT * FROM dupes AS d CROSS JOIN (orgs AS o RIGHT JOIN zones AS z ON 1 = 1) NATURAL LEFT JOIN wirey AS w", "SELECT *" + turned, false},
+		{"natural on the right side", "SELECT * FROM dupes AS d CROSS JOIN (orgs AS o RIGHT JOIN zones AS z ON 1 = 1) LEFT JOIN (wirey AS w NATURAL JOIN orgs AS q) ON 1 = 1",
+			"SELECT *" + turned + ", orgs AS q", false},
+		{"using", "SELECT * FROM dupes AS d CROSS JOIN (orgs AS o RIGHT JOIN zones AS z USING (id)) LEFT JOIN wirey AS w ON 1 = 1", "SELECT *" + turned, false},
 		// Not turned: the columns differ from the statement for a reason
 		// this rule does not know.
 		{"a left join", "SELECT * FROM dupes AS d CROSS JOIN (orgs AS o LEFT JOIN zones AS z ON 1 = 1) LEFT JOIN wirey AS w ON 1 = 1", "SELECT *" + turned, false},

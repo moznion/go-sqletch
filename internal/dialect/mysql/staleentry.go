@@ -16,6 +16,10 @@ import (
 // the native oracle, so no current Describe writes such an entry; the code
 // generated from it scans values into the wrong fields. The caller treats a
 // stale entry as a miss. cat is the catalog beside the entry, or nil.
+//
+// A statement with a NATURAL or USING join has no stale entry: the native
+// oracle refuses it, and the server itself can list the right table of a right
+// join first there.
 func StaleEntry(cat *cache.Catalog, e *cache.OracleEntry) bool {
 	if cat == nil || !strings.Contains(dialect.ASCIIUpper(e.RenderedSQL), "RIGHT") {
 		return false
@@ -29,7 +33,7 @@ func StaleEntry(cat *cache.Catalog, e *cache.OracleEntry) bool {
 		return false
 	}
 	from, ok := writtenJoins(e.RenderedSQL)
-	if !ok {
+	if !ok || mergesColumns(from.TableRefs) {
 		return false
 	}
 	turned, ok1 := starSources(cat, s.Fields.Fields, s.From)
@@ -38,6 +42,17 @@ func StaleEntry(cat *cache.Catalog, e *cache.OracleEntry) bool {
 		slices.EqualFunc(turned, e.Columns, func(want source, c cache.EntryColumn) bool {
 			return want == source{} || want == source{c.SrcRel, c.SrcAtt}
 		})
+}
+
+// mergesColumns reports a NATURAL or USING join anywhere in a FROM clause.
+func mergesColumns(node ast.ResultSetNode) bool {
+	switch v := node.(type) {
+	case *ast.Join:
+		return v.NaturalJoin || len(v.Using) > 0 || mergesColumns(v.Left) || mergesColumns(v.Right)
+	case *ast.TableSource:
+		return mergesColumns(v.Source)
+	}
+	return false
 }
 
 // source is the table column a result column comes from; the zero value is a

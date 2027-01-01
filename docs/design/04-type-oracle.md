@@ -248,7 +248,9 @@ the editor): they are misses too. PostgreSQL names entries without a
 user-defined type's kind (doc 26 D4). MySQL names entries that list the columns
 of `SELECT *` in the order of a parse tree that exchanged the operands of a
 `RIGHT JOIN` (`mysql.StaleEntry`); code generated from one scans values into
-the wrong fields. Such a rule must never match an entry that a server writes:
+the wrong fields. Statements with a `NATURAL` or `USING` join are exempt: the
+native oracle refuses them, and the server can list the right table first
+there. Such a rule must never match an entry that a server writes:
 an offline run could not replace it.
 `generate` — and only `generate` — prunes every `.json` under the cache
 directory that the run did not write or hit, which is what keeps the

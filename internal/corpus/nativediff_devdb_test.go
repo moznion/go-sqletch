@@ -72,6 +72,10 @@ CREATE TABLE j1 (c1 INT);
 CREATE TABLE j2 (c2 INT);
 CREATE TABLE j3 (c3 INT);
 CREATE TABLE j4 (c4 INT);
+CREATE TABLE u1 (k INT, c1 INT);
+CREATE TABLE u2 (c2 INT, k INT);
+CREATE TABLE u3 (k INT, c3 INT);
+CREATE TABLE u4 (c4 INT, k INT);
 `
 
 // Statements both backends must accept, byte-identically.
@@ -242,7 +246,7 @@ func TestNativeDifferential(t *testing.T) {
 		}
 		stmts, stale := 0, 0
 		for n := 2; n <= 4; n++ {
-			for _, from := range joinTexts(1, n) {
+			for _, from := range joinTexts("j", []string{"%s CROSS JOIN %s", "%s, %s", "%s JOIN %s ON 1 = 1", "%s STRAIGHT_JOIN %s ON 1 = 1", "%s LEFT JOIN %s ON 1 = 1", "%s RIGHT JOIN %s ON 1 = 1"}, 1, n) {
 				sql := "SELECT * FROM " + from
 				desc, err := server.Describe(ctx, sql)
 				if err != nil {
@@ -292,6 +296,45 @@ func TestNativeDifferential(t *testing.T) {
 		}
 	})
 
+	// The native oracle describes no NATURAL or USING join, so no entry of one
+	// is stale. The server lists the right table of a right join first there,
+	// as the parse tree can (the tables j1… have no common column).
+	t.Run("merged star order", func(t *testing.T) {
+		cat, err := native.Snapshot(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		operators := []string{"%s CROSS JOIN %s", "%s LEFT JOIN %s ON 1 = 1", "%s RIGHT JOIN %s ON 1 = 1",
+			"%s NATURAL JOIN %s", "%s NATURAL LEFT JOIN %s", "%s NATURAL RIGHT JOIN %s"}
+		using := []string{"%s JOIN %s USING (k)", "%s LEFT JOIN %s USING (k)", "%s RIGHT JOIN %s USING (k)"}
+		for table, ops := range map[string][]string{"j": operators, "u": append(using, operators...)} {
+			stmts := 0
+			for n := 2; n <= 4; n++ {
+				for _, from := range joinTexts(table, ops, 1, n) {
+					if !strings.Contains(from, "NATURAL") && !strings.Contains(from, "USING") {
+						continue
+					}
+					sql := "SELECT * FROM " + from
+					desc, err := server.Describe(ctx, sql)
+					if err != nil {
+						continue
+					}
+					stmts++
+					if mysql.StaleEntry(cat, dialect.EntryFromDesc("fp", sql, desc)) {
+						t.Errorf("the server's answer counts as stale: %s", sql)
+					}
+					if _, err := native.Describe(ctx, sql); err == nil {
+						t.Errorf("native describes %s", sql)
+					}
+				}
+			}
+			t.Logf("tables %s: %d statements", table, stmts)
+			if stmts < 500 {
+				t.Errorf("tables %s: %d statements: the case proves nothing", table, stmts)
+			}
+		}
+	})
+
 	t.Run("generative", func(t *testing.T) {
 		for _, sql := range generativeSQL() {
 			want, err := entryBytes(t, server, sql)
@@ -311,14 +354,15 @@ func TestNativeDifferential(t *testing.T) {
 	})
 }
 
-// joinTexts returns every FROM clause that joins the tables j<lo>…j<hi> in this
-// order, each operand with and without parentheses. Some are no valid SQL.
-func joinTexts(lo, hi int) []string {
+// joinTexts returns every FROM clause that joins the tables <table><lo>…<table><hi>
+// in this order with the operators, each operand with and without parentheses.
+// Some are no valid SQL.
+func joinTexts(table string, operators []string, lo, hi int) []string {
 	if lo == hi {
-		return []string{fmt.Sprintf("j%d", lo)}
+		return []string{fmt.Sprintf("%s%d", table, lo)}
 	}
 	operands := func(lo, hi int) []string {
-		out := joinTexts(lo, hi)
+		out := joinTexts(table, operators, lo, hi)
 		if lo < hi {
 			for _, s := range out {
 				out = append(out, "("+s+")")
@@ -330,7 +374,9 @@ func joinTexts(lo, hi int) []string {
 	for mid := lo; mid < hi; mid++ {
 		for _, l := range operands(lo, mid) {
 			for _, r := range operands(mid+1, hi) {
-				out = append(out, l+" CROSS JOIN "+r, l+" LEFT JOIN "+r+" ON 1 = 1", l+" RIGHT JOIN "+r+" ON 1 = 1")
+				for _, op := range operators {
+					out = append(out, fmt.Sprintf(op, l, r))
+				}
 			}
 		}
 	}
