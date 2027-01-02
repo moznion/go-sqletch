@@ -158,10 +158,16 @@ type Table struct {
 }
 
 type Column struct {
-	Name       string `json:"name"`
-	Att        int16  `json:"att"`
-	TypeOID    uint32 `json:"type_oid"`
-	TypeName   string `json:"type_name"`
+	Name     string `json:"name"`
+	Att      int16  `json:"att"`
+	TypeOID  uint32 `json:"type_oid"`
+	TypeName string `json:"type_name"`
+	// Collation is the collation of a character column, which names its
+	// character set too, in a MERGE table and its members (MySQL): TypeName
+	// does not say it, and the server does not compare it (design 14
+	// §11.51). Every other table leaves it out, so a catalog without MERGE
+	// tables keeps its bytes.
+	Collation  string `json:"collation,omitempty"`
 	NotNull    bool   `json:"not_null"`
 	HasDefault bool   `json:"has_default"`
 }

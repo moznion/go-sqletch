@@ -200,7 +200,11 @@ func describeColumn(c *cache.Column) string {
 	if c.HasDefault {
 		def = "has a default"
 	}
-	return fmt.Sprintf("%q, attribute %d, type %s (%d), %s, %s", c.Name, c.Att, c.TypeName, c.TypeOID, null, def)
+	coll := ""
+	if c.Collation != "" {
+		coll = " COLLATE " + c.Collation
+	}
+	return fmt.Sprintf("%q, attribute %d, type %s%s (%d), %s, %s", c.Name, c.Att, c.TypeName, coll, c.TypeOID, null, def)
 }
 
 // entryDifference names the first place two oracle entries differ. Both

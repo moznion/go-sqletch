@@ -126,7 +126,8 @@ SELECT c.table_name,
        (c.column_default IS NOT NULL
         OR c.extra LIKE '%auto_increment%'
         OR c.extra LIKE '%DEFAULT_GENERATED%') AS has_default,
-       (t.table_type = 'VIEW') AS is_view
+       (t.table_type = 'VIEW') AS is_view,
+       COALESCE(c.collation_name, '') AS collation
 FROM information_schema.columns AS c
 JOIN information_schema.tables AS t
   ON t.table_schema = c.table_schema AND t.table_name = c.table_name
@@ -173,13 +174,15 @@ func (o *Oracle) Snapshot(ctx context.Context) (*cache.Catalog, error) {
 		notNull, err5 := res.GetInt(i, 4)
 		hasDef, err6 := res.GetInt(i, 5)
 		isView, err7 := res.GetInt(i, 6)
-		if err := errors.Join(err1, err2, err3, err4, err5, err6, err7); err != nil {
+		coll, err8 := res.GetString(i, 7)
+		if err := errors.Join(err1, err2, err3, err4, err5, err6, err7, err8); err != nil {
 			return nil, fmt.Errorf("snapshot row %d: %w", i, err)
 		}
 		// go-mysql's GetString is zero-copy over pooled row buffers;
 		// anything retained past res.Close() must own its bytes, or a
 		// later query on the connection rewrites the catalog in place.
 		tbl, col, typ = strings.Clone(tbl), strings.Clone(col), strings.Clone(typ)
+		coll = strings.Clone(coll)
 		if cur == nil || cur.Name != tbl {
 			cat.Tables = append(cat.Tables, cache.Table{
 				Schema: schema, Name: tbl, OID: uint32(len(cat.Tables) + 1),
@@ -197,7 +200,7 @@ func (o *Oracle) Snapshot(ctx context.Context) (*cache.Catalog, error) {
 		}
 		cur.Cols = append(cur.Cols, cache.Column{
 			Name: col, Att: att, TypeOID: typOID, TypeName: typ,
-			NotNull: notNull != 0, HasDefault: hasDef != 0,
+			NotNull: notNull != 0, HasDefault: hasDef != 0, Collation: coll,
 		})
 	}
 	if err := o.viewReads(cat); err != nil {
@@ -206,6 +209,7 @@ func (o *Oracle) Snapshot(ctx context.Context) (*cache.Catalog, error) {
 	if err := o.mergeMembers(cat, schema); err != nil {
 		return nil, err
 	}
+	keepMergeCollations(cat)
 	cat.Inheritance = Profile{}.RelationsVersion()
 	return cat, nil
 }
@@ -266,6 +270,27 @@ func (o *Oracle) mergeMembers(cat *cache.Catalog, schema string) error {
 		cat.SetInherits(direct)
 	}
 	return nil
+}
+
+// keepMergeCollations clears the collations of every table that is neither
+// a MERGE table nor a member of one (cache.Column.Collation).
+func keepMergeCollations(cat *cache.Catalog) {
+	merge := map[cache.RelName]bool{}
+	for _, in := range cat.Inherits {
+		merge[in.Child] = true
+		for _, p := range in.Parents {
+			merge[p] = true
+		}
+	}
+	for i := range cat.Tables {
+		t := &cat.Tables[i]
+		if merge[cache.RelName{Schema: t.Schema, Name: t.Name}] {
+			continue
+		}
+		for j := range t.Cols {
+			t.Cols[j].Collation = ""
+		}
+	}
 }
 
 func (o *Oracle) showCreateTable(name string) (string, error) {

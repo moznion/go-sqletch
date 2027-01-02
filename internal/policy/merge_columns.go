@@ -9,8 +9,10 @@ import (
 
 // mergeColumns judges every MERGE table of the catalog (design 14 §11.51).
 // The server maps its columns to a member's by position and compares only
-// their types, so a conjunct on a column of the MERGE table scopes the
-// member's rows only when the member has the same column there. The result
+// how they are stored, so a conjunct on a column of the MERGE table scopes
+// the member's rows only when the member has the same column there, with the
+// same type and collation: ENUM('b','a') reads the 'a' of ENUM('a','b') as
+// 'b'. The types are compared as the server prints them. The result
 // says, per MERGE table, why that is not shown for a member; a table whose
 // columns all agree is not in it. Every column counts, not only those the
 // predicate names: the predicate is SQL text, and a view between the query
@@ -56,8 +58,18 @@ func memberColumns(fold func(string) string, mName, tName cache.RelName, m, t *c
 		if a, b := m.Cols[i].Name, t.Cols[i].Name; fold(a) != fold(b) {
 			return fmt.Sprintf("column %d of %q is %q, and that of its member %q is %q", i+1, mName.Name, a, tName.Name, b)
 		}
+		if a, b := declaredType(m.Cols[i]), declaredType(t.Cols[i]); a != b {
+			return fmt.Sprintf("column %d of %q is %s, and that of its member %q is %s", i+1, mName.Name, a, tName.Name, b)
+		}
 	}
 	return ""
+}
+
+func declaredType(c cache.Column) string {
+	if c.Collation == "" {
+		return c.TypeName
+	}
+	return c.TypeName + " COLLATE " + c.Collation
 }
 
 // mergeColumnsRead reports the first MERGE table in mergeColumns whose rows

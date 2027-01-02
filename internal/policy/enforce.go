@@ -214,7 +214,7 @@ func EnforceWithRelations(profile dialect.LexerProfile, fe dialect.Frontend, pol
 					WithHint("add %q to the policy's `tables:`, or opt out with `-- @policy-optout: %s (reason)`", vr.view, p.Name)
 			case vr.unrecorded && vr.designated:
 				d = diagnostics.Errorf(diagnostics.CodePolicyViewRead, q.HeaderSpan,
-					"query reads %s, and the schema snapshot was taken by an older sqletch, which did not record MERGE tables: a condition of policy %q on a MERGE table can test another column of its members",
+					"query reads %s, and the schema snapshot was taken by an older sqletch, which did not record MERGE tables: a condition of policy %q on a MERGE table can select other rows of its members",
 					what, p.Name).
 					WithHint("run `sqletch generate` against the dev database to take the snapshot again; or opt out with `-- @policy-optout: %s (reason)`", p.Name)
 			case vr.unrecorded:
@@ -451,7 +451,7 @@ func (v viewRead) inheritance() bool { return v.child || v.parent || v.shared ||
 func mergeRead(d diagnostics.Diagnostic, vr viewRead, name, what, pol string) diagnostics.Diagnostic {
 	why, condition := "", ""
 	if !vr.child { // name is the MERGE table
-		condition = fmt.Sprintf(" if %q has the columns of its members under the same names and in the same order", name)
+		condition = fmt.Sprintf(" if %q has the columns of its members in the same order, with the same names, types and collations", name)
 	}
 	switch {
 	case vr.child:
@@ -472,9 +472,9 @@ func mergeColumnsDiag(q *template.QueryTemplate, vr viewRead, name, what, pol st
 		what = fmt.Sprintf("view %q, which may read table %q (the schema snapshot does not say)", vr.view, name)
 	}
 	return diagnostics.Errorf(diagnostics.CodePolicyViewRead, q.HeaderSpan,
-		"query reads %s, a MERGE table: MySQL maps its columns to its members' by position, and %s, so a condition of policy %q on it can test another column of the member",
+		"query reads %s, a MERGE table: MySQL maps its columns to its members' by position, and %s, so a condition of policy %q on it can select rows of the member that the policy excludes",
 		what, vr.columns, pol).
-		WithHint("give %q the columns of every member under the same names and in the same order (all in this database), read the members instead, or opt out with `-- @policy-optout: %s (reason)`", name, pol)
+		WithHint("give %q the columns of every member in the same order, with the same names, types and collations (all in this database), read the members instead, or opt out with `-- @policy-optout: %s (reason)`", name, pol)
 }
 
 // CatalogRelations is what the catalog check reads of one snapshot,

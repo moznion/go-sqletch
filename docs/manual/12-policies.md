@@ -362,15 +362,18 @@ a member when only the MERGE table is designated. Read the members, or list
 every table of the union that queries name in the policy's `tables:`, or
 opt out.
 
-MySQL matches the columns of a MERGE table to its members' by position, not
-by name. A condition on `tenant_id` of the MERGE table tests whatever column
-a member has at that position. Listing the MERGE table therefore helps only
-if it declares the columns of every member under the same names and in the
-same order, all members are in the same database, and the account in
-`database.dsn` has a right on every column of them. Otherwise sqletch refuses
-the query (`SQLETCH134`), also through a view that the policy lists: align
-the column lists, grant the account `SELECT` on the tables, read the members,
-or opt out. With
+MySQL matches the columns of a MERGE table to its members' by position,
+not by name. A condition on `tenant_id` of the MERGE table tests
+whatever column a member has at that position. MySQL also accepts a
+column of another type that is stored alike: where a member has
+`ENUM('a','b')` and the MERGE table `ENUM('b','a')`, `'a'` selects the
+rows of `'b'`. Listing the MERGE table therefore helps only if it
+declares the columns of every member in the same order with the same
+names, types and collations, all members are in the same database, and
+the account in `database.dsn` has a right on every column of them.
+Otherwise sqletch refuses the query (`SQLETCH134`), also through a view
+that the policy lists: align the column lists, grant the account
+`SELECT` on the tables, read the members, or opt out. With
 `database.oracle: native`, sqletch refuses the MERGE table in the schema
 file (`SQLETCH215`).
 

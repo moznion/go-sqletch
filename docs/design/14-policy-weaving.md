@@ -1338,23 +1338,39 @@ refused on it, and every designated one, which can be a MERGE table that
 gives a column another name.
 
 MySQL maps the columns of a MERGE table to a member's by position and
-compares their types alone. With a member `(tenant_id, account_id)` and a
-MERGE table `(account_id, tenant_id)`, `tenant_id = 1` on the MERGE table
-selects the rows of account 1, whatever their tenant, so a conjunct on a
-designated MERGE table scopes nothing. A query on a designated MERGE table,
-or on a designated view over one, is therefore refused with `SQLETCH134`
-unless the MERGE table and every member have the same number of columns with
-the same names in the same order (`policy.mergeColumns`). Names are compared
-as the server does (`dialect.ColumnFold`). The whole list counts, not the
-columns of the predicate alone: the predicate is SQL text, and a view can
-give a column another name. What the snapshot does not show is refused too:
-a member of another database, a column the account has no right on, and a
-designated view of unknown reads in a schema with such a MERGE table. A
-hidden column leaves a gap in the positions, or, at the end of the list, a
-visible list shorter than the one `SHOW CREATE TABLE` prints for the MERGE
-table (`cache.Table.ColumnsHidden`). The server opens no MERGE table whose
-member has another number of columns, so a complete list of the MERGE table
-and one of the same length for the member are both complete. A query on a
+compares only how they are stored. With a member `(tenant_id, account_id)`
+and a MERGE table `(account_id, tenant_id)`, `tenant_id = 1` on the MERGE
+table selects the rows of account 1, whatever their tenant, so a conjunct
+on a designated MERGE table scopes nothing. A query on a designated MERGE
+table, or on a designated view over one, is therefore refused with
+`SQLETCH134` unless the MERGE table and every member have the same number
+of columns with the same names, types and collations in the same order
+(`policy.mergeColumns`). Names are compared as the server does
+(`dialect.ColumnFold`).
+
+The type matters because the server opens a MERGE table over a member whose
+bytes mean something else. Where the member has `ENUM('a','b')` and the MERGE
+table `ENUM('b','a')`, `tenant_id = 'a'` on the MERGE table selects the
+member's rows of `'b'`. The order of `SET` labels, `BIGINT` against `BIGINT
+UNSIGNED` or `DOUBLE`, and `INT` against `BINARY(4)` act alike. With
+`utf8mb4_bin` in the member and a case-insensitive collation in the MERGE
+table, `'a'` also selects the rows of `'A'`. The declared types are compared
+as `information_schema` prints them, so a harmless difference is refused too.
+They do not state the character set or the collation: the snapshot records
+the collation, which names the character set too, for the columns of a MERGE
+table and its members (`cache.Column.Collation`). A schema without MERGE
+tables records none.
+
+The whole list counts, not the columns of the predicate alone: the
+predicate is SQL text, and a view can give a column another name. What the
+snapshot does not show is refused too: a member of another database, a
+column the account has no right on, and a designated view of unknown reads
+in a schema with such a MERGE table. A hidden column leaves a gap in the
+positions, or, at the end of the list, a visible list shorter than the one
+`SHOW CREATE TABLE` prints for the MERGE table
+(`cache.Table.ColumnsHidden`). The server opens no MERGE table whose member
+has another number of columns, so a complete list of the MERGE table and
+one of the same length for the member are both complete. A query on a
 member is not affected.
 
 Nullability does not read this record. MySQL opens no MERGE table with a
@@ -1366,9 +1382,9 @@ The native catalog builder refuses such a table in the schema files
 no `UNION` or `CONNECTION` option.
 
 Pinned by `merge_table_test.go`, `enforce_merge_test.go` and, on a real
-server, `TestMySQLPolicyMergeTableCLI`, `TestMySQLPolicyMergeTableColumns`
-and `TestMySQLMergeTableHiddenColumns`. The relation model (testing.md §7.5)
-draws the order of the columns too.
+server, `TestMySQLPolicyMergeTableCLI`, `TestMySQLPolicyMergeTableColumns`,
+`TestMySQLPolicyMergeTableTypes` and `TestMySQLMergeTableHiddenColumns`.
+The relation model (testing.md §7.5) draws the order of the columns too.
 
 ## 12. Mandatory acknowledgment (`require_annotation`)
 

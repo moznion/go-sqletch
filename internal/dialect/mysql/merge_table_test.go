@@ -66,6 +66,32 @@ func TestMergeUnion(t *testing.T) {
 	}
 }
 
+// Only MERGE tables and their members keep the collations of their columns:
+// the catalog of any other schema has the bytes it had without them.
+func TestKeepMergeCollations(t *testing.T) {
+	rel := func(n string) cache.RelName { return cache.RelName{Schema: "app", Name: n} }
+	catalog := func() *cache.Catalog {
+		cat := &cache.Catalog{SchemaFP: "fp"}
+		for _, n := range []string{"all", "member", "other"} {
+			cat.Tables = append(cat.Tables, cache.Table{Schema: "app", Name: n, Cols: []cache.Column{{Name: "c", Collation: "utf8mb4_bin"}}})
+		}
+		return cat
+	}
+	cat := catalog()
+	cat.SetInherits(map[cache.RelName][]cache.RelName{rel("member"): {rel("all")}})
+	keepMergeCollations(cat)
+	for i, want := range []string{"utf8mb4_bin", "utf8mb4_bin", ""} {
+		if got := cat.Tables[i].Cols[0].Collation; got != want {
+			t.Errorf("%s: %q, want %q", cat.Tables[i].Name, got, want)
+		}
+	}
+	cat = catalog()
+	keepMergeCollations(cat)
+	if b, err := cache.EncodeCatalog(cat); err != nil || strings.Contains(string(b), "collation") {
+		t.Errorf("a catalog without MERGE tables names a collation: %v\n%s", err, b)
+	}
+}
+
 // The native builder refuses a table that does not hold its own rows: the
 // catalog would call it an unrelated table.
 func TestBuildCatalog_RefusesTablesOfOtherRows(t *testing.T) {

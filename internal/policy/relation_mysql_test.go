@@ -46,10 +46,10 @@ func (s *modelServer) answer(query string) (*gomysql.Resultset, error) {
 				if m.rels[i].view {
 					view = 1
 				}
-				out = append(out, []any{m.rels[i].name, c + 1, col, "bigint", 0, 0, view})
+				out = append(out, []any{m.rels[i].name, c + 1, col, "bigint", 0, 0, view, ""})
 			}
 		}
-		return rows([]string{"table_name", "ordinal_position", "column_name", "column_type", "not_null", "has_default", "is_view"}, out)
+		return rows([]string{"table_name", "ordinal_position", "column_name", "column_type", "not_null", "has_default", "is_view", "collation"}, out)
 	case strings.Contains(query, "FROM information_schema.view_table_usage"):
 		for _, i := range byName {
 			for _, d := range m.usedBy(i) {

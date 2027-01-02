@@ -113,6 +113,18 @@ func TestEnforceMergeTables_ColumnPositions(t *testing.T) {
 			c[1].Name, c[2].Name = c[2].Name, c[1].Name
 		}
 	}
+	// typed gives tenant_id a type and a collation in the members and in
+	// the MERGE table.
+	typed := func(memberType, memberColl, mergeType, mergeColl string) func(*cache.Catalog) {
+		return func(cat *cache.Catalog) {
+			for _, n := range []string{"orders", "orders_2026"} {
+				c := &table(cat, n).Cols[1]
+				c.TypeName, c.Collation = memberType, memberColl
+			}
+			c := &table(cat, "all_orders").Cols[1]
+			c.TypeName, c.Collation = mergeType, mergeColl
+		}
+	}
 	all := "orders orders_2026 all_orders all_view"
 	for _, tc := range []struct {
 		name   string
@@ -138,6 +150,14 @@ func TestEnforceMergeTables_ColumnPositions(t *testing.T) {
 			table(cat, "orders_2026").Cols[2].Name = "é"
 		}, read, all, ""},
 		{"a name the server does not fold", func(cat *cache.Catalog) { table(cat, "orders").Cols[1].Name = "tenant_ıd" }, read, all, `member "orders"`},
+		// The server compares how a value is stored, not what it means.
+		{"label order", typed("enum('a','b')", "", "enum('b','a')", ""), read, all, `column 2 of "all_orders" is enum('b','a'), and that of its member "orders" is enum('a','b')`},
+		{"label case", typed("enum('a')", "", "enum('A')", ""), read, all, `member "orders"`},
+		{"signedness", typed("bigint", "", "bigint unsigned", ""), update, all, `member "orders"`},
+		{"collation", typed("varchar(8)", "utf8mb4_bin", "varchar(8)", "utf8mb4_0900_ai_ci"), read, all,
+			`column 2 of "all_orders" is varchar(8) COLLATE utf8mb4_0900_ai_ci, and that of its member "orders" is varchar(8) COLLATE utf8mb4_bin`},
+		{"collation, through a designated view", typed("varchar(8)", "utf8mb4_bin", "varchar(8)", "utf8mb4_0900_ai_ci"), view, all, `member "orders"`},
+		{"same type and collation", typed("varchar(8)", "utf8mb4_bin", "varchar(8)", "utf8mb4_bin"), read, all, ""},
 		{"fewer columns", func(cat *cache.Catalog) { o := table(cat, "orders"); o.Cols = o.Cols[:2] }, read, all, `member "orders"`},
 		{"more columns", func(cat *cache.Catalog) {
 			o := table(cat, "orders")
