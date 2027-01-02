@@ -24,6 +24,7 @@ const (
 	// The aggregates that take an OVER clause, and with DISTINCT.
 	windowed         // "name(x) OVER ()"
 	windowedDistinct // "name(DISTINCT x) OVER ()"
+	distinctArgument // "name(DISTINCT x)"
 )
 
 // maxArguments holds the functions that take a list with a limit beyond
@@ -143,7 +144,7 @@ var windowFunctions = map[string]bool{
 
 // checkAggregate refuses the aggregates that only TiDB has, and a
 // spelling that names a stored function on the server. The grammar fixes
-// the arguments.
+// the number of arguments.
 func checkAggregate(written string, pos int, sql string) error {
 	name := dialect.ASCIILower(written)
 	mask, known := functionArity[name]

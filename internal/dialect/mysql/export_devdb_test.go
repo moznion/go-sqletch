@@ -39,6 +39,7 @@ const (
 	SpacedName       = spacedName
 	Windowed         = windowed
 	WindowedDistinct = windowedDistinct
+	DistinctArgument = distinctArgument
 )
 
 // NativeCalls is nativeCalls, statement to answer.

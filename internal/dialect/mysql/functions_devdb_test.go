@@ -123,7 +123,8 @@ func TestMySQLFunctionTableMatchesServer(t *testing.T) {
 		if mask != 0 {
 			server[name] = mask
 		}
-		for form, call := range map[uint32]string{mysql.Windowed: "(%s) OVER ()", mysql.WindowedDistinct: "(DISTINCT %s) OVER ()"} {
+		for form, call := range map[uint32]string{mysql.Windowed: "(%s) OVER ()", mysql.WindowedDistinct: "(DISTINCT %s) OVER ()",
+			mysql.DistinctArgument: "(DISTINCT %s)"} {
 			for _, args := range []string{"1", "1, 1"} {
 				if mask != 0 {
 					if stmt, err := conn.Prepare("SELECT " + name + fmt.Sprintf(call, args)); err == nil {
@@ -165,7 +166,7 @@ func TestMySQLFunctionTableMatchesServer(t *testing.T) {
 		b.WriteString("// functionArity holds the built-in functions of MySQL 8.4 that take a plain\n")
 		b.WriteString("// argument list: bit n is set when the server prepares a call with n arguments,\n")
 		b.WriteString("// and the bits quotedName and spacedName when it takes the name so written,\n")
-		b.WriteString("// windowed and windowedDistinct when it takes the function with OVER.\n")
+		b.WriteString("// windowed, windowedDistinct and distinctArgument when it takes OVER and DISTINCT.\n")
 		b.WriteString("var functionArity = map[string]uint32{\n")
 		for _, name := range slices.Sorted(maps.Keys(server)) {
 			fmt.Fprintf(&b, "\t%q: 0x%05x,\n", name, server[name])
@@ -178,7 +179,7 @@ func TestMySQLFunctionTableMatchesServer(t *testing.T) {
 	}
 	for name := range names {
 		if server[name] != mysql.FunctionArity[name] {
-			t.Errorf("%s: the server takes %021b, the table says %021b; rerun with SQLETCH_UPDATE_FUNCTIONS=1", name, server[name], mysql.FunctionArity[name])
+			t.Errorf("%s: the server takes %022b, the table says %022b; rerun with SQLETCH_UPDATE_FUNCTIONS=1", name, server[name], mysql.FunctionArity[name])
 		}
 	}
 }

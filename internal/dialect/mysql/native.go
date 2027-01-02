@@ -736,7 +736,10 @@ type refVisitor struct {
 	// another is ER_INVALID_GROUP_FUNC_USE. The argument of a window
 	// function is no such place (`sum(count(*)) OVER ()`).
 	aggregates int
-	err        error
+	// windows counts the window function calls around the node. Inside one,
+	// or inside an aggregate, another is ER_WINDOW_INVALID_WINDOW_FUNC_USE.
+	windows int
+	err     error
 }
 
 func (v *refVisitor) Enter(n ast.Node) (ast.Node, bool) {
@@ -783,12 +786,18 @@ func (v *refVisitor) Enter(n ast.Node) (ast.Node, bool) {
 		}
 		return n, v.err != nil
 	case *ast.AggregateFuncExpr:
-		if v.err = checkAggregate(x.F, x.OriginTextPosition(), v.d.sql); v.err == nil {
+		if v.err = checkAggregate(x.F, x.OriginTextPosition(), v.d.sql); v.err == nil && x.Distinct && functionArity[dialect.ASCIILower(x.F)]&distinctArgument == 0 {
+			v.err = &dialect.OracleError{Pos: x.OriginTextPosition(), Msg: fmt.Sprintf("the aggregate %q does not take DISTINCT", x.F)}
+		}
+		if v.err == nil {
 			v.enterAggregate(x.OriginTextPosition())
 		}
 		return n, v.err != nil
 	case *ast.WindowFuncExpr:
-		v.err = checkWindowCall(x, v.d.sql)
+		if v.err = checkWindowCall(x, v.d.sql); v.err == nil && v.aggregates+v.windows > 0 {
+			v.err = &dialect.OracleError{Pos: x.OriginTextPosition(), Msg: fmt.Sprintf("the window function %q cannot be used inside an aggregate or another window function", x.Name)}
+		}
+		v.windows++
 		return n, v.err != nil
 	}
 	return n, false
@@ -806,6 +815,9 @@ func (v *refVisitor) enterAggregate(pos int) {
 func (v *refVisitor) Leave(n ast.Node) (ast.Node, bool) {
 	if isAggregate(n) {
 		v.aggregates--
+	}
+	if _, ok := n.(*ast.WindowFuncExpr); ok {
+		v.windows--
 	}
 	return n, v.err == nil
 }
