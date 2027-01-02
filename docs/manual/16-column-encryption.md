@@ -15,9 +15,10 @@ than the plaintext, which may have up to 1 MiB.
 
 ```sql
 CREATE TABLE users (
-    tenant_id bigint NOT NULL,
-    id        bigint NOT NULL,
-    email     bytea,
+    tenant_id  bigint NOT NULL,
+    id         bigint NOT NULL,
+    email      bytea,
+    updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (tenant_id, id)
 );
 ```
@@ -30,7 +31,7 @@ encryption:
       key_name: pii                # the key set of the engine
       record: [tenant_id, id]      # columns that identify the row
       type: string                 # Go type of the plaintext: string (default) or bytes
-  raw_queries: [RotateUserEmail]   # queries that see the stored bytes
+  raw_queries: [RawUserEmails, RotateUserEmail]   # queries that see the stored bytes
 ```
 
 `record` is required. A value is bound to the row it was written for, so a
@@ -98,9 +99,9 @@ A condition that a [policy](12-policies.md) adds counts like one you wrote.
 Anything less is `SQLETCH138`. Two cases need another shape:
 
 - **The database generates the id.** The id is not known when the value is
-  encrypted. Insert the row without the value, with `RETURNING id`, and set
-  the value with an `UPDATE` in the same transaction; or generate the id in
-  the application.
+  encrypted. Generate the id in the application. If the column is nullable,
+  you can also insert the row without the value, with `RETURNING id`, and set
+  the value with an `UPDATE` in the same transaction.
 - **An upsert that sets the encrypted column.** The row that the conflict
   arm updates is found by the database, so the statement does not say which
   record it is. Update it in a statement of its own. An upsert whose
@@ -157,7 +158,7 @@ error names the query and the column and never holds the value:
 | `reseal.ErrAuthenticationFailed` | the stored bytes were changed, belong to another row or column, or `purpose`, `key_name` or `record` changed |
 | `runtime.ErrNoCipher` | `New` got a `Ciphers` value with no cipher for the column |
 | `runtime.ErrStoredNull` | the database returned NULL for a column that the schema calls NOT NULL |
-| `runtime.ErrRecordValue` | a record column's value identifies no row: NULL, not a UUID, the wrong length for `binary(n)`, or 0 for a MySQL `AUTO_INCREMENT` column |
+| `runtime.ErrRecordValue` | a record column's value identifies no row: NULL, not a UUID, the wrong length for `binary(n)`, or an inserted 0 for a MySQL `AUTO_INCREMENT` column or another one with a default, which sqletch cannot tell apart |
 
 The other errors of go-reseal are wrapped in the same way. Values are
 encrypted before the query is sent and decrypted after all rows are read,
@@ -214,7 +215,8 @@ moved to another row, column or purpose is detected. Not protected:
 
 sqletch reads the schema snapshot to find views, partitions and inherited
 tables that share rows with an encrypted table. It refuses to write through
-them unless you declare their column too. An expression over a view's
+them. You can declare the column of a partition or an inherited table too,
+with the same settings; the column of a view cannot be declared. An expression over a view's
 column is not followed: declare no view that computes from the encrypted
 column.
 A relation that the snapshot does not hold, such as a view in another MySQL

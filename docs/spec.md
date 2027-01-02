@@ -1772,7 +1772,11 @@ bound to the record columns of its row. For every reachable shape the
 compiler proves that a statement stores only one parameter or NULL in the
 column (or leaves it alone), that it uses the stored bytes only as a result
 column or in a null test (`SQLETCH137`), and that it states the record of
-each value (`SQLETCH138`). A statement it cannot judge is refused;
+each value (`SQLETCH138`). A reference to a declared column that it cannot
+judge is refused. The proof covers what the snapshot shows: an expression
+over the column of a view is not followed, and a relation that the snapshot
+does not hold (a PostgreSQL foreign table, a table or view of another MySQL
+database) is not recognized as a way to the column;
 `encryption.raw_queries` names the statements that exchange the stored
 bytes. The block must fit the schema (`SQLETCH139`).
 

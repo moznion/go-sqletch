@@ -149,6 +149,17 @@ func (c *checker) encrypted(t *cache.Table, name string) *Column {
 	return nil
 }
 
+// orDeclare is the second half of a hint about a relation that shares rows
+// with an encrypted table: only a table of the snapshot can be declared.
+func (s *Set) orDeclare(n cache.RelName) string {
+	for i := range s.cat.Tables {
+		if t := &s.cat.Tables[i]; relName(t) == n && !t.IsView {
+			return ", or declare the column of " + t.Name + " in encryption.columns too"
+		}
+	}
+	return ""
+}
+
 // checkTargets refuses a write that stores rows of an encrypted table
 // through another relation, whose columns are not declared, and one in a
 // data-modifying CTE.
@@ -168,7 +179,7 @@ func (c *checker) checkTargets() {
 			switch {
 			case t == nil:
 			case relName(t) != n:
-				c.use(loc, "write to "+t.Name+", or declare the column of "+name+" in encryption.columns too",
+				c.use(loc, "write to "+t.Name+c.orDeclare(n),
 					"%s stores rows that are read as rows of %s, which has encrypted columns; its own columns are not declared, so they would take plaintext", name, t.Name)
 				return
 			case nested:
@@ -694,7 +705,7 @@ func (c *checker) checkSources(desc dialect.Desc, want map[*Column]int) {
 			continue
 		}
 		if r := c.related[relName(t)]; r != nil && r != t && c.kind(col) == dialect.StorageBinary {
-			c.use(-1, "read "+r.Name+", or declare the column of "+t.Name+" in encryption.columns too; "+rawHint,
+			c.use(-1, "read "+r.Name+c.orDeclare(relName(t))+"; "+rawHint,
 				"result column %q comes from %s, which returns rows of %s, and can be an encrypted column of it that is not declared", d.Name, t.Name, r.Name)
 		}
 	}

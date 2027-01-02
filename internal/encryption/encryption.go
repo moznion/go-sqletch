@@ -37,8 +37,9 @@ type RecordColumn struct {
 	Name string // the identifier's name, as sqletch.yaml writes it
 	Kind dialect.StorageKind
 	Size int // the length of a StorageFixedBinary column
-	// Generated: the engine replaces a stored 0 (MySQL AUTO_INCREMENT), as
-	// far as the catalog tells.
+	// Generated: the engine may replace a stored 0 (MySQL AUTO_INCREMENT).
+	// The catalog does not tell AUTO_INCREMENT from another default, so a
+	// column with any default counts.
 	Generated bool
 
 	col *cache.Column
@@ -117,6 +118,9 @@ func Compile(cfg config.Encryption, profile dialect.LexerProfile, fe dialect.Fro
 			s.columns = append(s.columns, c)
 		}
 	}
+	if len(s.columns) == 0 {
+		return nil, diags
+	}
 	s.relate()
 	s.agree(bad)
 	if diagnostics.HasErrors(diags) {
@@ -153,6 +157,11 @@ func (s *Set) resolve(e config.EncryptedColumn, bad func(string, ...any) *diagno
 		return nil
 	}
 	t := found[0]
+	if t.IsView {
+		bad("encryption.columns: %s: %s is a view: a write to the table behind it would store plaintext", e.Column, table).
+			Hint = "declare the column of the table that the view reads"
+		return nil
+	}
 	col := s.colNamed(t, column)
 	if col == nil {
 		bad("encryption.columns: %s: %s has no column %s", e.Column, table, column)
@@ -268,15 +277,26 @@ func (s *Set) relate() {
 
 // agree refuses two tables that share rows by inheritance and declare one
 // column differently: a row stored through one would not open through the
-// other. It refuses one purpose for columns that share no rows, whose values
-// could then be exchanged.
+// other. It refuses one purpose for two columns that are not the same one of
+// such tables, whose values could then be exchanged, and a record column
+// that is encrypted itself: its stored bytes are new at every write.
 func (s *Set) agree(bad func(string, ...any) *diagnostics.Diagnostic) {
 	from := s.cat.InheritedFrom()
 	for i, a := range s.columns {
+		for _, r := range a.Record {
+			if slices.ContainsFunc(s.columns, func(o *Column) bool { return o.col == r.col }) {
+				bad("encryption.columns: %s: record column %s is encrypted itself, so its stored value does not identify the record", a.Label, r.Name)
+			}
+		}
 		for _, b := range s.columns[:i] {
+			if a.col == b.col {
+				continue // reported by Compile
+			}
 			ra, rb := relName(a.table), relName(b.table)
-			if a.Purpose == b.Purpose && !slices.ContainsFunc(slices.Concat(from[ra], []cache.RelName{ra}),
-				func(n cache.RelName) bool { return n == rb || slices.Contains(from[rb], n) }) {
+			sharedColumn := ra != rb && s.colFold(a.col.Name) == s.colFold(b.col.Name) &&
+				slices.ContainsFunc(slices.Concat(from[ra], []cache.RelName{ra}),
+					func(n cache.RelName) bool { return n == rb || slices.Contains(from[rb], n) })
+			if a.Purpose == b.Purpose && !sharedColumn {
 				bad("encryption.columns: %s and %s have the purpose %q: a value of one column would decrypt in the other, in a row with the same record values", b.Label, a.Label, a.Purpose)
 			}
 			if !slices.Contains(from[ra], rb) && !slices.Contains(from[rb], ra) || s.colFold(a.col.Name) != s.colFold(b.col.Name) {

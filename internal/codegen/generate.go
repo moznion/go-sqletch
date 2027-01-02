@@ -735,7 +735,7 @@ func (g *queryGen) emit(typeNames map[string]string, policyTypes map[string]*pol
 	// choose/order error paths use fmt, the observer's exec clock uses
 	// time in every method body, and :maybe-one's no-row branch needs
 	// the Option package plus the driver's no-rows sentinel.
-	if len(chooses) > 0 || len(orders) > 0 || g.in.Encryption != nil {
+	if len(chooses) > 0 || len(orders) > 0 || g.encrypts() {
 		g.imports["fmt"] = true
 	}
 	g.imports["time"] = true
@@ -897,9 +897,9 @@ func policyFile(pkg string, types map[string]*policyType) string {
 }
 
 // reservedLocal matches an indexed local writeFunc emits (ord0, oseq1,
-// nul2, sealed0, opened0, …) and the list of stored values of a :many query; a required argument spelled the same way would redeclare or
+// nul2, stored0, sealed0, opened0, …) and the list of stored values of a :many query; a required argument spelled the same way would redeclare or
 // shadow it in the query method's body.
-var reservedLocal = regexp.MustCompile(`^(?:ord|oseq|nul|sealed|opened)[0-9]+$|^sealedRows$`)
+var reservedLocal = regexp.MustCompile(`^(?:ord|oseq|nul|stored|sealed|opened)[0-9]+$|^sealedRows$`)
 
 // generatedPkgNames are the package-level identifiers db.gen.go and
 // querier.gen.go always declare, independent of any query: the DBTX /
@@ -954,7 +954,7 @@ var importPkgIdents = map[string]bool{
 // every set. Keep this in sync with the locals writeFunc emits:
 // ctx/arg/q (signature + receiver), opts (the Explain<Query> method's
 // trailing parameter, design 22), the fixed locals below, the indexed
-// ord/oseq/nul/sealed/opened families (reservedLocal), the imports (importPkgIdents),
+// ord/oseq/nul/stored/sealed/opened families (reservedLocal), the imports (importPkgIdents),
 // and the frags/shapes vars writeFragsVar/writeShapesVar declare.
 func argIdent(param, queryName string) string {
 	name := lowerCamel(GoName(param))

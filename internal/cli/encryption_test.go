@@ -78,6 +78,10 @@ var encryptionCases = []encCase{
 	{"SearchIn", ":many", "SELECT p.id FROM posts AS p WHERE p.user_id IN (SELECT u.id FROM users AS u WHERE u.email LIKE 'a%')", encUse},
 	{"Sort", ":many", "SELECT id, tenant_id, email FROM users ORDER BY email", encUse},
 	{"SortOrdinal", ":many", "SELECT id, tenant_id, email FROM users ORDER BY 3", encUse},
+	{"SortOrdinalParens", ":many", "SELECT id, tenant_id, email FROM users ORDER BY (3)", encUse},
+	{"GroupOrdinalParens", ":many", "SELECT email FROM users WHERE id = :id AND tenant_id = :tenant_id GROUP BY ((1))", encUse},
+	{"SortOtherOrdinal", ":many", "SELECT id, tenant_id, email FROM users ORDER BY (1)", ""},
+	{"SortExpression", ":many", "SELECT id, tenant_id, email FROM users ORDER BY (3+0)", ""},
 	{"SortAlias", ":many", "SELECT id, tenant_id, email AS mail FROM users ORDER BY mail", encUse},
 	{"Distinct", ":many", "SELECT DISTINCT id, tenant_id, email FROM users", encUse},
 	{"Group", ":many", "SELECT email FROM users GROUP BY email", encUse},
@@ -256,7 +260,15 @@ targets:
 
 // RETURNING and the conflict arms differ between the dialects.
 var encryptionSQLiteCases = append([]encCase{
+	{"SortOrdinalPlus", ":many", "SELECT id, tenant_id, email FROM users ORDER BY +(3)", encUse},
+	{"SortOrdinalHex", ":many", "SELECT id, tenant_id, email FROM users ORDER BY 0x3", encUse},
+	{"SortOrdinalSigns", ":many", "SELECT id, tenant_id, email FROM users ORDER BY -(-3)", encUse},
+	{"GroupOrdinalPlus", ":many", "SELECT email FROM users WHERE id = :id AND tenant_id = :tenant_id GROUP BY +1", encUse},
 	{"InsertReturning", ":one", "INSERT INTO users (id, tenant_id, email) VALUES (:id, :tenant_id, :email) RETURNING id, tenant_id, email", ""},
+	{"UpdateReturningSame", ":one", "UPDATE users SET email = :email WHERE id = :id AND tenant_id = :tenant_id RETURNING email, id", ""},
+	{"UpdateReturningSameMaybe", ":maybe-one", "UPDATE users SET email = :email WHERE id = :id AND tenant_id = :tenant_id RETURNING email, id", ""},
+	{"UpdateReturningSameMany", ":many", "UPDATE users SET email = :email WHERE id = :id AND tenant_id = :tenant_id RETURNING email, id", ""},
+	{"ExecReturning", ":exec", "UPDATE users SET nick = :nick WHERE id = :id AND tenant_id = :tenant_id RETURNING email", ""},
 	{"UpdateReturning", ":many", "UPDATE users SET nick = :nick WHERE tenant_id = :tenant_id RETURNING id, email", ""},
 	{"DeleteReturning", ":maybe-one", "DELETE FROM users WHERE id = :id AND tenant_id = :tenant_id RETURNING email", ""},
 	{"ReturningNoRecord", ":many", "UPDATE users SET nick = :nick WHERE id = :id RETURNING email", encRecord},
@@ -269,6 +281,7 @@ var encryptionSQLiteCases = append([]encCase{
 }, encryptionCases...)
 
 var encryptionMySQLCases = append([]encCase{
+	{"SortOrdinalPlus", ":many", "SELECT id, tenant_id, email FROM users ORDER BY +(3)", encUse},
 	{"UpsertArm", ":exec", "INSERT INTO users (id, tenant_id, email) VALUES (:id, :tenant_id, :email) ON DUPLICATE KEY UPDATE email = VALUES(email)", encUse},
 	{"UpsertArmParam", ":exec", "INSERT INTO users (id, tenant_id, email) VALUES (:id, :tenant_id, :email) ON DUPLICATE KEY UPDATE email = :email2", encUse},
 	{"UpsertOther", ":exec", "INSERT INTO users (id, tenant_id, email, nick) VALUES (:id, :tenant_id, :email, :nick) ON DUPLICATE KEY UPDATE nick = VALUES(nick)", ""},
@@ -332,6 +345,9 @@ func TestEncryption_OfflineParity(t *testing.T) {
 func TestEncryption_SchemaFindings(t *testing.T) {
 	const schema = `CREATE TABLE t (id INTEGER PRIMARY KEY, ratio REAL, body BLOB, txt TEXT, preset BLOB DEFAULT x'00');
 CREATE TABLE o (id INTEGER PRIMARY KEY, body BLOB);
+CREATE TABLE b (id INTEGER PRIMARY KEY, x BLOB, y BLOB);
+CREATE VIEW v AS SELECT id, body FROM t;
+CREATE VIEW unknown AS SELECT t.id FROM t RIGHT JOIN o ON o.id = t.id;
 `
 	for name, c := range map[string]struct{ entry, want string }{
 		"no table":     {"{column: u.body, purpose: p, key_name: k, record: [id]}", "no table or view named u"},
@@ -341,6 +357,10 @@ CREATE TABLE o (id INTEGER PRIMARY KEY, body BLOB);
 		"no record":    {"{column: t.body, purpose: p, key_name: k, record: [nope]}", "no column nope to identify"},
 		"float record": {"{column: t.body, purpose: p, key_name: k, record: [ratio]}", "do not identify a record"},
 		"one purpose":  {"{column: t.body, purpose: p, key_name: k, record: [id]}\n    - {column: o.body, purpose: p, key_name: k, record: [id]}", "would decrypt in the other"},
+		"view":         {"{column: v.body, purpose: p, key_name: k, record: [id]}", "v is a view"},
+		"own record":   {"{column: b.x, purpose: p, key_name: k, record: [X]}", "record column X is encrypted itself"},
+		"enc record":   {"{column: b.x, purpose: p, key_name: k, record: [y]}\n    - {column: b.y, purpose: q, key_name: k, record: [id]}", "record column y is encrypted itself"},
+		"same table":   {"{column: b.x, purpose: p, key_name: k, record: [id]}\n    - {column: main.b.y, purpose: p, key_name: k, record: [id]}", "would decrypt in the other"},
 		"twice":        {"{column: t.body, purpose: p, key_name: k, record: [id]}\n    - {column: main.t.body, purpose: q, key_name: k, record: [id]}", "are the same column"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -366,6 +386,25 @@ CREATE TABLE o (id INTEGER PRIMARY KEY, body BLOB);
 				t.Errorf("code was written: %v", src)
 			}
 		})
+	}
+}
+
+// The hint never proposes to declare a view's column, which is refused.
+func TestEncryption_ViewHint(t *testing.T) {
+	files := encryptionFiles(sqliteDollarYAML, "INTEGER", "BLOB", "TEXT", true,
+		[]encCase{{"ThroughView", ":many", "SELECT v.id, v.email FROM users_v AS v", encUse}})
+	files["sqletch.yaml"] = strings.Replace(files["sqletch.yaml"], "  raw_queries: [Rotate]\n", "", 1)
+	res, err := Run(context.Background(), writeOfflineProject(t, files), ModeGenerate, RunOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Diags) == 0 {
+		t.Fatal("accepted")
+	}
+	for _, d := range res.Diags {
+		if strings.Contains(d.Hint, "declare") {
+			t.Errorf("hint: %s", d.Hint)
+		}
 	}
 }
 

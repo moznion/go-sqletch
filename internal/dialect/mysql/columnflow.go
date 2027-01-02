@@ -151,12 +151,26 @@ func flowItems(fields []*ast.SelectField) []dialect.FlowItem {
 	return out
 }
 
-// appendOrdinals appends the items that are positions, which the parser
-// makes PositionExpr nodes.
+// appendOrdinals appends the items that are positions. The parser makes a
+// PositionExpr of a bare number only; the server also takes one in
+// parentheses or behind a plus sign.
 func appendOrdinals(out []int, items []*ast.ByItem) []int {
 	for _, it := range items {
-		if p, ok := it.Expr.(*ast.PositionExpr); ok {
-			out = append(out, p.N)
+		e := unparen(it.Expr)
+		for {
+			u, ok := e.(*ast.UnaryOperationExpr)
+			if !ok || u.Op != opcode.Plus {
+				break
+			}
+			e = unparen(u.V)
+		}
+		switch v := e.(type) {
+		case *ast.PositionExpr:
+			out = append(out, v.N)
+		case ast.ValueExpr:
+			if n, ok := v.GetValue().(int64); ok {
+				out = append(out, int(n))
+			}
 		}
 	}
 	return out

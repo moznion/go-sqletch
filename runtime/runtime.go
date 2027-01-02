@@ -4,9 +4,10 @@
 // verification renderer (premise P2); a shared conformance test in the
 // compiler pins the equality.
 //
-// Nothing here parses SQL or touches user data: composition is
-// table-driven selection and concatenation, and user values travel
-// exclusively through bind parameters.
+// Nothing here parses SQL: composition is table-driven selection and
+// concatenation, and user values travel exclusively through bind
+// parameters. Only the functions for encrypted columns read user values:
+// [SealColumn] and [OpenColumn] hand them to a [ColumnCipher].
 //
 // # API contract (v1)
 //

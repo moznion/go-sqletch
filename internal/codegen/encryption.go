@@ -45,6 +45,19 @@ func (g *queryGen) openedColumn(i int) (encryption.Use, bool) {
 
 func (g *queryGen) opened(i int) bool { _, ok := g.openedColumn(i); return ok }
 
+// encrypts reports whether the method seals a parameter or opens a column.
+// An exec method reads no RETURNING row, so it opens none.
+func (g *queryGen) encrypts() bool {
+	if g.in.Encryption == nil {
+		return false
+	}
+	switch g.in.Q.Annotation {
+	case template.AnnotationOne, template.AnnotationMaybeOne, template.AnnotationMany:
+		return len(g.in.Encryption.Params)+len(g.in.Encryption.Results) > 0
+	}
+	return len(g.in.Encryption.Params) > 0
+}
+
 // opens returns the indexes of the encrypted result columns in order.
 func (g *queryGen) opens() []int {
 	var out []int
@@ -66,7 +79,7 @@ func (g *queryGen) writeSeals(w *strings.Builder, argExpr map[string]string, fai
 		if !ok {
 			continue
 		}
-		local := fmt.Sprintf("sealed%d", len(out))
+		local := fmt.Sprintf("stored%d", len(out)) // sealed<n> is a scanned column
 		out[name] = local
 		plain := "&arg." + GoName(name)
 		switch optional := g.in.Q.Params[name].Optional; {

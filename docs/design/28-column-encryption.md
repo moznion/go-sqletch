@@ -42,15 +42,17 @@ of scope.
 catalog, in `pipeline.Run` and in the OfflineChecker's `catalogMemo`.
 Its findings are SQLETCH139 at the config path:
 
-- the column exists in exactly one relation, has a binary type
+- the column exists in exactly one relation, which is a table: the writes
+  to the table behind a declared view would go unnoticed. It has a binary type
   (`dialect.StorageBinary`; not MySQL `binary(n)`, which pads) and no
   default, which the server would store as plaintext;
 - every record column has a type whose stored value has one form
   (`dialect.StorageKinds`): integers, uuid, binary, and character types
   without padding and with byte equality. MySQL character types are out
-  (collation), and so is PostgreSQL `bpchar`;
-- tables that share rows by inheritance declare the column alike, and two
-  columns that share no rows have different purposes;
+  (collation), and so is PostgreSQL `bpchar`. An encrypted column
+  identifies no record;
+- tables that share rows by inheritance declare the column alike, and any
+  other two columns have different purposes;
 - the snapshot records inheritance and view reads. `generate` takes an
   older snapshot again (`catalogPredatesPolicyRecords`), `check` and the
   editor report it.
@@ -94,7 +96,9 @@ statement is refused. SQLETCH138 reports a missing record and a write to a
 record column of an existing row.
 
 On MySQL an inserted 0 in an AUTO_INCREMENT column becomes the next value
-(`dialect.ZeroTakesNextValue`), so the generated code refuses 0 there.
+(`dialect.ZeroTakesNextValue`), so the generated code refuses 0 there. The catalog
+does not tell AUTO_INCREMENT from another default, so it refuses an inserted
+0 in every integer record column with a default.
 
 ## 5. Generated code
 

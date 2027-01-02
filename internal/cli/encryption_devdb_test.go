@@ -32,7 +32,10 @@ var encryptionPostgresCases = append([]encCase{
 	{"PartitionedGet", ":many", "SELECT id, secret FROM events ORDER BY id", ""},
 	{"UuidRecord", ":one", "SELECT token FROM sessions WHERE id = :id AND label = :label", ""},
 	{"UuidInsert", ":exec", "INSERT INTO sessions (id, label, token) VALUES (:id, :label, :token)", ""},
-}, without(encryptionSQLiteCases, "InsertExpression")...) // types its parameter as text
+	// A sign makes an expression of a number here, not a position.
+	{"SortSigned", ":many", "SELECT id, tenant_id, email FROM users ORDER BY +(3)", ""},
+	// InsertExpression types its parameter as text.
+}, without(encryptionSQLiteCases, "InsertExpression", "SortOrdinalPlus", "SortOrdinalSigns", "GroupOrdinalPlus")...)
 
 func TestEncryption_PostgresServer(t *testing.T) {
 	dsn, cleanup, err := devdb.AcquireDSN(context.Background(), devdb.Config{DSN: os.Getenv("SQLETCH_TEST_DSN"), AllowDestructive: true, ServerVersion: "16"})

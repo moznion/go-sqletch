@@ -166,22 +166,40 @@ func (t *tree) flowItems(cols []*rsql.ResultColumn) []dialect.FlowItem {
 	return out
 }
 
-// appendOrdinal appends the position that the item e is, if it is one. A
-// number that is not one (`1.5`, `0x1`) is reported as 0, which names no
-// item and is refused with the others.
+// appendOrdinal appends the position that the item e is, if it is one. The
+// engine takes every integer literal for one, also hexadecimal and behind
+// signs (`+1`, `-(-1)`), but no other constant expression.
 func appendOrdinal(out []int, e rsql.Expr) []int {
 	e = unparen(e)
 	if c, ok := e.(*rsql.CollateExpr); ok {
 		e = unparen(c.X)
 	}
-	if n, ok := e.(*rsql.NumberLit); ok {
-		v, err := strconv.Atoi(n.Value)
-		if err != nil {
-			v = 0
-		}
-		out = append(out, v)
+	if n, ok := integerLiteral(e); ok {
+		out = append(out, n)
 	}
 	return out
+}
+
+func integerLiteral(e rsql.Expr) (int, bool) {
+	switch v := unparen(e).(type) {
+	case *rsql.NumberLit:
+		// Not base 0 for both: a leading 0 is decimal to the engine.
+		digits, base := v.Value, 10
+		if len(digits) > 2 && (digits[:2] == "0x" || digits[:2] == "0X") {
+			digits, base = digits[2:], 16
+		}
+		n, err := strconv.ParseInt(digits, base, 32)
+		return int(n), err == nil
+	case *rsql.UnaryExpr:
+		n, ok := integerLiteral(v.X)
+		switch v.Op {
+		case rsql.PLUS:
+			return n, ok
+		case rsql.MINUS:
+			return -n, ok
+		}
+	}
+	return 0, false
 }
 
 // nullTestOperand returns the operand of `x IS NULL`, `x IS NOT NULL`,
