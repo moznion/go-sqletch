@@ -20,7 +20,7 @@ import (
 // MySQL hides a column from an account without a right on it. An account
 // that sees only the first column of a MERGE table and of its member, and
 // reads the rest through a SQL SECURITY DEFINER view, must not take the two
-// column lists for equal (design 14 §11.51).
+// column lists for equal (design 14 §11.27).
 func TestMySQLMergeTableHiddenColumns(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()

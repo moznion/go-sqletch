@@ -22,7 +22,7 @@ const (
 // colliding row, or may (cache.Table.ConflictReplace). The row can be
 // another tenant's, as with INSERT OR REPLACE and UPDATE OR REPLACE, and
 // the same kinds govern it (conflictArm). The weaver has no catalog, so
-// this check alone sees it (design 14 §11.53).
+// this check alone sees it (design 14 §11.29).
 func constraintReplaces(p *Policy, may func(string) string, relationsVersion int, rel *CatalogRelations, tree dialect.Tree, rels []topRel) (table string, why replaceWhy, ok bool) {
 	cc, isCC := tree.(dialect.ConstraintConflicts)
 	if rel == nil || !isCC || !cc.ConstraintsResolveConflicts() || len(rels) == 0 ||

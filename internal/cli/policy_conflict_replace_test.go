@@ -40,7 +40,7 @@ func secretKept(t *testing.T, schema, sql string) bool {
 }
 
 // A constraint with ON CONFLICT REPLACE deletes the row that a plain INSERT
-// or UPDATE collides with, another tenant's included (design 14 §11.53). The
+// or UPDATE collides with, another tenant's included (design 14 §11.29). The
 // engine judges every case: a refused statement deletes tenant 2's row, an
 // accepted one, as sqletch renders it, does not.
 func TestPolicy_SQLiteConstraintReplace(t *testing.T) {

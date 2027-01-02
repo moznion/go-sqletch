@@ -18,7 +18,7 @@ import (
 // `FROM docs WHERE docs MATCH :q`, and `x IN docs(:q)` the same as an
 // operand. Both return every tenant's rows, and neither has a place for
 // the policy's conjunct, so a designated table read that way is refused
-// (design 14 §11.50).
+// (design 14 §11.26).
 
 const fts5Schema = `CREATE VIRTUAL TABLE docs USING fts5(tenant_id, body);
 CREATE TABLE drafts (id INTEGER PRIMARY KEY, tenant_ref TEXT NOT NULL, body TEXT NOT NULL);

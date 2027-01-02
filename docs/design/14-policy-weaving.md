@@ -1427,7 +1427,9 @@ credits nothing (SQLETCH124). The same holds for a statement or branch
 without a WHERE, since the one that weaving adds stands in front of the
 construct. Behind a construct that always emits its
 clause, text such as `, o.k` stays legal. The ON reader applies the same
-rule to every construct (`onEndsBefore`).
+rule to every construct (`onEndsBefore`). The template scanner refuses text
+behind an `@order-by` or an omissible `@choose` before (SQLETCH008); the
+readers do not rely on it.
 
 Pinned by `omissible_clause_test.go` and, by execution, by the last
 entries of `constructCases`.

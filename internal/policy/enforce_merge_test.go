@@ -14,7 +14,7 @@ import (
 
 // The MySQL snapshot records the members of a MERGE table as inheriting
 // from it: a read of the MERGE table returns their rows (design 14
-// §11.51).
+// §11.27).
 func mergeCatalog() *cache.Catalog {
 	n := func(s string) cache.RelName { return cache.RelName{Schema: "app", Name: s} }
 	cols := func(names ...string) (out []cache.Column) {
@@ -95,7 +95,7 @@ func TestEnforceMergeTables(t *testing.T) {
 
 // MySQL maps the columns of a MERGE table to those of its members by
 // position, so a conjunct on a designated MERGE table scopes a member only
-// when the names agree at every position (design 14 §11.51).
+// when the names agree at every position (design 14 §11.27).
 func TestEnforceMergeTables_ColumnPositions(t *testing.T) {
 	const (
 		read   = "-- name: Q :many\nSELECT a.id FROM all_orders AS a\n"

@@ -477,7 +477,7 @@ schema that has a view.
 On PostgreSQL the catalog lists every inheritance child and partition
 with its direct parents (`Catalog.Inherits`, from `pg_inherits`:
 ordinary, partitioned and foreign tables, not indexes), and on MySQL
-the members of every MERGE table (design 14 §11.51). The policy pass uses
+the members of every MERGE table (design 14 §11.27). The policy pass uses
 the edges to refuse a read of a designated table's rows under another
 relation's name (design 14 §17), and on PostgreSQL the nullability
 analysis reads them to find the tables with a foreign descendant (design

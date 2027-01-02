@@ -7,7 +7,7 @@ import (
 	"github.com/moznion/go-sqletch/internal/dialect"
 )
 
-// mergeColumns judges every MERGE table of the catalog (design 14 §11.51).
+// mergeColumns judges every MERGE table of the catalog (design 14 §11.27).
 // The server maps its columns to a member's by position and compares only
 // how they are stored, so a conjunct on a column of the MERGE table scopes
 // the member's rows only when the member has the same column there, with the

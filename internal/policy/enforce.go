@@ -451,7 +451,7 @@ type viewRead struct {
 	view, table       string
 	unknown, outdated bool
 	// virtual: view names no view but a table that returns rows of other
-	// relations by its definition (design 14 §11.52). content is its
+	// relations by its definition (design 14 §11.28). content is its
 	// record, if each of its rows is the row of one table.
 	virtual bool
 	content *cache.ContentRowid

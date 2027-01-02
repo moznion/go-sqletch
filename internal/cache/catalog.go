@@ -184,7 +184,7 @@ type Column struct {
 	// Collation is the collation of a character column, which names its
 	// character set too, in a MERGE table and its members (MySQL): TypeName
 	// does not say it, and the server does not compare it (design 14
-	// §11.51). Every other table leaves it out, so a catalog without MERGE
+	// §11.27). Every other table leaves it out, so a catalog without MERGE
 	// tables keeps its bytes.
 	Collation  string `json:"collation,omitempty"`
 	NotNull    bool   `json:"not_null"`

@@ -19,7 +19,7 @@ import (
 // MySQL opens a MERGE table over a member whose column is stored alike and
 // means something else, and a condition on the MERGE table then selects
 // other rows than on the member. The server judges every pair: the same
-// condition runs on both tables (design 14 §11.51).
+// condition runs on both tables (design 14 §11.27).
 func TestMySQLPolicyMergeTableTypes(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()

@@ -292,7 +292,7 @@ func TestMySQLPolicyViewCLI(t *testing.T) {
 	runPolicyViewCLI(t, ctx, "mysql", "8.4", dsn, "bigint", policyViewSchema("BIGINT", "VARCHAR(64)"))
 }
 
-// A MERGE table returns the rows of its members (design 14 §11.51). The
+// A MERGE table returns the rows of its members (design 14 §11.27). The
 // schema is the one above with MyISAM tables, a MERGE table over
 // audit_logs and a view over that.
 func TestMySQLPolicyMergeTableCLI(t *testing.T) {
@@ -398,7 +398,7 @@ func TestMySQLPolicyMergeTableColumns(t *testing.T) {
 
 // MySQL opens no MERGE table whose member allows NULL where the MERGE
 // table does not: the analyzer trusts the MERGE table's NOT NULL for that
-// reason (design 14 §11.51).
+// reason (design 14 §11.27).
 func TestMySQLMergeTableRefusesNullableMember(t *testing.T) {
 	conn, _ := acquireMySQL(t)
 	for _, s := range []string{

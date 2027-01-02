@@ -171,7 +171,7 @@ INSERT INTO notes VALUES (1, 't1', 'own'), (2, 't2', 'secret');
 }
 
 // An FTS5 table with external content returns the rows of its content
-// table (design 14 §11.52). The engine judges both answers: a refused query
+// table (design 14 §11.28). The engine judges both answers: a refused query
 // gives tenant 1 something that depends on tenant 2's notes, and every
 // statement of an accepted query, as sqletch renders it, does not.
 func TestPolicy_SQLiteFTS5Content(t *testing.T) {

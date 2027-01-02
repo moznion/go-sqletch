@@ -11,7 +11,7 @@ import (
 // The reading and the tree check each other: a location is assigned only
 // when both hold the same table references, name, qualifier and alias
 // included. A misreading of the text therefore cannot point a relation at
-// another word of the statement (design 14 §11.40).
+// another word of the statement (design 14 §11.24).
 
 // refsStart says where a statement's table references begin.
 type refsStart int

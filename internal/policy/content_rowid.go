@@ -11,7 +11,7 @@ import (
 // contentJoined reports that every row of table t the query reads is joined
 // to the row it comes from (cache.Table.ContentRowid), at an occurrence of
 // that table the weaver scopes: the query then returns rows of t for the
-// scoped rows alone, whatever else it asks of t (design 14 §11.52). It is
+// scoped rows alone, whatever else it asks of t (design 14 §11.28). It is
 // true only for a plain SELECT whose relations are all named in its own
 // FROM clause, joined without an outer join, each under its own name.
 func contentJoined(profile dialect.LexerProfile, tree dialect.Tree, maxR ast.Rendering, rels []topRel, deep []dialect.TableRef, over map[string]bool, t *cache.Table) bool {

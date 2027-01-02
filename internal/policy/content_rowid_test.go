@@ -13,7 +13,7 @@ import (
 
 // A catalog read from a file can name a content table without the columns
 // that stand for its rowid. The read is refused all the same, and the hint
-// shows no join, since none can be written (design 14 §11.52).
+// shows no join, since none can be written (design 14 §11.28).
 func TestEnforceVirtualRead_ContentWithoutRowidColumns(t *testing.T) {
 	main := func(name string) cache.RelName { return cache.RelName{Schema: "main", Name: name} }
 	for _, tc := range []struct {

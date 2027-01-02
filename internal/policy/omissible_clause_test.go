@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/moznion/go-sqletch/internal/diagnostics"
+	"github.com/moznion/go-sqletch/internal/dialect"
 	"github.com/moznion/go-sqletch/internal/template"
 )
 
@@ -15,6 +16,20 @@ const (
 	omissibleSort  = "@order-by(s) @key(a) o.k @end"
 	omissibleSortD = "@order-by(s) @key(a) o.k @default @end"
 )
+
+// scanSortTail scans a query whose clause construct may be followed by
+// text that starts no clause. The template scanner refuses it
+// (SQLETCH008); the readers of this package do not rely on that.
+func scanSortTail(t *testing.T, profile dialect.LexerProfile, src string) *template.QueryTemplate {
+	t.Helper()
+	f, diags := template.NewScanner(profile).ScanFile("t.sql", []byte(src))
+	for _, d := range diags {
+		if d.Code != diagnostics.CodeConjunctNeedsAnd {
+			t.Fatalf("scan %q: %+v", src, diags)
+		}
+	}
+	return f.Queries[0]
+}
 
 // A clause construct that can emit nothing ended the WHERE scan, so text
 // behind it was not seen: `OR TRUE` is part of the sort key in one shape
@@ -32,12 +47,12 @@ func TestOmissibleClause_TextBehindItIsRefused(t *testing.T) {
 				"o.tenant_id = :tenant_id " + c + " AND o.b OR TRUE",
 			} {
 				src := "-- name: Q :many\nSELECT o.k FROM orders o WHERE " + where + "\n"
-				res := Weave(d.profile, d.fe, []Policy{tenantPolicy()}, scanWith(t, d.profile, src))
+				res := Weave(d.profile, d.fe, []Policy{tenantPolicy()}, scanSortTail(t, d.profile, src))
 				if len(res.Diags) != 1 || res.Diags[0].Code != diagnostics.CodePolicyUnweavable ||
 					!strings.Contains(res.Diags[0].Message, "can emit nothing") {
 					t.Errorf("%s: %q: want SQLETCH125 about the construct, got %+v", d.name, where, res.Diags)
 				}
-				if ds := enforceWith(t, d, scanWith(t, d.profile, src)); len(ds) != 1 || ds[0].Code != diagnostics.CodePolicyUnscoped {
+				if ds := enforceWith(t, d, scanSortTail(t, d.profile, src)); len(ds) != 1 || ds[0].Code != diagnostics.CodePolicyUnscoped {
 					t.Errorf("%s: %q: want exactly one SQLETCH124, got %+v", d.name, where, ds)
 				}
 			}
@@ -56,13 +71,13 @@ func TestOmissibleClause_NoWhereOfItsOwn(t *testing.T) {
 			}
 			for _, from := range froms {
 				src := "-- name: Q :many\n" + from + c + " OR TRUE\n"
-				res := Weave(d.profile, d.fe, []Policy{tenantPolicy()}, scanWith(t, d.profile, src))
+				res := Weave(d.profile, d.fe, []Policy{tenantPolicy()}, scanSortTail(t, d.profile, src))
 				if len(res.Diags) != 1 || res.Diags[0].Code != diagnostics.CodePolicyUnweavable ||
 					!strings.Contains(res.Diags[0].Message, "can emit nothing") {
 					t.Errorf("%s: %q: want SQLETCH125 about the construct, got %+v", d.name, src, res.Diags)
 				}
 				src = "-- name: Q :many\n" + from + c + "\n"
-				ok := Weave(d.profile, d.fe, []Policy{tenantPolicy()}, scanWith(t, d.profile, src))
+				ok := Weave(d.profile, d.fe, []Policy{tenantPolicy()}, scanSortTail(t, d.profile, src))
 				if len(ok.Diags) != 0 {
 					t.Errorf("%s: %q: %+v", d.name, src, ok.Diags)
 				}
@@ -127,7 +142,7 @@ func TestOmissibleClause_BehindALaterClause(t *testing.T) {
 		} {
 			for _, from := range []string{"SELECT o.k FROM orders o ", "SELECT o.k FROM orders o WHERE o.a OR o.b "} {
 				src := "-- name: Q :many\n" + from + tail + "\n"
-				res := Weave(d.profile, d.fe, []Policy{tenantPolicy()}, scanWith(t, d.profile, src))
+				res := Weave(d.profile, d.fe, []Policy{tenantPolicy()}, scanSortTail(t, d.profile, src))
 				if len(res.Diags) != 0 {
 					t.Errorf("%s: %q: %+v", d.name, src, res.Diags)
 					continue
