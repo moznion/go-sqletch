@@ -628,7 +628,12 @@ func (rel *CatalogRelations) compute() {
 // says nothing. An unqualified name that a foreign table carries too may
 // be either. One of the engine's table-valued functions reads no relation.
 func (rel *CatalogRelations) outside(r dialect.TableRef) bool {
-	if r.Local || r.Call && r.Schema == "" && dialect.IsTableFunction(rel.profile, r.Name) {
+	if r.Local {
+		return false
+	}
+	// The functions are SQLite's, which finds them without a schema and
+	// through main.
+	if r.Call && (r.Schema == "" || dialect.ASCIILower(r.Schema) == "main") && dialect.IsTableFunction(rel.profile, r.Name) {
 		return false
 	}
 	may, must := dialect.RelationFolds(rel.profile)

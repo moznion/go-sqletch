@@ -132,6 +132,8 @@ func TestSQLitePolicyOutsideSnapshotCLI(t *testing.T) {
 		{"main by name", "SELECT a.id FROM main.actors AS a ORDER BY a.id LIMIT 10;", false},
 		{"system relation", "SELECT m.name FROM sqlite_master AS m LIMIT 10;", false},
 		{"table function", "-- @column cid: integer\nSELECT p.cid FROM pragma_table_info('actors') AS p LIMIT 10;", false},
+		{"table function in main", "-- @column v: text\nSELECT j.value AS v FROM main.json_each('[1]') AS j LIMIT 10;", false},
+		{"pragma without arguments", "-- @column v: integer\nSELECT p.schema_version AS v FROM pragma_schema_version AS p LIMIT 10;", false},
 		{"CTE", "WITH c AS (SELECT id FROM actors) SELECT c.id FROM c ORDER BY c.id LIMIT 10;", false},
 	})
 }

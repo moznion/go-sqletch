@@ -88,6 +88,10 @@ func TestEnforceOutside_Refused(t *testing.T) {
 		{"postgres", "INSERT INTO ext.twice (id) SELECT t.id FROM ext.twice AS t", "ext.twice", all}, // written and read
 		{"postgres", "INSERT INTO ext.twice (id) WITH c AS (SELECT t.id FROM ext.twice AS t) SELECT c.id FROM c", "ext.twice", all},
 		{"sqlite", "SELECT p.rowid FROM pragma_foreign_key_check('orders') AS p", "pragma_foreign_key_check", all},
+		{"sqlite", "SELECT p.integrity_check FROM main.pragma_Integrity_Check('orders') AS p", "main.pragma_Integrity_Check", all},
+		{"sqlite", "SELECT p.quick_check FROM pragma_quick_check AS p", "pragma_quick_check", all},
+		{"sqlite", `SELECT p.id FROM "temp".pragma_table_info AS p`, "temp.pragma_table_info", all},
+		{"sqlite", `SELECT j.value FROM "temp".json_each('[1]') AS j`, "temp.json_each", all},
 		{"sqlite", `INSERT INTO "temp".log (id) SELECT l.id FROM "temp".log AS l`, "temp.log", all},
 		{"postgres", "WITH d AS (DELETE FROM public.far RETURNING id) INSERT INTO ext.far (id) SELECT d.id FROM d", "public.far", deleteOnly},
 		// A nested INSERT's target that something else reads too, and a
@@ -166,6 +170,9 @@ func TestEnforceOutside_Accepted(t *testing.T) {
 		{"sqlite", "SELECT m.name FROM SQLITE_MASTER AS m LIMIT 1", all},
 		{"sqlite", "SELECT j.value FROM json_each('[1]') AS j LIMIT 1", all},
 		{"sqlite", "SELECT p.name FROM pragma_table_info('orders') AS p LIMIT 1", all},
+		{"sqlite", "SELECT j.value FROM MAIN.json_each('[1]') AS j LIMIT 1", all},
+		{"sqlite", "SELECT p.schema_version FROM pragma_schema_version AS p LIMIT 1", all},
+		{"sqlite", "SELECT p.encoding FROM main.pragma_encoding AS p LIMIT 1", all},
 		{"sqlite", "WITH a AS (SELECT b.id FROM b), b AS (SELECT 1 AS id) SELECT A.id FROM A LIMIT 1", all},
 		{"sqlite", "WITH c AS (SELECT 1 AS id) SELECT a.id FROM accounts AS a WHERE a.id IN c LIMIT 1", all},
 		{"sqlite", "WITH c AS (SELECT 1 AS id) DELETE FROM accounts WHERE id IN (SELECT c.id FROM c)", all},
