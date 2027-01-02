@@ -64,7 +64,11 @@ type server struct {
 	// fix (or a file leaving the workspace) clears the client's state.
 	published map[string]bool
 	last      WorkspaceResult
-	shutdown  bool
+
+	// The session's state (accepts): each flag is set once and stays.
+	initialized bool // the initialize request was answered
+	announced   bool // the initialized notification was handled
+	shutdown    bool // the shutdown request was answered
 }
 
 // maxOpenDocuments caps the number of documents tracked in the overlay.
@@ -166,8 +170,12 @@ func (s *server) dispatch(msg *Message) {
 	if msg.Method == "" {
 		return
 	}
+	if !s.accepts(msg) {
+		return
+	}
 	switch msg.Method {
 	case "initialize":
+		s.initialized = true
 		s.respond(msg.ID, InitializeResult{
 			Capabilities: ServerCapabilities{
 				PositionEncoding:   "utf-16",
@@ -177,9 +185,10 @@ func (s *server) dispatch(msg *Message) {
 			ServerInfo: ServerInfo{Name: "sqletch"},
 		})
 	case "initialized":
-		if s.initErr != "" {
+		if s.initErr != "" && !s.announced {
 			s.notify("window/showMessage", ShowMessageParams{Type: messageError, Message: s.initErr})
 		}
+		s.announced = true
 	case "shutdown":
 		s.shutdown = true
 		s.respond(msg.ID, nil)
@@ -209,8 +218,13 @@ func (s *server) dispatch(msg *Message) {
 	case "textDocument/didClose":
 		var p DidCloseParams
 		if path, ok := s.docParams(msg, &p, func() string { return p.TextDocument.URI }); ok {
-			delete(s.overlay, path)
-			s.check()
+			// A document that is not tracked (never opened, closed
+			// already, or refused over the cap) was no input of the last
+			// check, so closing it changes nothing.
+			if _, tracked := s.overlay[path]; tracked {
+				delete(s.overlay, path)
+				s.check()
+			}
 		}
 	case "textDocument/definition":
 		s.definition(msg)
@@ -221,6 +235,36 @@ func (s *server) dispatch(msg *Message) {
 			s.writeErr(msg.ID, codeMethodNotFound, "unsupported method "+msg.Method)
 		}
 	}
+}
+
+// accepts is the one place that decides whether the session's state
+// allows a message (LSP 3.17, lifecycle messages): nothing before the
+// initialize request, that request once, and nothing after shutdown. A
+// refused request is answered with the error the protocol names, a
+// refused notification is dropped. The exit notification is handled by
+// run in every state.
+func (s *server) accepts(msg *Message) bool {
+	if msg.ID == nil && (msg.Method == "initialize" || msg.Method == "shutdown") {
+		// A request without an id is none, so it does not move the state.
+		return false
+	}
+	code, why := 0, ""
+	switch {
+	case s.shutdown:
+		code, why = codeInvalidRequest, "the server has been shut down"
+	case msg.Method == "initialize" && s.initialized:
+		code, why = codeInvalidRequest, "the server is initialized already"
+	case msg.Method == "initialize":
+	case !s.initialized:
+		code, why = codeServerNotInitialized, "the initialize request comes first"
+	}
+	if code == 0 {
+		return true
+	}
+	if msg.ID != nil {
+		s.writeErr(msg.ID, code, why)
+	}
+	return false
 }
 
 // docParams decodes a document notification's params and resolves its
