@@ -311,6 +311,24 @@ column types with nullability, maximal SQL. No DB, no recompilation.
 (`--enumerate` and `--analyze` are v0.2/v0.3 flags; the command
 structure reserves them.)
 
+`--analyze` checks everything that needs no database first: the targets,
+the policies, whether every named query exists, and for every selected query
+the same catalog-free sequence `generate` and `check` run
+(`cli.scanChecks`). Any error there ends the command before the database
+is acquired, because acquiring it resets its schema. `--enumerate`
+connects to nothing and still prints the shapes of a query whose policy
+could not be woven.
+
+In every mode, a name on the command line that no query has ends the
+command with exit 1 before anything is printed; the message lists the
+missing names (`cli.allNamesFound`). Under `--enumerate` and `--analyze`,
+the errors found in the named queries that do exist are reported with it:
+policies that cannot be woven, and for `--analyze` those of
+`cli.scanChecks`. A template that does not scan and a defective policy set
+(`SQLETCH303`) end the command earlier, with exit 1 as well, and the
+missing names are then not listed. `explain` without a flag looks for the
+names in the data of the last `generate`.
+
 Both enumerating modes are capped — `--enumerate` at 4096 shapes,
 `--analyze` at 64 (it plans each shape against the DB) — and
 `--max-shapes N` overrides either. Hitting a cap is **SQLETCH304, on
@@ -357,13 +375,43 @@ help: move this predicate inside @if-present(organization_id)
 - Format: `file:line:col` (computed from byte offset + a lazily built
   line index), stable code, message, source excerpt with caret span,
   `help:` from the Hint field.
+- Text that sqletch did not write (file names, template lines, database
+  errors, query plans, SQL, the strings of the committed explain data)
+  can hold characters that a terminal obeys. `internal/diagnostics/terminal.go`
+  is the one place that makes them visible, as `\x1b` or `\u202e`: the
+  C0 and C1 controls, DEL, the line and paragraph separators, the
+  bidirectional controls and bytes that are not UTF-8. `EscapeLine` is
+  for a name, `EscapeText` for text with lines of its own, such as SQL
+  (LF, CRLF and tabs stay), and `EscapeMessage` for messages and errors:
+  their further lines start with `    | `. A CI runner reads commands
+  from the same output, so the first character of these is escaped too
+  (`\x3a`, `\x23`): a `::` that only blanks precede in the output line,
+  and `##[` and `##vso[` anywhere. `EscapeText` leaves a `::` that no
+  second one follows in the line, such as a cast. SQL is printed through
+  `cli.printedSQL`: where code outside strings, quoted names and comments
+  looks like such a command (a line that starts with
+  `::text::bigint`), an empty comment `/**/` is put in front instead, so
+  that the shape stream stays executable. A form feed or vertical tab
+  there separates tokens and is printed as a space. What opens a comment
+  stays as well: of MySQL's `##[note]` the second `#` is escaped, and a
+  form feed right behind `--` is a space. Inside a string the escape
+  changes the value, as it does for a control character. Everything else is
+  shown as it is. The diagnostics renderer and every print of foreign
+  text in `internal/cli/commands.go` use these functions, whether or not
+  the output is a terminal. The caret is placed by the escaped text and
+  covers whole characters, also for a span that begins or ends inside
+  one.
+  `TestTerminalOutput_IsEscaped` holds one case per output path.
 - `--json` (a persistent root flag; earlier drafts of this doc called
   it `--format json`) emits one JSON object per line per diagnostic for
   editor/CI integration — this is also the LSP's data source, so it
   ships in v0.1. The key set is exactly `code`, `severity`, `file`,
   `line`, `col`, `message`, `hint`; `col` counts **bytes**, unlike the
   excerpt renderer's rune-aligned caret and the LSP's UTF-16 code
-  units. It is a machine contract: `internal/cli/jsondiag_test.go` pins
+  units. The characters that the text output writes visibly are `\u`
+  escapes here (`diagnostics.EscapeJSON`, the same definition of the
+  set), so the decoded strings are the original text. It is a machine
+  contract: `internal/cli/jsondiag_test.go` pins
   the key set field for field, so any change breaks a test rather than
   a downstream editor. `generate` and `check` honour the flag through
   both `PrintDiags` and `printBare`; `explain` does not take it.

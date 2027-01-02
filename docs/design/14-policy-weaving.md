@@ -124,7 +124,9 @@ Therefore:
   `explain --enumerate` and `explain --analyze` are the two commands
   that enumerate shapes outside `pipeline.Run`, so they reach the
   woven template through `cli.wovenTemplates` — the seam is theirs the
-  way `cli.scanChecks` is the pipeline's and the LSP's. A defective
+  way `cli.scanChecks` is the pipeline's and the LSP's. With
+  `--analyze`, which goes on to a database, it runs `cli.scanChecks`
+  itself. A defective
   policy set disables every policy (§D4), so they refuse rather than
   print what would then be unscoped SQL. (Fixed 2026-09-16; both had
   rendered the scanned template directly since P7, so `--enumerate`

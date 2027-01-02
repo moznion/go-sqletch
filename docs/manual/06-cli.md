@@ -7,10 +7,20 @@ JSON lines on stderr), `--version` (print the version and exit).
 | --- | --- |
 | `sqletch generate` | Full pipeline: scan → rules → oracle (cache-aware) → nullability → emit Go into each target's `output.path`. Unchanged files keep their mtime; `*.gen.go` files the run did not write are removed. |
 | `sqletch check` | Everything except writing output, and a comparison of the generated files on disk with what `generate` would write ([below](#generated-code-must-be-current)). `--exhaustive` first compares the committed cache with the dev database — the catalog with a fresh snapshot, every committed entry the run uses with a fresh describe — and reports a difference as SQLETCH205 without rewriting anything; it then prepares AND plans **every enumerable shape** against the dev database and compares its parameter and column types with the verified ones (the compositional-verification claim, checked mechanically; needs the database), up to `verification.max_shapes` per query — a query reaching more fails (SQLETCH304) rather than being verified partway. |
-| `sqletch explain` | Per-query summary: guard bits, cases, shape count, parameter and column types, [policy coverage](12-policies.md) (woven / opted out with reason), maximal SQL (reads the data written by the last generate; a name defined in several targets prints once per target, under a `# target <path>` heading). `--enumerate` prints every shape's SQL (cap 4096). `--analyze` runs the dialect's plan explainer on every shape against the dev database (cap 64). `--max-shapes N` raises either cap; stopping at one is SQLETCH304 — a warning under `--enumerate`, an error (exit 1) under `--analyze`. |
+| `sqletch explain` | Per-query summary: guard bits, cases, shape count, parameter and column types, [policy coverage](12-policies.md) (woven / opted out with reason), maximal SQL (reads the data written by the last generate; a name defined in several targets prints once per target, under a `# target <path>` heading). `--enumerate` prints every shape's SQL (cap 4096). `--analyze` runs the dialect's plan explainer on every shape against the dev database (cap 64). It reports errors in the templates and policies before it connects to the database and resets it. When one of the names you pass does not exist, every mode prints no report, lists the missing names and exits 1, and `--analyze` leaves the database as it is. Errors in the queries that you named and that exist are shown with them; a template file that cannot be scanned or an invalid policy (SQLETCH303) is reported alone, so fix it first to see the missing names. `--max-shapes N` raises either cap; stopping at one is SQLETCH304 — a warning under `--enumerate`, an error (exit 1) under `--analyze`. |
 | `sqletch fmt` | Canonicalizes construct layout and inserts missing `TRUE` anchors. Skeleton SQL is preserved byte-for-byte; fmt∘fmt = fmt. `--check` lists files that would change (exit 1) instead of writing. |
 | `sqletch lsp` | The language server over stdio ([editors](09-editors.md)). Strictly offline. |
 | `sqletch version` | Prints the version — the same line as `sqletch --version`. Build-time `-ldflags="-X main.version=…"` wins; otherwise it comes from the module build info, so `go install …@vX.Y.Z` reports the right version with no release tooling. |
+
+Control characters and bidirectional controls in file names, SQL,
+database errors and query plans are printed visibly (`\x1b`, `\u202e`),
+also when the output goes to a file. So are the texts that a CI runner
+takes for a command: a `::name::` at the start of a line is printed as
+`\x3a:name::`, `##[` as `\x23#[`. In printed SQL, a line that starts with
+two casts gets an empty comment in front (`/**/::text::bigint`) and can
+still be executed. Under `--json` the same characters are JSON escapes
+(`\u001b`, `\u202e`, `\u0023`), so a JSON parser returns the original
+text.
 
 `generate` and `check` also take `--lint`: run the
 [performance lints](14-performance-lints.md) (`SQLETCHLnnn` warnings)
