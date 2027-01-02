@@ -1386,10 +1386,10 @@ func segsContain(profile dialect.LexerProfile, segs [][]conjTok, conjunct string
 }
 
 // insertion is one text splice at a template byte offset. prio orders
-// coincident inserts: wrap-opening/closing parentheses (0) precede
-// conjunct text (1), and ON-clause text precedes a WHERE clause
-// synthesized at the same boundary (both via seq, which preserves
-// creation order as the final tie-break).
+// coincident inserts: wrap-opening/closing parentheses (0), then
+// ON-clause text (1), then WHERE text (2), so that an ON conjunct
+// precedes a WHERE clause synthesized at the same boundary. seq
+// preserves creation order as the final tie-break.
 type insertion struct {
 	off  int
 	prio int

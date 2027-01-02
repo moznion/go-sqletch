@@ -1,6 +1,6 @@
 // Package dialect defines the driver interfaces separating the
-// dialect-agnostic core from database specifics. v0.1 ships only the
-// LexerProfile half; Frontend/Oracle land in P2/P4.
+// dialect-agnostic core from database specifics: LexerProfile (tokens),
+// Frontend (parse tree), Oracle (types) and TypeMap (Go types).
 package dialect
 
 import (

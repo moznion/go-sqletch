@@ -8,8 +8,8 @@ import (
 	"github.com/moznion/go-sqletch/internal/template"
 )
 
-// CheckLexical runs the catalog-free rule pass: R6 (anchored clauses)
-// and R9 (parameter discipline). As a side effect it classifies each
+// CheckLexical runs the catalog-free rule pass: R6 (anchored clauses),
+// R7 (INSERT pairing) and R9 (parameter discipline). As a side effect it classifies each
 // parameter's optionality (consumed by codegen). See
 // docs/design/03-structural-rules.md §3–4.
 func CheckLexical(profile dialect.LexerProfile, q *template.QueryTemplate) []diagnostics.Diagnostic {
@@ -70,10 +70,12 @@ func sameAtoms(a, b []template.GuardAtom) bool {
 	return supersetAtoms(a, b) && supersetAtoms(b, a)
 }
 
-// checkAnchors implements R6 for v0.1: if the first optional WHERE
-// conjunct directly follows the WHERE keyword, every conjunct is
-// optional and the minimal shape would render `WHERE AND …` — the
-// author must write the `WHERE TRUE` anchor.
+// checkAnchors implements R6: an optional WHERE or HAVING conjunct that
+// directly follows its clause keyword has no unconditional conjunct
+// before it, and the minimal shape would render `WHERE AND …` — the
+// author must write the `WHERE TRUE` anchor. An optional item directly
+// after SET or the opening parenthesis of an INSERT list is refused for
+// the same reason.
 func checkAnchors(profile dialect.LexerProfile, q *template.QueryTemplate) []diagnostics.Diagnostic {
 	lastTok := ""
 	for _, it := range q.Items {

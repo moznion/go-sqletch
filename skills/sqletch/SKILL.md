@@ -177,9 +177,10 @@ LIMIT :limit;
   that selects `u.email` beside a `GROUP BY` case that groups only by
   `u.status` is SQLETCH202.
 - On PostgreSQL the type of a parameter is inferred from the fragments that
-  are present. If `:at` is compared with a `date` column in the skeleton and
-  with a `timestamptz` column in an optional fragment, the shapes disagree
-  (SQLETCH211). Write the same cast at every occurrence: `:at::timestamptz`.
+  are present, usually from its first occurrence. If an optional fragment
+  compares `:at` with a `timestamptz` column and the text after it compares
+  `:at` with a `date` column, the shapes disagree (SQLETCH211). Write the
+  same cast at every occurrence: `:at::timestamptz`.
 - On PostgreSQL an `@order-by` key or an `ORDER BY`/`GROUP BY` case of a
   `@choose` must not sort or group by a result column that is a bare
   parameter (`SELECT :q AS v` with the key `v` or `1`, SQLETCH135). Cast the
@@ -307,7 +308,8 @@ LIMIT :limit;
 Not inside parentheses, subqueries, CTEs, derived tables, or window clauses. A
 guarded fragment may itself contain a subquery. In a `UNION`, `INTERSECT` or
 `EXCEPT`, each unparenthesized operand may have optional `WHERE`/`HAVING`
-conjuncts, but no optional join and no `@filter-tree`.
+conjuncts, but no optional join and no `@filter-tree`. On MySQL these
+statements are refused as a whole (SQLETCH103).
 
 ## Calling the generated code
 
@@ -358,8 +360,12 @@ filtered, err := q.FilterUsers(ctx,
   join or filter never makes it non-null. `sqletch explain <Query>` names
   the reason for each column. A `NOT NULL` column often becomes `Option[T]`
   because of one of these:
-  - a table alias used twice, or a bare column name that a `USING` or
-    `NATURAL` join merges: give each table its own alias and qualify columns
+  - an outer join of the table to itself: the database does not tell which
+    of the two a column comes from
+  - an `IS NOT NULL` filter on, or an aggregate over, a column of an alias
+    that is used twice, and an `IS NOT NULL` filter on a bare column name
+    that a `USING` or `NATURAL` join merges: give each table its own alias
+    and qualify columns
   - a plain column beside an aggregate without `GROUP BY` (MySQL, SQLite):
     add the `GROUP BY`
   - `max(x)` and other aggregates over a table whose name exists in two
@@ -367,10 +373,14 @@ filtered, err := q.FilterUsers(ctx,
     `public.users`
   - `sum(x)` or `avg(x)` (SQLite): NULL when a group holds both `+Inf` and
     `-Inf`. Use `coalesce(sum(x), 0)`
-  - a column renamed inside a derived table or CTE (MySQL), or by an alias
-    list such as `members AS m(k, org)` (PostgreSQL): rename it in the
-    outermost select list instead
+  - a column renamed inside a derived table or CTE (MySQL): rename it in
+    the outermost select list instead
+  - an `IS NOT NULL` filter on, or an aggregate over, a column renamed by an
+    alias list such as `members AS m(k, org)` (PostgreSQL): rename it in the
+    select list instead
   - a `UNION`/`INTERSECT`/`EXCEPT`, or `ROLLUP`/`CUBE`/`GROUPING SETS`
+  - a view anywhere in the statement, also in a subquery: the columns of the
+    tables beside it are `Option[T]` too
   - a `NOT NULL` constraint added with `NOT VALID` (PostgreSQL 18): add
     `ALTER TABLE … VALIDATE CONSTRAINT` to the schema once the rows comply
   - `RETURNING old.col` of an `INSERT` or `RETURNING new.col` of a `DELETE`
@@ -428,7 +438,7 @@ filtered, err := q.FilterUsers(ctx,
 | SQLETCH119 | Guard the `INSERT` column and value identically, in the same order, at the end. |
 | SQLETCH124, SQLETCH125 | A policy cannot scope this query. Usual causes: the scoped table is in a subquery or CTE, behind an optional join, on the nullable side of an outer join next to a `CROSS JOIN`, `NATURAL` or `USING` join (give every join its own `ON`), or has a column alias list (`orders AS o(x, y)`; rename in the select list), or is a SQLite virtual table read in function form (`FROM docs(:q)`; write `FROM docs WHERE docs MATCH :q`), or text that is not a clause of its own follows a `@choose`/`@order-by` that can emit nothing. Another cause: the query uses the policy parameter's name for an `@in` list, a guard, a `@when` value or a control parameter (rename the query's own parameter). On SQLite also a plain `INSERT` or `UPDATE` of a table with a constraint `ON CONFLICT REPLACE` (write `INSERT OR ABORT`, `UPDATE OR ABORT`). Restructure the query (`12-policies.md`); do not opt out without asking. |
 | SQLETCH134 | The query reads a view over a table that a policy scopes. Read the table directly. If the message says the snapshot does not know what the view reads, or was taken by an older sqletch, run `sqletch generate` against the dev database. Where the hint says so, delete `.sqletch/cache/catalog.json` first (MySQL: the account also needs `SHOW VIEW` on the view and a right on the tables behind it). For a child table or partition (PostgreSQL) or a MERGE table (MySQL), read the table the policy names. If the message says that a MERGE table maps its columns by position, its column list (order, names, types, collations) differs from a member's, or the account may not see all of it: read the members, and report the difference or the missing right. If the message says the snapshot does not hold the relation (another MySQL database, a foreign table), sqletch cannot see what it reads: read a table of the schema instead, or ask. Do not add the view or table to the policy or opt out without asking. |
-| SQLETCH135 | A sort key or an `ORDER BY`/`GROUP BY` case reads a result column that is a bare parameter. Cast it in the select list: `:param::text AS name`, and give an occurrence that needs another type its own cast (`LIMIT :param::bigint`). If the item is `"?column?"`, write `:param::text AS "?column?"`. |
+| SQLETCH135 | A sort key or an `ORDER BY`/`GROUP BY` case reads a result column that is a bare parameter. Cast it in the select list: `:param::text AS name`, and give an occurrence that needs another type its own cast (`LIMIT :param::bigint`). If the item is `"?column?"`, also give the result column a name and sort or group by that name; in an `INSERT … SELECT` write `:param::text AS "?column?"`. |
 | SQLETCH136 | A policy's `tables:` in `sqletch.yaml` names a table or view that the schema does not have and no query reads or writes (a foreign table or a table of another database counts once a query names it; a CTE of that name does not). Correct the name (the hint lists similar ones). Do not remove the entry or the policy without asking: the name is probably a misspelling of a table that must be scoped. |
 | SQLETCH201 | PostgreSQL cannot infer the type. Add a cast: `:param::text`. |
 | SQLETCH202 | The database rejected the SQL. Check names and types against the schema files. If the message names two cases, those cases of different `@choose`/`@order-by` blocks do not fit together. |

@@ -1,7 +1,8 @@
 // Package cache holds the committed oracle cache and the catalog
-// snapshot model. In P3 only the catalog data model is needed (the
-// resolver and star expansion consume it); the oracle fills it from a
-// live database in P4. See docs/design/04-type-oracle.md §3.
+// snapshot model: the catalog that an oracle fills and the rules, the
+// policy pass and the nullability analysis read, and the store of the
+// files. See docs/design/04-type-oracle.md §3 and
+// docs/design/21-cache-layout.md.
 package cache
 
 import (

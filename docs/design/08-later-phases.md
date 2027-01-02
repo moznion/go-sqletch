@@ -38,10 +38,10 @@ starts; this file records the deltas and the landmines.
 
 - scanner: `Projection`/`GroupBy` contexts accept `@choose`; the
   projection form is expression-level (`@choose … @end AS alias`) —
-  the **alias stays in the skeleton** (R8; scanner enforces the `AS`
-  following `@end`).
-- rules: R8 becomes real — name-definition tracking per case; case
-  bodies may not define names (`SQLETCH120`).
+  the **alias stays in the skeleton** (R8). A case whose column name or
+  type differs, as without the alias, is `SQLETCH210`.
+- rules: R8 — a case body is exactly one expression, so it cannot
+  define a name (`SQLETCH102`).
 - oracle (04): cross-rendering agreement per case already exists;
   **nullability union** lands in 05: run `Analyze` per case rendering,
   OR the results per column (the spec's nullable-most rule).
@@ -51,10 +51,10 @@ starts; this file records the deltas and the landmines.
 ### Strict static expansion + `explain --enumerate` + `fmt`
 
 - expansion: `shape.Enumerate` × `ast.Render` → `.sql` files +
-  dispatch table instead of compose; per-query config
-  `static_expansion: true` with a shape-count ceiling
-  (`SQLETCH302` if exceeded). Excluded automatically for future
-  tree/arity constructs.
+  dispatch table instead of compose; config
+  `static_expansion.queries` names the queries, `max_shapes` is the
+  shape-count ceiling (`SQLETCH302` if exceeded). Excluded
+  automatically for future tree/arity constructs.
 - `fmt`: scanner round-trip (01 §9 invariant makes this cheap) +
   canonical layout + `WHERE TRUE` anchor insertion. fmt must be
   fixpoint (fmt∘fmt = fmt; golden-tested).
@@ -66,9 +66,9 @@ starts; this file records the deltas and the landmines.
 - template model: `GuardAtom{Param, Op, Value}` — the v0.1 struct
   already reserves the fields; shape bits allocated per *atom*.
 - rules: R3 atom equality is already atom-based (03 §2). New checks:
-  all `@when` fragments included in maximal rendering (existing path);
-  structural-conflict diagnostic when mutually exclusive joins share
-  an alias (`SQLETCH121`, "use distinct aliases").
+  all `@when` fragments included in maximal rendering (existing path),
+  so mutually exclusive joins need distinct aliases: the database
+  rejects a shared one (`SQLETCH202`).
 - codegen: guard evaluation compiles to `arg.Mode == "a"` etc.; typed
   from the literal; if the param also binds, the field takes the SQL
   type's Go type and 04 §5's `@when` literal check requires the literal
@@ -84,7 +84,7 @@ ended after `@end`; R1: the empty rendering's `TRUE` maps to exactly
 one top-level conjunct of its clause via
 `TopConjunctLocs`/`HavingConjunctLocs`). The empty tree form is a
 verified rendering (`ast.RenderTreeEmpty`), conformance-pinned to the
-runtime's nil/`Unscoped` composition. One block per query remains.
+runtime's zero-value/`Unscoped` composition. One block per query remains.
 
 - runtime: `Tree` value type (And/Or/Leaf), canonical encoding
   (preorder, ordinals + arity) as cache key — full-encoding compare on
@@ -115,9 +115,9 @@ runtime's nil/`Unscoped` composition. One block per query remains.
   example project gains a multi-tenant repository sample.
 - compose: every predicate and subtree parenthesized (P2); placeholder
   numbering per *occurrence* — `Frag.ParamSpans` machinery already
-  supports repeated emission, but `Bind` gains per-occurrence value
-  slots (leaf carries its own bound values via the typed
-  constructors).
+  supports repeated emission, and `Bind.FromTree` marks a slot whose
+  value comes from the tree (a leaf carries its own bound values via
+  the typed constructors, `TreeArgs`).
 - rules: predicates have empty guard sets (03 §2 path); probe each
   predicate body as an expression (02 machinery).
 - oracle: maximal rendering conjoins all predicates (existing).
@@ -169,21 +169,21 @@ Mechanical extensions of existing paths (conjunct machinery; the
 - New lexer profiles (01): MySQL backtick idents, `@var`/`@@sysvar`
   passthrough, `#` comments; SQLite `[ident]`/backtick.
 - Frontends: TiDB parser (MySQL), SQLite grammar via
-  `sqlite3_prepare` probe-based checks (no Go AST lib needed if
-  probes + limited tree facade suffice — decide in that phase's doc).
+  rqlite/sql (Go, byte offsets).
 - Oracles: `COM_STMT_PREPARE` metadata (MySQL; params from
   annotations — new annotation parser in scanner, `-- @param name:
   type` directives feed `TypeRef` directly); `sqlite3_prepare` +
   decltype.
-- The conformance suite (`testdata/`) is the gate: same templates,
-  per-dialect goldens.
+- The conformance tests (`internal/codegen`) are the gate, for both
+  placeholder styles, with the devdb suites per dialect.
 
 ### `@in`
 
 - Postgres: rewrite to `= ANY($n)`, single shape (no runtime delta).
 - Expanding dialects: arity in shape key; placeholder-run synthesis is
   a new P2-vocabulary connective (`IN (?, ?, …)`); empty list →
-  literal `FALSE`. Compose-conformance test extended over arities.
+  a subquery without rows (`dialect.InEmptySQL`). Compose-conformance
+  test extended over arities.
   Arity is bounded by `MaxInArity` (32767, `ErrShapeKeyLimit`) because
   `Bind.Elem` — the 1-based element index of the bind plan — is an
   int16. The bound is enforced during composition, not by the scanner:
@@ -208,7 +208,7 @@ Mechanical extensions of existing paths (conjunct machinery; the
 
 ### Editor support (LSP)
 
-- The `--format json` diagnostics (07) are the wire format; the LSP
+- The `--json` diagnostics (07) are the wire format; the LSP
   server wraps `check` incrementally (per-file scan is already
   independent; oracle hits cache). tree-sitter grammar for the
   template constructs layered over SQL highlighting.

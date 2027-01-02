@@ -105,8 +105,8 @@ compile the generated package, and execute against the dev database:
 Generated code returns the driver's error **unchanged** (owner
 decision 2026-10-02). What a caller sees on an expired deadline (or a
 cancelled context) is therefore the driver's own behavior, documented
-and pinned per driver (pgx v5.11.0, go-sql-driver/mysql v1.10.1,
-ncruces/go-sqlite3 v0.35.6):
+and pinned per driver (pgx v5.14.1, go-sql-driver/mysql v1.11.0,
+ncruces/go-sqlite3 v0.39.1):
 
 | Driver / configuration | Error on expiry | Connection afterwards |
 |---|---|---|

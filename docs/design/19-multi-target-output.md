@@ -88,8 +88,9 @@ and `[…]` have `path.Match` meaning. A segment that is exactly `**`
 matches **zero or more** path segments; `**` mixed with other
 characters in one segment (`a/**x`) is a compile error rather than a
 silent `*`. A pattern is project-relative; an absolute pattern or one
-with a `..` segment is refused at load (`SQLETCH306` territory — the
-clone-and-run read-redirection vector of design 07 §1).
+with a `..` segment is refused at load (`SQLETCH301`; it is the
+clone-and-run read-redirection vector of design 07 §1). A match that a
+symlink leads out of the project is `SQLETCH306`.
 
 **Captures.** `(` … `)` around a whole number of segments; `$1`…`$9`
 (also `${1}`) in `output.path` / `output.package` substitute the
@@ -113,8 +114,9 @@ literal prefix reads a handful of directories. Under a `**` the walk
 is unavoidably a subtree walk, so it prunes `.git`, `node_modules`,
 `vendor`, and dot-directories (a literal segment naming one still
 matches: pruning applies only to the `**` expansion), follows
-directory symlinks once each (a resolved-path visited set — loops
-terminate), and stops at `maxWalkEntries`. The trusted-config threat
+directory symlinks but never enters a directory again below itself (by
+resolved path — loops terminate; two symlinks to one directory are both
+followed), and stops at `maxWalkEntries`. The trusted-config threat
 model (spec §Threat model) rates a self-authored pattern bomb LOW;
 the cap exists so a stray `**` cannot hang `sqletch lsp`.
 

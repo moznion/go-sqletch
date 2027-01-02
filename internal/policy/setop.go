@@ -12,7 +12,7 @@ var setOpKeywords = map[string]bool{"UNION": true, "INTERSECT": true, "EXCEPT": 
 
 // coreTailKeywords open a SELECT core's post-WHERE clauses: a WHERE
 // synthesized for a core that has none is inserted before the first of
-// them (design 14 §13.3).
+// them (design 14 §13.2).
 var coreTailKeywords = map[string]bool{
 	"GROUP": true, "HAVING": true, "WINDOW": true, "ORDER": true,
 	"LIMIT": true, "OFFSET": true, "FETCH": true, "FOR": true,

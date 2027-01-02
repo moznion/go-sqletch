@@ -13,10 +13,13 @@ and one target may fan out over captured directories — design 19):
 
 ```
 gen/
-  db.gen.go        DBTX, Queries, New, WithTx, OnQuery hook, ptr helper
-  models.gen.go    (reserved; v0.1 emits row structs per-query file)
-  <query>.sql.gen.go  per source file: params/row structs, enums, funcs
-  querier.gen.go   Querier interface over all query methods
+  db.gen.go           DBTX, Queries, New, WithTx, OnQuery, SetObserver,
+                      Cache, ShapeSpace, And/Or, explain helpers
+  <query>.sql.gen.go  per query: params/row structs, @choose/@order-by
+                      types, fragment table, methods
+  querier.gen.go      Querier interface over all query methods
+  policy.gen.go       policy argument types (when a policy is woven)
+  enums.gen.go        PostgreSQL enum types (when used, design 26)
 ```
 
 Every emitted name ends in `.gen.go` so generated files are
@@ -40,7 +43,8 @@ type DBTX interface {
 func New(db DBTX) *Queries
 func (q *Queries) WithTx(tx pgx.Tx) *Queries
 func (q *Queries) OnQuery(fn func(shapeKey, sql string)) // observability hook
-func ptr[T any](v T) *T // exported as Ptr; examples alias it
+func (q *Queries) SetObserver(o runtime.Observer)        // design 18
+func (q *Queries) Cache() *runtime.ComposedCache         // design 18
 ```
 
 `pgx.Tx` satisfies `DBTX` — one transaction serves sqlc- and
@@ -102,8 +106,8 @@ Rules:
 
 ## 3. Per-query emission
 
-For Use Case 1 the emitted shape (abridged; golden tests pin the full
-text):
+For Use Case 1 the emitted shape (abridged; the full text is
+`examples/postgres/gen/search_users.sql.gen.go`):
 
 ```go
 type SearchUsersSort int
@@ -113,46 +117,43 @@ const (
     // …
 )
 
-type SearchUsersParams struct { /* per R9: optional.Option[T] for optional (design 17) */ }
+type SearchUsersParams struct { /* per R9: sqletch.Omittable[T] for optional (design 20) */ }
 type SearchUsersRow struct    { /* per P5 nullability */ }
 
 // fragment table: compile-time constants, never mutated
 var searchUsersFrags = []runtime.Frag{
-    {Text: "SELECT\n    u.id, …\nFROM users AS u", Kind: runtime.Skel},
-    {Text: "JOIN organization_users AS ou\n  ON …", Kind: runtime.Guarded,
-     Bit: 0, Sep: runtime.SepNone, Params: []int16{0}},
-    {Text: "WHERE TRUE", Kind: runtime.Skel},
-    {Text: "u.status = :status", Kind: runtime.Guarded, Bit: 1,
-     Sep: runtime.SepAnd, Params: []int16{1}},
+    {Kind: runtime.Skel, Text: "\nSELECT\n    u.id, …\nFROM users AS u\n\n"},
+    {Kind: runtime.Guarded, GuardMask: 0x1, Sep: runtime.SepNone,
+     Text: "JOIN organization_users AS ou\n  ON …",
+     ParamSpans: []runtime.Span{{Start: 79, End: 95}}, ParamIdx: []int16{0}},
+    {Kind: runtime.Skel, Text: "\n\nWHERE TRUE\n\n"},
+    {Kind: runtime.Guarded, GuardMask: 0x2, Sep: runtime.SepAnd,
+     Text: "u.status = :status",
+     ParamSpans: []runtime.Span{{Start: 11, End: 18}}, ParamIdx: []int16{1}},
     // …
-    {Kind: runtime.Choose, Block: 0, Cases: []runtime.Case{
-        {Text: "ORDER BY u.created_at DESC"}, /* … */,
+    {Kind: runtime.Choose, Cases: []runtime.Case{
+        {Text: "ORDER BY u.created_at DESC"}, /* … */
         {Text: "ORDER BY u.id ASC"}, // default = last
     }},
-    {Text: "LIMIT :limit", Kind: runtime.Skel, Params: []int16{5}},
-}
-
-var searchUsersMeta = runtime.QueryMeta{
-    Name: "SearchUsers", ParamTypes: []uint32{20, 25, 25, 1184, 20},
-    // pinned OIDs, premise P1 — passed to pgx via QueryExecMode +
-    // explicit type registration (see §5)
+    {Kind: runtime.Skel, Text: "\n\nLIMIT :limit;\n\n",
+     ParamSpans: []runtime.Span{{Start: 8, End: 14}}, ParamIdx: []int16{4}},
 }
 
 func (q *Queries) SearchUsers(ctx context.Context,
     arg SearchUsersParams) ([]SearchUsersRow, error) {
-    key := runtime.ShapeKey{}
-    if arg.OrganizationID != nil { key.Guards |= 1 << 0 }
-    if arg.Status != nil        { key.Guards |= 1 << 1 }
+    var key runtime.ShapeKey
+    if arg.OrganizationID.IsPresent() { key.Guards |= 1 << 0 }
+    if arg.Status.IsPresent()         { key.Guards |= 1 << 1 }
     // …
-    ord, err := runtime.ChooseOrdinal(int(arg.Sort), 4, true /*hasDefault*/)
-    if err != nil { return nil, err } // zero-value-without-default error
-    key.Choices = []uint8{ord}
+    ord0, err := runtime.ChooseOrdinal(int(arg.Sort), 3 /*named cases*/, true /*hasDefault*/)
+    if err != nil { return nil, fmt.Errorf("SearchUsers: %w", err) }
+    key.Choices = []uint8{ord0}
 
-    sql, argIdx := q.cache.Compose(searchUsersFrags, key) // §4
-    args := runtime.Bind(argIdx, /* flattened arg values */)
-    q.hook(key.String(), sql)
-    rows, err := q.db.Query(ctx, sql, args...)
-    // pgx.CollectRows into []SearchUsersRow …
+    sqlText, argIdx := q.cache.Get("SearchUsers", searchUsersFrags, key) // §4
+    args := runtime.BuildArgs(argIdx, []any{/* flattened arg values */})
+    q.hook(key, sqlText)
+    rows, err := q.db.Query(ctx, sqlText, args...)
+    // rows.Next() / rows.Scan into []SearchUsersRow …
 }
 ```
 
@@ -164,8 +165,9 @@ time — never silently renamed.
 Every name sqletch controls is `snake_case`-gated at scan time
 (`snakeRe`/`headerRe`), so `GoName` always receives a clean word list —
 except **result column names**, which come from the oracle (a Describe
-column or a quoted `AS` alias) and are unconstrained. A column whose
-mapped name is not a valid Go identifier (spaces, punctuation, or
+column or a quoted `AS` alias), and PostgreSQL **enum names and labels**
+(design 26), which are unconstrained. A column whose
+mapped name is not a valid exported Go identifier (spaces, punctuation, or
 injection-shaped text) is refused with `SQLETCH307`, not emitted: doing
 so would otherwise surface only as an opaque "generated code does not
 gofmt" failure, or — for hostile input — splice arbitrary text into the
@@ -197,8 +199,8 @@ with the locals `writeFunc` declares.
 
 ```go
 package runtime
-type Frag struct{ Text string; Kind Kind; Bit int8; Sep Sep;
-                 Params []int16; Block int8; Cases []Case }
+type Frag struct{ Kind Kind; Text string; ParamSpans []Span; ParamIdx []int16;
+                 GuardMask uint64; Sep Sep; Cases []Case; Default *Case }
 
 func Compose(frags []Frag, key ShapeKey) (sql string, argIdx []int16)
 ```
@@ -207,22 +209,23 @@ Algorithm — the byte-for-byte mirror of `ast.Render` (00's shared
 conformance test enforces equality):
 
 1. Walk frags in order. Skeleton → emit. Guarded → emit iff
-   `key.Guards` bit set, prefixed by its separator rendering
-   (`SepAnd` → `"AND ("` … `")"`), joined by `"\n"`. Choose → emit
-   `Cases[key.Choices[Block]]`.
-2. Placeholder assignment: walk emitted frags' `Params` (template-param
-   indices); first occurrence of param p ⇒ next `$n`; every occurrence
-   rewrites to its assigned number. Fragment `Text` stores `:name`
-   spans pre-tokenized at generate time (`ParamSpans []Span` in `Frag`,
-   omitted above) so composition does zero SQL scanning at runtime.
+   every `GuardMask` bit is set in `key.Guards`, prefixed by its
+   separator rendering (`SepAnd` → `"AND ("` … `")"`). Choose → emit
+   `Cases[key.Choices[i]]` for the i-th choose fragment.
+2. Placeholder assignment: walk emitted frags' `ParamIdx` (flattened
+   param indices); first occurrence of param p ⇒ next `$n`; every
+   occurrence rewrites to its assigned number. Fragment `Text` stores
+   `:name` spans pre-tokenized at generate time (`ParamSpans`), so
+   composition does zero SQL scanning at runtime.
 3. Returns `argIdx`: for placeholder n, which params-struct field
-   (flattened index) to bind — `Bind` dereferences pointers (guard
-   active ⇒ non-nil by construction).
+   (flattened index) to bind. `BuildArgs` hands the values to the
+   driver as they are; an optional parameter's flattened value is a
+   pointer (guard active ⇒ non-nil by construction).
 
 Composed `(sql, argIdx)` is cached per placeholder style + query name +
-canonical `key.String()` in a bounded cache (`statement_cache_size`, default 256 entries/query is
-plenty: shapes-in-use are few). Key comparison on hit is full struct
-equality, not the string hash.
+canonical `key.String()` in a bounded cache: 256 entries per `Queries`
+value, shared by its queries and not configurable. Key comparison on
+hit is full struct equality, not the string hash.
 
 Hits are lock-free: the entry map is published as an immutable snapshot
 read through an atomic pointer, and only misses take the mutex. That
@@ -236,9 +239,11 @@ amortized once the shape set outgrows the capacity: a thrashing
 workload falls back to the locked path instead of paying O(cap) per
 miss. The amortization defers a republish while the shape set churns;
 so a deferred entry is never stranded off the lock-free path when
-inserts stop, the first hit that finds an unpublished entry flushes the
-snapshot (an idle steady state converges to fully lock-free serving
-rather than serving its newest shapes under the mutex forever).
+inserts stop, a hit that finds an unpublished entry flushes the
+snapshot: at once for the first such hit after a publish from an insert
+or `SetMaxBytes`, otherwise after `Capacity` such hits. An idle steady
+state thus converges to fully lock-free serving, and permanent churn
+does not copy the map on every hit.
 
 The cache is bounded on two axes: the entry-count `Capacity` and a byte
 ceiling (`SetMaxBytes`, default 64 MiB). Eviction runs on whichever
@@ -251,8 +256,9 @@ empties the cache below one entry.
 
 `prepared` statement mode is **not** sqletch code: pgx's
 `QueryExecModeCacheStatement` provides per-connection statement
-caching keyed on SQL text (spec: delegate to the driver). Config maps
-`statement_cache: text|prepared` to the pgx exec mode set on `Queries`.
+caching keyed on SQL text (spec: delegate to the driver). The caller
+sets the exec mode on the pgx connection config; sqletch.yaml has no
+key for it.
 
 ## 5. Premise P1 in practice
 
@@ -264,25 +270,27 @@ Pinned types travel two routes:
   explicit casts are unnecessary because values are typed Go — the
   compile-time agreement check in 04 §5 guarantees no rendering
   disagrees).
-- Scan side: `pgx.CollectRows` with field targets whose Go types came
-  from the same OIDs.
+- Scan side: `rows.Scan` with field targets whose Go types came from
+  the same OIDs.
 
 The one sharp edge: text-mode `unknown`-typed placement (e.g. a param
-used only as `$1 || '%'`) — already forced to a cast at compile time
+used only as `$1 IS NULL`) — already forced to a cast at compile time
 by `SQLETCH201`, so runtime never re-litigates types. This is the
 implementation content of "P1: per-shape re-inference never occurs".
 
 ## 6. `explain` data
 
-Codegen also emits (into `.sqletch/explain/<query>.json`, not into the
-Go package): guards with bits, choose blocks/cases, shape count, the
-maximal SQL. `sqletch explain` (07) renders from these files — no
+`generate` also writes (into `.sqletch/explain/<target>/<query>.json`,
+not into the Go package): guards with bits, choose blocks/cases, shape
+count, the maximal SQL. `sqletch explain` (07) renders from these files — no
 recompilation needed for the listing form.
 
 ## 7. Testing & acceptance criteria
 
-- Golden generated-code tests for every corpus template (byte-exact,
-  gofmt-stable).
+- Generated-code tests in `internal/codegen`: required patterns,
+  compiling packages, and identical bytes across two generations. CI
+  runs `check` on `examples/`, which compares their committed
+  generated files byte by byte.
 - Compose conformance: for all corpus templates × all enumerated
   shapes (capped), `runtime.Compose` output == `ast.Render` output
   byte-for-byte (this is the load-bearing test of the whole design).
@@ -297,9 +305,7 @@ recompilation needed for the listing form.
   would be comparing against the wrong composer.
 - Runtime unit: capacity bound under churn, concurrent hits under
   `-race`, full-key comparison on hit, ChooseOrdinal error on zero value
-  without default, Bind pointer flattening.
+  without default, `BuildArgs` order.
 - End-to-end (`-tags devdb`): `examples/` — generate, `go vet`+build,
   run Use Cases 1–3 against seeded data; `OnQuery` hook observes the
   composed SQL; double-generate produces zero diff.
-- Acceptance: sqlc side-by-side smoke — a repo with both generators
-  sharing one `pgx.Tx` compiles and passes a transfer-style test.

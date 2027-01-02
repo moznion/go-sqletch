@@ -57,7 +57,7 @@ func newRootCommand() *cobra.Command {
 	// spelling of the version, whichever the user reaches for.
 	root.SetVersionTemplate(versionLine + "\n")
 	root.PersistentFlags().StringVar(&configPath, "config", "sqletch.yaml", "path to sqletch.yaml")
-	root.PersistentFlags().BoolVar(&jsonFormat, "json", false, "emit diagnostics as JSON lines")
+	root.PersistentFlags().BoolVar(&jsonFormat, "json", false, "emit the diagnostics of generate and check as JSON lines")
 
 	// The escape hatch is a flag, never a config key: accepting a cache
 	// built from two servers must stay visible on the command line (and
@@ -99,7 +99,7 @@ func newRootCommand() *cobra.Command {
 		},
 	}
 	check.Flags().BoolVar(&exhaustive, "exhaustive", false,
-		"prepare and EXPLAIN every enumerable shape (needs the dev DB)")
+		"compare the committed cache with the dev DB, then prepare and EXPLAIN every enumerable shape")
 	check.Flags().BoolVar(&checkDrift, "allow-server-drift", false, driftFlagUsage)
 	check.Flags().BoolVar(&checkDestructive, "allow-destructive", false, destructiveFlagUsage)
 	check.Flags().Bool("lint", false, lintFlagUsage)

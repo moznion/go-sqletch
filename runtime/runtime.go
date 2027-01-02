@@ -15,8 +15,11 @@
 //   - The USER API — what application code is expected to touch:
 //     [TreeCaps] and the sentinel errors [ErrFilterRequired],
 //     [ErrChooseRequired], [ErrOrderKey], [ErrTreeTooLarge],
-//     [ErrTreePredicate], [ErrTreeArity], [ErrTreeEmptyOr]. These follow Go API
-//     compatibility for all v1 releases.
+//     [ErrTreePredicate], [ErrTreeArity], [ErrTreeEmptyOr],
+//     [ErrShapeKeyLimit], [ErrShapeNotExpanded], and the sort
+//     directions of an @order-by key chain, [OrderDirection] with
+//     [Asc] and [Desc]. These follow Go API compatibility for all v1
+//     releases.
 //
 //     The observability surface — [Observer], [CacheStats],
 //     [ShapeUse], [ShapeSpaceInfo] and the corresponding
@@ -30,8 +33,10 @@
 //
 //   - The GENERATED-CODE CONTRACT — [Frag], [ShapeKey], [Bind],
 //     [Compose] and friends, [ComposedCache], [Expanded],
-//     [ExplainDialect], [ExplainStatement], [ExplainSavepoint],
-//     [ExplainRollback], [ExplainDetachedRollback], [SQLitePlan],
+//     [OrderKeyState], [OrderKeyFree], [OrderKeyUsed],
+//     [OrderChainAppend], [ExplainDialect], [ExplainStatement],
+//     [ExplainSavepoint], [ExplainOwnTx], [ExplainRollback],
+//     [ExplainDetachedRollback], [SQLitePlan],
 //     [CheckMySQLSQLMode], [MySQLSQLModeQuery]. These are
 //     public only because generated code lives outside this module.
 //     They also follow Go API compatibility within v1, but their
@@ -582,7 +587,10 @@ const (
 )
 
 // ErrShapeKeyLimit reports a construct too large for the shape key's
-// encoding. Reaching it means codegen and the scanner disagree.
+// encoding. A caller reaches it with an @in list longer than
+// [MaxInArity] on an expanding dialect; the other limits bound the
+// template, so reaching one of those means codegen and the scanner
+// disagree.
 var ErrShapeKeyLimit = errors.New("sqletch: construct exceeds the shape-key encoding limit")
 
 // ChooseOrdinal maps a generated enum value to the composer's case
@@ -868,8 +876,8 @@ func NewComposedCache(capacity int) *ComposedCache {
 // SQL + bind plans + arg indices over resident entries) in addition to
 // the entry-count capacity, evicting least-recently-used entries when
 // the total would exceed it. A value <= 0 disables the byte bound
-// (count cap only). Like SetObserver, call it before the cache serves
-// traffic. The default is [defaultCacheMaxBytes]; it exists so a
+// (count cap only). It is safe to call while the cache serves traffic.
+// The default is [defaultCacheMaxBytes]; it exists so a
 // caller-controlled @in arity cannot pin unbounded memory behind a
 // modest entry count.
 func (c *ComposedCache) SetMaxBytes(n int64) {
@@ -933,7 +941,7 @@ func (c *ComposedCache) get(style Style, queryName string, frags []Frag, key Sha
 
 // treeFilterCases returns the predicate vocabulary of the query's
 // @filter-tree fragment. There is at most one FilterTree per query (a
-// spec-level restriction, doc 14), so the first match is authoritative;
+// spec-level restriction, doc 08), so the first match is authoritative;
 // a query with no FilterTree returns nil and only ever reaches here
 // with a zero Tree, which validate short-circuits.
 func treeFilterCases(frags []Frag) []Case {

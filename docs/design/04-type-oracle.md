@@ -29,43 +29,52 @@ Postgres implementation: one `pgx.Conn`;
 `pgconn.StatementDescription{ParamOIDs []uint32, Fields
 []pgconn.FieldDescription}`. `FieldDescription` carries `Name`,
 `TableOID`, `TableAttributeNumber`, `DataTypeOID` — the
-`TableOID/AttrNumber` pair is the input P5's nullability analysis
-keys on. Prepared statements are closed (DEALLOCATE) after describe.
+`TableOID`/`TableAttributeNumber` pair is the input P5's nullability
+analysis keys on. Prepared statements are closed (DEALLOCATE) after
+describe.
 
 ```go
 type Desc struct {
     Params  []TypeRef            // by placeholder position
-    Columns []ColumnDesc         // Name, TypeRef, SourceRel (oid,attnum) or zero
+    Columns []ColumnDesc         // Name, Type, SrcRel/SrcAtt (oid, attnum) or zero
 }
-type TypeRef struct{ OID uint32; Name string } // name resolved via catalog
+type TypeRef struct {
+    OID  uint32
+    Name string
+    Ext  *TypeExt // user-defined types on PostgreSQL only (doc 26)
+}
 ```
 
 **Oracle backends** (spec: staged de-dependency): `Oracle` is the
-backend seam. v0.1 ships the server-backed implementation only;
-`devdb` decides what it connects to. The embedded-engine backend
-(v0.4) implements the same four methods in-process — nothing above
-this interface changes. Backend selection is config, not code.
+backend seam, and nothing above it knows which backend answers.
+PostgreSQL and MySQL have a server backend, and `devdb` decides what it
+connects to. SQLite runs the real engine in-process. MySQL also has a
+native backend that contacts no server (`database.oracle: native`,
+doc 15). An in-process PostgreSQL is not shipped (doc 09). Backend
+selection is config, not code.
 
 ## 2. `internal/devdb`
 
 ```go
-func Acquire(ctx context.Context, cfg config.Database)
-    (conn *pgx.Conn, cleanup func(), err error)
+func Acquire(ctx context.Context, cfg Config) (*pgx.Conn, func(), error)
 ```
 
-- `cfg.DSN` set → connect, verify pinned `server_version` matches
+`AcquireMySQL` and `AcquireSQLite` are the same for the other dialects.
+
+- `cfg.DSN` set → needs `--allow-destructive` (§2.1); connect, verify
+  pinned `server_version` matches
   (`SQLETCH200` on mismatch — the pin is authoritative, not the
   server), apply schema, return.
-- else → testcontainers `postgres:<server_version>` with a tmpfs data
-  dir, apply schema, return; `cleanup` terminates the container.
-- Schema application: `cfg.Schema` (ordered globs of plain `.sql`) —
-  executed file-by-file in a transaction each; or
-  `cfg.SchemaSetupCmd` — run via `os/exec` with `SQLETCH_DSN` in env,
-  non-zero exit is fatal. Exactly one of the two must be set
-  (`SQLETCH301` config validation).
+- else → testcontainers `postgres:<server_version>-alpine` (MySQL:
+  `mysql:<server_version>`, SQLite: a temp file), apply schema, return;
+  `cleanup` terminates the container.
+- Schema application: the plain `.sql` files that `schema.files`
+  matches, in path order, one file after the other. `schema_setup_cmd`
+  (spec, Future Roadmap) is not implemented.
 
-`Acquire` is called lazily: only when a cache miss occurs (see §4
-flow). `check` on a warm cache never calls it.
+`Acquire` is called lazily: only when a cache miss occurs or the
+committed catalog is missing or out of date (see §4 flow), and always
+by `check --exhaustive`. Plain `check` on a warm cache never calls it.
 
 ### 2.0 SQLite schema restrictions: files and temp (`SQLETCH322`)
 
@@ -141,8 +150,8 @@ So the use of the database is gated, independent of the schema:
 `Config.guardReset` is the one expression all three `Acquire*` judge.
 PostgreSQL and MySQL judge it before the DSN is parsed or dialed, so a
 refused DSN receives no connection and no credentials. SQLite judges it
-after opening the file and the version check, before any statement
-runs; `:memory:` holds nothing persistent and is exempt. A refusal
+before opening the file, because opening a path that does not exist
+creates it; `:memory:` holds nothing persistent and is exempt. A refusal
 leaves the target's data untouched. `SQLETCH204` reaches `--json`/editors like any coded
 diagnostic. The error carries only the engine name, never the DSN
 (which may embed credentials).
@@ -334,9 +343,7 @@ up as a modification of the entries it actually affected.
 
 **Schema fingerprint** `fp = sha256(dialect ‖ server_version ‖
 concat(sorted schema inputs: path + content))` — offline-computable
-(spec requirement). With `schema_setup_cmd`, inputs are the files
-matched by `cfg.SchemaFingerprintGlobs` (config-required in that mode:
-sqletch cannot guess what goose/atlas reads).
+(spec requirement).
 
 **Oracle entry**, keyed by `(fp, rendering.SQL)` and *named* by
 `(target slug, query name, shape name)` — the path is a lookup hint,
@@ -344,17 +351,21 @@ never evidence (doc 21 §3.1):
 
 ```json
 {
+  "format": 2,
   "schema_fp": "…", "rendered_sql": "…",       // full inputs stored
   "params": [{"oid":25,"name":"text"}, …],
-  "columns": [{"name":"id","oid":20,"type":"int8",
-               "src_rel":"public.users","src_att":1}, …]
+  "columns": [{"name":"id","oid":20,"type_name":"int8",
+               "src_rel":16385,"src_att":1}, …]
 }
 ```
+
+`src_rel` is the source table's OID in `catalog.json`. The fields of a
+user-defined type are in doc 26 §4.2.
 
 Store-and-compare (spec: "hashes are an index, not identity"): on
 read, `rendered_sql` and `schema_fp` are compared byte-wise against
 the current values; mismatch = treated as miss, entry rewritten.
-Canonical JSON (sorted keys, LF, trailing newline) for clean diffs.
+Canonical JSON (fixed field order, LF, trailing newline) for clean diffs.
 A dialect can also name entries that no current Describe writes
 (`driver.staleEntry`, applied by `cli.loadOracleEntry` for the pipeline and
 the editor): they are misses too. PostgreSQL names entries without a
@@ -384,9 +395,9 @@ fingerprint-derived ones, not less. Two defences (`internal/cache`):
   `os.CreateTemp` (O_CREATE|O_EXCL + random suffix) then `Rename`, so a
   pre-planted symlink at the *predictable* old `<path>.tmp` name — or at
   the destination itself — is never followed; the rename replaces a
-  destination symlink rather than writing through it. All committed-tree
-  writers (cache entries, generated `.go`, `expanded/`, `explain/`) use
-  it.
+  destination symlink rather than writing through it. Generated `.go`
+  files use it; the cache store and the `expanded/` and `explain/`
+  writers do the same inside an `os.Root` (doc 21 §4.1).
 
 ### 3.1 Generation-environment record (`env.json`)
 
@@ -451,12 +462,15 @@ type Catalog struct {
 }
 type Table struct{ Schema, Name string; OID uint32; Cols []Column }
 type Column struct{ Name string; Att int16; TypeOID uint32;
-                    NotNull bool; HasDefault bool }
+                    TypeName string; NotNull bool; HasDefault bool }
 ```
 
-Snapshot query: single SELECT over `pg_class` ⋈ `pg_attribute` ⋈
-`pg_namespace` (user schemas only, `attnum > 0`, not dropped), plus a
-`pg_type` name map. Serialized to `catalog.json`.
+The sketch leaves out the fields that the following paragraphs describe
+and a few flags of single tables; `internal/cache/catalog.go` has all.
+
+PostgreSQL snapshot query: one SELECT over `pg_class` ⋈ `pg_attribute` ⋈
+`pg_type` ⋈ `pg_namespace` (user schemas only, `attnum > 0`, not
+dropped), plus one query per record below. Serialized to `catalog.json`.
 
 `Column.NotNull` states that no row holds a NULL in the column.
 PostgreSQL 18 sets `pg_attribute.attnotnull` also for a not-null
@@ -655,8 +669,9 @@ Pinned by `TestCacheVerify_*` (cli on SQLite; e2e devdb on a reset
 PostgreSQL database) and `TestEpochNeutral_*`.
 
 Describe errors are mapped through the rendering's source map; the
-postgres driver pattern-matches "could not determine data type of
-parameter $n" and attaches the `:param::type` hint (`SQLETCH201`).
+postgres driver recognizes an undetermined parameter type by SQLSTATE
+42P18 or 42725, and the CLI attaches the `:param::type` hint
+(`SQLETCH201`).
 
 `Plan` wraps the rendering in an engine `EXPLAIN` prefix
 (`EXPLAIN (GENERIC_PLAN) ` on PostgreSQL, `EXPLAIN QUERY PLAN ` on
@@ -771,8 +786,9 @@ After all `Desc`s are in hand (from cache or live):
 
 ## 6. Property test (soundness harness)
 
-`internal/oracle_test` + `testdata/` corpus: for every template,
-`shape.Enumerate` (cap: 512 per template in CI) → compose via the P2
+`TestPropertyAllShapesPrepareAndPlan` (`internal/e2e`) over the corpus
+in the same file: for every template, `shape.Enumerate` (a template with
+more than 4096 shapes fails the test) → compose via the P2
 renderer → `Describe` **and** `Plan` each shape against the dev DB
 (spec: prepare + EXPLAIN; EXPLAIN catches planner-stage failures).
 The described types must also equal those of the verification
@@ -788,7 +804,7 @@ are enumerated but skipped here (`ast.GuardsPossible`): no call composes
 them, and their types may differ.
 Runs under a build tag (`-tags devdb`) in CI with a real container.
 Any failure is, by definition, a compiler bug: the failing (template,
-shape) pair gets checked into `testdata/regression/`.
+shape) pair becomes a test case.
 
 `sqletch check --exhaustive` is the same harness exposed to users over
 their own queries (07).

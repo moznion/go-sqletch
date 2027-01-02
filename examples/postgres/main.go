@@ -1,5 +1,6 @@
 // The examples app exercises the generated API end to end. Regenerate
-// with `go generate ./...` (needs Docker or SQLETCH_DSN).
+// with `go generate ./...`; it needs Docker only when the committed cache
+// lacks an answer.
 package main
 
 //go:generate go run github.com/moznion/go-sqletch/cmd/sqletch generate --config sqletch.yaml

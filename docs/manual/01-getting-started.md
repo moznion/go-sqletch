@@ -11,6 +11,9 @@ but deterministic concatenation of pre-verified constant fragments.
 $ go install github.com/moznion/go-sqletch/cmd/sqletch@latest
 ```
 
+This needs Go 1.27.3 or later and a C compiler: the PostgreSQL parser
+is C code, built with cgo.
+
 ## Project layout
 
 ```
@@ -65,9 +68,10 @@ LIMIT :limit;
 ```
 
 `@if-present(status)` means: this conjunct exists exactly when the
-caller provides `status`. sqletch verifies every combination — with
-and without each fragment — by preparing and planning it on the dev
-database, then generates:
+caller provides `status`. sqletch prepares the query on the dev
+database with every fragment present; the template rules guarantee that
+every other combination is valid too (`check --exhaustive` prepares and
+plans each one). It then generates:
 
 ```go
 users, err := q.SearchUsers(ctx, gen.SearchUsersParams{
@@ -94,6 +98,10 @@ $ sqletch check        # verify only, and that gen/ is current (CI)
 $ sqletch fmt          # canonicalize construct layout, insert anchors
 $ sqletch explain      # per-query guards, shapes, types
 ```
+
+After the first `generate`, run `go mod tidy`: the generated package
+imports sqletch's `runtime` package and the database driver, and your
+`go.mod` must list them.
 
 ## The committed cache and CI
 

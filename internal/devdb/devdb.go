@@ -139,7 +139,7 @@ func (c Config) guardReset() bool {
 	return c.DSN != "" && !c.AllowDestructive
 }
 
-// AcquireDSN starts (or reuses) the dev database, verifies the version
+// AcquireDSN connects to (or starts) the dev database, verifies the version
 // pin, applies the schema, and returns the DSN — for callers that need
 // to hand the database to a subprocess. cleanup is never nil.
 func AcquireDSN(ctx context.Context, cfg Config) (string, func(), error) {

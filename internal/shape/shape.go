@@ -1,6 +1,7 @@
 // Package shape computes and enumerates the reachable query shapes of
-// a template: guard bitmask × one ordinal per @choose block. See
-// docs/design/03-structural-rules.md §9.
+// a template: guard bitmask × one ordinal per @choose block × one key
+// sequence per @order-by block × one arity per @in (not on PostgreSQL).
+// See docs/design/03-structural-rules.md §9.
 package shape
 
 import (

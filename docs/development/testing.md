@@ -188,9 +188,18 @@ behaviors (`TestQueryTimeout*`, `TestPerfRewrites*`, `TestCLIServerDrift`,
 
 ### 5.4 Where it runs
 
-The `ci.yml` e2e job runs `internal/e2e`, `internal/corpus`, and the
-`internal/cli` policy-leak harness under `-tags devdb` on every PR;
-`fuzz-nightly.yml` fuzzes the server-dialect leak targets. Locally,
+The `ci.yml` e2e job runs on every PR, under `-tags devdb`:
+
+- `internal/e2e` and `internal/corpus` in full;
+- in `internal/cli`, the policy-leak, nullability and shape harnesses and
+  `TestUntypedOutputRef*` (SQLETCH135);
+- `TestPolicyRelationCoverage_Postgres*` in `internal/policy`;
+- `TestASTRegistry_Server*` in `internal/dialect/mysql`.
+
+It also checks the committed caches of `examples/` offline. Except for
+the PostgreSQL replay of §7.4, no workflow runs the other devdb-tagged
+tests. `fuzz-nightly.yml` fuzzes the
+server-dialect leak, nullability and shape targets. Locally,
 `go test -tags devdb ./...` (part of the done gates, §8) needs Docker or
 the DSN environment variables.
 
@@ -643,7 +652,7 @@ every pull request.
 | Invariant | Check |
 |---|---|
 | pgx and pg_query stay in `internal/dialect/postgres` (`internal/devdb` opens the connection it hands to that driver; tests use pgx as an independent client) | depguard `postgres-libraries` |
-| Scanner, rendering, rules, lints, policy, nullability, cache and codegen take the dialect through the `internal/dialect` interfaces | depguard `dialect-implementations` |
+| Scanner (and `gosrc`), rendering, shapes, rules, lints, policy, nullability, cache, codegen, `pathpat`, diagnostics and `internal/lsp` take the dialect through the `internal/dialect` interfaces | depguard `dialect-implementations` |
 | `internal/lsp` imports the standard library, `diagnostics`, `template` and `config` only | depguard `lsp-stdlib-only` |
 | `runtime` imports the standard library only | depguard `runtime-stdlib-only` |
 | The module-root package imports neither go-optional nor `encoding/json` | depguard `root-package` |

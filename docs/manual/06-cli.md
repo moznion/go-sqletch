@@ -1,14 +1,15 @@
 # CLI reference
 
 Global flags: `--config sqletch.yaml` (path), `--json` (diagnostics as
-JSON lines on stderr), `--version` (print the version and exit).
+JSON lines on stderr; only `generate` and `check` follow it),
+`--version` (print the version and exit).
 
 | Command | What it does |
 | --- | --- |
 | `sqletch generate` | Full pipeline: scan → rules → oracle (cache-aware) → nullability → emit Go into each target's `output.path`. Unchanged files keep their mtime; `*.gen.go` files the run did not write are removed. |
-| `sqletch check` | Everything except writing output, and a comparison of the generated files on disk with what `generate` would write ([below](#generated-code-must-be-current)). `--exhaustive` first compares the committed cache with the dev database — the catalog with a fresh snapshot, every committed entry the run uses with a fresh describe — and reports a difference as SQLETCH205 without rewriting anything; it then prepares AND plans **every enumerable shape** against the dev database and compares its parameter and column types with the verified ones (the compositional-verification claim, checked mechanically; needs the database), up to `verification.max_shapes` per query — a query reaching more fails (SQLETCH304) rather than being verified partway. |
+| `sqletch check` | Everything except writing generated code, and a comparison of the generated files on disk with what `generate` would write ([below](#generated-code-must-be-current)). When the committed cache lacks an answer, it asks the dev database and adds the answer to the cache. `--exhaustive` first compares the committed cache with the dev database — the catalog with a fresh snapshot, every committed entry the run uses with a fresh describe — and reports a difference as SQLETCH205 without rewriting anything; it then prepares AND plans **every enumerable shape** against the dev database and compares its parameter and column types with the verified ones (the compositional-verification claim, checked mechanically; needs the database), up to `verification.max_shapes` per query — a query reaching more fails (SQLETCH304) rather than being verified partway. |
 | `sqletch explain` | Per-query summary: guard bits, cases, shape count, parameter and column types, [policy coverage](12-policies.md) (woven / opted out with reason), maximal SQL (reads the data written by the last generate; a name defined in several targets prints once per target, under a `# target <path>` heading). `--enumerate` prints every shape's SQL (cap 4096). `--analyze` runs the dialect's plan explainer on every shape against the dev database (cap 64). It reports errors in the templates and policies before it connects to the database and resets it. When one of the names you pass does not exist, every mode prints no report, lists the missing names and exits 1, and `--analyze` leaves the database as it is. Errors in the queries that you named and that exist are shown with them; a template file that cannot be scanned or an invalid policy (SQLETCH303) is reported alone, so fix it first to see the missing names. `--max-shapes N` raises either cap; stopping at one is SQLETCH304 — a warning under `--enumerate`, an error (exit 1) under `--analyze`. |
-| `sqletch fmt` | Canonicalizes construct layout and inserts missing `TRUE` anchors. Skeleton SQL is preserved byte-for-byte; fmt∘fmt = fmt. `--check` lists files that would change (exit 1) instead of writing. |
+| `sqletch fmt` | Canonicalizes construct layout and inserts missing `TRUE` anchors. Skeleton SQL is preserved byte-for-byte; fmt∘fmt = fmt. `--check` lists files that would change (exit 1) instead of writing. Templates in `.go` files are skipped. |
 | `sqletch lsp` | The language server over stdio ([editors](09-editors.md)). Strictly offline. |
 | `sqletch version` | Prints the version — the same line as `sqletch --version`. Build-time `-ldflags="-X main.version=…"` wins; otherwise it comes from the module build info, so `go install …@vX.Y.Z` reports the right version with no release tooling. |
 
@@ -32,6 +33,12 @@ code.
 committed cache generated against a different server version than the
 one this run connects to, downgrading SQLETCH203 to a warning. See
 [server environment drift](05-config.md#server-environment-drift).
+
+`generate`, `check` and `explain --analyze` take `--allow-destructive`:
+state that the database at your `database.dsn` is a disposable dev
+database, so that sqletch may reset it. Without the flag, a run that
+needs that database stops with SQLETCH204. See
+[`database.dsn`](05-config.md#field-notes).
 
 ## Generated code must be current
 
@@ -64,8 +71,10 @@ hidden directories, `vendor`, `node_modules`, `testdata`, the cache,
 directories with their own `go.mod` or `sqletch.yaml`, directories whose
 name is not valid UTF-8, and links. With several configs in one project,
 each one's output is recognised as long as the config's name ends in
-`.yaml` or `.yml` and it lies inside the project directory; when one of
-them is broken, the run warns and skips this search.
+`.yaml` or `.yml` and it lies inside the project directory, or directly
+in a directory above it, up to the one with `.git`. When one of them is
+broken, or a YAML file inside the project cannot be read, the run warns
+and skips this search.
 A config with a syntax error that is written in flow style on one line
 (`{dialect: …, targets: …`) is not recognised, and its output is reported.
 A copy of generated files kept elsewhere in the project, for example as a
@@ -86,8 +95,8 @@ checkout).
 | Code | Meaning |
 | --- | --- |
 | 0 | Success. |
-| 1 | Diagnostics — something in YOUR files (templates, config) needs fixing. |
-| 2 | Environment — database unreachable, version mismatch, unreadable files. Fix the surroundings, not the templates. |
+| 1 | Diagnostics — something in YOUR files (templates, config) needs fixing. This includes a missing or unreadable `sqletch.yaml` (SQLETCH300), a server that does not match `server_version` (SQLETCH200), and server drift (SQLETCH203). |
+| 2 | Environment — database unreachable, unreadable template or schema files, a `schema.files` pattern without a match, a cache or output file that cannot be written. Fix the surroundings, not the templates. An unknown command or flag also exits 2. |
 
 The split is deliberate for CI: a red `1` is a review comment, a red
 `2` is an infrastructure page.

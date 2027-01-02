@@ -39,7 +39,7 @@ type InSelection []uint8
 // TreeSelection selects the emission of each @filter-tree block (by
 // template order): 1 (default when nil or short) renders the maximal
 // conjunction of all predicates, 0 renders the empty tree — the
-// literal TRUE the runtime emits for a nil/Unscoped tree. The two are
+// literal TRUE the runtime emits for a zero/Unscoped tree. The two are
 // the tree space's verified representatives; arbitrary trees are sound
 // by the compositional argument (spec, `@filter-tree`).
 type TreeSelection []uint8
@@ -249,7 +249,7 @@ func Renderings(profile dialect.LexerProfile, q *template.QueryTemplate) ([]Rend
 		}
 	}
 	// The empty form of each @filter-tree is its own verified rendering:
-	// the runtime emits TRUE for a nil/Unscoped tree, so that shape must
+	// the runtime emits TRUE for a zero/Unscoped tree, so that shape must
 	// be parsed, described, and planned like any other (the maximal
 	// conjunction is in the maximal rendering).
 	treeCount := 0
@@ -437,7 +437,7 @@ func renderCore(profile dialect.LexerProfile, q *template.QueryTemplate,
 			// all predicates conjoined, each parenthesized, the whole
 			// wrapped — the runtime tree And(p0..pn) is byte-identical.
 			// The empty selection emits TRUE, byte-identical to the
-			// runtime's nil/Unscoped emission.
+			// runtime's zero/Unscoped emission.
 			fragStart := r.len()
 			if treeIdx < len(trees) && trees[treeIdx] == 0 {
 				r.emitSynth("TRUE", v.Span.Start)

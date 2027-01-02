@@ -92,8 +92,9 @@ Reading them:
 - **Hit rate** = `hits / (hits + misses)`. A low rate *with* steady
   `evictions` means the shape set outgrows the cache capacity (256
   per `Queries`); a low rate without evictions is just cold traffic.
-- **`inserts`** counts distinct composed SQL texts — the driver-side
-  proxy for prepared statements (below).
+- **`inserts`** counts cache entries created, one per composed shape —
+  the driver-side proxy for prepared statements (below). A shape that
+  was evicted and composed again counts again.
 - **Coverage** = `shapes.used / shapes.reachable` per query, valid
   only while `unbounded=false` and `saturated=false`; shapes verified
   but never used are pruning candidates.
@@ -137,12 +138,15 @@ pgx / database/sql, per connection, and the server holds the
 authoritative count. Join three sources:
 
 - **sqletch**: `sqletch.cache.inserts` (cumulative distinct SQL
-  texts) and `sqletch.cache.entries` (currently live ones). Each
-  distinct text is what a per-connection statement cache will
-  prepare, so `entries × pool size` bounds driver-side statements.
+  texts, as long as nothing is evicted) and `sqletch.cache.entries`
+  (currently live ones). Each distinct text is what a per-connection
+  statement cache will prepare, so without evictions
+  `entries × pool size` bounds driver-side statements.
 - **Driver**: pgx's per-connection statement cache
-  (`pgxpool.Stat()` for pool health); database/sql prepares per
-  distinct text per connection.
+  (`pgxpool.Stat()` for pool health). database/sql has no statement
+  cache: go-sql-driver/mysql prepares, executes and closes a statement
+  for each call with arguments, unless the DSN has
+  `interpolateParams=true`.
 - **Server**: `pg_prepared_statements` (PostgreSQL),
   `Prepared_stmt_count` (MySQL).
 
@@ -160,7 +164,7 @@ fixed size) if it grows without bound.
 - **`OnQuery` is unchanged** — it remains the zero-setup debugging
   tap. The observer supersedes it for production metrics.
 - **Overhead**: with no observer installed, the only additions to a
-  call are nil checks and one atomic load; the hit path stays
+  call are atomic loads and nil checks; the hit path stays
   allocation-free (pinned by benchmarks). With metrics enabled, the
   dominant costs are one shape-key encoding per executed call and
   per-entry hit-counter contention on very hot shapes —

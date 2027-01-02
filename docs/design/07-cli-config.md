@@ -10,7 +10,7 @@ Prerequisites: P1–P6.
 
 ```yaml
 version: 1
-dialect: postgres            # required; v0.1: postgres only
+dialect: postgres            # required: postgres | mysql | sqlite
 server_version: "16.4"       # required; cache-key + container tag + pin
 # server_version_file: .pg-version  # or the same, read from a file (§1.1)
 database:
@@ -22,13 +22,10 @@ database:
                              # config dir like every other path; a
                              # relative "file:…" URI too (":memory:" and
                              # absolute or in-memory URIs pass through)
-  container: true            # default when dsn empty
+  # oracle: native           # server (default) | native (MySQL, design 15)
 schema:
-  files:                     # exactly one of files / setup_cmd
+  files:                     # required
     - db/migrations/*.sql    # ordered by sorted path
-  # setup_cmd: "goose -dir db/migrations postgres $SQLETCH_DSN up"
-  # fingerprint_globs:       # required with setup_cmd
-  #   - db/migrations/*.sql
 targets:                     # one entry per generated package;
   - queries:                 # captures fan one entry out (design 19)
       - queries/**/*.sql
@@ -37,13 +34,22 @@ targets:                     # one entry per generated package;
       path: internal/gen
 cache:
   path: .sqletch/cache       # committed to VCS
-runtime:
-  statement_cache: text      # text | prepared
-  statement_cache_size: 256
 overrides:                   # per-query escape hatches
   - query: SearchUsers
     column: status
     nullable: true
+static_expansion:            # design 08
+  queries: [SearchUsers]
+  max_shapes: 256            # default
+verification:
+  max_shapes: 4096           # default (§2)
+filter_tree_caps:
+  max_nodes: 32              # default
+  max_depth: 8               # default
+query_timeout:
+  default: 5s                # design 23; absent = no default deadline
+lint: false                  # design 24
+policies: []                 # design 14
 ```
 
 (`overrides` entries may instead be written in the template as
@@ -217,22 +223,28 @@ nor above the project directory, the pattern is refused with `SQLETCH306`
 and never looked up, because listing a path can already contact another
 host (a UNC path on Windows, an automounted directory). It then refuses
 each match outside the project directory the same way, symlinks followed,
-and returns the cleaned path that it checked. The order and the
-duplicates of the list follow the patterns as written, because both are
-part of the schema fingerprint.
+and returns the cleaned path that it checked. The list is sorted by path,
+whatever the order of the patterns, and a path matched twice is in it
+once. Both are settled on the paths as the patterns spell them, before
+they are cleaned, because both are part of the schema fingerprint.
 
-The loaded config carries its own canonical hash — a config
-change that affects renderings or keys (dialect, server_version,
-schema) invalidates cache naturally through the fingerprint.
+A config change that affects the cache keys (dialect, server_version,
+schema) invalidates the cache through the fingerprint.
 
 ## 2. Commands
 
 ```
-sqletch generate [--config sqletch.yaml]
-sqletch check    [--exhaustive] [--config …]
-sqletch explain  [query-name…] [--config …]
+sqletch generate [--lint] [--allow-server-drift] [--allow-destructive]
+sqletch check    [--exhaustive] [--lint] [--allow-server-drift]
+                 [--allow-destructive]
+sqletch explain  [query-name…] [--enumerate | --analyze] [--max-shapes N]
+                 [--allow-destructive]
+sqletch fmt      [--check]
+sqletch lsp
 sqletch version
 ```
+
+`--config` (default `sqletch.yaml`) and `--json` (§3) are global flags.
 
 **generate** — full pipeline (00 §Pipeline), writes generated package
 + explain data + cache updates. Exit 0 only if zero diagnostics of
@@ -240,11 +252,12 @@ severity error. Designed for `//go:generate sqletch generate`.
 
 **check** — pipeline minus codegen writes (codegen still runs
 in-memory to catch `SQLETCH3xx`, and its result is compared with the
-files on disk, §2.1). Offline iff all cache lookups hit;
-prints `offline: yes|no (n misses)` in verbose mode so CI logs show
-when a container was needed. `--exhaustive`: compare the committed
-cache with the database (`SQLETCH205`, design 04 §4.1), then, after
-normal checks,
+files on disk, §2.1). Offline iff all cache lookups hit; a miss is
+described on the dev database and written to the cache. The summary line
+of both commands ends with `(oracle cache: n hits, n misses; offline:
+yes|no)`, so CI logs show when a database was needed. `--exhaustive`:
+compare the committed cache with the database (`SQLETCH205`, design 04
+§4.1), then, after normal checks,
 enumerate every query's shapes (config `verification.max_shapes`,
 default 4096; exceeding it is `SQLETCH304` and leaves that query
 unverified, with the key named in the hint), Describe+EXPLAIN each
@@ -375,11 +388,11 @@ That name was never implemented, and it was wrong twice over: it
 belongs to `check`, not `explain`, and the quantity it caps is the one
 `static_expansion.max_shapes` already names.)
 
-**explain** — renders from `.sqletch/explain/*.json` (06): per query,
-its guards (param → bit), choose blocks/cases, shape count, param and
-column types with nullability, maximal SQL. No DB, no recompilation.
-(`--enumerate` and `--analyze` are v0.2/v0.3 flags; the command
-structure reserves them.)
+**explain** — renders from `.sqletch/explain/<target-slug>/*.json`: per
+query, its guards (param → bit), choose blocks/cases, shape count, param
+and column types with nullability, maximal SQL. No DB, no recompilation.
+`--enumerate` prints the SQL of every shape, and `--analyze` plans every
+shape on the dev database.
 
 `--analyze` checks everything that needs no database first: the targets,
 the policies, whether every named query exists, and for every selected query
@@ -419,8 +432,10 @@ at all, and "every shape plans acceptably" was never established. Other
 queries are still analyzed before the command exits, so one oversized
 query does not hide the rest.
 
-Exit codes: 0 ok, 1 diagnostics reported, 2 environment failure
-(config unreadable, DB unreachable, cache write failure). CI can
+Exit codes: 0 ok, 1 diagnostics reported (an unreadable config,
+`SQLETCH300`, included), 2 environment failure (DB unreachable, template
+or schema files unreadable, cache write failure) or an unknown command
+or flag. CI can
 distinguish "your SQL is wrong" from "infra flaked". A `server_version`
 pin that does not match the connected engine is on the *diagnostic*
 side of that line — it is a mistake in `sqletch.yaml`, so it surfaces
@@ -490,18 +505,17 @@ help: move this predicate inside @if-present(organization_id)
 ## 4. Command wiring rules
 
 `cmd/sqletch/main.go` contains cobra boilerplate only; each command is
-a function in `internal/cli` taking `(config.Config, io.Writer)` and
-returning `(diags, error)` — fully testable without process spawning.
-Color output via a tiny local helper (no third-party color dep),
-disabled when not a TTY or `NO_COLOR`.
+a function in `internal/cli` that takes the config path, its options and
+the output writers and returns the exit code — fully testable without
+process spawning. The output has no colors.
 
 ## 5. Example project (`examples/`)
 
-A minimal but real app: schema (users/organizations), the three v0.1
-use-case queries, `sqletch.yaml`, a `main.go` exercising the generated
-API, and a taskfile target `make regen`. Serves as: living
-documentation, the e2e CI fixture, and the sqlc-coexistence smoke
-(the example includes one sqlc-generated query sharing the tx).
+One small project per dialect (`postgres`, `mysql`, `sqlite`): a schema,
+templates, `sqletch.yaml`, the committed cache and generated code, and a
+`main.go` that calls the generated API. They serve as living
+documentation and as a CI fixture: CI runs `check` on each and requires
+it to stay offline.
 
 ## 6. Testing & acceptance criteria
 

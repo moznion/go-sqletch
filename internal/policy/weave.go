@@ -57,12 +57,14 @@ type Result struct {
 // SQLETCH125.
 //
 // On PostgreSQL the same holds for every nested core the parser lists
-// (§14) — a non-recursive CTE body or a FROM subquery — matched to the
-// lexical core scan by relation location and re-checked against the
-// re-parsed woven statement.
+// (§14, §15) — a non-recursive CTE body, a FROM subquery, or, in a
+// SELECT, a WHERE/HAVING subquery — matched to the lexical core scan by
+// relation location and re-checked against the re-parsed woven
+// statement.
 //
-// A designated table the weaver cannot scope — a sublink, a WITH
-// RECURSIVE body, a nested position the dialect does not support,
+// A designated table the weaver cannot scope — a subquery in another
+// clause, a WITH RECURSIVE body, a nested position the dialect does not
+// support,
 // USING/NATURAL join on a null-extended side, guarded join, non-bare
 // bound name, conflicting parameter hint — is SQLETCH125: loud and
 // incomplete beats silent and incomplete.
@@ -234,7 +236,8 @@ type whereNeed struct {
 
 // topRel is one scoped relation occurrence: a FROM/target relation of
 // the statement, of one set-operation branch core, or of one nested
-// core (a CTE body or FROM subquery, design 14 §14). branch is the
+// core (a CTE body, a FROM subquery or a WHERE/HAVING subquery, design
+// 14 §14, §15). branch is the
 // occurrence's core index (-1 for the statement itself when it has a
 // single core and no nested cores); nested marks a nested core's.
 type topRel struct {
@@ -471,7 +474,8 @@ type weaver struct {
 	// the policy covers (finding F9, owner decision 2026-10-21).
 	nested []dialect.NestedDML
 
-	// overread is the set of lowercased base-table names that some
+	// overread is the set of base-table names, keyed by the profile's
+	// "may" relation key, that some
 	// non-maximal verified rendering reads more often than the maximal
 	// rendering does — a designated read living only in a non-first
 	// @choose alternative or an @order-by @default body, invisible to
@@ -1083,12 +1087,11 @@ func (w *weaver) applyActive(p *Policy, a applicability, over []string) (*WovenP
 }
 
 // checkSetOpOccurrences cross-checks every designated occurrence of a
-// set operation against the lexical branch split (§13.2): the split
-// must have found exactly the parser's branches, the occurrence's name
-// token must lie in the lexical core of the SAME index the parser
-// assigned it, and that core must be a SELECT (a TABLE or VALUES
-// operand has no WHERE slot). A conjunct is only ever woven into the
-// branch both sides agree on.
+// multi-core statement against the lexical core scan: the occurrence's
+// core must map, by the locations of its relations, to one lexical core
+// that no other parser core shares (coreMatch.locate, §14.3), and that
+// core must be a SELECT (a TABLE or VALUES operand has no WHERE slot).
+// A conjunct is only ever woven into the core both sides agree on.
 func (w *weaver) checkSetOpOccurrences(p *Policy, a applicability) (diagnostics.Diagnostic, bool) {
 	if !w.setop.ok {
 		return w.unweavable(p, w.q.HeaderSpan,

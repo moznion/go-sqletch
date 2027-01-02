@@ -31,7 +31,11 @@ ignored (`varchar(16)` ≡ `varchar`). MySQL understands `unsigned`
 parameter's annotation gives the **element** type — the Go field is a
 slice of it.
 
-## `-- @column name: type` (SQLite)
+A missing mandatory annotation, an annotation for a parameter that the
+query does not have, and an unknown type name are SQLETCH311. SQLite
+knows no unknown type names: it maps any name by its affinity rules.
+
+## `-- @column name: type`
 
 ```sql
 -- name: TenantActivity :many
@@ -45,6 +49,11 @@ annotation naming the result column; direct table columns never need
 one (their declared type flows through the affinity rules). Missing or
 unknown annotations are diagnostics naming the exact column
 (SQLETCH311).
+
+The [native MySQL oracle](04-dialects.md) requires the annotation for
+expression columns too (SQLETCH214 without it). Where the database
+reports the column's type, the annotation is an assertion on every
+dialect: one that disagrees is an error (SQLETCH216).
 
 ## `-- @policy-optout: name (reason)`
 

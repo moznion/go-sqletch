@@ -71,8 +71,9 @@ const ExplainRollbackTimeout = 30 * time.Second // deadline of that rollback
 ```
 
 `runtime.ExplainStatement(dialect, opts, sql)` builds `Statement`; it,
-`ExplainDialect` and `SQLitePlan` are part of the GENERATED-CODE
-CONTRACT.
+`ExplainDialect`, `SQLitePlan` and the functions of §6
+(`ExplainSavepoint`, `ExplainOwnTx`, `ExplainRollback`,
+`ExplainDetachedRollback`) are part of the GENERATED-CODE CONTRACT.
 
 ### 3.2 Codegen plumbing
 

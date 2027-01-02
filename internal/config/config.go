@@ -84,11 +84,13 @@ const maxNestingDepth = 100
 // collection that is merely WIDE defeats both the depth cap and the size cap.
 //
 //   - A flat block MAP of many keys (`k0: 1\nk1: 1\n…`) sits at depth 0/1 and
-//     costs ~7 bytes per key, so ~150k keys fit under the 1 MiB size cap — yet
-//     the parser builds the mapping in O(n^2) MEMORY in the map's WIDTH
-//     (measured 20k keys→3.3 GiB, 40k→12.7 GiB, ~170k→~90 GB → OOM-kill).
-//   - A flat block SEQUENCE of empty entries (`-\n-\n…`) costs 2 bytes per
-//     entry and is O(n^2) TIME in the sequence's width (~450k entries → ~25s).
+//     costs ~7 bytes per key, so tens of thousands of keys fit under
+//     maxConfigBytes — yet the parser builds the mapping in O(n^2) MEMORY
+//     in the map's WIDTH (measured 20k keys→3.3 GiB, 40k→12.7 GiB,
+//     ~170k→~90 GB → OOM-kill).
+//   - A flat block SEQUENCE of empty entries (`-\n-\n…`) costs 2 bytes
+//     per entry and is O(n^2) TIME in the sequence's width (~450k entries
+//     → ~25s).
 //
 // maxNestingDepth cannot see either (nesting is shallow) and maxConfigBytes
 // cannot see either (bytes per entry are few). This is the FIFTH relocation of
@@ -671,10 +673,10 @@ func readConfigCapped(path string) ([]byte, error) {
 // linear-cost and sqrt-bounded by the size cap; see maxNestingDepth.
 //
 // Linearity/memory: on any of these bombs the lexer is O(len(raw)) in time
-// and token count; the 1 MiB size cap (readConfigCapped) backstops the
-// token-slice memory. Measured at the cap: bounded (~hundreds of ms, a few
-// hundred MiB peak), versus the gigabytes/OOM the parser or error formatter
-// spends on the same input.
+// and token count; the size cap (maxConfigBytes) backstops the
+// token-slice memory. Measured at 1 MiB of input: bounded (~hundreds of
+// ms, a few hundred MiB peak), versus the gigabytes/OOM the parser or
+// error formatter spends on the same input.
 func exceedsNestingDepth(raw []byte) (int, bool) {
 	return depthOverTokens(lexer.Tokenize(string(raw)))
 }
@@ -991,9 +993,9 @@ func SQLiteFileURIString(absPath, rawQuery string) string {
 // free path list; a pattern matching nothing is an error (a typoed
 // glob silently matching zero files is the classic footgun).
 //
-// Every match is path-escape-checked (SQLETCH306): the read paths
-// (cli/commands.go, pipeline.go via os.ReadFile) consume this list
-// unchecked, so a committed `queries: ["../../etc/*.conf"]` or a
+// Every match is path-escape-checked (SQLETCH306): the callers in
+// internal/cli read the files of this list unchecked, so a committed
+// `schema: {files: ["../../etc/*.conf"]}` or a
 // symlinked-directory glob would otherwise read arbitrary host-readable
 // files on a clone-and-run `check`/`generate` and disclose them through
 // catalog/scan and diagnostic excerpts. The check mirrors Load's

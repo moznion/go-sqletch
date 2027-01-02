@@ -168,7 +168,7 @@ internal/policy     —   cross-query policy weaving (doc 14, spec
                         CheckLexical (unwoven) and Renderings (woven)
                         via cli.scanChecks — the single shared scan
                         sequence for pipeline.Run AND the LSP; Enforce
-                        (SQLETCH124/126) runs inside cli.resolvedChecks
+                        (SQLETCH124/126/134) runs inside cli.resolvedChecks
 internal/dialect    —   driver interfaces; postgres/ = pg_query
                         frontend + pgx Describe oracle + TypeMap
 internal/cache      P4  committed fingerprint-keyed store (offline)
@@ -838,7 +838,7 @@ form goes into its README "Limits" (owner decision 2027-01-02).
   `devdb.VersionMismatchError` (which names its own engine — it is
   shared by all three dialects) maps to SQLETCH200 against
   `config.Config.Path` via `cli.versionPinDiag`, in both pipeline.Run
-  and explain --analyze. Exit 1, and it reaches `--format json`/LSP.
+  and explain --analyze. Exit 1, and it reaches `--json`/LSP.
 - Editor grammars (doc 11, editors/): TextMate INJECTION grammar into
   source.sql (selector excludes string|comment so directive-shaped
   comments still win at line start); tree-sitter grammar keeps SQL as
@@ -909,9 +909,8 @@ form goes into its README "Limits" (owner decision 2027-01-02).
   routes unknown Scanners through a lossy `driver.Value` detour and
   `Option[T]`'s `[]T` shape is ambiguous to pgx's plan reflection —
   without pinning that behavior in the devdb suite first.
-- config's `Override.Nullable` stays `*bool`: yaml.v3 decodes only
-  via `yaml.Unmarshaler`, and go-optional should not take a yaml.v3
-  dependency for one field.
+- config's `Override.Nullable` stays `*bool`: go-optional has no
+  `UnmarshalYAML` method for the YAML decoder to call.
 
 ## Known decisions: nullable value params (doc 20)
 

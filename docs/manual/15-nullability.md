@@ -98,11 +98,18 @@ For each result column, in order:
    `a + b`, …) is nullable unless it is *provably total* — non-null
    regardless of the data:
    - `count(…)`, `now()`;
-   - non-NULL literals, `EXISTS (…)`, `x IS [NOT] NULL` and other
-     boolean tests;
+   - non-NULL literals, `EXISTS (…)` and `x IS [NOT] NULL`. On MySQL and
+     SQLite a signed number (`-1`) is not a literal but an expression, so
+     `coalesce(n, -1)` is nullable there and `coalesce(n, 0)` is not;
+   - on PostgreSQL and MySQL, boolean tests such as `(a > b) IS TRUE`
+     (on SQLite they are nullable);
+   - on PostgreSQL, the SQL value functions: `current_timestamp`,
+     `current_date`, `localtimestamp`, `current_user` and the like,
+     except `current_schema`, which can be NULL. On MySQL and SQLite
+     `CURRENT_TIMESTAMP` is nullable;
    - `coalesce(…)` with at least one total argument
      (`coalesce(nickname, '')` is non-null; `coalesce(a, b)` over two
-     nullable columns is not);
+     columns is not, even when one of them is `NOT NULL`);
    - casts: on SQLite a cast of a total expression. On MySQL none (a
      failing `CAST` yields NULL). On PostgreSQL a cast function can
      return NULL (`'null'::jsonb::int` on PostgreSQL 18,
@@ -231,9 +238,10 @@ What this means in practice:
     ([below](#columns-beside-an-aggregate-without-group-by));
   - on MySQL and SQLite, a database-qualified table name
     (`otherdb.users`);
-  - on SQLite, any view referenced anywhere in the statement (SQLite
-    reports a view's columns as its base table's and hides the view
-    body).
+  - any view referenced anywhere in the statement, a subquery included,
+    on every dialect: what the view's body does is not visible to the
+    analysis. The columns of the view and those of the tables beside it
+    are nullable.
 - **These disable narrowing for the tables they mention**: a set
   operation, grouping sets, columns beside an aggregate without `GROUP BY`,
   or `WITH RECURSIVE` *inside* a derived table or CTE; a data-modifying CTE; and, on SQLite, a derived table or
@@ -321,9 +329,6 @@ What this means in practice:
   the schema too.
 - **Scalar subqueries in the select list or in `RETURNING`** return NULL
   when they match no row, so they are nullable, whatever column they read.
-- **Views** on PostgreSQL and MySQL are fine: the view itself is
-  reported as the source, with the engine's own nullability for its
-  columns.
 
 `explain` names the gate in each case ("narrowing disabled: statement
 is a set operation", "… is exposed through a hazardous subquery", …).

@@ -50,8 +50,8 @@ result column, generate a per-enum named Go type with one constant per
 label, with no cast in the template.
 
 ```go
-// QuestionnaireAnswerEventType is the PostgreSQL enum
-// public.questionnaire_answer_event_type.
+// QuestionnaireAnswerEventType is the database enum public.questionnaire_answer_event_type. Its values are the enum's labels;
+// the database rejects any other value when it is bound.
 type QuestionnaireAnswerEventType string
 
 const (
@@ -103,8 +103,8 @@ Non-goals (stay SQLETCH311 in this design; see D5):
 
 ### 4.1 Oracle: describe the type, not just its name
 
-`postgres.Oracle.typeNames` becomes a type-metadata lookup over the
-same OID set (parameters ∪ result columns):
+`postgres.Oracle.typeRefs` looks up the metadata of every type OID of
+the answer (parameters ∪ result columns):
 
 ```sql
 SELECT t.oid, t.typname, n.nspname, t.typtype,
@@ -298,12 +298,6 @@ Test-first, per docs/development/testing.md:
   `pgx.Conn` under both cached-statement and describe-exec modes
   (pgxpool would add a dependency to the main module); the
   generated-module run goes through `pgxpool`.
-- **Pre-existing, out of scope:** `devdb` resets the schema on every
-  connected run, so a run with SOME misses describes them under new
-  OIDs while the cached catalog keeps the old ones. Provenance then
-  fails to match and those columns widen to `Option` (safe direction).
-  D4 re-describes are such partial-miss runs, so a project upgrading
-  with stale enum entries may see this; it is not specific to enums.
 
 ## 8. Documentation
 

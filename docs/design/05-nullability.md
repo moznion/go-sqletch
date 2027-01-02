@@ -1,9 +1,10 @@
 # sqletch Design — 05: Nullability Analysis (Phase P5)
 
-Deliverable: `internal/nullability` — decide, per result column, Go
-pointer-ness under the spec's **per-shape-sound discipline**: narrow
-only through the skeleton; guarded fragments never narrow; the result
-is a correct upper bound on nullability for *every* reachable shape.
+Deliverable: `internal/nullability` — decide, per result column, whether
+the Go field is `optional.Option[T]`, under the spec's **per-shape-sound
+discipline**: narrow only through the skeleton; guarded fragments never
+narrow; the result is a correct upper bound on nullability for *every*
+reachable shape.
 
 Prerequisites: P2 (tree facade), P4 (Desc with source-column refs,
 Catalog).
@@ -20,16 +21,17 @@ func Analyze(profile dialect.LexerProfile, maxTree dialect.Tree,
 Correctness invariant (enforced by the property test, §5): if
 `Analyze` says column i is non-nullable, then **no reachable shape**
 can return NULL in column i. False positives (claiming nullable when
-actually always non-null) are permitted and expected — they cost a
-pointer, not a runtime panic.
+actually always non-null) are permitted and expected — they cost an
+`Option`, not a runtime panic.
 
 ## 2. Relation nullability (skeleton-only)
 
 Classify every relation in the maximal tree:
 
 - Skeleton relations: nullable-side ⟺ on the null-extended side of a
-  *skeleton* outer join (right side of LEFT JOIN, either side of FULL —
-  FULL only occurs in skeleton; guarded joins are INNER/LEFT by R2).
+  *skeleton* outer join (right side of LEFT JOIN, left side of RIGHT
+  JOIN, either side of FULL — RIGHT and FULL only occur in skeleton;
+  guarded joins are INNER/LEFT by R2).
 - **Guarded joins: ignored entirely.** They are INNER/LEFT and
   contribute no result columns (R2), so they can filter rows but never
   null-extend any column that reaches the result. This single line is
@@ -67,14 +69,13 @@ SrcRel narrowing is therefore gated on **provenance trust**:
   (e.g. an unrecognized range item simply never becomes present).
 - **Kill-switches** (`Tree.HasSetOperation`, `Tree.HasGroupingSets`,
   `Tree.HasUnresolvableProvenance`, an aggregate without GROUP BY (§2c),
-  plus a SQLite view referenced anywhere in the statement): a
+  plus a view referenced anywhere in the statement): a
   statement-level set operation
   or grouping set disables SrcRel narrowing for the whole statement,
   as does any database-qualified table reference on MySQL/SQLite
   (their wire attribution is name-based and database-blind — deep,
-  subqueries included), as does any view on SQLite (its columns are
-  attributed through to base tables past an invisible body — see §2a
-  Views). Derived tables and CTEs are handled by
+  subqueries included), as does any view (see "Views" in §2b).
+  Derived tables and CTEs are handled by
   RECURSION instead (§2b). INSERT is exempt on PostgreSQL (RETURNING
   columns are attributed to the target relation only); sublinks are
   not FROM-reachable and stay transparent.
@@ -156,8 +157,8 @@ depth, like a table with `has_children`: no narrowing unless the
 reference is `FROM ONLY` or a skeleton IS NOT NULL filter applies
 (`nameKeys.unenforced` is the one place both hazards are read).
 
-A PostgreSQL catalog without the inheritance record
-(`Catalog.Inheritance` below `cache.InheritanceVersion`) does not say
+A PostgreSQL catalog without an inheritance record of any version
+(`Catalog.Inheritance` 0, `Catalog.RecordsInherits`) does not say
 which tables have descendants, so `nameKeys.unenforced` holds for every
 table of it: nothing narrows except under `FROM ONLY` or a skeleton
 IS NOT NULL filter, whichever caller hands the analyzer the catalog.
@@ -362,36 +363,35 @@ only under some `lower_case_table_names` settings. On PostgreSQL every key is
 the name the facade reports. `overrides` and `-- @nullable` match the
 result column's name exactly.
 
-Views are safe on PostgreSQL and MySQL, but need an explicit
-kill-switch on SQLite. PostgreSQL and MySQL report the *view's own*
-identity (whose catalog rows carry the engine's per-view nullability),
-so a view column is attributed to the view, never to a base table.
-MySQL's engine-computed view-column nullability is the one place the
-analysis trusts a value the engine derived rather than declared; the
-adversarial suite pins that trust with view bodies containing WITH
-ROLLUP, UNION, and an empty-input aggregate (all correctly reported
-nullable by information_schema).
+**Views.** A view referenced anywhere in the statement switches
+SrcRel narrowing off for the whole statement, on every dialect
+(`touchesView`), except an unqualified name shared with a PostgreSQL
+table in another schema (§2a). PostgreSQL and MySQL report the *view's
+own* identity for a view column, never a base table; the switch applies
+there too, so the columns of the tables beside the view are nullable as
+well. The adversarial suite covers MySQL view bodies with WITH ROLLUP,
+UNION, and an empty-input aggregate.
 
-SQLite is different: `sqlite3_column_origin_name` resolves a view's
-result column THROUGH to the base table it ultimately reads, and the
-view body — including any null-extending LEFT JOIN inside it — is
-invisible to the catalog. A single-instance view query is still safe
-(the base table is not itself in FROM, so it fails the presence
+SQLite is the engine that needs the switch: `sqlite3_column_origin_name`
+resolves a view's result column THROUGH to the base table it ultimately
+reads, and the view body — including any null-extending LEFT JOIN inside
+it — is invisible to the catalog. A single-instance view query is still
+safe (the base table is not itself in FROM, so it fails the presence
 check), but a query that references a view AND independently names one
 of the view's base tables in FROM is NOT: the direct, clean base
 instance makes `present[baseOID]` count-1/unpoisoned, and the view
 column — attributed to that same `baseOID` — then narrows even though
 the view's body can null it. This defeats the presence check because
 attribution collapses the view path and the direct path onto one OID.
-Because the view body is unavailable to reason about, SQLite therefore
+Because the view body is unavailable to reason about, the analyzer
 treats **any view referenced anywhere in the statement** (FROM lists,
 joins, derived tables, CTE bodies, set-operation branches, expression
 subqueries — every position `Tree.DeepTables` walks) as a wholesale
 narrowing kill-switch, alongside statement-level set operations,
 grouping sets, and database-qualified names. `cache.Table.IsView`
-carries the table-vs-view distinction; only the SQLite catalog builder
-sets it (PostgreSQL and MySQL leave it false, keeping their catalogs
-byte-identical via `omitempty`). The adversarial suite pins the
+carries the table-vs-view distinction; the snapshots of all three
+dialects set it, and a catalog without views has no such field
+(`omitempty`). The adversarial suite pins the
 dual-instance hazard in three shapes — a direct join, the view behind
 a flattening derived table, and the view on a LEFT JOIN's
 null-extended side — each a proven NULL-into-value counterexample
@@ -567,7 +567,7 @@ Per result column, in order:
    true/false` per query.column) or a `-- @nullable column: true|false`
    directive (design 25). A column may be overridden in only one of
    the two (SQLETCH319); the forced verdict's reason names its source.
-2. `Desc.Columns[i].SourceRel` set (direct column reference — pgx
+2. `Desc.Columns[i].SrcRel` set (direct column reference — pgx
    gives TableOID/AttrNumber): look up `Catalog` column.
    - column `NotNull` **and** its relation is present and trusted
      (§2a) **and** not nullable-side (§2) → non-nullable.
@@ -576,21 +576,14 @@ Per result column, in order:
    total-function whitelist evaluated on the maximal tree's target
    expression:
    - `count(*)`/`count(x)` → non-nullable
-   - `coalesce(...)` with any argument that is a non-nullable column
-     (rule 2) or a non-NULL literal → non-nullable
-   - `now()`, `current_*` → non-nullable
-   - boolean `EXISTS(...)` → non-nullable
-   The whitelist lives in one table (`whitelist.go`) with the explicit
-   note that additions require a per-shape-soundness argument, not
-   just "PostgreSQL docs say it's not null on some path".
-4. **No WHERE-based narrowing, ever** — not even from skeleton
-   predicates in v0.1. (Skeleton-predicate narrowing like
-   `WHERE x IS NOT NULL` is per-shape sound and may be added later;
-   it is omitted from v0.1 to keep the first release conservative.
-   Guarded-predicate narrowing is *never* sound — review
-   counterexample F1(a) — and the code structure must not make it an
-   easy "optimization" to slip in: the analyzer receives only the
-   skeleton tree view, not fragment bodies.)
+   - `now()` → non-nullable
+   - the total expressions and strict aggregates of §3a
+   The function names live in one table (`funcWhitelist`) with the
+   explicit note that additions require a per-shape-soundness argument,
+   not just "PostgreSQL docs say it's not null on some path".
+4. **No narrowing from a guarded predicate, ever** — review
+   counterexample F1(a). The only WHERE-based narrowing is the skeleton
+   `IS NOT NULL` conjunct of §3a.
 
 ## 3a. Sound precision extensions (2026-08)
 
@@ -598,15 +591,15 @@ Three narrowings beyond §3, each with its per-shape argument and its
 escape hatches pinned by the adversarial suite:
 
 1. **Total expressions** (`TargetItem.Total`, per-dialect classifier):
-   non-NULL literals, `EXISTS`, `IS [NOT] NULL` / boolean tests,
-   non-null value functions (`current_schema` excluded — NULL under an
-   empty search_path), casts (below), and `coalesce` with at
-   least one total argument. Data-INDEPENDENT forms only: a column
+   non-NULL literals, `EXISTS`, `IS [NOT] NULL`, boolean tests such as
+   `IS TRUE` (PostgreSQL and MySQL), the SQL value functions such as
+   `current_timestamp` and `current_user` (PostgreSQL only;
+   `current_schema` excluded — NULL under an empty search_path), casts
+   (below), and `coalesce` with at least one total argument. A signed
+   number (`-1`) is a literal on PostgreSQL and an operator expression,
+   so not total, on MySQL and SQLite. Data-INDEPENDENT forms only: a column
    argument never makes an expression total, so `coalesce(a, b)` over
-   two nullable columns stays nullable (the §3 doc's
-   "coalesce with a non-nullable column argument" variant remains
-   deliberately unimplemented — it would need the instance resolution
-   below plus argument-position analysis for marginal gain).
+   two columns stays nullable, also when one of them is NOT NULL.
    Casts differ per dialect. SQLite: a cast of a total expression is
    total. MySQL: no cast is (its CAST yields NULL on conversion
    failure). PostgreSQL (`postgres.totalCast`): a cast function can
@@ -691,11 +684,10 @@ escape hatches pinned by the adversarial suite:
    column can store an infinity as REAL, and the text `9e999` converts to
    one. Whether a given column can store one is not judged; the sums of every
    column are nullable.
-3. **Skeleton `IS NOT NULL` narrowing** (the §3.4 deferral, now
-   implemented): a depth-0 statement-level WHERE conjunct of the
-   exact form `col IS NOT NULL` narrows the filtered column past
-   null-extension AND catalog nullability — WHERE runs after joins.
-   Guard rails: the conjunct must be SKELETON text (covered by no
+3. **Skeleton `IS NOT NULL` narrowing**: a depth-0 statement-level WHERE
+   conjunct of the exact form `col IS NOT NULL` narrows the filtered
+   column past null-extension AND catalog nullability — WHERE runs after
+   joins. Guard rails: the conjunct must be SKELETON text (covered by no
    rendering fragment: `@if-present`/`@when`/`@choose`/filter-tree
    and woven-policy emissions are all fragments — F1a stays
    nullable); `trustSrc` must hold; and the filtered table must have
@@ -746,9 +738,8 @@ escape hatches pinned by the adversarial suite:
    the entire statement when `Tree.Kind() == StmtUpdate`. SQLite shares
    this analyzer path and the exemption.
 
-`@choose` in ORDER BY (v0.1's only choose slot) cannot affect result
-columns; the per-case nullable-most union becomes real work only with
-the v0.2 projection slot (08).
+`@choose` in the projection is analyzed per case, and a column is
+nullable if it is nullable in any case (`AnalyzeAll`, §2d).
 
 ## 3b. `old` and `new` in RETURNING (PostgreSQL 18)
 
@@ -829,6 +820,6 @@ recomputation.
   counterexamples live here as permanent regressions; extend this
   suite first when touching the analyzer.
 - Acceptance: Use Case 1 row struct fields match the spec sketch
-  (all non-pointer — `users` columns NOT NULL in the example schema);
+  (all plain `T` — `users` columns NOT NULL in the example schema);
   a doctored schema with nullable `status` flips exactly that field to
-  `*string`.
+  `optional.Option[string]`.

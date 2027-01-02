@@ -27,39 +27,44 @@ import (
 // instead of a silent leak.
 //
 // Inside a statement-level set operation the same holds per branch
-// (§13), and for a CTE body or FROM subquery per nested core (§14):
+// (§13), and for a CTE body, FROM subquery or WHERE/HAVING subquery per
+// nested core (§14, §15):
 // each designated occurrence needs the conjunct in its OWN core's WHERE
 // (or its own join's ON), and the lexical core holding the occurrence
 // must be the one the parser's core maps to alone — a conjunct in one
 // core never vouches for another core's read.
 //
-// It also owns SQLETCH126: an opt-out naming an unknown policy, or
-// one that does not apply to the query — renaming a policy must never
-// silently disarm its opt-outs.
+// It also owns SQLETCH126: a `-- @policy-optout` or `-- @policy-apply`
+// naming an unknown policy, or one that does not apply to the query —
+// renaming a policy must never silently disarm its opt-outs.
 //
 // tree and maxR are the parsed maximal rendering of the woven
 // template and that rendering itself (the caller has both in hand;
-// design 14 §6.1: this pass lives in cli.resolvedChecks). Unweavable
-// positions are not re-checked here: they are SQLETCH125 at weave
-// time, which already stops the pipeline before this pass.
+// design 14 §6.1: this pass lives in cli.resolvedChecks). A designated
+// read hidden in a position the weaver cannot scope is not re-checked
+// here: it is SQLETCH125 at weave time, which already stops the
+// pipeline before this pass.
 func Enforce(profile dialect.LexerProfile, fe dialect.Frontend, pols []Policy, q *template.QueryTemplate,
 	tree dialect.Tree, maxR ast.Rendering) []diagnostics.Diagnostic {
 
 	return EnforceWithCatalog(profile, fe, pols, q, tree, maxR, nil)
 }
 
-// EnforceWithCatalog is Enforce plus the one check that needs the
-// schema (design 14 §16): a policy designates tables by the name a
+// EnforceWithCatalog is Enforce plus the checks that need the schema
+// (design 14 §16): a policy designates tables by the name a
 // query writes, so a view over a designated table would be read
 // unscoped. Such a read is SQLETCH134 unless the policy designates the
 // view itself or the query opts out; it also makes the policy apply to
 // the query, so that opt-out is not SQLETCH126. A view whose reads the
 // catalog does not know (cache.Table.ReadsUnknown, or a catalog that
 // predates the record) is refused whatever it reads. The same check
-// refuses a table that shares rows with a designated one through
-// inheritance (§17), and, on a dialect with inheritance, every
-// undesignated table of a catalog without the inheritance record. A nil
-// catalog skips the check.
+// refuses a table that shares rows with a designated one (§17:
+// inheritance, partitions, MERGE tables; §11.28: virtual tables), a name
+// the snapshot does not hold (§20), and every undesignated table of a
+// catalog whose relations record is missing or of a lower version than
+// the dialect's (dialect.RelationsVersion). A write that a constraint
+// with ON CONFLICT REPLACE can turn into a deletion is SQLETCH125
+// (§11.29). A nil catalog skips these checks.
 func EnforceWithCatalog(profile dialect.LexerProfile, fe dialect.Frontend, pols []Policy, q *template.QueryTemplate,
 	tree dialect.Tree, maxR ast.Rendering, cat *cache.Catalog) []diagnostics.Diagnostic {
 
@@ -682,8 +687,9 @@ func viewReadFor(p *Policy, may func(string) string, relationsVersion, readsVers
 	}
 	rel.read()
 	cat := rel.cat
-	// On a dialect with inheritance, a catalog without the record says
-	// nothing about it: every table may share rows with a designated one.
+	// A catalog without the dialect's current relations record does not
+	// say which tables share rows: every one may share them with a
+	// designated one.
 	unrecorded := cat.Inheritance < relationsVersion
 	// Inheritance (design 14 §17): a child's rows are also the rows of
 	// every relation it inherits from, so two relations return common

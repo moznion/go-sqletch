@@ -1,11 +1,11 @@
 // Package nullability decides, per result column, whether the
-// generated Go field must be a pointer — under the spec's
+// generated Go field must be an optional.Option — under the spec's
 // per-shape-sound discipline: narrowing uses only the skeleton;
 // guarded fragments NEVER narrow. See docs/design/05-nullability.md.
 //
 // Correctness invariant: if Analyze reports a column non-nullable, no
 // reachable shape can return NULL there. False positives (nullable
-// verdicts for always-present values) cost a pointer, never a panic.
+// verdicts for always-present values) cost an Option, never a panic.
 package nullability
 
 import (
@@ -59,9 +59,9 @@ var strictAggs = map[string]bool{
 //     never null-extend a skeleton column. Reasoning "guarded INNER
 //     join implies its FK is non-null" would be per-shape UNSOUND
 //     (review counterexample F1b) — do not add it.
-//   - No WHERE-based narrowing at all in v0.1, not even from skeleton
-//     predicates (kept conservative; guarded-predicate narrowing is
-//     never sound, F1a).
+//   - A guarded predicate never narrows (F1a). The only WHERE-based
+//     narrowing is a skeleton `col IS NOT NULL` conjunct (design 05
+//     §3a).
 //   - Skeleton outer joins null-extend their side (RelRef.NullableSide,
 //     computed by the frontend for LEFT/RIGHT/FULL).
 //   - SrcRel provenance is trusted only when the source relation is
@@ -742,12 +742,12 @@ func srcVerdict(col dialect.ColumnDesc, cat *cache.Catalog,
 // bodies, set-operation branches, and subqueries inside expressions — so
 // a view is caught wherever it can contribute an attributed column.
 //
-// The hazard: engines attribute a view's result columns THROUGH to the
-// view's base tables (SQLite via sqlite3_column_origin_name; PostgreSQL
-// and MySQL resolve view columns to their base relation OID/org_table),
-// so a base table appearing directly in FROM can vouch for a column that
-// actually flows through the view's invisible, possibly null-extending
-// body. All three snapshots now mark views (cache.Table.IsView): the
+// The hazard: SQLite attributes a view's result columns THROUGH to the
+// view's base tables (sqlite3_column_origin_name), so a base table
+// appearing directly in FROM can vouch for a column that actually flows
+// through the view's invisible, possibly null-extending body. PostgreSQL
+// and MySQL report the view itself; the switch applies to them all the
+// same. All three snapshots mark views (cache.Table.IsView): the
 // SQLite oracle, the PostgreSQL snapshot (relkind v/m), and the MySQL
 // snapshot (information_schema.tables.table_type = 'VIEW'). A base table
 // present in FROM alongside a view that exposes it is exactly the

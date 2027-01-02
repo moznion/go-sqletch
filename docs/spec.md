@@ -991,12 +991,12 @@ const (
 )
 
 type SearchUsersParams struct {
-    OrganizationID optional.Option[int64]  // None = omit the join
-    Status         optional.Option[string] // None = omit the predicate
-    EmailPrefix    optional.Option[string]
-    CreatedAfter   optional.Option[time.Time]
-    Sort           SearchUsersSort         // zero value = @default
-    Limit          int64                   // LIMIT params describe as int8
+    OrganizationID sqletch.Omittable[int64]  // zero value = omit the join
+    Status         sqletch.Omittable[string] // zero value = omit the predicate
+    EmailPrefix    sqletch.Omittable[string]
+    CreatedAfter   sqletch.Omittable[time.Time]
+    Sort           SearchUsersSort           // zero value = @default
+    Limit          int64                     // LIMIT params describe as int8
 }
 
 type SearchUsersRow struct {
@@ -1009,7 +1009,7 @@ type SearchUsersRow struct {
 func (q *Queries) SearchUsers(ctx context.Context, arg SearchUsersParams) ([]SearchUsersRow, error)
 ```
 
-Call site (`optional` is `github.com/moznion/go-optional`):
+Call site (`sqletch` is `github.com/moznion/go-sqletch`):
 
 ``` go
 rows, err := q.SearchUsers(ctx, gen.SearchUsersParams{
@@ -1238,7 +1238,7 @@ annotation.
 policies:
   - name: tenant_scope
     tables: [orders, order_items, invoices]
-    predicate: "{} .tenant_id = :tenant_id"
+    predicate: "{}.tenant_id = :tenant_id"
     param:
       name: tenant_id
       type: bigint            # Tier 2 dialects require it; Tier 1 asserts it
@@ -1449,8 +1449,8 @@ An opt-out naming an unknown policy, or one that does not apply to the
 query, is `SQLETCH126` (a policy applies to a query that reads a view
 over one of its tables) — renaming a policy can never silently disarm
 its opt-outs. `sqletch explain` reports per-query policy coverage
-(woven / opted out with reason), machine-readably under
-`--format json`.
+(woven / opted out with reason) from the JSON data that `generate`
+writes per query under `.sqletch/explain/`.
 
 ## Mandatory acknowledgment
 
@@ -1643,7 +1643,7 @@ zero without changing the verification model.
 
 Per query, emit:
 
--   one params struct (optional params as `optional.Option[T]` fields,
+-   one params struct (optional params as `sqletch.Omittable[T]` fields,
     `@choose` params as generated enum types, `@filter-tree` params as
     typed tree values with per-predicate constructors),
 -   one row struct,
@@ -2025,11 +2025,16 @@ template annotations, not configuration.
 ``` text
 cmd/sqletch/
 internal/
+    cli/           # generate/check/explain pipeline, offline checker
+    config/        # sqletch.yaml + target resolution
+    pathpat/       # query-file patterns (`**`, captures)
     template/      # template scanner + per-dialect lexer profiles
     gosrc/         # //sqletch:query const extraction from .go inputs
     ast/           # shared view over dialect ASTs + source maps
     rules/         # structural rules R1–R9, guard/scope/case analysis
-    shape/         # shape keys, enumeration, hashing
+    policy/        # cross-query policy weaving + enforcement
+    lint/          # opt-in performance lints
+    shape/         # shape keys, enumeration
     nullability/   # skeleton-based catalog-constraint propagation
     codegen/       # Go code generation (dialect-parameterized)
     diagnostics/
@@ -2039,12 +2044,13 @@ internal/
         sqlite/    # rqlite/sql frontend + prepare/decltype oracle
     devdb/         # ephemeral dev-database lifecycle per dialect
     cache/         # committed oracle results + catalog snapshots
+    corpus/        # recorded oracle results, replayed in tests
+    e2e/           # real-database test suites
     lsp/           # language server (stdlib only; offline checker seam)
 runtime/           # small public package imported by generated code
 editors/           # TextMate injection grammar + VS Code extension,
                    #   tree-sitter grammar
 examples/
-testdata/          # shared dialect conformance suite
 ```
 
 ------------------------------------------------------------------------

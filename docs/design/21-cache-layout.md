@@ -42,7 +42,8 @@ Four independent consequences, all of them review damage:
 The count of entries was never the problem. The verified rendering set
 is small and structural (maximal, one per extra `@choose` ordinal, one
 per `@order-by @default`, one per `@in` on expanding dialects, one per
-`@filter-tree`) — `examples/postgres` has 18 entries for 10 queries.
+`@filter-tree`, and the interactions of design 02 §1) —
+`examples/postgres` has 15 entries for 10 queries.
 The problem is that every one of them is anonymous and re-keyed on
 every edit.
 
@@ -192,8 +193,9 @@ Rules, mirroring `removeStaleGenerated`:
   followed.
 - Directories that become empty under `oracle/` are removed, so a
   renamed target or query leaves no husk.
-- A cache directory outside the project is not swept at all; it
-  reports `SQLETCH306` as a warning, the same refusal
+- A cache directory outside the project is not swept at all, and an
+  absolute `cache.path` counts as outside even when it names a place in
+  the project; it reports `SQLETCH306` as a warning, the same refusal
   `removeStaleGenerated` gives an out-of-project output directory.
 
 `env.json` is unconditionally live: it may have been written by an

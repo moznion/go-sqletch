@@ -31,8 +31,8 @@ func AcquireMySQLDSN(ctx context.Context, cfg Config) (string, func(), error) {
 // AcquireMySQL connects to (or starts) the MySQL dev database, verifies
 // the version pin, and applies the schema. DSNs use the go-sql-driver
 // format (user:pass@tcp(host:port)/dbname). The database is disposable
-// by contract: when SchemaSQL is non-empty, every table in the target
-// database is dropped before the schema is applied.
+// by contract: when SchemaSQL is non-empty, every table and view in the
+// target database is dropped before the schema is applied.
 func AcquireMySQL(ctx context.Context, cfg Config) (*gomysqlclient.Conn, func(), error) {
 	conn, _, cleanup, err := acquireMySQL(ctx, cfg)
 	return conn, cleanup, err

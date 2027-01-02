@@ -1,6 +1,6 @@
 # sqletch Design — 00: Overview
 
-Status: draft for v0.1 implementation
+Status: implemented
 Companion to: `../spec.md` (the concept/spec document; this
 series is the implementation design). Where the two disagree,
 `../spec.md` wins and this series must be updated.
@@ -19,66 +19,113 @@ series is the implementation design). Where the two disagree,
 | 07-cli-config | P7: CLI, configuration, diagnostics output | v0.1 |
 | 08-later-phases | P8+: v0.2–v0.4 implementation deltas | v0.2+ |
 
+The documents after 08 each cover one later subject:
+
+| Doc | Subject |
+|-----|---------|
+| 09-embedded-oracle | PostgreSQL as WASM for the oracle (not shipped) |
+| 10-lsp | language server |
+| 11-editor-grammars | TextMate and tree-sitter grammars |
+| 12-v1 | v1.0 stability audit |
+| 13-go-source-input | templates in `//sqletch:query` consts |
+| 14-policy-weaving | cross-query policies |
+| 15-native-inference-oracle | MySQL oracle without a server |
+| 16-http-scoped-executors | executors scoped by an HTTP request (proposed, not implemented) |
+| 17-go-optional-adoption | `Option[T]` in generated code |
+| 18-runtime-metrics | runtime observation and metrics |
+| 19-multi-target-output | several output packages per config |
+| 20-nullable-value-params | parameters that can be SQL NULL |
+| 21-cache-layout | paths and pruning of the committed cache |
+| 22-runtime-explain | `Explain<Query>` methods |
+| 23-query-timeout | `-- @timeout` |
+| 24-performance-lints | opt-in lints |
+| 25-nullable-directive | `-- @nullable` |
+| 26-postgres-enum-types | enums as Go types |
+| 27-typed-order-by-chains | typed `@order-by` key chains |
+
 Phases P1–P7 are ordered by dependency and each ends in a testable,
 mergeable state. P1–P3 run without any database; P4 introduces the
-oracle; P5–P7 complete the v0.1 pipeline.
+oracle; P5–P7 complete the pipeline.
 
 ## Toolchain and dependencies
 
-- Go ≥ 1.24, module `github.com/moznion/go-sqletch`.
+- Go ≥ 1.27.3, module `github.com/moznion/go-sqletch`.
 - `github.com/pganalyze/pg_query_go/v6` — PostgreSQL parser (parse +
   scan/lexer APIs). Used by the postgres dialect driver only.
 - `github.com/jackc/pgx/v5` — PostgreSQL protocol (Prepare/Describe
   gives `StatementDescription{ParamOIDs, Fields}`), and the driver
-  interface generated code binds against.
+  interface generated PostgreSQL code binds against.
+- `github.com/pingcap/tidb/pkg/parser` — MySQL parser;
+  `github.com/go-mysql-org/go-mysql` — the MySQL oracle's connection;
+  `github.com/go-sql-driver/mysql` — reading MySQL DSNs.
+- `github.com/rqlite/sql` — SQLite parser;
+  `github.com/ncruces/go-sqlite3` — SQLite in the sqletch process, run
+  as WASM by `github.com/tetratelabs/wazero`.
 - `github.com/testcontainers/testcontainers-go` — auto-managed dev DB
   (only when no DSN is configured).
 - `github.com/spf13/cobra` — CLI subcommands.
-- `gopkg.in/yaml.v3` — configuration.
-- No ORM, no code-generation frameworks; generated Go is produced with
-  `text/template` + `go/format`.
+- `github.com/goccy/go-yaml` — configuration.
+- `github.com/moznion/go-optional` — `Option[T]`, SQL NULL in
+  generated code.
+- No ORM, no code-generation frameworks; generated Go is written
+  as text and formatted with `go/format`.
 
 ## Repository layout (implementation view)
 
 ```
 cmd/sqletch/            main; wires cobra commands to internal/cli
 internal/
-    cli/                command implementations (generate/check/explain)
-    config/             sqletch.yaml schema, loading, validation
+    cli/                command implementations (generate/check/explain/…)
+    config/             sqletch.yaml schema, loading, validation, targets
+    pathpat/            query-file patterns (`**`, captures)
+    gosrc/              template text from `//sqletch:query` consts
     template/           P1: scanner, construct grammar, fragment model
     ast/                P2: rendering, source maps, dialect-AST view
     rules/              P3: R1–R9 checks (R1 lives here but runs in P2's
                         pipeline position; see 02/03)
-    shape/              shape keys, guard bit allocation, enumeration
-    dialect/            driver interface (LexerProfile, Frontend, Oracle,
-                        Placeholder, TypeMap, Binding)
+    policy/             cross-query policies: weaving and enforcement
+    lint/               opt-in performance lints
+    shape/              shape keys, enumeration
+    dialect/            driver interfaces (LexerProfile, Frontend, Oracle,
+                        TypeMap) and optional per-dialect ones
         postgres/       pg_query frontend + pgx Describe oracle
+        mysql/          TiDB parser frontend + prepare oracle, native oracle
+        sqlite/         rqlite/sql frontend + in-process oracle
     devdb/              dev-DB lifecycle (DSN passthrough / container)
     cache/              committed oracle+catalog cache
     nullability/        P5: skeleton-based propagation
     codegen/            P6: Go emission
     diagnostics/        Diagnostic type, codes, rendering
+    lsp/                language server
+    corpus/             recorded oracle results, replayed in tests
+    e2e/                real-database test suites
 runtime/                public package imported by generated code
-examples/               end-to-end sample project (also used in CI)
-testdata/               conformance corpus shared across phases
+editors/                TextMate and tree-sitter grammars
+examples/               one sample project per dialect (also used in CI)
 docs/design/            this series
 ```
 
 Package dependency direction (arrows = imports):
 
 ```
-cli → config, template, ast, rules, cache, devdb, nullability,
-      codegen, dialect/postgres
-codegen → shape, diagnostics, dialect (interfaces only)
-rules → ast, template, shape, diagnostics, cache (catalog model)
-ast → template, dialect (interfaces), diagnostics
-template → dialect (LexerProfile interface only), diagnostics
-runtime → (stdlib only; driver interfaces via type parameters /
-           small local interfaces — see 06)
+cli → config, gosrc, template, ast, rules, policy, lint, shape, cache,
+      devdb, nullability, codegen, lsp, diagnostics, runtime,
+      dialect, dialect/{postgres,mysql,sqlite}
+codegen → shape, template, runtime, diagnostics, dialect (interfaces)
+lint → rules, ast, template, diagnostics, cache, dialect (interfaces)
+rules, policy → ast, template, diagnostics, cache (catalog model),
+                dialect (interfaces)
+nullability → ast, template, cache, dialect (interfaces)
+shape → ast, template
+ast → template, dialect (interfaces)
+template → dialect (interfaces), diagnostics
+gosrc → diagnostics
+dialect → cache (catalog model)
+runtime → (stdlib only; see 06)
 ```
 
-`internal/dialect` defines interfaces; `internal/dialect/postgres` is
-the only implementation in v0.1. Nothing outside `dialect/postgres`
+`internal/dialect` defines interfaces; `postgres`, `mysql` and `sqlite`
+below it implement them. Nothing outside `dialect/postgres`
 may import pg_query or pgx directly (enforced by a depguard lint rule),
 except `internal/devdb`, which opens the dev-database connection it
 hands to that driver, tests, which use pgx as an independent client,
@@ -94,7 +141,7 @@ Defined in `internal/template` and `internal/shape`; used everywhere.
 // package can attach spans to diagnostics without import cycles.)
 type Span struct{ File string; Start, End int }
 
-type Annotation int // One, Many, Exec, ExecRows
+type Annotation int // One, MaybeOne, Many, Exec, ExecRows
 
 type QueryFile struct {
     Path    string
@@ -105,20 +152,24 @@ type QueryTemplate struct {
     Name       string
     Annotation Annotation
     Items      []Item            // document order
+    ParamOrder []string          // first-appearance order
     Params     map[string]*Param // by template name (snake_case)
+    GuardAtoms []GuardAtom       // GuardAtoms[i] has bit i
+    // … directives, INSERT guards, weave offsets
 }
 
-// Item is a sum type: *Skeleton | *IfPresent | *Choose
+// Item is a sum type: *Skeleton | *IfPresent (also @when) | *Choose |
+// *OrderBy | *InExpr | *FilterTree
 type Skeleton struct {
     Text string // verbatim bytes, params still :name
     Span Span
 }
 
 type IfPresent struct {
-    Guards []GuardAtom // v0.1: presence atoms only
+    Guards []GuardAtom
     Sep    Sep         // lifted separator: SepNone|SepAnd|SepComma
     Body   string      // verbatim bytes, separator removed
-    Slot   Slot        // filled in P2: SlotWhereConjunct|SlotJoinItem|…
+    Slot   Slot        // from the clause position: SlotWhereConjunct|…
     Span   Span
 }
 
@@ -126,50 +177,58 @@ type Choose struct {
     Param   string
     Cases   []ChooseCase // declaration order
     Default *ChooseCase  // nil = required parameter
-    Slot    Slot         // v0.1: SlotOrderBy only
+    Slot    Slot         // SlotOrderBy|SlotGroupBy|SlotProjExpr
     Span    Span
 }
 
 type ChooseCase struct{ Name, Body string; Span Span }
 
-// GuardAtom: v0.1 has only presence atoms; the type is future-proofed
-// for @when value atoms (08-later-phases).
+// GuardAtom is a presence atom (@if-present, Op == "") or a value atom
+// (@when, Op "=" or "!=").
 type GuardAtom struct {
     Param string
-    // Value/Op empty in v0.1
+    Op    string
+    Value string // the literal, unquoted
+    Kind  ValueKind
 }
 
 type Param struct {
-    Name     string
-    Optional bool   // per R9 classification (P3)
-    GuardBit int    // -1 unless this param is a guard
-    GoName   string // PascalCase (P6)
+    Name        string
+    Occurrences []Occurrence // every :name bind
+    Optional    bool         // per R9 classification (P3)
+    GuardBit    int          // -1 unless this param is a guard
 }
 ```
 
 ```go
 // internal/shape
-type ShapeKey struct {
-    Guards  uint64  // bit i = guard with GuardBit i active
-    Choices []uint8 // one ordinal per Choose, document order
+type Key struct {
+    Guards  uint64    // bit i = guard with GuardBit i active
+    Choices []uint8   // one ordinal per Choose, document order
+    Orders  [][]uint8 // one key sequence per OrderBy
+    Ins     []uint8   // one arity per InExpr (not on PostgreSQL)
 }
-// Canonical encoding (for cache keys and debugging):
-// "g=<hex>;c=<n0>,<n1>,..." — stable, human-readable.
+// Canonical encoding (for logs and debugging):
+// "g=<hex>[;c=<n0>,<n1>,...][;o=...][;n=...]" — stable,
+// human-readable. runtime.ShapeKey adds ";t=" for a filter tree.
 ```
 
 Hard limit: ≤ 64 guard atoms per query (`Guards uint64`). Exceeding it
 is compile error `SQLETCH010` (nobody sane has 65 independent optional
 fragments in one query; revisit if proven wrong).
 
-## Pipeline (v0.1)
+## Pipeline
 
 ```
 config load
-  → for each query file: P1 scan → QueryTemplate
-  → P2 render maximal + per-case renderings; parse via frontend;
-       build source maps; R1 slot/node-completeness checks
+  → for each query file: P1 scan → QueryTemplate (slots, R5)
+  → P3 catalog-free rules (R6, R7, R9)
+  → policy weaving (14)
+  → P2 render the verified set; parse via frontend;
+       build source maps; R1 node-completeness checks
   → P4 oracle: catalog snapshot + Describe per rendering (cache-aware)
-  → P3 rules: catalog-free (R5,R6,R7,R9) then catalog-dependent (R2,R3,R8)
+  → P3 catalog-dependent rules (R2, R3), policy enforcement,
+       type agreement (P1)
   → P5 nullability
   → P6 codegen → gofmt → write
 ```
@@ -180,7 +239,9 @@ they are "phase 3" deliverables. The `rules` package exposes two entry
 points, `CheckLexical(...)` and `CheckResolved(...)`, so the pipeline
 ordering is explicit in code.
 
-`check` runs the same pipeline minus codegen. Offline operation: if
+`check` runs the same pipeline without writing generated code: it
+compares what codegen produces with the files on disk (07 §2.1), and
+still writes cache misses. Offline operation: if
 every oracle lookup hits the cache, P4 never opens a connection.
 
 ## Cross-cutting conventions
@@ -197,31 +258,18 @@ errors for environmental failures (I/O, connection).
 **Determinism.** Byte-identical inputs must produce byte-identical
 outputs everywhere: renderings, cache files (canonical JSON: sorted
 keys, no timestamps), generated Go (stable iteration order — never
-range over maps without sorting), composed SQL. CI has a
-double-generate test (`generate` twice, diff must be empty).
+range over maps without sorting), composed SQL. The CLI E2E test
+runs `generate` twice and compares the output.
 
 **Premises P1/P2 ownership.** P2 (verbatim fragments + fixed
 connective vocabulary) is implemented once in `internal/ast/render.go`
-and mirrored in `runtime/compose.go`; a shared conformance test
-(`testdata/compose`) asserts the two produce identical bytes for
+and mirrored in `runtime/runtime.go`; `TestComposeConformance`
+(`internal/codegen`) asserts the two produce identical bytes for
 identical shape selections — "what is verified is byte-wise what is
 composed" is enforced by test, not by convention. P1 (pinned parameter
 types) is owned by codegen + runtime binding (06).
 
-**Testing.** Each phase doc defines acceptance criteria. Shared
-corpus: `testdata/` holds template files with expected outcomes
-(`*.sql` + `*.golden.json` for scanner output, `*.golden.sql` for
-renderings, `*.diag` for expected diagnostics). The property test
-(enumerate shapes → PREPARE + EXPLAIN each) lands in P4 and grows with
-every construct.
-
-## v0.1 scope guard
-
-In scope: PostgreSQL only; `@if-present` on WHERE conjuncts and
-INNER/LEFT filter-only join items; `@choose`/`@default` on statement
-ORDER BY; annotations `:one/:many/:exec/:execrows`; oracle cache;
-`generate`, `check` (with `--exhaustive`), `explain` (basic listing).
-
-Explicitly out (deferred to 08-later-phases): SET/INSERT slots,
-`@choose` projection/GROUP BY, `@when`, `@filter-tree`, `@order-by`,
-`@in`, `fmt`, static expansion, Tier 2 dialects, embedded oracle, LSP.
+**Testing.** Each phase doc defines acceptance criteria;
+`../development/testing.md` is the policy. Templates and expected
+outcomes stand in the test files. The property test (enumerate shapes →
+PREPARE + EXPLAIN each) grows with every construct.

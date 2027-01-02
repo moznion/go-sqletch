@@ -1,9 +1,10 @@
 # sqletch Design — 02: Renderings, Frontend, Source Maps, R1 (Phase P2)
 
-Deliverable: `internal/ast` + `internal/dialect/postgres` (frontend
-half) — build the maximal and per-case renderings, parse them with
-pg_query, tie fragments to AST nodes via source maps, and enforce R1
-(slot legality + node completeness). Still no database.
+Deliverable: `internal/ast` + the frontend half of each
+`internal/dialect/<dialect>` — build the verified renderings, parse
+them with the dialect's parser (pg_query on PostgreSQL), tie fragments
+to AST nodes via source maps, and enforce R1 (slot legality + node
+completeness). Still no database.
 
 Prerequisites: P1 (`QueryTemplate`).
 
@@ -12,29 +13,44 @@ Prerequisites: P1 (`QueryTemplate`).
 ```go
 // internal/ast
 type Rendering struct {
-    Kind      RenderKind // Maximal | ChooseCase{blockIdx, caseIdx}
-    SQL       string     // placeholders already $n
-    ParamsSeq []string   // template param name per placeholder index
+    Kind      RenderKind  // Maximal | Case | OrderDefault | InEmpty |
+                          // TreeEmpty | Interaction
+    Shape     string      // name within the query (21 §3)
+    SQL       string      // placeholders already written
+    ParamsSeq []string    // template param name per placeholder
+    Frags     []FragRange // where each construct landed in SQL
     Map       SourceMap
+    // … block indexes, About
 }
 ```
 
-`Render(t *QueryTemplate, sel CaseSelection) Rendering` walks
-`t.Items` in order and emits:
+`Renderings(profile, q)` builds the verified set, and `RenderShape` any
+single shape. Both walk `q.Items` in order and emit:
 
 - Skeleton chunks: verbatim.
-- `@if-present` (all active in every rendering — maximal inclusion):
+- `@if-present` and `@when` (all active, except in an interaction
+  below — maximal inclusion):
   - `SlotWhereConjunct`: `AND (` + body + `)` — the composer-owned
     separator and **mandatory parentheses** (spec P2). The same
     wrapping is used at runtime; the shared conformance test (see 00)
     pins this.
+  - `SlotSetItem`, `SlotInsertColumn`, `SlotInsertValue`: `, ` + body.
   - `SlotJoinItem`: body verbatim (no separator, no parens).
 - `@choose`: the selected case's body (maximal = case 0; `@default`
   counts as the last selectable case). Non-selected cases contribute
   nothing.
-- Fragments joined by single `\n` (P2: line-comment safety).
-- `:name` → `$n`: numbered in first-occurrence order *within this
-  rendering*; `ParamsSeq[n-1]` records the name. The rewrite happens
+- `@order-by`: `ORDER BY ` and the keys joined by `, ` (maximal = every
+  key), or the `@default` body.
+- `@in`: `= ANY($n)` on PostgreSQL; `IN (?)` or the dialect's empty form
+  on MySQL and SQLite.
+- `@filter-tree`: every predicate in parentheses, joined by ` AND `, the
+  whole in parentheses; or `TRUE` for the empty tree.
+- A single `\n` in front of an optional fragment, a `@choose` and an
+  `@order-by` (P2: line-comment safety).
+- `:name` → `$n` on PostgreSQL, numbered in first-occurrence order
+  *within this rendering* (`ParamsSeq[n-1]` records the name), and `?`
+  per occurrence on MySQL and SQLite (one `ParamsSeq` entry each).
+  The rewrite happens
   token-wise using the lexer profile (never regex), so params inside
   strings/comments are untouched. Each `@predicate` of a `@filter-tree`
   numbers its parameters anew, also those that an earlier predicate has:
@@ -42,14 +58,13 @@ type Rendering struct {
   PostgreSQL types each placeholder by itself. `SQLETCH211` then reports
   two predicates that give one parameter two types.
 
-The set of renderings for v0.1: 1 maximal + (cases−1) per `@choose`
+The set of renderings: 1 maximal + (cases−1) per `@choose`
 block (each non-first case substituted into the otherwise-maximal
-query). `@default` is one of the cases (spec: verified like any case).
-Later phases extend the set: one `@order-by` `@default` substitution
-per block, one arity-0 form per `@in` (expanding dialects,
-`RenderInEmpty`), and one empty form per `@filter-tree`
+query; `@default` is one of the cases, spec: verified like any case) +
+one `@order-by` `@default` substitution per block, one arity-0 form per
+`@in` (expanding dialects, `RenderInEmpty`), and one empty form per `@filter-tree`
 (`RenderTreeEmpty`: the tree slot emits the literal `TRUE`, exactly
-what the runtime composes for a nil/`Unscoped` tree — verified so the
+what the runtime composes for a zero/`Unscoped` tree — verified so the
 fallback is never unchecked, and the R1 conjunct-membership test runs
 on it).
 
@@ -77,8 +92,8 @@ A query without a shared parameter and with at most one block has no
 interactions. Selections are compared before rendering, so a shape is
 never rendered twice.
 
-Renderings are deterministic; `Rendering.SQL` for the maximal query is
-also the input to the oracle cache key (04).
+Renderings are deterministic; the `SQL` of each rendering is part of
+the key of its oracle cache entry (04).
 
 ## 2. Source map
 
@@ -112,6 +127,10 @@ type Frontend interface {
     ProbeExpr(expr string) error         // parses as ONE a_expr?
     ProbeJoinItem(item string) error     // parses as ONE join item?
     ProbeOrderBy(clause string) error    // parses as ORDER BY clause?
+    ProbeOrderByKey(expr string) error   // parses as ONE sort key?
+    ProbeGroupBy(clause string) error    // parses as GROUP BY clause?
+    ProbeSetItem(item string) error      // parses as ONE assignment?
+    ProbeInsertValue(expr string) error  // parses as ONE VALUES item?
 }
 ```
 
@@ -121,18 +140,24 @@ not a full AST abstraction:
 
 ```go
 type Tree interface {
-    Relations() []RelRef      // FROM items: alias, table name, join
-                              // type, location, nullable-side flag
-    ColumnRefs() []ColRef     // every ColumnRef: fields, location
-    TargetList() []TargetItem // projection: name/star/location
-    OrderByLocs() []int       // statement-level ORDER BY item locations
+    StmtCount() int
+    Kind() StmtKind            // SELECT/INSERT/UPDATE/DELETE, or other
+                               // (rejected)
+    Relations() []RelRef       // FROM items: alias, table name, join
+                               // type, location, nullable-side flag
+    ColumnRefs() []ColRef      // every ColumnRef: fields, location
+    TargetItems() []TargetItem // projection: name/star/location
+    TopConjunctLocs() []int    // WHERE conjunct locations
+    HavingConjunctLocs() []int
+    OrderByLocs() []int        // statement-level ORDER BY item locations
     HasDistinctOn() bool
-    HasLockingClause() bool   // FOR UPDATE/SHARE (planner-check, P3)
-    Utility() bool            // non-DML (rejected)
+    HasLockingClause() bool    // FOR UPDATE/SHARE (planner-check, P3)
+    SetOpBranches() []Tree
+    // … what nullability, policies and lints read
 }
 ```
 
-Deliberately narrow: P3 consumes exactly this; extending the facade is
+Deliberately narrow: it holds only what a check reads; extending it is
 a compile-visible act, keeping the "nothing outside dialect/postgres
 imports pg_query" rule honest.
 
@@ -202,18 +227,18 @@ clause context against the parsed maximal tree:
   `RelRef` of join type INNER or LEFT (`SQLETCH101` for RIGHT/FULL —
   R2's join-type restriction is enforced here where join type is
   visible).
-- `SlotOrderBy` (`@choose`): each case rendering's ORDER BY item
+- `SlotOrderBy` (`@choose`, `@order-by`): each case rendering's ORDER BY item
   locations must all lie within the case body's rendered range, and
   the maximal tree without the clause parses when `@default` is empty
   (that rendering exists iff an empty default is declared: render it
-  and parse — this *is* the omission-validity check for v0.1).
+  and parse — this *is* the omission-validity check).
 
 **Node completeness** (fragment = one complete AST node) by probing:
 
-- WHERE conjunct: `ProbeExpr(body)` parses
-  `SELECT WHERE (<body>)` — wait, concretely: `SELECT 1 WHERE (<body>)`
-  must parse AND the parenthesized qual must be the entire WHERE qual
-  (single node). Combined with mandatory parens at composition, a
+- WHERE or HAVING conjunct: `ProbeExpr(body)` parses
+  `SELECT 1 WHERE (<body>)`. It must parse AND the parenthesized qual
+  must be the entire WHERE qual (single node).
+  Combined with mandatory parens at composition, a
   probe-passing body is one node in every context. Failure:
   `SQLETCH102` ("fragment must be a single predicate; got trailing
   tokens / multiple clauses").
@@ -226,7 +251,9 @@ clause context against the parsed maximal tree:
   ON …`), which the shape without `z` has no join for.
 - `@choose` ORDER BY case: `ProbeOrderBy` parses
   `SELECT 1 <case-body>` requiring the body to contribute only an
-  ORDER BY clause. `SQLETCH102`.
+  ORDER BY clause. `SQLETCH102`. A GROUP BY case, an `@order-by` key, a
+  `SET` item and a `VALUES` item have probes of their own; a projection
+  case and a `@predicate` use `ProbeExpr`.
 
 Probes use placeholder-rewritten bodies (params → `$n`) so `:name`
 never reaches pg_query. Probe parse errors are mapped through the
@@ -250,8 +277,8 @@ statement or as >1 statement: `SQLETCH103`.
 
 ## 6. Testing & acceptance criteria
 
-- Golden renderings: `testdata/render/*.sql` → `*.maximal.golden.sql`
-  + `*.case-N.golden.sql`. Byte-exact.
+- Rendering tests (`internal/ast/render_test.go`) compare the SQL text
+  byte for byte.
 - Source-map tests: for a corpus of (rendered offset → expected
   template offset) probes, including offsets inside synthesized text.
 - R1 tests: every Rejected Example lands its documented code; a
@@ -259,5 +286,4 @@ statement or as >1 statement: `SQLETCH103`.
   (node-completeness); RIGHT JOIN fragment triggers `SQLETCH101`.
 - Multibyte template test (Japanese comments in SQL) for position math.
 - Acceptance: Use Case 1 produces 4 byte-stable renderings; all parse;
-  R1 passes; the shared compose-conformance fixture (00) is seeded
-  with these renderings.
+  R1 passes.

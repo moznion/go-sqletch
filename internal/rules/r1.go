@@ -1,8 +1,8 @@
 // Package rules implements the structural rule checks R1–R9.
-// This file is R1 (slot legality + node completeness), which runs in
-// phase P2's pipeline position; catalog-free and catalog-dependent
-// rule passes (R2–R9) arrive in P3. See docs/design/02-rendering.md §4
-// and 03-structural-rules.md.
+// This file is R1 (node completeness), which runs on the renderings;
+// lexical.go holds the catalog-free rules and resolved.go the
+// catalog-dependent ones. See docs/design/02-rendering.md §4 and
+// 03-structural-rules.md.
 package rules
 
 import (

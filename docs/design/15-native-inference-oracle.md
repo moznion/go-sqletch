@@ -1,14 +1,10 @@
 # sqletch Design — 15: Native-inference oracle backend
 
-**Status: ACCEPTED — in implementation (phase 1 started
-2026-08-02).** This document expands the recorded notes (spec
-§"Oracle backends" stage 3; spec "Future Roadmap";
-`08-later-phases.md` §"Beyond 1.0") into a design. The decisions
-D1–D8 (§6) were settled with the user on 2026-08-02, each on the
-recommended option; the settled outcome is recorded inline per item.
-Reflection into `docs/spec.md` happens with the phase that ships the
-first user-visible surface (the D1 config key, phase 2) — phase 1 is
-test infrastructure only and changes no observable behavior.
+**Status: ACCEPTED, phases 1–4 implemented (§11).** This document
+expands the recorded notes (spec §"Oracle backends" stage 3; spec
+"Future Roadmap"; `08-later-phases.md` §"Beyond 1.0") into a design. The
+decisions D1–D8 (§6) were settled with the user on 2026-08-02, each on
+the recommended option; the settled outcome is recorded inline per item.
 
 The native-inference backend is a self-implemented `dialect.Oracle`
 (à la sqlc): `Describe` answered by sqletch's own resolution and
@@ -48,7 +44,7 @@ database is the type checker" outright.
    inference. The pipeline likewise already has a discipline for
    result columns the oracle cannot type — `-- @column` hints behind
    `driver.columnHintsRequired`, built for SQLite decltype gaps
-   (`internal/cli/driver.go:37`). The native backend composes existing
+   (`internal/cli/driver.go`). The native backend composes existing
    mechanisms; it does not invent new annotation machinery.
 
 4. **CI and contributor friction.** The devdb E2E suite keeps its real
@@ -93,8 +89,8 @@ output names) buy their small scope with this rule.
 ## 3. Position in the architecture
 
 The backend implements `dialect.Oracle`
-(`internal/dialect/oracle.go:63`) and is constructed by
-`driver.acquire` (`internal/cli/driver.go:38`) — the seam doc 04 §1
+(`internal/dialect/oracle.go`) and is constructed by
+`driver.acquire` (`internal/cli/driver.go`) — the seam doc 04 §1
 reserved for exactly this ("Backend selection is config, not code").
 Nothing above the interface changes:
 
@@ -104,9 +100,9 @@ Nothing above the interface changes:
   and the runtime are all consumers of `Desc` and `cache.Catalog` and
   cannot tell backends apart.
 - The cache neither records nor keys on the backend. `Fingerprint`
-  stays `sha256(dialect ‖ server_version ‖ schema inputs)` and
-  `queryHash` stays `sha256(fp ‖ rendered SQL)`
-  (`internal/cache/store.go:35`, `:75`). **The backend must not enter
+  stays `sha256(dialect ‖ server_version ‖ schema inputs)`
+  (`internal/cache/store.go`), and an entry is keyed by that fingerprint
+  and the rendered SQL (doc 21 §3.1). **The backend must not enter
   the fingerprint** — the whole point is that a native-warmed cache
   and a server-warmed cache are interchangeable.
 
@@ -181,7 +177,7 @@ entirely.
 
 ### 5.1 Catalog builder (`internal/dialect/mysql`, native half)
 
-Parses the ordered schema inputs (`cfg.Schema` globs — see D6 for why
+Parses the ordered schema inputs (`schema.files` — see D6 for why
 `schema_setup_cmd` is out) with the TiDB parser, which handles DDL
 with the same `test_driver` import the frontend already carries.
 v1 subset:
@@ -192,8 +188,9 @@ v1 subset:
   `DEFAULT`, `AUTO_INCREMENT` (→ `HasDefault`, matching the
   `snapshotQuery` predicate), `PRIMARY KEY` (columns become
   `NotNull`, as MySQL does implicitly).
-- `DROP TABLE IF EXISTS`, `SET`, and other statements with no catalog
-  effect in a fresh schema: ignored.
+- `DROP TABLE`: removes the table from the catalog. Without `IF EXISTS`
+  the table must have been created before.
+- `SET`: no effect on the catalog.
 - Comments are read as the pinned server reads them, before the parser
   sees the text. `/*! … */` is SQL, and so is `/*!NNNNN … */` from server
   version NNNNN on; with a later version it is a comment, and so is
@@ -214,7 +211,8 @@ v1 subset:
   because its tables are not the ones of the same names in the first.
   `DROP TEMPORARY TABLE IF EXISTS` has no effect, because
   `CREATE TEMPORARY TABLE` is refused.
-- Everything else — `ALTER TABLE`, `CREATE VIEW`, generated columns,
+- Everything else — `ALTER TABLE`, `CREATE INDEX`, `CREATE VIEW`,
+  generated columns,
   spatial columns, triggers, `CREATE TABLE … SELECT`, a table of an engine
   that does not store its own rows (`MERGE`, `FEDERATED`) — is **fail-closed** (D5) with a
   diagnostic naming the statement and the escape hatches.
@@ -237,7 +235,10 @@ Input: rendered SQL (one shape). Steps:
    tables need full inner-scope typing, exactly the machinery v1
    refuses to half-build. (R3's documented skip of unqualified refs in
    subquery scopes is a *rule* relaxation; an oracle cannot relax —
-   it must answer or refuse.)
+   it must answer or refuse.) The one subquery accepted is the arity-0
+   `@in` emission. `WITH`, a named `WINDOW` clause, `NATURAL` and
+   `USING` joins, `SELECT … INTO`, `INSERT … SELECT` and
+   schema-qualified names are refused too.
 3. Expand stars in catalog order, an unqualified one over the relations in
    written order. The parser exchanges the operands of a parenthesized
    `RIGHT JOIN` inside a longer join; the order then comes from a second
@@ -273,7 +274,7 @@ less than under a server, which needs at least a printed notice.
 The conformance/property suite in this repo's CI keeps running against
 real MySQL either way, so the project-level EXPLAIN backstop never
 weakens; the question is only what a *user's* `--exhaustive` claims.
-**DECISION NEEDED** on (a)-with-notice vs (b).
+Settled as (a) with a notice (D2).
 
 ### 5.4 `ServerVersion`
 
@@ -395,6 +396,8 @@ validation error (`SQLETCH301`). Recorded as a decision because it is
 a visible capability cliff between backends, not just a limitation
 note. (No alternative is proposed; executing migration tools against
 a sqletch-embedded fake server is out of the question.)
+`schema_setup_cmd` itself is not implemented (spec, Future Roadmap), so
+the config has no such key to combine yet.
 
 **Settled 2026-08-02: as proposed** — `native` requires `schema:`
 globs; the combination with `schema_setup_cmd` is `SQLETCH301`.
@@ -409,7 +412,7 @@ harness (§7) is where a server *is* present — so whenever it runs,
 hints on expression columns must be ASSERTED against the protocol's
 column metadata, engine-wins, mirroring `SQLETCH213` semantics
 (new code, §8; `writableName`-style rewrite spelling in the hint).
-**DECISION NEEDED** only on surface: does this assert also run during
+The open point was the surface: does this assert also run during
 ordinary server-backed `generate` for users who annotate voluntarily
 (recommended: yes — it is the same check, and it hardens the corpus),
 or only inside the differential job?
@@ -460,7 +463,7 @@ written blind". Three harness modes:
    refusal diagnostics so scope-creep in rejection stays visible.
 
    *Implemented (phase 3) as `TestNativeDifferential`
-   (`internal/dialect/mysql/native_devdb_test.go`): an adversarial
+   (`internal/corpus/nativediff_devdb_test.go`): an adversarial
    every-type schema, agree/both-reject/subset-refusal statement
    sets, catalog byte-identity, direction-aware assertions. Two v1
    subset exclusions were fixed here: ENUM/SET projections are
@@ -479,17 +482,18 @@ written blind". Three harness modes:
    directory under `internal/corpus/testdata/<case>/` holding a
    `corpus.json` manifest (dialect, server_version, ordered schema
    paths — the fingerprint inputs verbatim), the schema files, and a
-   verbatim committed-cache tree (`cache/catalog-<fp>.json`,
-   `cache/oracle/<qh>.json`) so `cache.Store` is the loader and its
-   canonical bytes are the comparison form. `corpus.Load` re-validates
-   store-and-compare, fingerprint recomputability, and canonical
-   form; `corpus.Replay(ctx, case, backend)` reports `Mismatch`es
-   (kind `diff`/`error`, catalog first, entries in path order). The
-   devdb-tagged `TestMySQLCorpusGroundTruth` re-derives every case
-   from real MySQL (verify mode; `SQLETCH_UPDATE_CORPUS=1` rewrites),
-   seeded from the `examples/mysql` committed cache. `Desc`↔entry
-   conversion moved to `dialect.EntryFromDesc`/`DescFromEntry` so the
-   pipeline and the harness share one serialization path.
+   verbatim committed-cache tree (`cache/catalog.json`,
+   `cache/oracle/<target>/<query>/<shape>.json`, doc 21 §5) so
+   `cache.Store` is the loader and its canonical bytes are the
+   comparison form. `corpus.Load` re-validates store-and-compare,
+   fingerprint recomputability, and canonical form; `corpus.Replay(ctx,
+   case, backend)` reports `Mismatch`es (kind `diff`/`error`, catalog
+   first, entries in path order). The devdb-tagged
+   `TestMySQLCorpusGroundTruth` re-derives every case from real MySQL
+   (verify mode; `SQLETCH_UPDATE_CORPUS=1` rewrites), seeded from the
+   `examples/mysql` committed cache. `Desc`↔entry conversion moved to
+   `dialect.EntryFromDesc`/`DescFromEntry` so the pipeline and the
+   harness share one serialization path.
 3. **Differential fuzz** (devdb job): fuzz the *query* side against a
    fixed adversarial schema — generate SQL from a small grammar over
    the v1 subset, require verdict agreement (accept+equal or
@@ -505,7 +509,7 @@ written blind". Three harness modes:
    subset grammar, every statement byte-compared across backends),
    and the offline **`FuzzNativeDescribe`** robustness target (never
    panic, only typed errors, deterministic answers; runs in the CI
-   fuzz job like FuzzScan/FuzzCompose, crashers committed to
+   fuzz job like FuzzScan/FuzzComposeConformance, crashers committed to
    `testdata/fuzz/`).*
 
 Ship gate for v1: modes 1–2 green over the full existing MySQL
@@ -516,9 +520,9 @@ to the server-backed output, and that module's generated-run E2E
 
 ## 8. Diagnostics
 
-The `2xx` band is free at 203–209 and from 214; config errors reuse
-`SQLETCH301`. Every code lands in `docs/manual/08-diagnostics.md`
-(`diagnostics.manual_test.go` enforces). Spans: refusals in a query
+Config errors reuse `SQLETCH301`. Every code lands in
+`docs/manual/08-diagnostics.md` (`internal/diagnostics/manual_test.go`
+enforces). Spans: refusals in a query
 map through the source map like any oracle error (`OracleError.Pos`
 is already the mechanism); catalog-builder refusals point at the
 schema file offset (schema files are config-referenced inputs, and
@@ -572,8 +576,8 @@ their code.
 ## 11. Phasing
 
 1. **Corpus capture harness first** (test-first at the feature scale):
-   the `testdata/corpus/` format and the replay runner (§7.2), seeded
-   from existing example caches and a captured conformance run —
+   the `internal/corpus/testdata/` format and the replay runner (§7.2),
+   seeded from existing example caches and a captured conformance run —
    merged before any inference code, so every subsequent PR is judged
    by it. **Done 2026-08-02** (`internal/corpus`; seed case verified
    against real MySQL 8.4).

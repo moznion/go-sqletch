@@ -13,12 +13,12 @@ over SQL highlighting instead of re-implementing it**:
 - **TextMate (VS Code)**: an *injection grammar* into `source.sql`.
   The editor's existing SQL grammar keeps doing SQL; our patterns are
   injected with left precedence (`L:source.sql`) so construct markers,
-  `:params`, and the `-- name:` / `-- @param` / `-- @column`
-  directives win over the base grammar's comment/operator rules.
-  Ships as a VS Code extension (`editors/vscode`) that also starts
-  `sqletch lsp` for diagnostics and go-to-definition. The binary it
-  starts comes from the user-level `sqletch.path` only (`machine`
-  scope, restricted in untrusted workspaces, and read through
+  `:params`, and the `-- name:` / `-- @param` / `-- @column` /
+  `-- @timeout` / `-- @nullable` directives win over the base grammar's
+  comment/operator rules. Ships as a VS Code extension (`editors/vscode`)
+  that also starts `sqletch lsp` for diagnostics and go-to-definition. The
+  binary it starts comes from the user-level `sqletch.path` only
+  (`machine` scope, restricted in untrusted workspaces, and read through
   `command.js`, which ignores workspace values) and is started in the
   user's home directory, so a bare command name is never looked up in
   the workspace folder: opening a SQL file of a cloned repository must
@@ -31,7 +31,7 @@ over SQL highlighting instead of re-implementing it**:
 - **tree-sitter** (`editors/tree-sitter-sqletch`): a grammar that
   parses the *template structure* — query headers, construct blocks
   with their bodies, parameter references, directives — and treats SQL
-  runs as opaque `sql_content`. An `injections.scm` query marks that
+  runs as opaque `sql_token`s. An `injections.scm` query marks that
   content for the host editor's `sql` language, which is tree-sitter's
   standard embedding mechanism (the markdown/ejs pattern). Construct
   blocks are real nodes, so folding and textobjects fall out for free.
@@ -48,7 +48,8 @@ over SQL highlighting instead of re-implementing it**:
 | `-- @param` / `-- @column` directive keyword | `keyword.other.directive.sqletch` | `@keyword.directive` |
 | directive type names | `storage.type.sqletch` | `@type` |
 | `-- @nullable` keyword / column / `true`·`false` (design 25) | `keyword.other.directive.sqletch` / `variable.parameter.sqletch` / `constant.language.boolean.sqletch` | `@keyword.directive` / `@variable.member` / `@boolean` |
-| `@when` literals | `constant.sqletch` | `@constant` |
+| `-- @timeout` keyword / value (design 23) | `keyword.other.directive.sqletch` / `constant.numeric.sqletch` | `@keyword.directive` / `@number` |
+| `@when` literals: string / number / `true`·`false` | `string.quoted.single.sqletch` / `constant.numeric.sqletch` / `constant.language.sqletch` | `@constant` |
 
 ## 3. Testing
 
@@ -63,7 +64,7 @@ the Go module):
 - TextMate: `npm test` (vscode-tmgrammar-test) over `tests/*.sql` with inline
   scope assertions.
 
-CI gets a `grammars` job running both. The generated tree-sitter
+The `grammars` job of CI runs both. The generated tree-sitter
 parser (`src/`) is committed, as consumers require it.
 
 ## 4. Non-goals

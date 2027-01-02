@@ -13,16 +13,15 @@ selects and concatenates those pre-verified constants.
 One sentence positioning: **a query builder's everyday dynamism,
 authored the sqlc way.**
 
-> **Status: v0.0.1 — first published release.** PostgreSQL, MySQL, and
-> SQLite. The feature set is the v1 design freeze: the template
-> language, the generated API, the `runtime` package, `sqletch.yaml`,
-> the CLI, and the meanings of the `SQLETCHnnn` diagnostic codes are
-> all implemented and intended to be final. The *promise* is not made
-> yet — a v0.x version number carries no compatibility guarantee under
-> semantic versioning, so pin an exact version and read the release
-> notes when you bump. What v1.0.0 will freeze, and what may still
-> change before it, is in
-> [compatibility and versioning](docs/manual/11-compatibility.md).
+> **Status: v0.x.** PostgreSQL, MySQL, and SQLite. The feature set is
+> the v1 design freeze: the template language, the generated API, the
+> `runtime` package, `sqletch.yaml`, the CLI, and the meanings of the
+> `SQLETCHnnn` diagnostic codes are all implemented and intended to be
+> final. The *promise* is not made yet — a v0.x version number carries
+> no compatibility guarantee under semantic versioning, so pin an exact
+> version and read the release notes when you bump. What v1.0.0 will
+> freeze, and what may still change before it, is in [compatibility and
+> versioning](docs/manual/11-compatibility.md).
 
 ## The problem
 
@@ -92,7 +91,7 @@ composes, is documented in
 
 ## How it works
 
-The template above reaches 2⁴ × 4 = **64 distinct query shapes**, but
+The template above reaches 2³ × 3 = **24 distinct query shapes**, but
 sqletch never enumerates them. The key insight is that SQL's
 list-shaped clauses are **compositional**: if each `AND` conjunct
 verifies on its own, any subset of the conjunction verifies too.
@@ -168,7 +167,8 @@ static queries in sqlc; move the conditional ones to sqletch.
 ## Quick start
 
 Requirements: Go 1.27.3+ (`go.mod` requires it; `GOTOOLCHAIN=auto`
-fetches it). Cold generates need a disposable dev database — Docker, or
+fetches it) and a C compiler (the PostgreSQL parser is C code, built
+with cgo). Cold generates need a disposable dev database — Docker, or
 a DSN you point at via `database.dsn`. On SQLite there is nothing to
 install: the oracle is the real engine, in-process.
 
@@ -183,7 +183,13 @@ project cannot silently wipe a database you care about, or copy its
 schema into the committed cache. The schema files run with all rights
 of the DSN's account; sqletch warns when those go beyond the database.
 
+In your module, add sqletch as a tool first. After the first
+`generate`, run `go mod tidy`: it adds the modules that the generated
+code imports.
+
 ```console
+$ go get -tool github.com/moznion/go-sqletch/cmd/sqletch@latest
+
 $ cat sqletch.yaml
 version: 1
 dialect: postgres

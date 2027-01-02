@@ -43,8 +43,8 @@ WHERE TRUE
 @endif
 ```
 
-which is not just clearer — the two variants are *separately
-prepared, planned, and typed* at compile time, and the planner never
+which is not just clearer — the two variants are *separate
+statements*, both verified at compile time, and the planner never
 sees the `OR IS NULL` de-optimization.
 
 ## What sqlc users must unlearn
