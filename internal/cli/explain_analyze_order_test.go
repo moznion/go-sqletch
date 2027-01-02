@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"os"
 	"path/filepath"
@@ -19,6 +20,7 @@ func TestExplainAnalyze_ChecksBeforeTheReset(t *testing.T) {
 		name    string
 		names   []string
 		query   string
+		second  string // a second template file
 		config  string // appended to sqletch.yaml
 		want    string
 		planned bool
@@ -44,6 +46,8 @@ func TestExplainAnalyze_ChecksBeforeTheReset(t *testing.T) {
 			config: "policies:\n  - name: p\n    tables: [users]\n    predicate: \"{}.status = :t\"\n    param: {name: t, type: text}\n",
 			want:   string(diagnostics.CodePolicyUnweavable),
 		},
+		{name: "a name in two files of a target", query: query, second: query, want: string(diagnostics.CodeDuplicateQueryName)},
+		{name: "another name in two files", names: []string{"Other"}, query: query + "-- name: Other :many\nSELECT u.id FROM users AS u;\n", second: query, planned: true},
 		{name: "a sound project", names: []string{"ListUsers"}, query: query, planned: true},
 		{name: "a repeated name", names: []string{"ListUsers", "ListUsers"}, query: query, planned: true},
 	} {
@@ -52,6 +56,11 @@ func TestExplainAnalyze_ChecksBeforeTheReset(t *testing.T) {
 			cfgPath := writeSQLiteProject(t, dir, "3", "dev.sqlite3")
 			if err := os.WriteFile(filepath.Join(dir, "queries", "q.sql"), []byte(tc.query), 0o644); err != nil {
 				t.Fatal(err)
+			}
+			if tc.second != "" {
+				if err := os.WriteFile(filepath.Join(dir, "queries", "r.sql"), []byte(tc.second), 0o644); err != nil {
+					t.Fatal(err)
+				}
 			}
 			yaml, err := os.ReadFile(cfgPath)
 			if err != nil {
@@ -69,7 +78,7 @@ func TestExplainAnalyze_ChecksBeforeTheReset(t *testing.T) {
 				t.Errorf("the database's own table kept = %v, want %v", kept, !tc.planned)
 			}
 			if tc.planned {
-				if code != ExitOK || !strings.Contains(out.String(), "-- ListUsers shape ") {
+				if code != ExitOK || !strings.Contains(out.String(), "-- "+cmp.Or(strings.Join(tc.names[:1], ""), "ListUsers")+" shape ") {
 					t.Errorf("exit %d\n%s%s", code, out.String(), errW.String())
 				}
 				return

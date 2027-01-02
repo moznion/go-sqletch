@@ -361,13 +361,13 @@ func shapeCapDiag(q *template.QueryTemplate, capN int, sev diagnostics.Severity,
 // do not care which package a file belongs to — only the pipeline and
 // the LSP do — but they must see exactly the same file set, so they
 // go through the same resolution seam.
-func queryFiles(cfg config.Config, errW io.Writer) ([]string, int, bool) {
+func queryFiles(cfg config.Config, errW io.Writer) (config.Resolution, int, bool) {
 	resolution, diags := cfg.ResolveTargets()
 	if diagnostics.HasErrors(diags) {
 		printBare(errW, diags, false)
-		return nil, ExitDiagnostics, false
+		return config.Resolution{}, ExitDiagnostics, false
 	}
-	return resolution.Files, ExitOK, true
+	return resolution, ExitOK, true
 }
 
 // wovenTemplates is the shape-enumerating commands' entry into the
@@ -394,7 +394,7 @@ func queryFiles(cfg config.Config, errW io.Writer) ([]string, int, bool) {
 // (scanChecks) instead of the weave alone, and any error ends the
 // command here.
 func wovenTemplates(cfg config.Config, drv driver, queryNames []string, verify bool, errW io.Writer) ([]*template.QueryTemplate, *Result, int, bool) {
-	paths, code, ok := queryFiles(cfg, errW)
+	resolution, code, ok := queryFiles(cfg, errW)
 	if !ok {
 		return nil, nil, code, false
 	}
@@ -410,7 +410,7 @@ func wovenTemplates(cfg config.Config, drv driver, queryNames []string, verify b
 	}
 	scanner := template.NewScanner(drv.profile)
 	var queries []*template.QueryTemplate
-	for _, p := range paths {
+	for _, p := range resolution.Files {
 		src, err := os.ReadFile(p)
 		if err != nil {
 			printErr(errW, err)
@@ -441,6 +441,9 @@ func wovenTemplates(cfg config.Config, drv driver, queryNames []string, verify b
 			queries = append(queries, wres.Query)
 		}
 	}
+	if verify {
+		res.Diags = append(res.Diags, duplicateNames(resolution.Targets, queries)...)
+	}
 	found := map[string]bool{}
 	for _, q := range queries {
 		found[q.Name] = true
@@ -455,6 +458,34 @@ func wovenTemplates(cfg config.Config, drv driver, queryNames []string, verify b
 		return nil, nil, ExitDiagnostics, false
 	}
 	return queries, res, ExitOK, true
+}
+
+// duplicateNames reports the queries whose name another file of the same
+// target defines too, as the pipeline does.
+func duplicateNames(targets []config.ResolvedTarget, queries []*template.QueryTemplate) []diagnostics.Diagnostic {
+	byFile := map[string][]*template.QueryTemplate{}
+	for _, q := range queries {
+		byFile[q.HeaderSpan.File] = append(byFile[q.HeaderSpan.File], q)
+	}
+	var diags []diagnostics.Diagnostic
+	for _, t := range targets {
+		names := map[string]string{}
+		for _, p := range t.Files {
+			for _, q := range byFile[p] {
+				if prev, dup := names[q.Name]; dup {
+					diags = append(diags, duplicateNameDiag(q, prev, t))
+					continue
+				}
+				names[q.Name] = p
+			}
+		}
+	}
+	return diags
+}
+
+func duplicateNameDiag(q *template.QueryTemplate, prev string, t config.ResolvedTarget) diagnostics.Diagnostic {
+	return diagnostics.Errorf(diagnostics.CodeDuplicateQueryName, q.HeaderSpan,
+		"query %q already defined in %s (within the target %s)", q.Name, prev, t.Path)
 }
 
 // allNamesFound is explain's one rule for the query names of the command
@@ -615,12 +646,12 @@ func Fmt(configPath string, check bool, out, errW io.Writer) int {
 		printBare(errW, diags, false)
 		return ExitDiagnostics
 	}
-	paths, code, ok := queryFiles(cfg, errW)
+	resolution, code, ok := queryFiles(cfg, errW)
 	if !ok {
 		return code
 	}
 	changed := 0
-	for _, p := range paths {
+	for _, p := range resolution.Files {
 		// A .go template file is Go source that happens to carry
 		// `//sqletch:query` consts (design 13); the template formatter
 		// canonicalizes SQL and has no business rewriting it.

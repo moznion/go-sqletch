@@ -303,8 +303,7 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 			res.Diags = append(res.Diags, diags...)
 			for _, q := range file.Queries {
 				if prev, dup := names[q.Name]; dup {
-					res.Diags = append(res.Diags, diagnostics.Errorf(diagnostics.CodeDuplicateQueryName,
-						q.HeaderSpan, "query %q already defined in %s (within the target %s)", q.Name, prev, t.Path))
+					res.Diags = append(res.Diags, duplicateNameDiag(q, prev, t))
 					continue
 				}
 				names[q.Name] = p
