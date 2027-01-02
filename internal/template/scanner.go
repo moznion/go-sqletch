@@ -2132,9 +2132,9 @@ func (fs *fileScan) finalize(file *QueryFile, upTo int) {
 	fs.checkGuardTail(qb.q)
 	fs.checkParamBoundaries(qb.q)
 	fs.checkSortTail(qb.q)
-	fs.checkEncodingLimits(qb.q)
-	if fs.assignGuardBits(qb.q) {
-		// Its time grows with the cube of the number of guards.
+	encodable := fs.checkEncodingLimits(qb.q)
+	if fs.assignGuardBits(qb.q) && encodable {
+		// Its time grows faster than the numbers that the limits bound.
 		fs.checkConstructBoundaries(qb.q)
 	}
 	file.Queries = append(file.Queries, qb.q)
@@ -2630,9 +2630,11 @@ func (fs *fileScan) firstSignificantToken(text string) string {
 // bind plan's parameter index. Unlike the guard limit these cannot be
 // folded into assignGuardBits — the construct dimensions are per block,
 // and a query may carry several blocks, each of which should be
-// reported.
-func (fs *fileScan) checkEncodingLimits(q *QueryTemplate) {
+// reported. It reports whether q is within them.
+func (fs *fileScan) checkEncodingLimits(q *QueryTemplate) bool {
+	ok := true
 	if n := len(q.ParamOrder); n > MaxParams {
+		ok = false
 		fs.errorf(diagnostics.CodeTooManyParams, q.HeaderSpan,
 			"query %s declares %d parameters; at most %d are supported",
 			q.Name, n, MaxParams)
@@ -2641,6 +2643,7 @@ func (fs *fileScan) checkEncodingLimits(q *QueryTemplate) {
 		switch v := it.(type) {
 		case *OrderBy:
 			if n := len(v.Keys); n > MaxOrderKeys {
+				ok = false
 				fs.errorf(diagnostics.CodeTooManyGuards, v.Span,
 					"@order-by(%s) declares %d sort keys; at most %d are supported",
 					v.Param, n, MaxOrderKeys)
@@ -2651,12 +2654,14 @@ func (fs *fileScan) checkEncodingLimits(q *QueryTemplate) {
 				n++
 			}
 			if n > MaxChooseOrdinals {
+				ok = false
 				fs.errorf(diagnostics.CodeTooManyGuards, v.Span,
 					"@choose(%s) declares %d cases (counting @default); at most %d are supported",
 					v.Param, n, MaxChooseOrdinals)
 			}
 		}
 	}
+	return ok
 }
 
 // assignGuardBits numbers the guard atoms of q. It reports false when

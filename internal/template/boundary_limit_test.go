@@ -2,6 +2,7 @@ package template
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -40,5 +41,30 @@ func TestScan_NoBoundaryCheckBeyondTheGuardLimit(t *testing.T) {
 	}
 	if got := count(MaxGuards+1, diagnostics.CodeConstructGrammar); got != 0 {
 		t.Errorf("beyond the limit: %d boundary diagnostics, want 0", got)
+	}
+}
+
+// The same holds for a block with more alternatives than a shape key holds.
+func TestScan_NoBoundaryCheckBeyondTheEncodingLimits(t *testing.T) {
+	src := func(cases int) string {
+		var b strings.Builder
+		b.WriteString("-- name: Q :many\nSELECT id FROM t WHERE r = 1@if-present(p)\nAND b = :p\n@endif2\n@choose(s)\n")
+		for i := range cases {
+			fmt.Fprintf(&b, "@case(c%d)\nORDER BY c%d\n", i, i)
+		}
+		b.WriteString("@default\nORDER BY id\n@end;\n")
+		return b.String()
+	}
+	joined := func(cases int) bool {
+		_, diags := scan(t, src(cases))
+		return slices.ContainsFunc(diags, func(d diagnostics.Diagnostic) bool {
+			return strings.Contains(d.Message, "some shape of this query joins")
+		})
+	}
+	if !joined(MaxChooseOrdinals - 1) {
+		t.Error("at the limit: no boundary diagnostic")
+	}
+	if joined(MaxChooseOrdinals) {
+		t.Error("beyond the limit: a boundary diagnostic")
 	}
 }
