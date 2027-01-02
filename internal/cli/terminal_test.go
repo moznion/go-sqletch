@@ -237,7 +237,8 @@ func TestExplain_PrintedSQLKeepsItsMeaning(t *testing.T) {
 }
 
 // A form feed and a vertical tab separate tokens, so as an escape they
-// would break the statement. Each dialect's parser reads the printed SQL,
+// would break the statement, and so would an escape in what opens a
+// comment. Each dialect's parser reads the printed SQL,
 // and PostgreSQL's compares it with the original.
 func TestExplain_PrintedSQLKeepsItsSeparators(t *testing.T) {
 	for _, tc := range []struct {
@@ -249,13 +250,20 @@ func TestExplain_PrintedSQLKeepsItsSeparators(t *testing.T) {
 		// Still no command for a CI runner, which drops blanks.
 		{"postgres", "SELECT a\n\f\v::text::bigint FROM t", "SELECT a\n  /**/::text::bigint FROM t"},
 		// In a string, a quoted name and a comment they are text.
-		{"postgres", "SELECT '\f\v', $$\f$$ AS \"\v\" /*\f*/ --\v", `SELECT '\x0c\x0b', $$\x0c$$ AS "\x0b" /*\x0c*/ --\x0b`},
+		{"postgres", "SELECT '\f\v', $$\f$$ AS \"\v\" /*\f*/ --\v", `SELECT '\x0c\x0b', $$\x0c$$ AS "\x0b" /*\x0c*/ -- `},
 		{"mysql", "SELECT '\f', \"\v\" AS `\f` /*\f*/ -- \v", "SELECT '\\x0c', \"\\x0b\" AS `\\x0c` /*\\x0c*/ -- \\x0b"},
+		// What opens a comment stays: to MySQL `#` does, and `--` with
+		// whitespace behind it.
+		{"mysql", "SELECT 1 ##[note]\n, 2 ##vso[x]\n, 3 ###[y]", "SELECT 1 #\\x23[note]\n, 2 #\\x23vso[x]\n, 3 #\\x23#[y]"},
+		{"mysql", "SELECT 1 --\f\v\n, 2 --\v::x::", "SELECT 1 -- \\x0b\n, 2 -- ::x::"},
 	} {
 		drv := driverFor(config.Config{Dialect: tc.dialect})
 		got := printedSQL(drv.profile, tc.sql)
 		if got != tc.want {
 			t.Errorf("%s: %q is printed as %q, want %q", tc.dialect, tc.sql, got, tc.want)
+		}
+		if strings.Contains(got, "##[") || strings.Contains(got, "##vso[") {
+			t.Errorf("%s: a CI runner can read a command: %q", tc.dialect, got)
 		}
 		for _, sql := range []string{tc.sql, got} {
 			if _, err := drv.frontend.Parse(sql); err != nil {

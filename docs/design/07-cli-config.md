@@ -380,7 +380,9 @@ help: move this predicate inside @if-present(organization_id)
   looks like such a command (a line that starts with
   `::text::bigint`), an empty comment `/**/` is put in front instead, so
   that the shape stream stays executable. A form feed or vertical tab
-  there separates tokens and is printed as a space. Inside a string the escape
+  there separates tokens and is printed as a space. What opens a comment
+  stays as well: of MySQL's `##[note]` the second `#` is escaped, and a
+  form feed right behind `--` is a space. Inside a string the escape
   changes the value, as it does for a control character. Everything else is
   shown as it is. The diagnostics renderer and every print of foreign
   text in `internal/cli/commands.go` use these functions, whether or not

@@ -230,7 +230,8 @@ func printExplain(w io.Writer, profile dialect.LexerProfile, d explainData) {
 // an empty comment in front keeps the statement what it is, where an
 // escape would break it. A form feed or vertical tab between tokens is
 // written as a space for the same reason. Inside strings, quoted names and
-// comments both would be text, so they are escaped.
+// comments both would be text, so they are escaped, but not in what opens
+// a comment: MySQL's `#`, and its `--` with whitespace behind it.
 func printedSQL(profile dialect.LexerProfile, sql string) string {
 	src := []byte(sql)
 	var b strings.Builder
@@ -253,10 +254,20 @@ func printedSQL(profile dialect.LexerProfile, sql string) string {
 			b.WriteString(sql[done:at] + "/**/")
 			done = at
 		}
-		// The MySQL and SQLite profiles report the two as KindOther.
-		if tok.Kind == dialect.KindWhitespace || tok.Kind == dialect.KindOther {
-			b.WriteString(sql[done:tok.Start] + separatorSpaces.Replace(sql[tok.Start:tok.End]))
+		switch text := sql[tok.Start:tok.End]; tok.Kind {
+		case dialect.KindWhitespace, dialect.KindOther:
+			// The MySQL and SQLite profiles report the two as KindOther.
+			b.WriteString(sql[done:tok.Start] + separatorSpaces.Replace(text))
 			done = tok.End
+		case dialect.KindLineComment:
+			switch {
+			case strings.HasPrefix(text, "##[") || strings.HasPrefix(text, "##vso["):
+				b.WriteString(sql[done:tok.Start] + `#\x23`)
+				done = tok.Start + 2
+			case strings.HasPrefix(text, "--\f") || strings.HasPrefix(text, "--\v"):
+				b.WriteString(sql[done:tok.Start] + "-- ")
+				done = tok.Start + 3
+			}
 		}
 		if i := strings.LastIndexByte(sql[tok.Start:tok.End], '\n'); i >= 0 {
 			line = tok.Start + i + 1
