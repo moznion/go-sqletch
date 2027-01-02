@@ -140,6 +140,10 @@ EXPLAIN-grade exhaustive pass) against one committed cache.
   the temp schema either (`CREATE TEMP TABLE`, `CREATE VIEW temp.x`;
   SQLETCH322). Such a relation exists only on the connection that
   created it, and it hides a table or table function of the same name.
+  The restriction applies when the schema files run. In a project
+  without policies, `generate` and plain `check` do not run them again
+  for a cache that an older version wrote from such a schema; `check
+  --exhaustive` does and reports the statement.
 - Prepare compiles through SQLite's planner, so prepare alone is the
   full validity check; errors carry exact byte offsets.
 - Types follow the declared-type affinity rules with two deliberate
