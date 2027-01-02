@@ -1036,7 +1036,11 @@ func collectScopedRangeVars(m protoreflect.Message, ctes []string, out *[]dialec
 			names = append(names, c.GetCommonTableExpr().GetCtename())
 		}
 	}
-	all := slices.Concat(ctes, names)
+	all := ctes
+	if len(names) > 0 {
+		// A new slice, never an append: an entry's scope is a part of it.
+		all = slices.Concat(ctes, names)
+	}
 	m.Range(func(fd protoreflect.FieldDescriptor, val protoreflect.Value) bool {
 		switch {
 		case with != nil && fd.Name() == "with_clause":
