@@ -21,6 +21,8 @@ var (
 	_ dialect.InEmpty                = Profile{}
 	_ dialect.CaseInsensitiveIdents  = Profile{}
 	_ dialect.PipesOr                = Profile{}
+	_ dialect.IntervalQuantity       = Profile{}
+	_ dialect.AtVariables            = Profile{}
 	_ dialect.ReservedClauseKeywords = Profile{}
 	_ dialect.CTEReferenceScope      = Profile{}
 	_ dialect.NamedProvenance        = Profile{}
@@ -83,6 +85,22 @@ func (Profile) BreaksToken(before, tok string, kind dialect.TokenKind, next stri
 // looser than AND. With PIPES_AS_CONCAT it is concatenation instead;
 // treating it as OR-class then costs only a redundant wrap.
 func (Profile) PipesOr() bool { return true }
+
+// IntervalUnit reports the keywords that end the quantity of an INTERVAL
+// (TiDB grammar: `INTERVAL Expression TimeUnit`).
+func (Profile) IntervalUnit(up string) bool {
+	switch strings.TrimPrefix(up, "SQL_TSI_") {
+	case "MICROSECOND", "SECOND", "MINUTE", "HOUR", "DAY", "WEEK", "MONTH", "QUARTER", "YEAR",
+		"SECOND_MICROSECOND", "MINUTE_MICROSECOND", "MINUTE_SECOND",
+		"HOUR_MICROSECOND", "HOUR_SECOND", "HOUR_MINUTE",
+		"DAY_MICROSECOND", "DAY_SECOND", "DAY_MINUTE", "DAY_HOUR", "YEAR_MONTH":
+		return true
+	}
+	return false
+}
+
+// AtVariableByte reports the characters of an unquoted variable name.
+func (Profile) AtVariableByte(c byte) bool { return isVarChar(c) }
 
 // CTEReferenceScope reports that MySQL resolves a CTE's body in the scope
 // of each reference (TestNullabilityNameFold_MySQL*).
@@ -158,12 +176,12 @@ func isIdentStart(c byte) bool {
 func isIdentCont(c byte) bool { return isIdentStart(c) || isDigit(c) }
 
 // MySQL operator characters, minus paren/comma handled separately.
-// '@' is included: template constructs are matched by the scanner
-// *before* this profile ever sees the '@'; user/system variables lex
-// as operator + ident, which is fine for boundary purposes.
+// '@' is not among them: it starts a variable (variableEnd) and ends
+// an operator run. Template constructs are matched by the scanner
+// *before* this profile ever sees their '@'.
 func isOpChar(c byte) bool {
 	switch c {
-	case '+', '-', '*', '/', '<', '>', '=', '~', '!', '@', '%', '^', '&', '|':
+	case '+', '-', '*', '/', '<', '>', '=', '~', '!', '%', '^', '&', '|':
 		return true
 	}
 	return false
@@ -246,20 +264,21 @@ func (Profile) NextToken(src []byte, pos int) (dialect.Token, error) {
 		return mk(dialect.KindString, end)
 
 	case c == '`':
-		// Backtick identifier: doubled backticks escape; backslash is
-		// literal inside backticks.
-		i := pos + 1
-		for i < len(src) {
-			if src[i] == '`' {
-				if i+1 < len(src) && src[i+1] == '`' {
-					i += 2
-					continue
-				}
-				return mk(dialect.KindQuotedIdent, i+1)
-			}
-			i++
+		end, err := lexBacktick(src, pos)
+		if err != nil {
+			return dialect.Token{}, err
 		}
-		return dialect.Token{}, &dialect.LexError{Pos: pos, Msg: "unterminated quoted identifier"}
+		return mk(dialect.KindQuotedIdent, end)
+
+	case c == '@':
+		end, err := variableEnd(src, pos)
+		if err != nil {
+			return dialect.Token{}, err
+		}
+		if end == pos+1 {
+			return mk(dialect.KindOperator, end) // no name follows
+		}
+		return mk(dialect.KindVariable, end)
 
 	case c == '?':
 		return mk(dialect.KindPositionalParam, pos+1)
@@ -286,16 +305,17 @@ func (Profile) NextToken(src []byte, pos int) (dialect.Token, error) {
 	case c == ';':
 		return mk(dialect.KindSemicolon, pos+1)
 
+	case c == '.' && identEndsAt(src, pos, 1):
+		return mk(dialect.KindOther, pos+1)
+	case isDigit(c) && pos > 0 && src[pos-1] == '.' && identEndsAt(src, pos-1, 1):
+		return mk(dialect.KindIdent, identRunEnd(src, pos))
+
 	case isDigit(c) || (c == '.' && pos+1 < len(src) && isDigit(src[pos+1])):
 		kind, end := lexNumberOrIdent(src, pos)
 		return mk(kind, end)
 
 	case isIdentStart(c):
-		i := pos
-		for i < len(src) && isIdentCont(src[i]) {
-			i++
-		}
-		return mk(dialect.KindIdent, i)
+		return mk(dialect.KindIdent, identRunEnd(src, pos))
 
 	case isOpChar(c):
 		i := pos
@@ -322,6 +342,93 @@ func (Profile) NextToken(src []byte, pos int) (dialect.Token, error) {
 	}
 }
 
+// isVarChar reports the characters of an unquoted variable name: those of
+// an identifier and the dot (`@a.b` is one user variable).
+func isVarChar(c byte) bool { return isIdentCont(c) || c == '.' }
+
+// variableEnd returns the end of the user or system variable that starts
+// at the '@' at pos, or pos+1 when no name follows it. The name belongs
+// to the variable's token on the server and in TiDB, so a clause keyword
+// (`@limit`, `@@session.group`) is no keyword there. Forms: `@name`,
+// `@'name'`, `@"name"`, @ and a backtick-quoted name, and the same after
+// `@@`, whose optional scope (`@@session.`) can stand before a quoted name.
+func variableEnd(src []byte, pos int) (int, error) {
+	i := pos + 1
+	system := i < len(src) && src[i] == '@'
+	if system {
+		i++
+	}
+	start := i
+	for i < len(src) && isVarChar(src[i]) {
+		i++
+	}
+	if i < len(src) && (i == start || system && src[i-1] == '.') {
+		switch src[i] {
+		case '\'', '"':
+			return lexQuoted(src, i+1, src[i])
+		case '`':
+			return lexBacktick(src, i)
+		}
+	}
+	if i == start {
+		return pos + 1, nil
+	}
+	return i, nil
+}
+
+// lexBacktick returns the end of the backtick identifier that opens at
+// pos. Doubled backticks escape; a backslash is literal.
+func lexBacktick(src []byte, pos int) (int, error) {
+	for i := pos + 1; i < len(src); i++ {
+		if src[i] != '`' {
+			continue
+		}
+		if i+1 < len(src) && src[i+1] == '`' {
+			i++
+			continue
+		}
+		return i + 1, nil
+	}
+	return 0, &dialect.LexError{Pos: pos, Msg: "unterminated quoted identifier"}
+}
+
+// identRunEnd returns the end of the identifier characters at i.
+func identRunEnd(src []byte, i int) int {
+	for i < len(src) && isIdentCont(src[i]) {
+		i++
+	}
+	return i
+}
+
+// identEndsAt reports whether an identifier ends at pos, the offset of a
+// dot. The dot then separates a qualified name, and the characters after
+// it are a name even if they start with a digit or look like a number:
+// `o.1limit` and `o.1e5` are columns, for the server and for TiDB. With
+// white space before the dot, and after a number, `.1` is a number.
+//
+// dots is how many further dots the name may hold: one, because a name
+// has at most three parts (`db.table.column`).
+func identEndsAt(src []byte, pos, dots int) bool {
+	start := pos
+	for start > 0 && isIdentCont(src[start-1]) {
+		start--
+	}
+	switch {
+	case start == pos:
+		// TiDB reads a name here; the server refuses the statement.
+		return pos > 0 && src[pos-1] == '`'
+	case start > 0 && src[start-1] == ':':
+		return false // a parameter
+	case !isDigit(src[start]):
+		return true
+	case dots > 0 && start > 0 && src[start-1] == '.' && identEndsAt(src, start-1, dots-1):
+		return true // the middle of `a.1.b`
+	}
+	// A number that ends before pos leaves an identifier: `1e5abc`.
+	kind, end := lexNumberOrIdent(src, start)
+	return kind == dialect.KindIdent || end < pos
+}
+
 // lexNumberOrIdent lexes the token starting at a digit (or a `.`
 // followed by one) the way the TiDB frontend does, mirroring the
 // server's MY_LEX_NUMBER_IDENT:
@@ -338,12 +445,6 @@ func (Profile) NextToken(src []byte, pos int) (dialect.Token, error) {
 // The old loop absorbed every `.` and always ended a number at the first
 // non-digit, splitting identifiers like `1abc` into number + identifier.
 func lexNumberOrIdent(src []byte, pos int) (dialect.TokenKind, int) {
-	identEnd := func(i int) int {
-		for i < len(src) && isIdentCont(src[i]) {
-			i++
-		}
-		return i
-	}
 	if src[pos] == '0' && pos+1 < len(src) {
 		var digit func(byte) bool
 		switch src[pos+1] {
@@ -360,7 +461,7 @@ func lexNumberOrIdent(src []byte, pos int) (dialect.TokenKind, int) {
 			if i > pos+2 && (i >= len(src) || !isIdentCont(src[i])) {
 				return dialect.KindNumber, i
 			}
-			return dialect.KindIdent, identEnd(pos)
+			return dialect.KindIdent, identRunEnd(src, pos)
 		}
 	}
 	digits := func(i int) int {
@@ -389,7 +490,7 @@ func lexNumberOrIdent(src []byte, pos int) (dialect.TokenKind, int) {
 				return dialect.KindNumber, end
 			}
 			if i < len(src) && isIdentCont(src[i]) {
-				return dialect.KindIdent, identEnd(i)
+				return dialect.KindIdent, identRunEnd(src, i)
 			}
 			return dialect.KindNumber, i
 		}

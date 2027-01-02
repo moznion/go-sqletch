@@ -1074,14 +1074,23 @@ WHERE (or D2a `ON`) receives `(<predicate>) AND <clause>` unwrapped when
 the clause has no depth-0 OR, and is wrapped as `(<predicate>) AND
 (<clause>)` otherwise. "OR" there must mean every boolean operator that
 binds looser than AND, or the appended conjunct binds below it. MySQL
-has two besides `OR` (TiDB grammar: `pipes`/`or` < `xor` < `and`):
+has three besides `OR` (TiDB grammar: `:=` < `pipes`/`or` < `xor` <
+`and`):
 
 - `XOR` — `WHERE a XOR b` woven unwrapped is `((tenant) AND a) XOR b`,
   which returns every tenant's `b` rows (security finding F2/F3).
 - `||` — logical OR under the default `sql_mode` (without
   `PIPES_AS_CONCAT`).
+- `:=` — assignment to a user variable, whose right side takes every AND
+  and OR behind it. `WHERE NOT @v := 0 AND o.tenant_id = :t` is
+  `NOT (@v := (0 AND o.tenant_id = :t))`, true for every row, and a
+  conjunct appended to an ON that ends in `NOT @v := 0` is taken in the
+  same way. MySQL also reads `0 = @v := 0 AND p` so, although the TiDB
+  parser ends that assignment before the AND; any depth-0 `:=` counts.
+  Inside parentheses, a CASE or a guarded fragment (which is rendered in
+  parentheses) it takes nothing from outside.
 
-Both set the clause scanners' OR flag (`policy.looseOrOperator`, used by
+All of them set the clause scanners' OR flag (`policy.looseOrOperator`, used by
 the one WHERE reader `exprScan` and by `joinOn`), so they wrap, poison
 idempotence matching, and are not credited by enforcement — exactly
 like OR. `XOR` is recognized on every dialect, regardless of operand
@@ -1568,6 +1577,38 @@ Pinned by `conflict_constraint_test.go` and
 `TestPolicy_SQLiteConstraintReplace` (`_ShadowTable`), where the engine shows
 for every case whether the other tenant's row is deleted.
 
+### 11.14 `@in` is an operator, not a conjunct boundary
+
+A construct in a conjunct slot brings its own `AND`, so the WHERE reader
+(`exprScan`) ends the conjunct before it. `@in(:param)` is an infix
+operator: the text before it is its left operand, and the text after it
+(`IS NOT TRUE`, `= …`) continues the same expression. The reader keeps
+all of it in one segment, with a token for the construct that matches
+nothing. In `(o.tenant_id = :tenant_id) @in(:flags)` the policy text is
+therefore not credited: a list that holds `0` selects the rows of every
+other tenant. Weave weaves the query and Enforce reports SQLETCH124.
+A conjunct of its own beside an `@in` one stays credited.
+
+Pinned by `in_operand_conjunct_test.go` and, by execution on SQLite and
+MySQL, by the `@in` entries of `ineffectiveConjuncts`
+(`TestPolicyWeaveNoLeak_Statements_*`).
+
+### 11.15 A keyword that is part of a name ends no clause
+
+The clause scanners end a WHERE or ON at a reserved clause word. Such a
+word is not a keyword in three places, and a scan that stops there does
+not see an OR behind it:
+
+| Form | Dialect | Rule |
+|---|---|---|
+| `@limit`, `@a.order`, `@@session.x` | MySQL | The lexer returns the variable with its name as one token (`dialect.KindVariable`). |
+| `group.status` | MySQL | A word directly before a dot is a qualifier (`qualifies`). With white space before the dot the server reads a keyword. The dot of a number (`OR.5` on PostgreSQL and SQLite) does not count. |
+| `f(…) WITHIN GROUP (…)` | PostgreSQL | GROUP between WITHIN and `(` belongs to the aggregate (`withinGroup`). GROUP BY after a column named `within` ends the clause. PostgreSQL accepts one in the WHERE of a sublink in a HAVING, over the outer query's columns. |
+
+Pinned by `keyword_name_test.go` and, by execution, by the entries for
+these forms in `hiddenReadsMySQL` and `hiddenReadsPostgres`
+(`TestPolicyWeaveNoLeak_Statements_*`).
+
 ### 11.16 A word after AS is a label, not a clause keyword
 
 PostgreSQL accepts every reserved word as an output label:
@@ -1583,6 +1624,88 @@ word behind it is a keyword again.
 
 Pinned by `label_keyword_test.go` and, by execution, by the label entries
 of `hiddenReadsPostgres` (`TestPolicyWeaveNoLeak_Statements_Postgres`).
+
+### 11.17 A join word ends an ON only where a join follows
+
+PostgreSQL accepts LEFT, RIGHT, FULL, INNER, CROSS and NATURAL as
+function names, and SET as a column name. The operand position does not
+always tell such a name from the keyword: the reader does not know every
+form that expects an operand (`x AT TIME ZONE left(…)`, `BETWEEN
+SYMMETRIC right(…)`, `x OPERATOR(s.=) left(…)`). A scan that ends the ON
+there does not see an OR behind it.
+
+- A join modifier ends the ON only if another word of a join
+  introduction follows it (`startsJoin`): `LEFT JOIN`, `FULL OUTER JOIN`,
+  `NATURAL LEFT JOIN`. Otherwise it is part of the expression. If a join
+  was missed that way, its JOIN makes the ON unreadable.
+- SET ends the ON only where the dialect reserves it. It follows an ON in
+  MySQL's multi-table UPDATE alone.
+
+Pinned by `join_word_call_test.go` and, by execution, by the entries for
+these forms in `hiddenReadsPostgres`.
+
+### 11.18 An AND inside an INTERVAL's quantity is no conjunct boundary
+
+MySQL takes a whole expression between INTERVAL and its unit:
+`t < NOW() - INTERVAL 1 AND o.tenant_id = :t AND 1 DAY` is one
+comparison, and the tenant comparison in it scopes nothing. The clause
+readers count the INTERVALs whose unit has not been read yet
+(`segCollector.intervals`; the units come from
+`dialect.IntervalQuantity`, which only the MySQL profile implements). An
+AND read while one is open sets the OR flag of §11.7: nothing in the
+clause is credited and it is wrapped when it is woven. An interval that is
+wrongly counted as open, such as MySQL's function `INTERVAL(a, b, c)`,
+costs a redundant conjunct. An ON that ends with an INTERVAL or BETWEEN
+open is wrapped too, because the conjunct woven behind it would read as a
+part of that form.
+
+A unit closes the interval only in operator position: in `INTERVAL day
+DAY` the first word is a column.
+
+Pinned by `interval_quantity_test.go` and, by execution, by the INTERVAL
+entries of `hiddenReadsMySQL`.
+
+### 11.19 Text behind a clause construct that can emit nothing
+
+A `@choose` over whole ORDER BY/GROUP BY clauses and an `@order-by` end
+the WHERE, like the keyword they emit. If one can emit nothing (an empty
+`@default`, an `@order-by` without one), the text behind it follows the
+WHERE expression in that shape: the `OR TRUE` in
+`WHERE o.paid @order-by(sort) … @end OR TRUE` belongs to the sort key in
+one shape and to the WHERE in the other. Parentheses cannot scope both.
+The WHERE reader therefore requires that the next token behind such a
+construct ends a WHERE (a clause keyword, LOCK, a further clause
+construct, `;`, or the end of the statement or branch). Otherwise the
+clause is unreadable: Weave refuses the query (SQLETCH125) and Enforce
+credits nothing (SQLETCH124). The same holds for a statement or branch
+without a WHERE, since the one that weaving adds stands in front of the
+construct. Behind a construct that always emits its
+clause, text such as `, o.k` stays legal. The ON reader applies the same
+rule to every construct (`onEndsBefore`).
+
+Pinned by `omissible_clause_test.go` and, by execution, by the last
+entries of `constructCases`.
+
+### 11.20 An `@in` in an ON makes the ON unreadable
+
+The template scanner accepts `@in` in a WHERE or HAVING only. It follows
+the clauses by keyword, so the ON reader does not rely on it: an `@in`
+that stands in an ON all the same is part of the expression (§11.14), not
+its end. A conjunct woven in front of it would become its left operand,
+`… AND o.v AND (o.tenant_id = ?) IN (…)`, and a list that holds `0`
+would select every other tenant's rows. The ON is unreadable then: Weave refuses
+the query (SQLETCH125) and Enforce credits nothing (SQLETCH124).
+
+Pinned by `TestInOperandConjunct_On`.
+
+### 11.41 Column names that start with a digit (MySQL)
+
+MySQL reads `o.1limit` as the column `1limit`. The lexer returns it as one
+name (design 01 §1), so the digits do not split off a clause word, a
+`CASE` or an `OR` that the clause scanners would act on, and a reserved
+word before the dot (`group.1`) is a qualifier (§11.15). Pinned by
+`keyword_name_test.go`, `TestMySQLLexer_DigitNameMatchesServer` and, by
+execution, by the entries for these names in `hiddenReadsMySQL`.
 
 ## 12. Mandatory acknowledgment (`require_annotation`)
 

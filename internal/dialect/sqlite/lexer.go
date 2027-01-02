@@ -13,6 +13,7 @@ type Profile struct{}
 
 var (
 	_ dialect.LexerProfile           = Profile{}
+	_ dialect.AtVariables            = Profile{}
 	_ dialect.Placeholders           = Profile{}
 	_ dialect.InEmpty                = Profile{}
 	_ dialect.CaseInsensitiveIdents  = Profile{}
@@ -138,6 +139,10 @@ func isIdentStart(c byte) bool {
 // and `$` (tokenize.c; the engine runs `SELECT a$b FROM t`). A leading
 // `$` is not an identifier start: it opens an engine variable.
 func isIdentCont(c byte) bool { return isIdentStart(c) || isDigit(c) || c == '$' }
+
+// AtVariableByte reports the characters of an @name bind variable. A
+// template cannot use one: NextToken returns the token the scanner refuses.
+func (Profile) AtVariableByte(c byte) bool { return isIdentCont(c) }
 
 // SQLite operator characters, minus paren/comma handled separately.
 // '@' is included for a bare one: template constructs are matched by

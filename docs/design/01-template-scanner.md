@@ -71,7 +71,9 @@ TiDB frontend (= the server's `MY_LEX_NUMBER_IDENT`): a digit run
 continued by an identifier character is ONE identifier (`1abc`,
 `1_000`, `1e`), `0x…`/`0b…` are numbers only when no identifier
 character continues them, an exponent ends the number (`1e5abc` =
-`1e5` + `abc`), and at most one `.`. No number form on either dialect
+`1e5` + `abc`), and at most one `.`. A dot directly after a name
+separates a qualified name, and what follows it is a name whatever it
+looks like (`o.1limit`, `o.1e5`); after white space, `.1` is a number. No number form on either dialect
 moves a literal/comment boundary (none of them opens with a digit
 character), so these are token-boundary fidelity fixes, not class
 fixes.
@@ -256,7 +258,11 @@ construct names are invalid variable syntax there, per the spec).
 
 Matching rule: `@` followed immediately by a known keyword followed by
 `(` or a token boundary. `@if-presentx` is not a construct (falls
-through); `@if-present (` with a space is diagnostic `SQLETCH001`
+through). Where the engine reads `@name` as a variable
+(`dialect.AtVariables`), a word that goes on as such a name is none
+either: `@end_date` and `@in1` on MySQL and SQLite, `@end.x` on MySQL.
+Elsewhere `@default.5` is the construct with the body `.5`.
+`@if-present (` with a space is diagnostic `SQLETCH001`
 ("construct arguments must follow immediately") — strictness keeps the
 grammar unambiguous and formattable.
 

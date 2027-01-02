@@ -289,7 +289,7 @@ func (s *Scanner) ScanFileFrom(path string, src []byte, start int) (*QueryFile, 
 	fs.checkLoneCR(pos)
 	for pos <= len(src) {
 		if pos < len(src) && src[pos] == '@' {
-			if name, nameEnd := matchConstruct(src, pos); name != "" {
+			if name, nameEnd := matchConstruct(s.profile, src, pos); name != "" {
 				pos = fs.handleConstruct(name, pos, nameEnd)
 				if fs.qb != nil && !fs.qb.statementEnded {
 					fs.qb.q.StmtEnd = pos
@@ -333,7 +333,7 @@ func (s *Scanner) ScanFileFrom(path string, src []byte, start int) (*QueryFile, 
 //
 // It is a separate pass over the profile's token stream from pos, so
 // string/identifier quoting is the profile's own; constructs lex as
-// ordinary tokens here ('@' is an operator byte), which never changes
+// ordinary tokens here (an operator or a variable), which never changes
 // where a quoted token starts. A lex error ends the pass — the main
 // scan reports it.
 func (fs *fileScan) checkLoneCR(pos int) {
@@ -343,7 +343,9 @@ func (fs *fileScan) checkLoneCR(pos int) {
 		if err != nil || tok.Kind == dialect.KindEOF || tok.End <= pos {
 			return
 		}
-		if tok.Kind != dialect.KindString && tok.Kind != dialect.KindQuotedIdent {
+		quoted := tok.Kind == dialect.KindString || tok.Kind == dialect.KindQuotedIdent ||
+			tok.Kind == dialect.KindVariable // a CR can only stand in its quoted name
+		if !quoted {
 			for i := tok.Start; i < tok.End; i++ {
 				if src[i] == '\r' && (i+1 >= len(src) || src[i+1] != '\n') {
 					fs.emit(diagnostics.Errorf(diagnostics.CodeLoneCR, fs.span(i, i+1),
@@ -957,14 +959,17 @@ var constructVocab = map[string]bool{
 }
 
 // matchConstruct reports whether src[pos:] starts a template construct.
-// Returns the construct name and the offset just past it.
-func matchConstruct(src []byte, pos int) (string, int) {
+// Returns the construct name and the offset just past it. Where the
+// dialect has variables of the form @name, a construct's word that goes
+// on as such a name (`@end_date`, `@in1`, `@end.x`) is none: it is a
+// variable, which the lexer profile reads.
+func matchConstruct(profile dialect.LexerProfile, src []byte, pos int) (string, int) {
 	i := pos + 1
 	for i < len(src) && ((src[i] >= 'a' && src[i] <= 'z') || src[i] == '-') {
 		i++
 	}
 	name := string(src[pos+1 : i])
-	if !constructVocab[name] {
+	if !constructVocab[name] || i < len(src) && dialect.ContinuesAtVariable(profile, src[i]) {
 		return "", pos
 	}
 	return name, i
@@ -1095,7 +1100,7 @@ func (fs *fileScan) consumeBody(pos int, terminators map[string]bool,
 	var stack []string // expected closers of nested constructs
 	for {
 		if pos < len(fs.src) && fs.src[pos] == '@' {
-			if name, nameEnd := matchConstruct(fs.src, pos); name != "" {
+			if name, nameEnd := matchConstruct(fs.profile, fs.src, pos); name != "" {
 				switch name {
 				case "if-present", "choose", "when":
 					fs.emit(diagnostics.Errorf(diagnostics.CodeConstructNesting,
@@ -1406,7 +1411,7 @@ func (fs *fileScan) finishGuardBlock(pos, afterArgs int, guards []GuardAtom, mar
 		fs.errorf(diagnostics.CodeConstructGrammar, fs.span(pos, afterArgs),
 			"unterminated @%s: missing @%s", markerName, terminator)
 	} else {
-		_, e := matchConstruct(fs.src, bodyEnd)
+		_, e := matchConstruct(fs.profile, fs.src, bodyEnd)
 		endPos = e
 	}
 
@@ -1537,7 +1542,7 @@ func (fs *fileScan) parseChoose(pos, nameEnd int) int {
 			endPos = bodyEnd
 			break
 		}
-		_, markerEnd := matchConstruct(fs.src, bodyEnd)
+		_, markerEnd := matchConstruct(fs.profile, fs.src, bodyEnd)
 		switch term {
 		case "end":
 			endPos = markerEnd
@@ -1653,7 +1658,7 @@ func (fs *fileScan) parseOrderBy(pos, nameEnd int) int {
 			endPos = bodyEnd
 			break
 		}
-		_, markerEnd := matchConstruct(fs.src, bodyEnd)
+		_, markerEnd := matchConstruct(fs.profile, fs.src, bodyEnd)
 		switch term {
 		case "end":
 			endPos = markerEnd
@@ -1786,7 +1791,7 @@ func (fs *fileScan) parseFilterTree(pos, nameEnd int) int {
 			endPos = bodyEnd
 			break
 		}
-		_, markerEnd := matchConstruct(fs.src, bodyEnd)
+		_, markerEnd := matchConstruct(fs.profile, fs.src, bodyEnd)
 		switch term {
 		case "end":
 			endPos = markerEnd
@@ -1985,7 +1990,7 @@ func (fs *fileScan) peekBodyEnd(pos int, terminators map[string]bool) (int, stri
 	var stack []string
 	for {
 		if pos < len(fs.src) && fs.src[pos] == '@' {
-			if name, nameEnd := matchConstruct(fs.src, pos); name != "" {
+			if name, nameEnd := matchConstruct(fs.profile, fs.src, pos); name != "" {
 				switch name {
 				case "if-present":
 					stack = append(stack, "endif")
