@@ -443,6 +443,10 @@ var hiddenReadsPostgres = []string{
 
 // hiddenReadsMySQL adds MySQL-only positions and spellings.
 var hiddenReadsMySQL = []string{
+	// A form feed and a vertical tab are white space: what follows the
+	// parenthesis is a query, not a group of tables.
+	"SELECT a.id AS n, h.secret AS s0 FROM acc AS a JOIN (\fSELECT h.id, orders FROM (SELECT a.id, a.id AS orders, 1 AS tenant_id FROM acc AS a) AS h JOIN acc AS r ON r.id = h.id) AS d ON d.id = a.id LEFT JOIN orders AS h ON h.acc_id = a.id",
+	"SELECT a.id AS n, h.secret AS s0 FROM acc AS a JOIN (\vSELECT h.id, orders FROM (SELECT a.id, a.id AS orders, 1 AS tenant_id FROM acc AS a) AS h JOIN acc AS r ON r.id = h.id) AS d ON d.id = a.id LEFT JOIN orders AS h ON h.acc_id = a.id",
 	"SELECT h.secret AS s0 FROM orders AS h USE INDEX (PRIMARY)",
 	"SELECT h.secret AS s0 FROM orders AS h FORCE INDEX FOR ORDER BY (PRIMARY) WHERE h.k = 1 OR h.v = 1",
 	"SELECT h.secret AS s0 FROM orders h IGNORE INDEX (PRIMARY), acc AS a",
