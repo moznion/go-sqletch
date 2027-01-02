@@ -74,9 +74,9 @@ whose own name starts with `sort` or `Sort` (`sortNames`,
 `diagnostics.Sort`). A conversion to another slice type and
 `sort.Reverse` around the slice count as the slice
 (`sort.Sort(sort.StringSlice(s))`), and so does the receiver of a method
-without arguments and results (`sort.StringSlice(s).Sort()`). The slice
-may have another name there when a pointer or map variable is given one
-value only (`p := h` in the loop, `h.names` sorted after it).
+without arguments and results (`sort.StringSlice(s).Sort()`). Another
+name of the slice (`p := h` in the loop, `h.names` sorted after it) does
+not count.
 `sort.SearchStrings`, `slices.IsSorted` and a name that merely contains
 the word do not count.
 
@@ -114,7 +114,8 @@ are not seen:
   (`x := record(k)`);
 - a reference to an outside value that a call or conversion returns
   (`p := find(k)`), that a copied struct carries in a field
-  (`c := h; c.items[0] = k`), or that the elements of a map share (two keys with one pointer);
+  (`c := h; c.items[0] = k`), or that the elements of a map share (two
+  keys with one pointer);
 - another name of a map that a call returns (`dst := pick(out)`): an entry
   read through it is taken as a read of another map;
 - a sort that leaves ties (by span only, by one field): equal elements

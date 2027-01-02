@@ -200,6 +200,9 @@ type loop struct {
 	// outside it: `p := h` for a pointer, map, slice or interface h of
 	// the function. A write through one leaves the iteration.
 	aliases map[types.Object]bool
+	// entries holds the variables of the loop that are given the entry of
+	// another map at the loop's key (holdsEntry).
+	entries map[types.Object]bool
 	// entryCopies are the variables of the loop that hold what an entry
 	// of a map held, with the names of that map: `prev := out[x]`, and every
 	// variable assigned from an expression that reads one. A value built
@@ -216,8 +219,8 @@ type loop struct {
 
 // check returns why the loop's result can depend on the order, or "".
 func (l *loop) check() string {
+	l.findGiven() // names, which findAliases asks, reads it
 	l.findAliases()
-	l.findGiven()
 	l.findEntryCopies()
 	l.stmts(l.rs.Body.List, 0)
 	l.writers()
@@ -702,27 +705,34 @@ func (l *loop) path(x ast.Expr) ast.Expr {
 	return nil
 }
 
-// maxNames bounds the names of one path: every variable in it multiplies
-// them. The ones left out are aliases that the check then does not see.
-const maxNames = 64
+// maxNames bounds the names of one path, and maxSteps the work to find
+// them: every variable in it multiplies both. A set that is cut off has
+// the name unknown, which shares a name with every set.
+const (
+	maxNames = 64
+	maxSteps = 4096
+	unknown  = "?"
+)
 
 // names returns every path whose value x can be, with each variable in it
 // also replaced by what it was given. Two paths can name one value when
 // they share a name. A variable that is given two maps in turn shares one
-// with each of them, and the two maps share none. With only, a variable
-// is replaced only when it is a pointer or a map and nothing else is ever
-// given to it: the names are then the ones x certainly has. (A slice or a
-// struct given to a variable is a copy, which an append leaves behind.)
-func (l *loop) names(x ast.Expr, only bool) map[string]bool {
-	return l.namesBelow(x, only, map[types.Object]bool{})
+// with each of them, and the two maps share none.
+func (l *loop) names(x ast.Expr) map[string]bool {
+	steps := maxSteps
+	return l.namesBelow(x, map[types.Object]bool{}, &steps)
 }
 
-func (l *loop) namesBelow(x ast.Expr, only bool, open map[types.Object]bool) map[string]bool {
+func (l *loop) namesBelow(x ast.Expr, open map[types.Object]bool, steps *int) map[string]bool {
+	if *steps--; *steps < 0 {
+		return map[string]bool{unknown: true}
+	}
 	all := map[string]bool{}
 	add := func(name string) {
-		if len(all) < maxNames {
-			all[name] = true
+		if len(all) >= maxNames {
+			name = unknown
 		}
+		all[name] = true
 	}
 	switch p := ast.Unparen(x).(type) {
 	case *ast.Ident:
@@ -733,13 +743,13 @@ func (l *loop) namesBelow(x ast.Expr, only bool, open map[types.Object]bool) map
 		}
 		add(fmt.Sprintf("%s@%d", p.Name, obj.Pos()))
 		given := l.given[obj]
-		if open[obj] || only && (len(given) != 1 || !isHandle(obj.Type())) {
+		if open[obj] {
 			break
 		}
 		open[obj] = true
 		for _, g := range given {
 			if g != nil {
-				for _, name := range sortedNames(l.namesBelow(g, only, open)) {
+				for _, name := range sortedNames(l.namesBelow(g, open, steps)) {
 					add(name)
 				}
 			}
@@ -750,29 +760,40 @@ func (l *loop) namesBelow(x ast.Expr, only bool, open map[types.Object]bool) map
 			add(types.ExprString(p))
 			break
 		}
-		for _, name := range sortedNames(l.namesBelow(p.X, only, open)) {
-			add(name + "." + p.Sel.Name)
+		for _, name := range sortedNames(l.namesBelow(p.X, open, steps)) {
+			add(below(name, "."+p.Sel.Name))
 		}
 	case *ast.IndexExpr:
-		index := sortedNames(l.namesBelow(p.Index, only, open))
-		for _, name := range sortedNames(l.namesBelow(p.X, only, open)) {
+		index := sortedNames(l.namesBelow(p.Index, open, steps))
+		for _, name := range sortedNames(l.namesBelow(p.X, open, steps)) {
 			for _, i := range index {
-				add(name + "[" + i + "]")
+				if i == unknown {
+					name = unknown
+				}
+				add(below(name, "["+i+"]"))
 			}
 		}
 	case *ast.StarExpr: // a pointer and what it points to count as one
-		return l.namesBelow(p.X, only, open)
+		return l.namesBelow(p.X, open, steps)
 	case *ast.TypeAssertExpr:
-		return l.namesBelow(p.X, only, open)
+		return l.namesBelow(p.X, open, steps)
 	case *ast.UnaryExpr:
 		if p.Op == token.AND {
-			return l.namesBelow(p.X, only, open)
+			return l.namesBelow(p.X, open, steps)
 		}
 		add(types.ExprString(p))
 	default:
 		add(types.ExprString(x))
 	}
 	return all
+}
+
+// below is the name of a part of what name names.
+func below(name, part string) string {
+	if name == unknown {
+		return unknown
+	}
+	return name + part
 }
 
 func sortedNames(set map[string]bool) []string { return slices.Sorted(maps.Keys(set)) }
@@ -790,6 +811,9 @@ func (l *loop) isPackageVar(x *ast.SelectorExpr) bool {
 }
 
 func shareName(a, b map[string]bool) bool {
+	if len(a) > 0 && b[unknown] || len(b) > 0 && a[unknown] {
+		return true
+	}
 	for name := range a {
 		if b[name] {
 			return true
@@ -827,7 +851,7 @@ func (l *loop) findEntryCopies() {
 			switch e := n.(type) {
 			case *ast.IndexExpr:
 				if isMap(l.info.TypeOf(e.X)) {
-					changed = add(obj, l.names(e.X, false)) || changed
+					changed = add(obj, l.names(e.X)) || changed
 				}
 			case *ast.Ident:
 				if src := l.entryCopies[l.info.ObjectOf(e)]; len(src) > 0 {
@@ -875,7 +899,7 @@ func (l *loop) findEntryCopies() {
 // the map or of the index, or a variable of the loop that was given an
 // entry of that map.
 func (l *loop) readsEntry(x ast.Expr, target *ast.IndexExpr) bool {
-	names, index := l.names(target.X, false), l.names(target.Index, false)
+	names, index := l.names(target.X), l.names(target.Index)
 	found := false
 	ast.Inspect(x, func(n ast.Node) bool {
 		switch e := n.(type) {
@@ -883,8 +907,8 @@ func (l *loop) readsEntry(x ast.Expr, target *ast.IndexExpr) bool {
 			found = found || shareName(l.entryCopies[l.info.ObjectOf(e)], names)
 		case *ast.IndexExpr:
 			found = found || same(e, target) ||
-				isMap(l.info.TypeOf(e.X)) && shareName(l.names(e.X, false), names) &&
-					(same(e.Index, target.Index) || shareName(l.names(e.Index, false), index))
+				isMap(l.info.TypeOf(e.X)) && shareName(l.names(e.X), names) &&
+					(same(e.Index, target.Index) || shareName(l.names(e.Index), index))
 		case ast.Expr:
 			found = found || same(e, target)
 		}
@@ -893,20 +917,35 @@ func (l *loop) readsEntry(x ast.Expr, target *ast.IndexExpr) bool {
 	return found
 }
 
+// holdsEntry reports whether x is the entry at the loop's key of a map
+// other than the ranged one, or a variable that was given such an entry.
+func (l *loop) holdsEntry(x ast.Expr) bool {
+	if ix, ok := l.entry(x); ok {
+		return !same(ix.X, l.rs.X)
+	}
+	id, ok := unwrapped(x).(*ast.Ident)
+	return ok && l.entries[l.info.ObjectOf(id)]
+}
+
 // findAliases collects the variables of the loop that are given a
 // reference to a value outside it: by `p := h`, `var p = &x`, or as the
 // key or element of a nested range over such a value. A value that a
 // call returns is taken as new: the check does not read the callee.
 func (l *loop) findAliases() {
 	l.aliases = map[types.Object]bool{}
-	bind := func(lhs, rhs ast.Expr) bool {
+	l.entries = map[types.Object]bool{}
+	bind := func(lhs, rhs ast.Expr) (bound bool) {
 		id, ok := ast.Unparen(lhs).(*ast.Ident)
 		if !ok || rhs == nil {
 			return false
 		}
 		obj := l.info.ObjectOf(id)
+		if l.local(obj) && !l.entries[obj] && l.holdsEntry(rhs) {
+			l.entries[obj] = true
+			bound = true
+		}
 		if !l.local(obj) || l.aliases[obj] || !isReference(obj.Type()) || !l.outside(rhs) {
-			return false
+			return bound
 		}
 		l.aliases[obj] = true
 		return true
@@ -948,13 +987,35 @@ func (l *loop) findAliases() {
 	}
 }
 
+// unwrapped is x without the type assertions and slicings around it, which
+// leave the value the same one.
+func unwrapped(x ast.Expr) ast.Expr {
+	for {
+		switch p := ast.Unparen(x).(type) {
+		case *ast.TypeAssertExpr:
+			x = p.X
+		case *ast.SliceExpr:
+			x = p.X
+		default:
+			return p
+		}
+	}
+}
+
+// entry returns the index expression when x is the entry of a map at the
+// loop's own key.
+func (l *loop) entry(x ast.Expr) (*ast.IndexExpr, bool) {
+	ix, ok := unwrapped(x).(*ast.IndexExpr)
+	return ix, ok && isMap(l.info.TypeOf(ix.X)) && l.isLoopKey(ix.Index)
+}
+
 // outside reports whether x is a path (a name, a field, an element, an
 // address) to a value that does not belong to one iteration. The entry
 // of any map at the loop's own key does, unless the body puts a value
 // from outside there. What a field of the entry refers to does not:
 // several entries can share it.
 func (l *loop) outside(x ast.Expr) bool {
-	if ix, ok := ast.Unparen(x).(*ast.IndexExpr); ok && isMap(l.info.TypeOf(ix.X)) && l.isLoopKey(ix.Index) && !l.sharesEntries(ix.X) {
+	if ix, ok := l.entry(x); ok && !l.sharesEntries(ix.X) {
 		return false
 	}
 	for e := ast.Unparen(x); ; {
@@ -962,6 +1023,9 @@ func (l *loop) outside(x ast.Expr) bool {
 		case *ast.Ident:
 			if _, ok := l.info.ObjectOf(p).(*types.Var); !ok {
 				return false // nil, a constant, a function
+			}
+			if _, whole := unwrapped(x).(*ast.Ident); !whole && l.entries[l.info.ObjectOf(p)] {
+				return true
 			}
 			return !l.perIteration(x)
 		case *ast.SelectorExpr:
@@ -991,7 +1055,7 @@ func (l *loop) outside(x ast.Expr) bool {
 // sharesEntries reports whether the body assigns a reference from outside
 // the loop to an entry of the map m: `recs[k] = h` gives every entry one h.
 func (l *loop) sharesEntries(m ast.Expr) bool {
-	names := l.names(m, false)
+	names := l.names(m)
 	found := false
 	ast.Inspect(l.rs.Body, func(n ast.Node) bool {
 		as, ok := n.(*ast.AssignStmt)
@@ -1000,7 +1064,7 @@ func (l *loop) sharesEntries(m ast.Expr) bool {
 		}
 		for i, lhs := range as.Lhs {
 			ix, ok := ast.Unparen(lhs).(*ast.IndexExpr)
-			if !ok || !isMap(l.info.TypeOf(ix.X)) || !isReference(l.info.TypeOf(as.Rhs[i])) || !shareName(l.names(ix.X, false), names) {
+			if !ok || !isMap(l.info.TypeOf(ix.X)) || !isReference(l.info.TypeOf(as.Rhs[i])) || !shareName(l.names(ix.X), names) {
 				continue
 			}
 			// An entry at the loop's key, of this map or another, is judged
@@ -1040,19 +1104,14 @@ func isReference(t types.Type) bool {
 	return false
 }
 
-// isHandle reports whether a copy of a t names the whole value.
-func isHandle(t types.Type) bool {
-	return isValue[*types.Pointer](t) || isMap(t)
-}
-
 // sortedAfter reports whether the enclosing function, after the loop,
-// passes s to a call that sorts (see sorts), also under another name that
-// s certainly has (`p := h` in the loop, h.names sorted after it).
+// passes s to a call that sorts (see sorts). Another name of the slice
+// (`p := h` in the loop, h.names sorted after it) is not accepted: nothing
+// here tells that both still are the same one.
 func (l *loop) sortedAfter(s ast.Expr) bool {
 	if l.perIteration(s) {
 		return true
 	}
-	names := l.names(s, true)
 	found := false
 	ast.Inspect(l.fn, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
@@ -1060,7 +1119,7 @@ func (l *loop) sortedAfter(s ast.Expr) bool {
 			return !found
 		}
 		for _, a := range l.sorted(call) {
-			if same(a, s) || shareName(l.names(a, true), names) {
+			if same(a, s) {
 				found = true
 			}
 		}

@@ -1031,7 +1031,7 @@ func sharedBehindAssertion(m map[string]int, h any) {
 }
 
 func sortedUnderAnotherName(m map[string]int, h *holder) {
-	for k := range m {
+	for k := range m { // want `appends to p.names, which this function does not sort afterwards`
 		p := h
 		p.names = append(p.names, k)
 	}
@@ -1083,4 +1083,355 @@ func appendedThroughPointerToTheMap(m map[string]int) map[string][]string {
 		out["shared"] = append(prev, k)
 	}
 	return out
+}
+
+func parameterGivenOnceMore(m map[string]int, h, other *holder, c bool) {
+	if c {
+		h = other
+	}
+	for k := range m { // want `appends to h.names, which this function does not sort afterwards`
+		h.names = append(h.names, k)
+	}
+	sort.Strings(other.names)
+}
+
+func ownEntryBehindAssertion(m map[string]int, recs map[string]any) {
+	for k := range m {
+		p := recs[k].(*holder)
+		p.names = append(p.names, k)
+	}
+}
+
+func ownEntrySliced(m, out map[string][]string) {
+	for k, vs := range m {
+		s := out[k][:0]
+		s = append(s, vs...)
+		sort.Strings(s)
+		out[k] = s
+	}
+}
+
+type tree struct {
+	parent, other *tree
+	byKey         map[string][]string
+}
+
+// Two values for each of thirty variables are 2^30 paths.
+func manyPathsToTheMap(m map[string]int, x0 *tree) {
+	x1 := x0.parent
+	if len(m) > 1 {
+		x1 = x0.other
+	}
+	x2 := x1.parent
+	if len(m) > 2 {
+		x2 = x1.other
+	}
+	x3 := x2.parent
+	if len(m) > 3 {
+		x3 = x2.other
+	}
+	x4 := x3.parent
+	if len(m) > 4 {
+		x4 = x3.other
+	}
+	x5 := x4.parent
+	if len(m) > 5 {
+		x5 = x4.other
+	}
+	x6 := x5.parent
+	if len(m) > 6 {
+		x6 = x5.other
+	}
+	x7 := x6.parent
+	if len(m) > 7 {
+		x7 = x6.other
+	}
+	x8 := x7.parent
+	if len(m) > 8 {
+		x8 = x7.other
+	}
+	x9 := x8.parent
+	if len(m) > 9 {
+		x9 = x8.other
+	}
+	x10 := x9.parent
+	if len(m) > 10 {
+		x10 = x9.other
+	}
+	x11 := x10.parent
+	if len(m) > 11 {
+		x11 = x10.other
+	}
+	x12 := x11.parent
+	if len(m) > 12 {
+		x12 = x11.other
+	}
+	x13 := x12.parent
+	if len(m) > 13 {
+		x13 = x12.other
+	}
+	x14 := x13.parent
+	if len(m) > 14 {
+		x14 = x13.other
+	}
+	x15 := x14.parent
+	if len(m) > 15 {
+		x15 = x14.other
+	}
+	x16 := x15.parent
+	if len(m) > 16 {
+		x16 = x15.other
+	}
+	x17 := x16.parent
+	if len(m) > 17 {
+		x17 = x16.other
+	}
+	x18 := x17.parent
+	if len(m) > 18 {
+		x18 = x17.other
+	}
+	x19 := x18.parent
+	if len(m) > 19 {
+		x19 = x18.other
+	}
+	x20 := x19.parent
+	if len(m) > 20 {
+		x20 = x19.other
+	}
+	x21 := x20.parent
+	if len(m) > 21 {
+		x21 = x20.other
+	}
+	x22 := x21.parent
+	if len(m) > 22 {
+		x22 = x21.other
+	}
+	x23 := x22.parent
+	if len(m) > 23 {
+		x23 = x22.other
+	}
+	x24 := x23.parent
+	if len(m) > 24 {
+		x24 = x23.other
+	}
+	x25 := x24.parent
+	if len(m) > 25 {
+		x25 = x24.other
+	}
+	x26 := x25.parent
+	if len(m) > 26 {
+		x26 = x25.other
+	}
+	x27 := x26.parent
+	if len(m) > 27 {
+		x27 = x26.other
+	}
+	x28 := x27.parent
+	if len(m) > 28 {
+		x28 = x27.other
+	}
+	x29 := x28.parent
+	if len(m) > 29 {
+		x29 = x28.other
+	}
+	x30 := x29.parent
+	if len(m) > 30 {
+		x30 = x29.other
+	}
+	for k := range m { // want `appends to the map element x30.byKey\["a"\], which several elements can share`
+		x30.byKey["a"] = append(x0.byKey["a"], k)
+	}
+}
+
+func manyValuesOfTheIndex(m map[string]int, out map[string][]string, n int) {
+	x := ""
+	switch n {
+	case 0:
+		x = "c0"
+	case 1:
+		x = "c1"
+	case 2:
+		x = "c2"
+	case 3:
+		x = "c3"
+	case 4:
+		x = "c4"
+	case 5:
+		x = "c5"
+	case 6:
+		x = "c6"
+	case 7:
+		x = "c7"
+	case 8:
+		x = "c8"
+	case 9:
+		x = "c9"
+	case 10:
+		x = "c10"
+	case 11:
+		x = "c11"
+	case 12:
+		x = "c12"
+	case 13:
+		x = "c13"
+	case 14:
+		x = "c14"
+	case 15:
+		x = "c15"
+	case 16:
+		x = "c16"
+	case 17:
+		x = "c17"
+	case 18:
+		x = "c18"
+	case 19:
+		x = "c19"
+	case 20:
+		x = "c20"
+	case 21:
+		x = "c21"
+	case 22:
+		x = "c22"
+	case 23:
+		x = "c23"
+	case 24:
+		x = "c24"
+	case 25:
+		x = "c25"
+	case 26:
+		x = "c26"
+	case 27:
+		x = "c27"
+	case 28:
+		x = "c28"
+	case 29:
+		x = "c29"
+	case 30:
+		x = "c30"
+	case 31:
+		x = "c31"
+	case 32:
+		x = "c32"
+	case 33:
+		x = "c33"
+	case 34:
+		x = "c34"
+	case 35:
+		x = "c35"
+	case 36:
+		x = "c36"
+	case 37:
+		x = "c37"
+	case 38:
+		x = "c38"
+	case 39:
+		x = "c39"
+	case 40:
+		x = "c40"
+	case 41:
+		x = "c41"
+	case 42:
+		x = "c42"
+	case 43:
+		x = "c43"
+	case 44:
+		x = "c44"
+	case 45:
+		x = "c45"
+	case 46:
+		x = "c46"
+	case 47:
+		x = "c47"
+	case 48:
+		x = "c48"
+	case 49:
+		x = "c49"
+	case 50:
+		x = "c50"
+	case 51:
+		x = "c51"
+	case 52:
+		x = "c52"
+	case 53:
+		x = "c53"
+	case 54:
+		x = "c54"
+	case 55:
+		x = "c55"
+	case 56:
+		x = "c56"
+	case 57:
+		x = "c57"
+	case 58:
+		x = "c58"
+	case 59:
+		x = "c59"
+	case 60:
+		x = "c60"
+	case 61:
+		x = "c61"
+	case 62:
+		x = "c62"
+	case 63:
+		x = "c63"
+	case 64:
+		x = "c64"
+	case 65:
+		x = "c65"
+	case 66:
+		x = "c66"
+	case 67:
+		x = "c67"
+	case 68:
+		x = "c68"
+	case 69:
+		x = "c69"
+	}
+	for k := range m { // want `appends to the map element out\[x\], which several elements can share`
+		out[x] = append(out["c69"], k)
+	}
+}
+
+func oneObjectPutInEveryEntryOfTheAlias(m map[string]int, recs map[string]*holder, h *holder) {
+	dst := recs
+	for k := range m { // want `appends to p.names, which this function does not sort afterwards`
+		dst[k] = h
+		p := recs[k]
+		p.names = append(p.names, k)
+	}
+}
+
+func sharedObjectOfAnEntryInAVariable(m map[string]int, nodes map[string]*node) {
+	for k := range m { // want `appends to p.children, which this function does not sort afterwards`
+		r := nodes[k]
+		p := r.parent
+		p.children = append(p.children, k)
+	}
+}
+
+func sharedObjectOfAStructEntry(m map[string]int, nodes map[string]node) {
+	for k := range m { // want `appends to p.children, which this function does not sort afterwards`
+		r, ok := nodes[k]
+		if !ok {
+			continue
+		}
+		q := r
+		p := q.parent
+		p.children = append(p.children, k)
+	}
+}
+
+func ownPartOfAnEntryInAVariable(m map[string]int, nodes map[string]*node) {
+	for k := range m {
+		r := nodes[k]
+		r.children = append(r.children, k)
+	}
+}
+
+func parameterGivenLater(m map[string]int, h, other *holder) {
+	for k := range m { // want `appends to h.names, which this function does not sort afterwards`
+		h.names = append(h.names, k)
+	}
+	h = other
+	sort.Strings(other.names)
 }
