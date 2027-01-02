@@ -522,6 +522,40 @@ SELECT t.a AS user_id, t.b AS user__id FROM t;
 	}
 }
 
+// Two policies woven into one query share one argument when they share a
+// parameter name, so their declared types must have one Go type.
+func TestGenerate_PolicyParamTypeConflict(t *testing.T) {
+	int8Type := dialect.TypeRef{OID: 20, Name: "int8"}
+	for _, tc := range []struct {
+		name   string
+		second PolicyParamType
+		want   bool
+	}{
+		{"same type", PolicyParamType{SQLType: "bigint", Type: int8Type, Known: true}, false},
+		{"other Go type", PolicyParamType{SQLType: "text", Type: dialect.TypeRef{OID: 25, Name: "text"}, Known: true}, true},
+		{"unknown type", PolicyParamType{SQLType: "bigintt"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := scanOne(t, `-- name: ListOrders :many
+SELECT t.a FROM t WHERE t.tenant_id = :tenant_id;
+`)
+			q.Params["tenant_id"].Policy = "orders_scope"
+			_, diags := Generate(Options{Package: "gen"}, postgres.TypeMap{}, []QueryInput{{
+				Q: q, Frags: BuildFrags(postgres.Profile{}, q),
+				Columns:    []dialect.ColumnDesc{{Name: "a", Type: int8Type}},
+				Nullable:   []bool{false},
+				ParamTypes: map[string]dialect.TypeRef{"tenant_id": int8Type},
+				PolicyParamTypes: map[string][]PolicyParamType{"tenant_id": {
+					{Policy: "orders_scope", SQLType: "bigint", Type: int8Type, Known: true}, tc.second,
+				}},
+			}})
+			if got := hasCode(diags, diagnostics.CodeNameCollision); got != tc.want {
+				t.Errorf("SQLETCH310 = %v, want %v: %+v", got, tc.want, diags)
+			}
+		})
+	}
+}
+
 func TestGenerate_FileStemCollision(t *testing.T) {
 	mk := func(name string) QueryInput {
 		q := scanOne(t, "-- name: "+name+" :many\nSELECT t.a FROM t;\n")

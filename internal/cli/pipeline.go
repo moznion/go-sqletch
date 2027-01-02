@@ -650,7 +650,8 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 			Columns:    cq.descs[0].Columns,
 			Nullable:   cq.nullable,
 
-			NullableParams: cq.nullableParams,
+			NullableParams:   cq.nullableParams,
+			PolicyParamTypes: policyParamTypes(drv, cq.woven),
 		}
 		if expandedNames[cq.q.Name] {
 			for _, it := range cq.q.Items {
@@ -955,6 +956,25 @@ type policyCoverage struct {
 	Status    string   `json:"status"` // "woven" | "opted_out"
 	Reason    string   `json:"reason,omitempty"`
 	Conjuncts []string `json:"conjuncts,omitempty"`
+}
+
+// policyParamTypes lists, per parameter name, the type that each policy
+// woven into a query declares for it. The woven template keeps the first
+// declaration only, so codegen needs all of them to refuse policies that
+// disagree.
+func policyParamTypes(drv driver, woven []policy.WovenPolicy) map[string][]codegen.PolicyParamType {
+	out := map[string][]codegen.PolicyParamType{}
+	for _, wp := range woven {
+		p := wp.Policy
+		if wp.OptedOut || p.ParamName == "" || p.ParamType == "" {
+			continue
+		}
+		tr, ok := drv.typeByName(p.ParamType)
+		out[p.ParamName] = append(out[p.ParamName], codegen.PolicyParamType{
+			Policy: p.Name, SQLType: p.ParamType, Type: tr, Known: ok,
+		})
+	}
+	return out
 }
 
 func policyCoverageOf(cq *compiledQuery) []policyCoverage {
