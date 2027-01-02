@@ -66,8 +66,8 @@ func isLoopbackName(host string) bool {
 }
 
 // assertLoopbackOnly finds the container that publishes hostPort and
-// requires every one of its published ports to be bound to a loopback
-// address: in the request (HostConfig), in the running state
+// requires that port to be its only published one and to be bound to a
+// loopback address: in the request (HostConfig), in the running state
 // (NetworkSettings) and in the list summary.
 func assertLoopbackOnly(t *testing.T, ctx context.Context, hostPort string) {
 	t.Helper()
@@ -97,8 +97,8 @@ func assertLoopbackOnly(t *testing.T, ctx context.Context, hostPort string) {
 			t.Errorf("container port %d/%s is published on %s:%d, want a loopback address", p.PrivatePort, p.Type, p.IP, p.PublicPort)
 		}
 	}
-	if published == 0 {
-		t.Fatal("the container publishes no port")
+	if published != 1 {
+		t.Errorf("the container publishes %d ports, want the one sqletch connects to", published)
 	}
 	insp, err := cl.ContainerInspect(ctx, found.ID, client.ContainerInspectOptions{})
 	if err != nil {
