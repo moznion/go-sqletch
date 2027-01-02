@@ -379,7 +379,8 @@ help: move this predicate inside @if-present(organization_id)
   `cli.printedSQL`: where code outside strings, quoted names and comments
   looks like such a command (a line that starts with
   `::text::bigint`), an empty comment `/**/` is put in front instead, so
-  that the shape stream stays executable. Inside a string the escape
+  that the shape stream stays executable. A form feed or vertical tab
+  there separates tokens and is printed as a space. Inside a string the escape
   changes the value, as it does for a control character. Everything else is
   shown as it is. The diagnostics renderer and every print of foreign
   text in `internal/cli/commands.go` use these functions, whether or not

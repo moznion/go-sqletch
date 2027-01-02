@@ -228,8 +228,9 @@ func printExplain(w io.Writer, profile dialect.LexerProfile, d explainData) {
 // is diagnostics.EscapeText, except for code that only looks like a CI
 // command, such as a line that starts with the casts `::text::bigint`:
 // an empty comment in front keeps the statement what it is, where an
-// escape would break it. Inside strings, quoted names and comments a
-// comment would be text, so they are escaped.
+// escape would break it. A form feed or vertical tab between tokens is
+// written as a space for the same reason. Inside strings, quoted names and
+// comments both would be text, so they are escaped.
 func printedSQL(profile dialect.LexerProfile, sql string) string {
 	src := []byte(sql)
 	var b strings.Builder
@@ -252,6 +253,11 @@ func printedSQL(profile dialect.LexerProfile, sql string) string {
 			b.WriteString(sql[done:at] + "/**/")
 			done = at
 		}
+		// The MySQL and SQLite profiles report the two as KindOther.
+		if tok.Kind == dialect.KindWhitespace || tok.Kind == dialect.KindOther {
+			b.WriteString(sql[done:tok.Start] + separatorSpaces.Replace(sql[tok.Start:tok.End]))
+			done = tok.End
+		}
 		if i := strings.LastIndexByte(sql[tok.Start:tok.End], '\n'); i >= 0 {
 			line = tok.Start + i + 1
 		}
@@ -259,6 +265,8 @@ func printedSQL(profile dialect.LexerProfile, sql string) string {
 	}
 	return diagnostics.EscapeText(b.String() + sql[done:])
 }
+
+var separatorSpaces = strings.NewReplacer("\f", " ", "\v", " ")
 
 // printErr reports an environment failure. Its text can come from the
 // database or hold a file name.

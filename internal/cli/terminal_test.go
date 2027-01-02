@@ -12,6 +12,7 @@ import (
 
 	pg_query "github.com/pganalyze/pg_query_go/v6"
 
+	"github.com/moznion/go-sqletch/internal/config"
 	"github.com/moznion/go-sqletch/internal/dialect/postgres"
 )
 
@@ -232,6 +233,40 @@ func TestExplain_PrintedSQLKeepsItsMeaning(t *testing.T) {
 	// What cannot be read as SQL is escaped as text.
 	if got, want := printedSQL(postgres.Profile{}, "'open\n::error::x"), "'open\n\\x3a:error::x"; got != want {
 		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// A form feed and a vertical tab separate tokens, so as an escape they
+// would break the statement. Each dialect's parser reads the printed SQL,
+// and PostgreSQL's compares it with the original.
+func TestExplain_PrintedSQLKeepsItsSeparators(t *testing.T) {
+	for _, tc := range []struct {
+		dialect, sql, want string
+	}{
+		{"postgres", "SELECT\f1,\v2 AS\f\v\f x\fFROM\n\ft", "SELECT 1, 2 AS    x FROM\n t"},
+		{"mysql", "SELECT\f1,\v2 AS\f\v\f x\fFROM\n\ft", "SELECT 1, 2 AS    x FROM\n t"},
+		{"sqlite", "SELECT\f1, 2 AS\f\f x\fFROM\n\ft", "SELECT 1, 2 AS   x FROM\n t"}, // \v is no separator to SQLite
+		// Still no command for a CI runner, which drops blanks.
+		{"postgres", "SELECT a\n\f\v::text::bigint FROM t", "SELECT a\n  /**/::text::bigint FROM t"},
+		// In a string, a quoted name and a comment they are text.
+		{"postgres", "SELECT '\f\v', $$\f$$ AS \"\v\" /*\f*/ --\v", `SELECT '\x0c\x0b', $$\x0c$$ AS "\x0b" /*\x0c*/ --\x0b`},
+		{"mysql", "SELECT '\f', \"\v\" AS `\f` /*\f*/ -- \v", "SELECT '\\x0c', \"\\x0b\" AS `\\x0c` /*\\x0c*/ -- \\x0b"},
+	} {
+		drv := driverFor(config.Config{Dialect: tc.dialect})
+		got := printedSQL(drv.profile, tc.sql)
+		if got != tc.want {
+			t.Errorf("%s: %q is printed as %q, want %q", tc.dialect, tc.sql, got, tc.want)
+		}
+		for _, sql := range []string{tc.sql, got} {
+			if _, err := drv.frontend.Parse(sql); err != nil {
+				t.Errorf("%s: %q: %v", tc.dialect, sql, err)
+			}
+		}
+		if tc.dialect == "postgres" && !strings.ContainsAny(tc.sql, "'") {
+			if g, w := deparsed(t, got), deparsed(t, tc.sql); g != w {
+				t.Errorf("the printed SQL is\n%s\nwant\n%s", g, w)
+			}
+		}
 	}
 }
 
