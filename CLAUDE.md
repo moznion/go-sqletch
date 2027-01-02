@@ -603,13 +603,16 @@ form goes into its README "Limits" (owner decision 2027-01-02).
   `cli.resolvedChecks`, and it also feeds the SQLETCH126 applicability.
 - The snapshot records what each view reads (`cache.Table.Reads`,
   closed over views by `Catalog.SetViewReads`): pg_depend of the
-  rewrite rule (PG), `VIEW_TABLE_USAGE` (MySQL), the parsed CREATE VIEW
-  text (SQLite). Unknown is REFUSED, never assumed harmless: a
+  rewrite rule (PG), `VIEW_TABLE_USAGE` completed by the view's
+  stored body (MySQL: the server hides usage rows by the account's
+  rights, so a missing row proves nothing; `completeReads`), the parsed
+  CREATE VIEW text (SQLite). Unknown is REFUSED, never assumed harmless: a
   `ReadsUnknown` view (unparsable SQLite body, MySQL cross-database
   reference), and a catalog holding views without
   `Catalog.ViewReads` (written before the record). All fields are
-  omitempty and set only when a view exists: view-free catalogs keep
-  their bytes.
+  omitempty. `Catalog.ViewReads` is set only when a view exists; on
+  SQLite, `Reads`/`ReadsUnknown` are also set for virtual tables and
+  their shadow tables, without any view too.
 - Fail-closed matching: "may" key, every schema, a same-named CTE does
   not hide the view. `viewReadFor` mirrors `analyzeApplicability` for
   which occurrences a policy governs (reads, write target, conflict
@@ -650,9 +653,11 @@ form goes into its README "Limits" (owner decision 2027-01-02).
   policies read (view reads, inheritance), or of a lower version, as
   missing, so it connects.
   Extend it with every new catalog record a policy check reads. Raise a
-  dialect's `RelationsVersion` or `ViewReadsVersion` whenever its snapshot
-  lists more than before, and add an old-cache test.
-- A governed name the snapshot does not hold is SQLETCH134
+  dialect's `RelationsVersion` or `ViewReadsVersion` whenever its snapshot lists
+  more than before or calls a view unknown that it did not, and add an
+  old-cache test.
+- A governed name the snapshot does not hold is SQLETCH134 unless the
+  policy designates it or the query opts out
   (`CatalogRelations.outside`, doc 14 §20). `TableRef.Local` and
   `dialect.SystemRelations` must under-report.
 - **A PostgreSQL snapshot rule that feeds nullability is versioned**
@@ -1217,7 +1222,8 @@ form goes into its README "Limits" (owner decision 2027-01-02).
 - `cli.staleGenerated` reads the SAME `codegen.Generate` result the
   write loop in `pipeline.Run` uses: never produce the compared bytes
   another way, and keep it in step with `removeStaleGenerated`
-  (leftovers are reported exactly where generate sweeps). Byte equality
+  (in a target's directory, leftovers are reported
+  exactly where generate sweeps). Byte equality
   of whole files, no normalization.
 - Generated files in directories of no target are SQLETCH323 too
   (`cli.leftoverPackages`); `generate` only warns and never deletes them.
