@@ -423,6 +423,7 @@ filtered, err := q.FilterUsers(ctx,
 | SQLETCH211 | A parameter has different types in different shapes: write the same cast at every occurrence. Or a `@when` literal does not agree with the type of a parameter that also binds in SQL: write a literal of that type (string for text, integer for numbers, `true`/`false` for booleans; MySQL `BOOLEAN` is an integer), or compare a separate control parameter. |
 | SQLETCH213, SQLETCH216 | The annotation contradicts the database. Correct or remove it. |
 | SQLETCH311 | Add the missing `-- @param` or `-- @column`, or cast to a supported type. |
+| SQLETCH322 | A SQLite schema file names a database file (`ATTACH`, `VACUUM`) or creates something in the temp schema (`CREATE TEMP …`, `CREATE … temp.x`). Create the relation in the main database, or remove the statement. |
 | SQLETCH323 | A generated file is out of date, missing or left over. Run `sqletch generate`, then `sqletch check` again. Never edit a `*.gen.go` file. |
 
 `SQLETCHLnnn` codes are performance warnings. Prefer the rewrite in `help:`; if

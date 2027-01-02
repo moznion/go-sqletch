@@ -401,7 +401,11 @@ func explainAnalyze(ctx context.Context, cfg config.Config, queryNames []string,
 		return ExitDiagnostics
 	}
 	if d, ok := sqliteFileAccessDiag(err); ok {
-		PrintDiags(errW, &Result{Diags: []diagnostics.Diagnostic{d}}, false)
+		sources := map[string][]byte{}
+		for _, f := range schema {
+			sources[f.Path] = f.Content
+		}
+		PrintDiags(errW, &Result{Diags: []diagnostics.Diagnostic{d}, Sources: sources}, false)
 		return ExitDiagnostics
 	}
 	if err != nil {

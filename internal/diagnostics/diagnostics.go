@@ -229,7 +229,8 @@ const (
 	// file (ATTACH, VACUUM INTO, a directory-redirecting PRAGMA). The
 	// engine runs in-process over the host filesystem, so it would
 	// write outside the project, bypassing SQLETCH306 (security audit
-	// F15).
+	// F15). Also: it creates something in the temp schema, which the
+	// catalog snapshot does not show.
 	CodeSQLiteFileAccess Code = "SQLETCH322"
 
 	// CodeGeneratedStale: `check` found a generated file on disk that

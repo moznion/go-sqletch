@@ -26,6 +26,9 @@ type SQLiteFileAccessError struct {
 	Pos    int    // byte offset of the refused statement within that input
 	Action string // "ATTACH", "DETACH", "VACUUM", "PRAGMA <name>"
 	Target string // the named file, when SQLite saw it as a literal
+	// Temp: the statement creates Target in the temp schema, which the
+	// snapshot does not show (sqlite.FileAccessError).
+	Temp bool
 	// File is the schema file path; devdb only sees SQL text, so the
 	// caller that read the files fills it in.
 	File string
@@ -33,7 +36,7 @@ type SQLiteFileAccessError struct {
 
 func (e *SQLiteFileAccessError) Error() string {
 	return fmt.Sprintf("schema input %d at byte %d: %s", e.Input, e.Pos,
-		(&sqlite.FileAccessError{Action: e.Action, Target: e.Target}).Error())
+		(&sqlite.FileAccessError{Action: e.Action, Target: e.Target, Temp: e.Temp}).Error())
 }
 
 // AcquireSQLite opens (or creates) the SQLite dev database — fully
@@ -127,7 +130,7 @@ func AcquireSQLite(ctx context.Context, cfg Config) (*sqlite3.Conn, func(), erro
 			if err := guard.Exec(stmt); err != nil {
 				closeAll()
 				if fae, ok := errors.AsType[*sqlite.FileAccessError](err); ok {
-					return nil, func() {}, &SQLiteFileAccessError{Input: i, Pos: fae.Pos, Action: fae.Action, Target: fae.Target}
+					return nil, func() {}, &SQLiteFileAccessError{Input: i, Pos: fae.Pos, Action: fae.Action, Target: fae.Target, Temp: fae.Temp}
 				}
 				return nil, func() {}, fmt.Errorf("apply schema input %d: %w", i, err)
 			}
