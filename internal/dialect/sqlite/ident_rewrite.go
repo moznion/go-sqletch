@@ -115,8 +115,6 @@ func needsRewrite(ident string) bool {
 	return false
 }
 
-var identPtrType = reflect.TypeFor[*rsql.Ident]()
-
 // restoreIdents resets every unquoted identifier spanning a rewritten
 // word to the original text, and refuses when a word is not covered by
 // at least one such identifier.
@@ -129,47 +127,23 @@ func restoreIdents(sqlText string, stmts []rsql.Statement, r2b []int, words []re
 		byStart[w.start] = i
 	}
 	covered := make([]bool, len(words))
-	seen := map[uintptr]bool{}
-	var visit func(v reflect.Value)
-	visit = func(v reflect.Value) {
-		switch v.Kind() {
-		case reflect.Pointer:
-			if v.IsNil() || seen[v.Pointer()] {
-				return
-			}
-			seen[v.Pointer()] = true
-			if v.Type() == identPtrType && v.CanInterface() {
-				id := v.Interface().(*rsql.Ident)
-				if id.Quoted {
-					return
-				}
-				start := runeToByte(r2b, id.NamePos.Offset)
-				// id.Name is the rewritten, all-ASCII text: its byte
-				// length is the word's rune count.
-				if i, ok := byStart[start]; ok && len(id.Name) == words[i].runes {
-					id.Name = sqlText[words[i].start:words[i].end]
-					covered[i] = true
-				}
-				return
-			}
-			visit(v.Elem())
-		case reflect.Interface:
-			if !v.IsNil() {
-				visit(v.Elem())
-			}
-		case reflect.Struct:
-			for i := range v.NumField() {
-				visit(v.Field(i))
-			}
-		case reflect.Slice, reflect.Array:
-			for i := range v.Len() {
-				visit(v.Index(i))
-			}
+	walkPointers(stmts, func(v any) bool {
+		id, ok := v.(*rsql.Ident)
+		if !ok {
+			return true
 		}
-	}
-	for _, s := range stmts {
-		visit(reflect.ValueOf(s))
-	}
+		if id.Quoted {
+			return false
+		}
+		start := runeToByte(r2b, id.NamePos.Offset)
+		// id.Name is the rewritten, all-ASCII text: its byte
+		// length is the word's rune count.
+		if i, ok := byStart[start]; ok && len(id.Name) == words[i].runes {
+			id.Name = sqlText[words[i].start:words[i].end]
+			covered[i] = true
+		}
+		return false
+	})
 	for i, ok := range covered {
 		if !ok {
 			w := words[i]
@@ -179,4 +153,41 @@ func restoreIdents(sqlText string, stmts []rsql.Statement, r2b []int, words []re
 		}
 	}
 	return nil
+}
+
+// walkPointers calls visit with every non-nil pointer in stmts that an exported
+// field holds, in document order of the fields, and enters what it points to
+// when visit returns true. It goes by reflection, so no node kind of the parser
+// is missed.
+func walkPointers(stmts []rsql.Statement, visit func(any) bool) {
+	seen := map[uintptr]bool{}
+	var walk func(v reflect.Value)
+	walk = func(v reflect.Value) {
+		switch v.Kind() {
+		case reflect.Pointer:
+			if v.IsNil() || seen[v.Pointer()] {
+				return
+			}
+			seen[v.Pointer()] = true
+			if v.CanInterface() && !visit(v.Interface()) {
+				return
+			}
+			walk(v.Elem())
+		case reflect.Interface:
+			if !v.IsNil() {
+				walk(v.Elem())
+			}
+		case reflect.Struct:
+			for i := range v.NumField() {
+				walk(v.Field(i))
+			}
+		case reflect.Slice, reflect.Array:
+			for i := range v.Len() {
+				walk(v.Index(i))
+			}
+		}
+	}
+	for _, s := range stmts {
+		walk(reflect.ValueOf(s))
+	}
 }
