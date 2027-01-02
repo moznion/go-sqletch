@@ -1,6 +1,7 @@
 package mysql
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -170,8 +171,90 @@ func parseSQL(sql string) (stmts []ast.StmtNode, err error) {
 		}
 	}()
 	stmts, _, err = parser.New().ParseSQL(sql) //nolint:forbidigo // the one call
+	if err == nil && losesWithClause(sql, stmts) {
+		return nil, errLostWith
+	}
 	return stmts, err
 }
+
+var errLostWith = errors.New("a parenthesized query with a WITH clause of its own stands directly behind another WITH clause: the parser loses the inner clause, so what it reads could not be checked; put its entries into the outer WITH list")
+
+// losesWithClause reports whether the text has more WITH clauses than the
+// tree. For `WITH a AS (…) (WITH b AS (…) SELECT …)` the parser puts the first
+// clause in the place of the second, whose bodies are then in no walk.
+func losesWithClause(sql string, stmts []ast.StmtNode) bool {
+	if strings.Count(dialect.ASCIIUpper(sql), "WITH") < 2 {
+		return false
+	}
+	written, ok := withClauseWords(sql)
+	if !ok {
+		return true
+	}
+	if written < 2 {
+		return false
+	}
+	v := withClauses{}
+	for _, s := range stmts {
+		s.Accept(v)
+	}
+	return len(v) < written
+}
+
+// withClauseWords counts the words WITH that open a list of CTEs: behind it
+// stands, after an optional RECURSIVE, a name and then AS or a column list.
+// GROUP BY … WITH ROLLUP, WITH CHECK OPTION and the like do not. ok is false
+// when the text does not lex.
+func withClauseWords(sql string) (n int, ok bool) {
+	prof, src := Profile{}, []byte(sql)
+	const (
+		outside = iota
+		behindWith
+		behindName
+	)
+	state, dot := outside, false
+	for pos := 0; ; {
+		tok, err := prof.NextToken(src, pos)
+		if err != nil {
+			return 0, false
+		}
+		pos = tok.End
+		word := ""
+		switch tok.Kind {
+		case dialect.KindWhitespace, dialect.KindLineComment, dialect.KindBlockComment:
+			continue
+		case dialect.KindEOF:
+			return n, true
+		case dialect.KindIdent:
+			word = dialect.ASCIIUpper(tok.Text)
+		}
+		switch {
+		case state == behindName && (word == "AS" || tok.Text == "("):
+			n++
+			state = outside
+		case word == "WITH" && !dot:
+			state = behindWith
+		case state == behindWith && word == "RECURSIVE":
+		case state == behindWith && (word != "" || tok.Kind == dialect.KindQuotedIdent):
+			state = behindName
+		default:
+			state = outside
+		}
+		dot = tok.Text == "."
+	}
+}
+
+// withClauses collects the WITH clauses of a tree, each once however often a
+// visit reaches it.
+type withClauses map[*ast.WithClause]bool
+
+func (v withClauses) Enter(n ast.Node) (ast.Node, bool) {
+	if w, ok := n.(*ast.WithClause); ok {
+		v[w] = true
+	}
+	return n, false
+}
+
+func (v withClauses) Leave(n ast.Node) (ast.Node, bool) { return n, true }
 
 var lineColRe = regexp.MustCompile(`line (\d+) column (\d+)`)
 

@@ -923,6 +923,12 @@ normally. SQLite's `x IN t` operand is a table read as well, also when
 spelled `x IN t()`: the engine ignores the empty parentheses, so
 `DeepTables()` reports `t` for both and the weaver refuses both.
 
+A walk sees only what the tree holds. For `WITH a AS (…) (WITH b AS (…)
+SELECT …)` the TiDB parser puts the outer clause in the place of the
+inner one, whose bodies are then in no tree, while MySQL runs the
+statement. The MySQL facade refuses a statement whose text has more `WITH`
+clauses than its tree (`losesWithClause`), as a parse error.
+
 ### 11.2 D2 detection uses `RelRef.NullableSide`
 
 `RelRef.Join` describes only how the relation itself was introduced;

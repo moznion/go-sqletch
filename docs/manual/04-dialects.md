@@ -42,6 +42,9 @@ compiler for free, and the generated driver flavor.
 ## MySQL
 
 - Grammar frontend is the TiDB parser; templates must parse under it.
+- A parenthesized query with a `WITH` of its own directly behind another
+  `WITH` (`WITH a AS (…) (WITH b AS (…) SELECT …)`) is refused: that
+  parser loses the inner clause. Put its entries into the outer list.
 - `database.dsn` uses the go-sql-driver format
   (`user:pass@tcp(host:port)/db`). Empty = testcontainers.
 - `-- @param` on every bind parameter (SQLETCH311 names the missing
