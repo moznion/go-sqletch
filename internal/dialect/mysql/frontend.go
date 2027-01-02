@@ -1469,18 +1469,72 @@ func (t *tree) DeepTables() []dialect.TableRef {
 	return v.out
 }
 
+// tableNameVisitor also tracks the WITH entries in scope (ctes), from
+// which it sets TableRef.Local. An entry is visible to the statement that
+// carries the WITH clause, which the parser visits first, to the entries
+// after it, and under RECURSIVE to itself. MySQL compares the names by
+// case under lower_case_table_names=0, so only the exact spelling counts.
 type tableNameVisitor struct {
-	out []dialect.TableRef
+	out   []dialect.TableRef
+	ctes  []string
+	outer []int // per open statement: len(ctes) before it
+	// items: the names of a locking clause or of a multi-table DELETE's
+	// list, which stand for items of the FROM clause.
+	items map[*ast.TableName]bool
 }
 
 func (v *tableNameVisitor) Enter(n ast.Node) (ast.Node, bool) {
-	if tn, ok := n.(*ast.TableName); ok {
-		v.out = append(v.out, dialect.TableRef{Name: tn.Name.O, Schema: tn.Schema.O, Loc: -1})
+	switch s := n.(type) {
+	case *ast.TableName:
+		v.out = append(v.out, dialect.TableRef{
+			Name: s.Name.O, Schema: s.Schema.O, Loc: -1,
+			Local: v.items[s] || s.Schema.O == "" && slices.Contains(v.ctes, s.Name.O),
+		})
+	case *ast.CommonTableExpression:
+		if s.IsRecursive {
+			v.ctes = append(v.ctes, s.Name.O)
+		}
+	case *ast.SelectStmt:
+		if s.LockInfo != nil {
+			v.addItems(s.LockInfo.Tables)
+		}
+	case *ast.DeleteTableList:
+		v.addItems(s.Tables)
+	}
+	if opensScope(n) {
+		v.outer = append(v.outer, len(v.ctes))
 	}
 	return n, false
 }
 
-func (v *tableNameVisitor) Leave(n ast.Node) (ast.Node, bool) { return n, true }
+func (v *tableNameVisitor) Leave(n ast.Node) (ast.Node, bool) {
+	if opensScope(n) {
+		v.ctes = v.ctes[:v.outer[len(v.outer)-1]]
+		v.outer = v.outer[:len(v.outer)-1]
+	}
+	if c, ok := n.(*ast.CommonTableExpression); ok && !c.IsRecursive {
+		v.ctes = append(v.ctes, c.Name.O)
+	}
+	return n, true
+}
+
+// opensScope reports the statements that can carry a WITH clause.
+func opensScope(n ast.Node) bool {
+	switch n.(type) {
+	case *ast.SelectStmt, *ast.SetOprStmt, *ast.SetOprSelectList, *ast.UpdateStmt, *ast.DeleteStmt:
+		return true
+	}
+	return false
+}
+
+func (v *tableNameVisitor) addItems(names []*ast.TableName) {
+	if v.items == nil {
+		v.items = map[*ast.TableName]bool{}
+	}
+	for _, n := range names {
+		v.items[n] = true
+	}
+}
 
 func (t *tree) TargetItems() []dialect.TargetItem {
 	sel := t.sel()

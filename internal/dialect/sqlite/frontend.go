@@ -780,8 +780,22 @@ func (t *tree) HasGroupingSets() bool { return false }
 // tableWalker hand-walks the same positions refWalker does, collecting
 // every base-table name — subqueries and CTE bodies included, and
 // CTE-name references with them (conservative, design 14 §11.1).
+//
+// ctes holds the folded names of the WITH entries in scope, from which it
+// sets TableRef.Local. SQLite shows every entry of a WITH clause to the
+// whole statement and to every other entry, with or without RECURSIVE.
+// The target of an INSERT, UPDATE or DELETE never is one.
 type tableWalker struct {
-	out []dialect.TableRef
+	out  []dialect.TableRef
+	ctes []string
+}
+
+// read records a relation that the statement reads.
+func (w *tableWalker) read(schema, name string, loc int) {
+	w.out = append(w.out, dialect.TableRef{
+		Name: name, Schema: schema, Loc: loc,
+		Local: schema == "" && slices.Contains(w.ctes, dialect.ASCIILower(name)),
+	})
 }
 
 func (t *tree) DeepTables() []dialect.TableRef {
@@ -861,9 +875,15 @@ func (w *tableWalker) walkUpsert(u *rsql.UpsertClause) {
 // walkWith walks every CTE body of a WITH clause (on any statement
 // kind). CTE names shadowing a designated table are surfaced by the
 // body's own table refs; the weaver treats such names conservatively.
+// The names stay in scope until the caller ends the statement.
 func (w *tableWalker) walkWith(wc *rsql.WithClause) {
 	if wc == nil {
 		return
+	}
+	for _, cte := range wc.CTEs {
+		if cte.TableName != nil {
+			w.ctes = append(w.ctes, dialect.ASCIILower(cte.TableName.Name))
+		}
 	}
 	for _, cte := range wc.CTEs {
 		w.walkSelect(cte.Select)
@@ -874,6 +894,7 @@ func (w *tableWalker) walkSelect(s *rsql.SelectStatement) {
 	if s == nil {
 		return
 	}
+	defer func(n int) { w.ctes = w.ctes[:n] }(len(w.ctes))
 	w.walkWith(s.WithClause)
 	// A SELECT in VALUES form (standalone, a derived-table body, a CTE
 	// body, or a compound branch) carries its rows in ValueLists, which
@@ -942,7 +963,7 @@ func (w *tableWalker) walkSource(src rsql.Source) {
 			w.walkExpr(on.X)
 		}
 	case *rsql.QualifiedTableName:
-		w.out = append(w.out, dialect.TableRef{Name: v.Name.Name, Schema: qtnSchema(v), Loc: v.Name.NamePos.Offset})
+		w.read(qtnSchema(v), v.Name.Name, v.Name.NamePos.Offset)
 	case *rsql.ParenSource:
 		if sub, ok := v.X.(*rsql.SelectStatement); ok {
 			w.walkSelect(sub)
@@ -1044,24 +1065,21 @@ func (w *tableWalker) walkExpr(e rsql.Expr) {
 func (w *tableWalker) walkInRHS(y rsql.Expr) {
 	switch r := y.(type) {
 	case *rsql.Ident:
-		w.out = append(w.out, dialect.TableRef{Name: r.Name, Loc: r.NamePos.Offset})
+		w.read("", r.Name, r.NamePos.Offset)
 	case *rsql.QualifiedRef:
 		// schema.table: Table holds the schema, Column the table name.
 		if !r.Star.IsValid() && r.Table != nil && r.Column != nil {
-			schema := r.Table.Name
-			w.out = append(w.out, dialect.TableRef{
-				Name: r.Column.Name, Schema: schema, Loc: r.Column.NamePos.Offset,
-			})
+			w.read(r.Table.Name, r.Column.Name, r.Column.NamePos.Offset)
 			return
 		}
 		w.walkExpr(y)
 	case *rsql.Call:
 		if len(r.Args) == 0 && r.Name != nil {
-			ref := dialect.TableRef{Name: r.Name.Name, Loc: r.Name.NamePos.Offset}
+			schema := ""
 			if r.Schema != nil {
-				ref.Schema = r.Schema.Name
+				schema = r.Schema.Name
 			}
-			w.out = append(w.out, ref)
+			w.read(schema, r.Name.Name, r.Name.NamePos.Offset)
 		}
 		w.walkExpr(y)
 	default:

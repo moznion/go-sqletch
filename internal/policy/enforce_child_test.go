@@ -222,17 +222,6 @@ func TestEnforceChildren_CatalogWithoutInheritanceRecord(t *testing.T) {
 	wantCodes(t, src, enforceViews(t, src, cat, sel))
 }
 
-// With the record, a name the catalog's tables do not hold is refused
-// only when the record connects it to a designated table.
-func TestEnforceChildren_UnrelatedNameOutsideTheCatalogTables(t *testing.T) {
-	for _, src := range []string{
-		"-- name: Q :many\nSELECT n.id FROM ledger_notes AS n\n", // a foreign child of undesignated tables
-		"-- name: Q :many\nSELECT x.id FROM elsewhere AS x\n",    // not recorded at all
-	} {
-		wantCodes(t, src, enforceViews(t, src, childCatalog(), tenantPolicy()))
-	}
-}
-
 // MySQL and SQLite have no table inheritance: their catalogs never carry
 // the record, and nothing is refused for its absence.
 func TestEnforceChildren_DialectWithoutInheritance(t *testing.T) {

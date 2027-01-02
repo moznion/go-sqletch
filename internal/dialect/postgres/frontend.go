@@ -1117,8 +1117,78 @@ func (t *tree) DeepTables() []dialect.TableRef {
 		return nil
 	}
 	var out []dialect.TableRef
-	collectRangeVars(n.ProtoReflect(), &out)
+	collectScopedRangeVars(n.ProtoReflect(), nil, &out)
 	return out
+}
+
+// collectScopedRangeVars is collectRangeVars with the names of the WITH
+// entries in scope (ctes), from which it sets TableRef.Local. An entry is
+// visible to the statement that carries the WITH clause and to the
+// entries after it, under RECURSIVE to every entry. The target of a
+// data-modifying statement never is one.
+func collectScopedRangeVars(m protoreflect.Message, ctes []string, out *[]dialect.TableRef) {
+	var with *pgquery.WithClause
+	targetField := protoreflect.Name("relation")
+	switch v := m.Interface().(type) {
+	case *pgquery.RangeVar:
+		*out = append(*out, dialect.TableRef{
+			Name: v.Relname, Schema: v.Schemaname, Loc: int(v.Location),
+			Local: v.Schemaname == "" && slices.Contains(ctes, v.Relname),
+		})
+		return
+	case *pgquery.LockingClause:
+		from := len(*out)
+		collectRangeVars(m, out)
+		for i := from; i < len(*out); i++ {
+			(*out)[i].Local = true
+		}
+		return
+	case *pgquery.SelectStmt:
+		with, targetField = v.WithClause, ""
+	case *pgquery.InsertStmt:
+		with = v.WithClause
+	case *pgquery.UpdateStmt:
+		with = v.WithClause
+	case *pgquery.DeleteStmt:
+		with = v.WithClause
+	case *pgquery.MergeStmt:
+		with = v.WithClause
+	default:
+		targetField = ""
+	}
+	var names []string
+	if with != nil {
+		for _, c := range with.Ctes {
+			names = append(names, c.GetCommonTableExpr().GetCtename())
+		}
+	}
+	all := ctes
+	if len(names) > 0 {
+		// A new slice, never an append: an entry's scope is a part of it.
+		all = slices.Concat(ctes, names)
+	}
+	m.Range(func(fd protoreflect.FieldDescriptor, val protoreflect.Value) bool {
+		switch {
+		case with != nil && fd.Name() == "with_clause":
+			for i, c := range with.Ctes {
+				scope := all
+				if !with.Recursive {
+					scope = all[:len(ctes)+i]
+				}
+				collectScopedRangeVars(c.ProtoReflect(), scope, out)
+			}
+		case targetField != "" && fd.Name() == targetField:
+			collectScopedRangeVars(val.Message(), nil, out)
+		case fd.IsList() && fd.Kind() == protoreflect.MessageKind:
+			l := val.List()
+			for i := 0; i < l.Len(); i++ {
+				collectScopedRangeVars(l.Get(i).Message(), all, out)
+			}
+		case fd.Kind() == protoreflect.MessageKind && !fd.IsMap():
+			collectScopedRangeVars(val.Message(), all, out)
+		}
+		return true
+	})
 }
 
 func collectRangeVars(m protoreflect.Message, out *[]dialect.TableRef) {

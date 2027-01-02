@@ -342,6 +342,7 @@ const (
 	roleInsert                      // a plain INSERT target: no existing row is touched
 	roleUpsert                      // an INSERT target whose conflict arm rewrites a row
 	roleNestedDelete                // the target of a DELETE in a CTE (its RETURNING is read)
+	roleCTE                         // a read of a WITH entry by its name, which the catalog does not hold
 )
 
 type relUse struct {
@@ -385,10 +386,8 @@ func (m relModel) query() (sql string, kind dialect.StmtKind, uses []relUse) {
 		return "UPDATE " + s + " AS s SET tenant_id = r.tenant_id FROM " + r + " AS r WHERE r.id = s.id", dialect.StmtUpdate,
 			[]relUse{{m.s, roleWrite}, {m.r, roleRead}}
 	case formDeleteCTE:
-		// The outer query reads the CTE by its name, which the catalog
-		// does not hold: the same case as the ghost.
 		return "WITH d AS (DELETE FROM " + r + " AS r RETURNING r.id) SELECT d.id FROM d", dialect.StmtSelect,
-			[]relUse{{m.r, roleNestedDelete}, {len(m.rels), roleRead}}
+			[]relUse{{m.r, roleNestedDelete}, {len(m.rels), roleCTE}}
 	default: // formUpsert
 		return "INSERT INTO " + r + " AS r (id, tenant_id) VALUES (1, 1) ON CONFLICT (id) DO UPDATE SET tenant_id = 2", dialect.StmtInsert,
 			[]relUse{{m.r, roleUpsert}}
@@ -401,7 +400,7 @@ func (m relModel) query() (sql string, kind dialect.StmtKind, uses []relUse) {
 // a plain INSERT touches no existing row.
 func (m relModel) governs(p modelPolicy, kind dialect.StmtKind, u relUse) bool {
 	switch u.role {
-	case roleRead:
+	case roleRead, roleCTE:
 		return m.covers(p, dialect.StmtSelect) || (kind != dialect.StmtSelect && m.covers(p, kind))
 	case roleWrite:
 		return m.covers(p, kind)
@@ -466,10 +465,11 @@ func (m relModel) verdict(p modelPolicy) modelVerdict {
 			continue
 		}
 		if u.rel == len(m.rels) {
-			// Nothing says what a name outside the catalog is: a foreign
-			// table can be a child, and a CTE's body can read the table
-			// that carries the CTE's own name.
-			v.refuse = v.refuse || m.age == ageNoInheritance
+			// Nothing says what a relation outside the catalog returns.
+			// A CTE returns what its body reads, which the other uses
+			// account for; without the inheritance record the check
+			// refuses its name as well.
+			v.refuse = v.refuse || u.role != roleCTE || m.age == ageNoInheritance
 			continue
 		}
 		// The name stands for every relation that carries it.

@@ -355,6 +355,27 @@ committed catalog written before sqletch recorded views (run `sqletch
 generate` once against the dev database). A function called by a view
 is not followed: if it reads a designated table, nothing reports it.
 
+### Relations outside the schema snapshot
+
+The snapshot holds the tables and views of the dev database: on MySQL
+of that one database, on SQLite of `main`, on PostgreSQL without foreign
+tables. A view of another MySQL database, a SQLite TEMP view and a
+foreign table can show a designated table's rows as well, and sqletch
+cannot look into them. A query that reads one is refused
+(`SQLETCH134`), and so is a query that reads a view over a foreign
+table:
+
+```sql
+-- name: Report :many
+SELECT v.id FROM reporting.all_orders AS v;   -- SQLETCH134
+```
+
+Designate the name in the policy's `tables:` without its schema
+(`all_orders`), which scopes it like a table, or opt out. The engine's
+own relations (`information_schema.tables`, `pg_class`,
+`sqlite_master`) are not refused. The snapshot does not show a SQLite
+TEMP view that has the name of a table in `main`: do not create one.
+
 ### Child tables and partitions (PostgreSQL)
 
 A child table (table inheritance) and a partition hold rows that a read
@@ -367,6 +388,12 @@ audit_records)`) puts its rows into reads of both, so a policy on
 refuses all three with `SQLETCH134`. List every table of the hierarchy
 that queries name in the policy's `tables:`, read the designated table,
 or opt out.
+
+sqletch does not warn about a table that has a **foreign table** among
+its children or partitions. If that foreign table can return rows of a
+designated table, list the parent in `tables:`: the predicate then
+applies to the foreign rows too. Listing only the foreign table makes
+a query on the parent `SQLETCH134`.
 
 The schema snapshot records which tables inherit from which. A
 committed catalog written before sqletch took that record is refused

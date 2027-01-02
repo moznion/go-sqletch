@@ -109,6 +109,13 @@ type TableRef struct {
 	Name   string
 	Schema string // explicit schema/database qualifier, "" when unqualified
 	Loc    int
+	// Local: the name certainly stands for something the statement itself
+	// defines, so it reads no relation of its own: a WITH entry in scope,
+	// or an item of the FROM clause that a locking clause (FOR UPDATE OF)
+	// or the list of a multi-table DELETE names. Set only by DeepTables of
+	// a whole statement: a sub-facade does not see the enclosing WITH
+	// lists, and false says nothing.
+	Local bool
 }
 
 // SubRel is one FROM-reachable derived table, wrapped in its own Tree

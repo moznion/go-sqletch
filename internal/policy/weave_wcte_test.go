@@ -106,6 +106,11 @@ var wcteRefusals = []struct {
 		kinds: []dialect.StmtKind{dialect.StmtDelete},
 	},
 	{
+		name:  "read in MERGE … THEN DELETE under SELECT",
+		src:   "-- name: Q :many\nWITH m AS (MERGE INTO drafts AS p USING posts AS i ON p.id = i.id WHEN MATCHED THEN DELETE RETURNING p.id) SELECT id FROM m\n",
+		kinds: []dialect.StmtKind{dialect.StmtUpdate, dialect.StmtDelete},
+	},
+	{
 		name:  "read through another CTE",
 		src:   "-- name: Q :many\nWITH s AS (SELECT p.id FROM posts p), t AS (SELECT id FROM s), u AS (UPDATE accounts SET note = 'x' FROM t WHERE t.id = accounts.id RETURNING accounts.id) SELECT id FROM u\n",
 		kinds: []dialect.StmtKind{dialect.StmtUpdate},
@@ -206,7 +211,7 @@ func TestWCTE_UncoveredOrUndesignatedUnaffected(t *testing.T) {
 		},
 		{
 			name:  "nested MERGE into a non-designated table",
-			src:   "-- name: Q :many\nWITH m AS (MERGE INTO drafts AS p USING posts AS i ON p.id = i.id WHEN MATCHED THEN DELETE RETURNING p.id) SELECT id FROM m\n",
+			src:   "-- name: Q :many\nWITH m AS (MERGE INTO drafts AS p USING incoming AS i ON p.id = i.id WHEN MATCHED THEN DELETE RETURNING p.id) SELECT id FROM m\n",
 			kinds: []dialect.StmtKind{dialect.StmtUpdate, dialect.StmtDelete},
 		},
 		{
