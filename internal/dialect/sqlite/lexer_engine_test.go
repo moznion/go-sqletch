@@ -161,6 +161,20 @@ func TestLexer_EngineVariablesMatchSQLite(t *testing.T) {
 		}
 	}
 	gen("", 5)
+	// An operator character before the variable, which the profile's
+	// operator run must not swallow.
+	const opAlphabet = "=-<|~!@$#:a1 "
+	var genOp func(prefix string, left int)
+	genOp = func(prefix string, left int) {
+		check("a" + prefix)
+		if left == 0 {
+			return
+		}
+		for i := range len(opAlphabet) {
+			genOp(prefix+opAlphabet[i:i+1], left-1)
+		}
+	}
+	genOp("", 4)
 	// Spellings longer than the enumeration, one per class.
 	for _, v := range []string{
 		"#tid", "$::x", "@::x", ":::x", "$a::b::c", "$x(a::b)", "@x(1,2)", ":1(a)", "#a(b)",
