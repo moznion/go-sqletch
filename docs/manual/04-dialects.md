@@ -121,6 +121,9 @@ The discipline, relative to the server backend:
   outside the modeled subset** and refused with `SQLETCH214`; the
   diagnostic names the rewrite or the escape hatch. Refusing more
   than the server is the design: the native backend never guesses.
+- **Only the built-in functions of MySQL 8.4 are known.** A call of any
+  other function is refused with `SQLETCH214`, and so is a spelling that
+  MySQL reads as a stored function (`` `now`() ``, `count (x)`); a wrong number of arguments is `SQLETCH202`.
 - **`check --exhaustive` proves preparation, not planning**: there is
   no planner, so the `EXPLAIN` leg needs a server-backed run (the
   summary says so). `explain --analyze` likewise requires the server

@@ -58,3 +58,28 @@ func TestASTRegistry_ServerRefusesNativeGaps(t *testing.T) {
 		}
 	}
 }
+
+// The calls that the native oracle accepts prepare on the server, and
+// those that it refuses do not.
+func TestNativeCallsMatchServer(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	conn, cleanup, err := devdb.AcquireMySQL(ctx, devdb.Config{
+		DSN:              os.Getenv("SQLETCH_TEST_MYSQL_DSN"),
+		AllowDestructive: true,
+		SchemaSQL:        []string{mysql.NativeTestDDL},
+	})
+	if err != nil {
+		t.Fatalf("acquire MySQL: %v", err)
+	}
+	defer cleanup()
+	for sql, accepted := range mysql.NativeCalls() {
+		stmt, err := conn.Prepare(sql)
+		if err == nil {
+			_ = stmt.Close()
+		}
+		if (err == nil) != accepted {
+			t.Errorf("%s: the server answers %v, want accepted = %v", sql, err, accepted)
+		}
+	}
+}

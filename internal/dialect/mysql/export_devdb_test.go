@@ -25,3 +25,28 @@ func NativeGaps() []NativeGap {
 	}
 	return out
 }
+
+// FunctionArity and ProbedArity are the committed table of built-in
+// functions and the number of argument counts its masks hold.
+var (
+	FunctionArity = functionArity
+	MaxArguments  = maxArguments
+)
+
+const (
+	ProbedArity      = probedArity
+	QuotedName       = quotedName
+	SpacedName       = spacedName
+	Windowed         = windowed
+	WindowedDistinct = windowedDistinct
+	DistinctArgument = distinctArgument
+)
+
+// NativeCalls is nativeCalls, statement to answer.
+func NativeCalls() map[string]bool {
+	out := map[string]bool{}
+	for _, tc := range nativeCalls {
+		out[tc.sql] = tc.accepted
+	}
+	return out
+}
