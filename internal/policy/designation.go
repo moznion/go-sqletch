@@ -91,10 +91,16 @@ func UnknownDesignations(pols []Policy, rel *CatalogRelations, queried func() ma
 // AddQueriedRelations adds to keys the "may" key of every relation the
 // tree names anywhere, read or written (Tree.DeepTables), whatever its
 // schema qualifier: the names Policy.designates is asked about.
+//
+// A name that certainly stands for something the statement itself defines
+// (TableRef.Local: a CTE in scope, a FROM item named again by FOR UPDATE OF
+// or a multi-table DELETE) is left out: it is no relation of the database,
+// and the CTE's body can read the very table a misspelled designation was
+// meant for.
 func AddQueriedRelations(keys map[string]bool, profile dialect.LexerProfile, tree dialect.Tree) {
 	may, _ := dialect.RelationFolds(profile)
 	for _, tr := range tree.DeepTables() {
-		if tr.Name != "" {
+		if tr.Name != "" && !tr.Local {
 			keys[may(tr.Name)] = true
 		}
 	}
