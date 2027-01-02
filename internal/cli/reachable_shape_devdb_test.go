@@ -29,18 +29,21 @@ func TestReachableShapes_Postgres(t *testing.T) {
 	t.Cleanup(cleanup)
 	eng := pgLeakEngine{ctx: ctx, conn: conn}
 	schema := fmt.Sprintf("reachable_%d", os.Getpid())
-	t.Cleanup(func() { _ = eng.exec("DROP SCHEMA IF EXISTS "+schema+", sh_archive CASCADE", nil) })
+	rename := func(s string) string {
+		return shapeSchemaRe.ReplaceAllString(s, fmt.Sprintf("${0}_p%d", os.Getpid()))
+	}
+	t.Cleanup(func() { _ = eng.exec(rename("DROP SCHEMA IF EXISTS "+schema+", sh_archive CASCADE"), nil) })
 	for _, s := range append([]string{
 		"DROP SCHEMA IF EXISTS " + schema + " CASCADE",
 		"CREATE SCHEMA " + schema,
 		"SET search_path TO " + schema,
 	}, shapeSchema("postgres")...) {
-		if err := eng.exec(s, nil); err != nil {
+		if err := eng.exec(rename(s), nil); err != nil {
 			t.Fatalf("%s: %v", s, err)
 		}
 	}
 	l := &shapeLab{name: "postgres", drv: driverFor(config.Config{Dialect: "postgres"}), eng: eng,
-		oracle: postgres.NewOracle(conn), rename: func(s string) string { return s }}
+		oracle: postgres.NewOracle(conn), rename: rename}
 	if l.cat, err = l.oracle.Snapshot(ctx); err != nil {
 		t.Fatal(err)
 	}

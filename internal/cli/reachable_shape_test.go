@@ -88,13 +88,16 @@ type shapeLab struct {
 	eng    leakEngine
 	oracle dialect.Oracle
 	cat    *cache.Catalog
-	// rename gives the tables this process's names.
+	// rename gives the tables (PostgreSQL: the schemas that the templates
+	// state) this process's names.
 	rename func(string) string
 }
 
 var (
 	shapeTableRe = regexp.MustCompile(`\bsh_[a-z]+`)
-	shapeParamRe = regexp.MustCompile(`:([a-z_]+)`)
+	// shapeSchemaRe matches the schemas of shapeSchema.
+	shapeSchemaRe = regexp.MustCompile(`\bsh_archive\b`)
+	shapeParamRe  = regexp.MustCompile(`:([a-z_]+)`)
 )
 
 // source adds the header and, where the protocol does not type

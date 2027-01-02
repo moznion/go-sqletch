@@ -246,7 +246,12 @@ of it, or on PostgreSQL and MySQL any one on the left, because they
 refuse two candidates as ambiguous. Known limit: a `NATURAL` join over a SQLite
 generated column of an optional join is not reported when the catalog
 lists the column in no relation in front of the join, all of which have
-known columns, or not on its right side.
+known columns, or not on its right side. A `USING` or `NATURAL` join is
+not reported either when a relation with unknown columns (`SELECT *`) is
+in every shape, stands in front of the optional join and can be the one
+with the name: a generated column that only the optional table has is
+then missed. Refusing it would refuse every such join whose column the
+`SELECT *` relation does have.
 
 **Output aliases.** A select-list alias can have the name of the
 optional join or of one of its columns. It takes an unqualified name
