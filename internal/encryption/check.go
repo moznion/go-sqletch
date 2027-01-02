@@ -382,10 +382,14 @@ func (c *checker) checkWrite(t *cache.Table, rel int, w dialect.ColumnWrite, cer
 	e := c.encrypted(t, w.Column)
 	if e == nil {
 		changes := c.tree.Kind() == dialect.StmtUpdate || w.Arm
-		if o := c.boundTo(t, w.Column); o != nil && changes {
+		if o, rc := c.boundTo(t, w.Column); o != nil && changes {
+			name := w.Column
+			if c.colFold(name) != c.colFold(rc.col.Name) {
+				name += ", another name of " + rc.col.Name
+			}
 			c.refuse(diagnostics.CodeEncryptedRecord, w.Loc,
-				"delete the row and insert it again with the new "+w.Column+"; "+rawHint,
-				"the statement changes %s, which identifies the record that %s is encrypted for: the stored value could not be decrypted afterwards", w.Column, o.Label)
+				"delete the row and insert it again with the new "+rc.col.Name+"; "+rawHint,
+				"the statement changes %s, which identifies the record that %s is encrypted for: the stored value could not be decrypted afterwards", name, o.Label)
 		}
 		return
 	}
@@ -404,14 +408,33 @@ func (c *checker) checkWrite(t *cache.Table, rel int, w dialect.ColumnWrite, cer
 	}
 }
 
-// boundTo returns an encrypted column of t whose record name is part of.
-func (c *checker) boundTo(t *cache.Table, name string) *Column {
+// boundTo returns an encrypted column of t and the column of its record that
+// a write to name changes.
+func (c *checker) boundTo(t *cache.Table, name string) (*Column, RecordColumn) {
 	for _, e := range c.columns {
-		if e.table == t && slices.ContainsFunc(e.Record, func(r RecordColumn) bool { return c.colFold(r.col.Name) == c.colFold(name) }) {
-			return e
+		if e.table != t {
+			continue
+		}
+		for _, r := range e.Record {
+			if c.writes(t, name, r) {
+				return e, r
+			}
 		}
 	}
-	return nil
+	return nil, RecordColumn{}
+}
+
+// writes reports whether a write to name can store a value in the record
+// column rc of t: under its own name, or as the row's key (SQLite `rowid`,
+// MySQL `_rowid`). The catalog does not say which column is the key, so
+// every record column that can be it counts.
+func (c *checker) writes(t *cache.Table, name string, rc RecordColumn) bool {
+	if c.colNamed(t, name) != nil {
+		return c.colFold(name) == c.colFold(rc.col.Name)
+	}
+	res := dialect.ResolutionOf(c.profile)
+	return slices.Contains(res.RowKey, c.colFold(name)) &&
+		rc.Kind == dialect.StorageInt && rc.col.NotNull && (rc.col.HasDefault || !res.RowKeyDefaulted)
 }
 
 func (c *checker) seal(e *Column, rel int, w dialect.ColumnWrite) {
@@ -429,6 +452,19 @@ func (c *checker) seal(e *Column, rel int, w dialect.ColumnWrite) {
 	}
 	u := Use{Column: e}
 	for _, rc := range e.Record {
+		if c.tree.Kind() == dialect.StmtInsert {
+			n := 0
+			for _, o := range c.flow.Writes {
+				if !o.Arm && o.Row == w.Row && c.writes(e.table, o.Column, rc) {
+					n++
+				}
+			}
+			if n > 1 {
+				c.refuse(diagnostics.CodeEncryptedRecord, w.Loc, "list "+rc.Name+" once, and no other name of it",
+					"%s is encrypted for the record (%s), and the statement stores %s more than once in a row, also under another name of the column", e.Label, recordNames(e), rc.Name)
+				return
+			}
+		}
 		var src Source
 		var ok bool
 		hint := "add `AND " + rc.Name + " = :" + rc.Name + "` to the WHERE clause, outside of any optional block"

@@ -531,6 +531,12 @@ type Resolution struct {
 	// ImplicitColumns are the columns that a table has without declaring
 	// them, in folded form.
 	ImplicitColumns []string
+	// RowKey are those of them that are a second name of an integer NOT NULL
+	// key column and can be written: a write to one changes that column. A
+	// declared column of the name hides it.
+	RowKey []string
+	// RowKeyDefaulted: the catalog gives that key column a default.
+	RowKeyDefaulted bool
 }
 
 // ResolutionOf returns the Resolution of profile's engine.

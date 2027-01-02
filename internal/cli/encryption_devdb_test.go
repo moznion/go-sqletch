@@ -35,7 +35,8 @@ var encryptionPostgresCases = append([]encCase{
 	// A sign makes an expression of a number here, not a position.
 	{"SortSigned", ":many", "SELECT id, tenant_id, email FROM users ORDER BY +(3)", ""},
 	// InsertExpression types its parameter as text.
-}, without(encryptionSQLiteCases, "InsertExpression", "SortOrdinalPlus", "SortOrdinalSigns", "GroupOrdinalPlus")...)
+}, without(encryptionSQLiteCases, "InsertExpression", "SortOrdinalPlus", "SortOrdinalSigns", "GroupOrdinalPlus",
+	"UpdateRowid", "UpdateRowidUnderscore", "UpdateRowidOid", "UpdateRowidRow", "UpsertRowid", "InsertRowidToo", "InsertRowidOnly", "InsertRowidPlain")...)
 
 func TestEncryption_PostgresServer(t *testing.T) {
 	dsn, cleanup, err := devdb.AcquireDSN(context.Background(), devdb.Config{DSN: os.Getenv("SQLETCH_TEST_DSN"), AllowDestructive: true, ServerVersion: "16"})

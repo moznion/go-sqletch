@@ -260,6 +260,15 @@ targets:
 
 // RETURNING and the conflict arms differ between the dialects.
 var encryptionSQLiteCases = append([]encCase{
+	// The rowid is a second name of users.id.
+	{"UpdateRowid", ":execrows", "UPDATE users SET rowid = :to WHERE id = :id", encRecord},
+	{"UpdateRowidUnderscore", ":execrows", "UPDATE users SET _rowid_ = :to WHERE id = :id", encRecord},
+	{"UpdateRowidOid", ":execrows", "UPDATE users SET OID = :to WHERE id = :id", encRecord},
+	{"UpdateRowidRow", ":execrows", "UPDATE users SET (nick, \"RowId\") = (:nick, :to) WHERE id = :id", encRecord},
+	{"UpsertRowid", ":exec", "INSERT INTO users (id, tenant_id) VALUES (:id, :tenant_id) ON CONFLICT (id) DO UPDATE SET rowid = :to", encRecord},
+	{"InsertRowidToo", ":exec", "INSERT INTO users (id, rowid, tenant_id, email) VALUES (:id, :to, :tenant_id, :email)", encRecord},
+	{"InsertRowidOnly", ":exec", "INSERT INTO users (rowid, tenant_id, email) VALUES (:id, :tenant_id, :email)", encRecord},
+	{"InsertRowidPlain", ":exec", "INSERT INTO users (rowid, tenant_id) VALUES (:id, :tenant_id)", ""},
 	{"SortOrdinalPlus", ":many", "SELECT id, tenant_id, email FROM users ORDER BY +(3)", encUse},
 	{"SortOrdinalHex", ":many", "SELECT id, tenant_id, email FROM users ORDER BY 0x3", encUse},
 	{"SortOrdinalSigns", ":many", "SELECT id, tenant_id, email FROM users ORDER BY -(-3)", encUse},
@@ -281,6 +290,8 @@ var encryptionSQLiteCases = append([]encCase{
 }, encryptionCases...)
 
 var encryptionMySQLCases = append([]encCase{
+	{"UpdateRowid", ":execrows", "UPDATE users SET _ROWID = :to WHERE id = :id", encRecord},
+	{"UpsertRowid", ":exec", "INSERT INTO users (id, tenant_id) VALUES (:id, :tenant_id) ON DUPLICATE KEY UPDATE _rowid = :to", encRecord},
 	{"SortOrdinalPlus", ":many", "SELECT id, tenant_id, email FROM users ORDER BY +(3)", encUse},
 	{"UpsertArm", ":exec", "INSERT INTO users (id, tenant_id, email) VALUES (:id, :tenant_id, :email) ON DUPLICATE KEY UPDATE email = VALUES(email)", encUse},
 	{"UpsertArmParam", ":exec", "INSERT INTO users (id, tenant_id, email) VALUES (:id, :tenant_id, :email) ON DUPLICATE KEY UPDATE email = :email2", encUse},
@@ -294,10 +305,11 @@ func TestEncryption_SQLite(t *testing.T) {
 	buildGenerated(t, writeOfflineProject(t, encryptionFiles(sqliteDollarYAML, "INTEGER", "BLOB", "TEXT", true, accepted(cases))))
 }
 
-// The native oracle has no views and no subqueries; the cases with those
+// The native oracle has no views, no subqueries and no _rowid; the cases with those
 // run against a server (TestEncryption_MySQLServer).
 func TestEncryption_MySQLNative(t *testing.T) {
-	cases := without(withoutUnions(encryptionMySQLCases), "InsertSelect", "CopyOut", "Using", "CountUsers", "SearchIn", "Derived", "DerivedStar", "Scalar", "ThroughView", "Length")
+	cases := without(withoutUnions(encryptionMySQLCases), "InsertSelect", "CopyOut", "Using", "CountUsers", "SearchIn", "Derived", "DerivedStar", "Scalar", "ThroughView", "Length",
+		"UpdateRowid", "UpsertRowid")
 	project := func(cases []encCase) config.Config {
 		files := encryptionFiles(mysqlNativeYAML, "BIGINT", "VARBINARY(500)", "VARCHAR(20)", true, cases)
 		schema, _, _ := strings.Cut(files["db/schema.sql"], "CREATE VIEW")
@@ -455,6 +467,39 @@ func TestEncryption_PolicyParameterAsRecord(t *testing.T) {
 	files["sqletch.yaml"] = strings.Replace(files["sqletch.yaml"], "  raw_queries: [Rotate]\n", "", 1) +
 		"policies:\n  - name: tenant\n    tables: [users]\n    predicate: \"{}.tenant_id = :tenant_id\"\n    param:\n      name: tenant_id\n      type: integer\n"
 	buildGenerated(t, writeOfflineProject(t, files))
+}
+
+// A write to rowid is refused only where it changes the record: not when a
+// column has the name, and not when the key is no alias of the rowid.
+func TestEncryption_RowidNames(t *testing.T) {
+	for name, c := range map[string]struct {
+		table, set string
+		refused    bool
+	}{
+		"alias":               {"(id INTEGER PRIMARY KEY, v BLOB)", "rowid", true},
+		"table constraint":    {"(id INTEGER, v BLOB, PRIMARY KEY (id))", "rowid", true},
+		"declared column":     {"(id INTEGER PRIMARY KEY, rowid INTEGER, v BLOB)", "rowid", false},
+		"other name":          {"(id INTEGER PRIMARY KEY, rowid INTEGER, v BLOB)", "oid", true},
+		"descending key":      {"(id INTEGER PRIMARY KEY DESC, v BLOB)", "rowid", false},
+		"int key":             {"(id INT PRIMARY KEY, v BLOB)", "rowid", false},
+		"text key":            {"(id TEXT PRIMARY KEY, v BLOB)", "rowid", false},
+		"without rowid":       {"(id INTEGER PRIMARY KEY, n INTEGER, v BLOB) WITHOUT ROWID", "n", false},
+		"without rowid, name": {"(id INTEGER PRIMARY KEY, rowid INTEGER, v BLOB) WITHOUT ROWID", "rowid", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res, err := Run(context.Background(), writeOfflineProject(t, map[string]string{
+				"sqletch.yaml":  sqliteDollarYAML + "encryption:\n  columns:\n    - {column: t.v, purpose: p, key_name: k, record: [id]}\n",
+				"db/schema.sql": "CREATE TABLE t " + c.table + ";\n",
+				"queries/q.sql": "-- name: Move :exec\n-- @param to: integer\nUPDATE t SET " + c.set + " = :to;\n",
+			}), ModeGenerate, RunOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !c.refused && len(res.Diags) != 0 || c.refused && (len(res.Diags) != 1 || res.Diags[0].Code != encRecord) {
+				t.Errorf("refused should be %v, got %+v", c.refused, res.Diags)
+			}
+		})
+	}
 }
 
 // A record column that can be NULL: an SQLite TEXT primary key is.

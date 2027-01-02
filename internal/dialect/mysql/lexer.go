@@ -531,5 +531,6 @@ func (Profile) NameResolution() dialect.Resolution {
 	return dialect.Resolution{
 		QualifierFallsThrough: true,
 		ImplicitColumns:       []string{"_rowid"},
+		RowKey:                []string{"_rowid"},
 	}
 }

@@ -108,7 +108,9 @@ Anything less is `SQLETCH138`. Two cases need another shape:
   conflict arm sets other columns is fine.
 
 A statement that changes a record column of an existing row is refused too:
-the value could not be decrypted afterwards.
+the value could not be decrypted afterwards. That includes a write to SQLite's
+`rowid`, `_rowid_` or `oid`, or MySQL's `_rowid`, where it can be another name
+of an integer record column.
 
 ### What a query cannot do
 

@@ -95,6 +95,14 @@ named twice, the pairing of value and record is not certain and the
 statement is refused. SQLETCH138 reports a missing record and a write to a
 record column of an existing row.
 
+An integer key has a second name that can be written: `rowid`, `_rowid_` and
+`oid` on SQLite, `_rowid` on MySQL (`dialect.Resolution.RowKey`). A write to it
+counts as a write to every record column that can be that key, unless the table
+declares a column of the name. The catalog does not name the key, so the check
+takes each integer NOT NULL record column, on SQLite one with a default (an
+INTEGER PRIMARY KEY is recorded with one). An INSERT that stores a record column
+twice in a row is refused: SQLite keeps only one of the values.
+
 On MySQL an inserted 0 in an AUTO_INCREMENT column becomes the next value
 (`dialect.ZeroTakesNextValue`), so the generated code refuses 0 there. The catalog
 does not tell AUTO_INCREMENT from another default, so it refuses an inserted
