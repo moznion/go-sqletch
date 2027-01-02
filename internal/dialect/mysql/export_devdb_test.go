@@ -34,9 +34,11 @@ var (
 )
 
 const (
-	ProbedArity = probedArity
-	QuotedName  = quotedName
-	SpacedName  = spacedName
+	ProbedArity      = probedArity
+	QuotedName       = quotedName
+	SpacedName       = spacedName
+	Windowed         = windowed
+	WindowedDistinct = windowedDistinct
 )
 
 // NativeCalls is nativeCalls, statement to answer.

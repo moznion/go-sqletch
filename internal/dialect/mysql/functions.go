@@ -21,6 +21,9 @@ const probedArity = 17
 const (
 	quotedName = 1 << (probedArity + iota) // "`name`("
 	spacedName                             // "name ("
+	// The aggregates that take an OVER clause, and with DISTINCT.
+	windowed         // "name(x) OVER ()"
+	windowedDistinct // "name(DISTINCT x) OVER ()"
 )
 
 // maxArguments holds the functions that take a list with a limit beyond
@@ -154,8 +157,18 @@ func checkAggregate(written string, pos int, sql string) error {
 
 // checkWindowCall is checkAggregate for a call with an OVER clause.
 func checkWindowCall(call *ast.WindowFuncExpr, sql string) error {
-	if windowFunctions[dialect.ASCIILower(call.Name)] {
+	name := dialect.ASCIILower(call.Name)
+	if windowFunctions[name] {
 		return nil
+	}
+	form, what := uint32(windowed), "window function"
+	if call.Distinct {
+		form, what = windowedDistinct, "DISTINCT in the window function"
+	}
+	if mask, known := functionArity[name]; known && mask&form == 0 {
+		return &dialect.NativeUnsupportedError{Pos: call.OriginTextPosition(),
+			Construct: fmt.Sprintf("the %s %q (MySQL 8.4 does not have it)", what, call.Name),
+			Hint:      "aggregate without an OVER clause"}
 	}
 	return checkAggregate(call.Name, call.OriginTextPosition(), sql)
 }
