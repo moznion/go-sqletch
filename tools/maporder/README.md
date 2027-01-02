@@ -53,16 +53,18 @@ A range over `maps.Values` has no key: two elements can hold the same
 value. The loop's key counts as changed when the body assigns to the
 variable or to a part of its value (`k = normalize(k)`, `k.ID = 0`,
 `k.tags[0] = ""`), assigns it in a nested `range`, or takes its address
-(`&k`, `k.tags[:]` of an array).
+(`&k`, `k.tags[:]` of an array, a method with a pointer receiver).
 
 "A value of the iteration" is a variable declared inside the loop (the
 key and the element included), anything reached through one, and the
 element of the ranged map at the loop's key. A variable given the entry
-of any map at the loop's key (`p := recs[k]`) is one too. A variable of
-the loop that is given a pointer, map, slice or interface living outside
-it (`p := h`, `var p = &x`, `p, ok := hs["shared"]`, the element of a
-nested range over such a value) is not one: a write through it leaves
-the iteration.
+of any map at the loop's key (`p := recs[k]`) is one too, unless the
+body puts a value from outside into that map (`recs[k] = h`); what a
+field or an element of the entry refers to (`recs[k].parent`) is not. A
+variable of the loop that is given a pointer, map, slice or interface
+living outside it (`p := h`, `var p = &x`, `p, ok := hs["shared"]`, the
+element of a nested range over such a value) is not one: a write through
+it leaves the iteration.
 
 "A call that sorts" is a call, later in the same function, with the
 slice as an argument, of `sort.Strings`, `Ints`, `Float64s`, `Slice`,
@@ -72,8 +74,11 @@ whose own name starts with `sort` or `Sort` (`sortNames`,
 `diagnostics.Sort`). A conversion to another slice type and
 `sort.Reverse` around the slice count as the slice
 (`sort.Sort(sort.StringSlice(s))`), and so does the receiver of a method
-without arguments (`sort.StringSlice(s).Sort()`). `sort.SearchStrings`,
-`slices.IsSorted` and a name that merely contains the word do not count.
+without arguments and results (`sort.StringSlice(s).Sort()`). The slice
+may have another name there when a pointer or map variable is given one
+value only (`p := h` in the loop, `h.names` sorted after it).
+`sort.SearchStrings`, `slices.IsSorted` and a name that merely contains
+the word do not count.
 
 Reported, among others: an append that is not sorted in the same
 function, a call made as a statement (the analyzer does not read the
@@ -109,11 +114,9 @@ are not seen:
   (`x := record(k)`);
 - a reference to an outside value that a call or conversion returns
   (`p := find(k)`), that a copied struct carries in a field
-  (`c := h; c.items[0] = k`), or that the map's own elements share (two
-  keys with one pointer);
-- another name of a map that a call returns or a pointer gives
-  (`dst := pick(out)`, `p := &out`): an entry read through it is taken
-  as a read of another map;
+  (`c := h; c.items[0] = k`), or that the elements of a map share (two keys with one pointer);
+- another name of a map that a call returns (`dst := pick(out)`): an entry
+  read through it is taken as a read of another map;
 - a sort that leaves ties (by span only, by one field): equal elements
   keep the map's order, also under a stable sort;
 - a function that is named like a sort and does not sort, and a sort

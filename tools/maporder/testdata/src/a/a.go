@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -925,4 +926,161 @@ func appendedThroughMapTakenWithOk(m map[string]int, all map[string]map[string][
 	for k := range m { // want `appends to the map element all\["x"\]\["shared"\], which several elements can share`
 		all["x"]["shared"] = append(dst["shared"], k)
 	}
+}
+
+type node struct {
+	parent   *node
+	children []string
+}
+
+func sharedObjectOfAnEntry(m map[string]int, nodes map[string]*node) {
+	for k := range m { // want `appends to p.children, which this function does not sort afterwards`
+		p := nodes[k].parent
+		p.children = append(p.children, k)
+	}
+}
+
+func sharedElementOfAnEntry(m map[string]int, recs map[string][]*holder) {
+	for k := range m { // want `appends to p.names, which this function does not sort afterwards`
+		p := recs[k][0]
+		p.names = append(p.names, k)
+	}
+}
+
+func oneObjectPutInEveryEntry(m map[string]int, recs map[string]*holder, h *holder) {
+	for k := range m { // want `appends to p.names, which this function does not sort afterwards`
+		recs[k] = h
+		p := recs[k]
+		p.names = append(p.names, k)
+	}
+}
+
+func newObjectPutInEveryEntry(m map[string]int, recs map[string]*holder) {
+	for k := range m {
+		recs[k] = &holder{}
+		p := recs[k]
+		p.names = append(p.names, k)
+	}
+}
+
+type tagKey struct{ Tags [2]string }
+
+func (k *tagKey) SortTags() {}
+func (k tagKey) id() string { return k.Tags[0] }
+
+func keySortedByItsMethod(m map[tagKey]string) map[tagKey][]string {
+	out := map[tagKey][]string{}
+	for k, v := range m { // want `appends to the map element out\[k\], which several elements can share`
+		k.SortTags()
+		out[k] = append(out[k], v)
+	}
+	return out
+}
+
+func keyReadByItsMethod(m map[tagKey]string) map[tagKey][]string {
+	out := map[tagKey][]string{}
+	for k, v := range m {
+		id := k.id()
+		out[k] = append(out[k], v+id)
+	}
+	return out
+}
+
+type nameList []string
+
+func (n nameList) Sorted() nameList { return slices.Sorted(slices.Values(n)) }
+func (n nameList) sort()            { sort.Strings(n) }
+
+func sortedCopyOfTheReceiver(m map[string]int) nameList {
+	var keys nameList
+	for k := range m { // want `appends to keys, which this function does not sort afterwards`
+		keys = append(keys, k)
+	}
+	fmt.Println(keys.Sorted())
+	return keys
+}
+
+func sortedByItsOwnMethod(m map[string]int) nameList {
+	var keys nameList
+	for k := range m {
+		keys = append(keys, k)
+	}
+	keys.sort()
+	return keys
+}
+
+func writesToPackageVariable(m map[string]int) {
+	for k := range m { // want `writes to w`
+		w := os.Stdout
+		_, _ = fmt.Fprintln(w, k)
+	}
+}
+
+func elementBehindAssertion(m map[string]any) {
+	for k, v := range m {
+		p := v.(*holder)
+		p.names = append(p.names, k)
+	}
+}
+
+func sharedBehindAssertion(m map[string]int, h any) {
+	for k := range m { // want `appends to p.names, which this function does not sort afterwards`
+		p := h.(*holder)
+		p.names = append(p.names, k)
+	}
+}
+
+func sortedUnderAnotherName(m map[string]int, h *holder) {
+	for k := range m {
+		p := h
+		p.names = append(p.names, k)
+	}
+	sort.Strings(h.names)
+}
+
+func otherObjectSorted(m map[string]int, h, other *holder) {
+	p := h
+	if len(m) > 1 {
+		p = other
+	}
+	for k := range m { // want `appends to p.names, which this function does not sort afterwards`
+		p.names = append(p.names, k)
+	}
+	sort.Strings(h.names)
+}
+
+func earlierCopyOfTheSliceSorted(m map[string]int, keys []string) []string {
+	before := keys
+	for k := range m { // want `appends to keys, which this function does not sort afterwards`
+		keys = append(keys, k)
+	}
+	sort.Strings(before)
+	return keys
+}
+
+func earlierCopyOfTheStructSorted(m map[string]int, h holder) holder {
+	before := h
+	for k := range m { // want `appends to h.names, which this function does not sort afterwards`
+		h.names = append(h.names, k)
+	}
+	sort.Strings(before.names)
+	return h
+}
+
+func appendedThroughAliasOfTheOuterMap(m map[string]int, all map[string]map[string][]string) {
+	groups := all
+	out := groups["x"]
+	for k := range m { // want `appends to the map element out\["a"\], which several elements can share`
+		out["a"] = append(all["x"]["a"], k)
+	}
+}
+
+func appendedThroughPointerToTheMap(m map[string]int) map[string][]string {
+	out := map[string][]string{}
+	p := &out
+	for k := range m { // want `appends to the map element out\["shared"\], which several elements can share`
+		prev := (*p)["shared"]
+		out["shared"] = append(prev, k)
+	}
+	return out
 }
