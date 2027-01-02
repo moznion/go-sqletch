@@ -176,6 +176,15 @@ func TestEnforceViews_NestedDML(t *testing.T) {
 	onlyUpdate.Kinds = []dialect.StmtKind{dialect.StmtUpdate}
 	wantCodes(t, ups, enforceViews(t, ups, viewCatalog(), onlyUpdate), diagnostics.CodePolicyViewRead)
 	wantCodes(t, del, enforceViews(t, del, viewCatalog(), onlyUpdate))
+	// A MERGE writes under the kind of each of its actions.
+	merge := func(action string) string {
+		return "-- name: Q :many\nWITH m AS (MERGE INTO recent_orders AS r USING users AS u ON u.id = r.id " + action + " RETURNING r.id) SELECT m.id FROM m\n"
+	}
+	mergeDel, mergeUpd := merge("WHEN MATCHED THEN DELETE"), merge("WHEN MATCHED THEN UPDATE SET id = u.id")
+	wantCodes(t, mergeDel, enforceViews(t, mergeDel, viewCatalog(), onlyDelete), diagnostics.CodePolicyViewRead)
+	wantCodes(t, mergeDel, enforceViews(t, mergeDel, viewCatalog(), onlyUpdate))
+	wantCodes(t, mergeUpd, enforceViews(t, mergeUpd, viewCatalog(), onlyUpdate), diagnostics.CodePolicyViewRead)
+	wantCodes(t, mergeUpd, enforceViews(t, mergeUpd, viewCatalog(), onlyDelete))
 }
 
 // SQLite UPDATE OR REPLACE deletes the rows it collides with: a policy

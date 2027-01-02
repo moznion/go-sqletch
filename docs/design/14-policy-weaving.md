@@ -615,6 +615,13 @@ non-maximal-rendering scan contributes its renderings' nested DML too,
 so a wCTE confined to a non-first `@choose` alternative is refused
 likewise. Weave and Enforce share `analyzeApplicability`.
 
+A `MERGE … RETURNING` as a WITH body (PostgreSQL 17) is listed once for
+each kind of action its WHEN clauses have: `THEN UPDATE` is an update,
+`THEN DELETE` a delete, `THEN INSERT` a plain nested INSERT, and
+`DO NOTHING` nothing. A MERGE is therefore refused when the policy covers
+any action that changes the designated target's rows. (A top-level MERGE
+is no statement kind sqletch compiles: SQLETCH103.)
+
 **DML read refinement (owner decision 2026-12-27).** A designated table
 that an UPDATE/DELETE reads without writing it decides which rows are
 written, so `Policy.governsReads` puts the read under the policy when

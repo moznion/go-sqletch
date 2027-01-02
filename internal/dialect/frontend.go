@@ -567,7 +567,9 @@ type Tree interface {
 	// … RETURNING …) …`), at any depth — as (kind, target table)
 	// pairs, in document order. An INSERT whose conflict arm modifies
 	// rows (`ON CONFLICT … DO UPDATE`) is reported with Upsert set; a
-	// plain nested INSERT is reported with Upsert false. The top-level
+	// plain nested INSERT is reported with Upsert false. A nested MERGE
+	// (PostgreSQL 17) is listed once for each kind of action it has, with
+	// Merge set. The top-level
 	// statement itself is never listed. The policy weaver refuses a
 	// designated target of a nested UPDATE/DELETE/upsert whose kind the
 	// policy covers, whatever the outer statement's kind (design 14
@@ -639,7 +641,10 @@ type NestedDML struct {
 	// Upsert marks a nested INSERT whose conflict arm modifies rows
 	// (ON CONFLICT … DO UPDATE) — an update-shaped modification.
 	Upsert bool
-	Loc    int // byte offset of the target relation in the parsed SQL
+	// Merge marks an action of a MERGE: the statement is listed once for
+	// each kind of action its WHEN clauses have.
+	Merge bool
+	Loc   int // byte offset of the target relation in the parsed SQL
 }
 
 // ValueTarget is one direct value position: the placeholder at Loc (a

@@ -423,9 +423,38 @@ func (t *tree) NestedDML() []dialect.NestedDML {
 	return out
 }
 
-// collectNestedDML appends every INSERT/UPDATE/DELETE statement message
-// under m; root suppresses the top-level statement itself (the walk
-// starts at its wrapping Node, whose single set field is the statement).
+// mergeKinds returns the kinds of modification a MERGE can make, each
+// once, in the order of its WHEN clauses. An action this facade does not
+// know counts as both an update and a delete.
+func mergeKinds(ms *pgquery.MergeStmt) []dialect.StmtKind {
+	var out []dialect.StmtKind
+	add := func(kinds ...dialect.StmtKind) {
+		for _, k := range kinds {
+			if !slices.Contains(out, k) {
+				out = append(out, k)
+			}
+		}
+	}
+	for _, w := range ms.MergeWhenClauses {
+		switch w.GetMergeWhenClause().GetCommandType() {
+		case pgquery.CmdType_CMD_NOTHING:
+		case pgquery.CmdType_CMD_INSERT:
+			add(dialect.StmtInsert)
+		case pgquery.CmdType_CMD_UPDATE:
+			add(dialect.StmtUpdate)
+		case pgquery.CmdType_CMD_DELETE:
+			add(dialect.StmtDelete)
+		default:
+			add(dialect.StmtUpdate, dialect.StmtDelete)
+		}
+	}
+	return out
+}
+
+// collectNestedDML appends every INSERT/UPDATE/DELETE/MERGE statement
+// message under m (a MERGE once for each kind of action it has); root
+// suppresses the top-level statement itself (the walk starts at its
+// wrapping Node, whose single set field is the statement).
 func collectNestedDML(m protoreflect.Message, root bool, out *[]dialect.NestedDML) {
 	add := func(kind dialect.StmtKind, rv *pgquery.RangeVar, upsert bool) {
 		d := dialect.NestedDML{Kind: kind, Upsert: upsert, Loc: -1}
@@ -452,6 +481,14 @@ func collectNestedDML(m protoreflect.Message, root bool, out *[]dialect.NestedDM
 			upsert := v.OnConflictClause != nil &&
 				v.OnConflictClause.Action == pgquery.OnConflictAction_ONCONFLICT_UPDATE
 			add(dialect.StmtInsert, v.Relation, upsert)
+		}
+	case *pgquery.MergeStmt:
+		isStmt = true
+		if !root {
+			for _, kind := range mergeKinds(v) {
+				add(kind, v.Relation, false)
+				(*out)[len(*out)-1].Merge = true
+			}
 		}
 	case *pgquery.SelectStmt:
 		isStmt = true
