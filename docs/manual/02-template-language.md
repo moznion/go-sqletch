@@ -848,8 +848,8 @@ The alias `bucket` is defined in the constant skeleton, which is why
   `u.status` is SQLETCH202; the message names the two cases.
 - The same `@choose` parameter may drive several slots at once; the
   selected case applies to all of them, and the caller sets one field.
-  The blocks must declare the same case names in the same order, and all
-  or none of them a `@default` (`SQLETCH009` otherwise):
+  The blocks must declare the same case names in the same order, and either
+  all or none of them declare a `@default` (`SQLETCH009` otherwise):
 
   ```sql
   SELECT
