@@ -20,8 +20,8 @@ policies:
 ```
 
 `{}` stands for the designated relation *as it is named in each
-query*: its alias if it has one, else the table name. With that
-declaration:
+query*: its alias if it has one, else the table name. Inside a string
+literal (`'{}'`) it is ordinary text. With that declaration:
 
 ```sql
 -- name: ListOrders :many

@@ -1337,6 +1337,39 @@ Pinned by `locate_refs_test.go` (random table references whose writer
 records where each name stands), `mysql_relation_location_test.go` and,
 by execution, the first entries of `hiddenReadsMySQL`.
 
+### 11.30 A predicate may end in a line comment
+
+A predicate is spliced as `(predicate)` into a line of the query. When
+its last token is a line comment (`-- …`, `# …` on MySQL), the weaver
+writes a newline before the closing parenthesis
+(`dialect.CloseLineComment`, which construct bodies use too), so the
+comment ends with the predicate. Otherwise it would take in the
+parenthesis and the rest of the template's line, and the engine would run
+another statement than the one Enforce reads.
+
+Pinned by `TestPolicyWeaveNoLeak_PredicateComment_*`, by execution on
+every dialect.
+
+### 11.31 `{}` in a literal is text
+
+`Policy.bind` substitutes `{}` everywhere except in string literals.
+PostgreSQL writes an empty array or jsonb object as `'{}'`, and
+`{}.tags <> '{}'` must not compare with the relation's name. In a quoted
+identifier `{}` is the placeholder (`"{}".tenant_id`). A predicate whose
+only `{}` stands in a literal counts as one without a placeholder (§D2's
+carve-out, §14.1). A `{}` in a comment is substituted and counts: it keeps
+the conjunct in the `ON` clause of an outer join.
+Validate, Weave and Enforce all take the bound text from `bind`.
+
+### 11.32 No engine placeholder in a predicate
+
+Validate refuses an engine placeholder in a predicate (`$1`, `?`, and
+SQLite's `?1`, `$x`, `@x`, `:1`) with `SQLETCH303`. It would be numbered
+together with the query's own binds: in `h.tenant_id = $1 AND h.id > $1`
+the caller's `after` value selects the tenant. MySQL's `@x` is a session
+variable, no placeholder, and stays legal. The scanner refuses the same
+tokens in a template (`KindPositionalParam`).
+
 ## 12. Mandatory acknowledgment (`require_annotation`)
 
 **Status: settled 2026-09-16 (D7).** §6.2 made *disabling* a policy

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -294,7 +293,7 @@ func EnforceWithRelations(profile dialect.LexerProfile, fe dialect.Frontend, pol
 		// (it cannot null-filter the join, so WHERE is the correct and
 		// stronger placement). Mirror that emission rule here: check
 		// WHERE presence for every occurrence of such a predicate.
-		hasPlaceholder := strings.Contains(p.Predicate, Placeholder)
+		hasPlaceholder := p.hasPlaceholder(profile)
 		before := len(diags)
 		for _, r := range a.topOcc {
 			if hasPlaceholder && !bareIdentRe.MatchString(boundName(r.RelRef)) {
@@ -338,7 +337,7 @@ func EnforceWithRelations(profile dialect.LexerProfile, fe dialect.Frontend, pol
 					WithHint("%s, or opt out with `-- @policy-optout: %s (reason)`", foldChangeHint, p.Name))
 				break
 			}
-			conjunct := strings.ReplaceAll(p.Predicate, Placeholder, boundName(r.RelRef))
+			conjunct, _ := p.bind(profile, boundName(r.RelRef))
 			present := false
 			if r.NullableSide && hasPlaceholder {
 				if res := onScanFor(profile, q, maxR, r.RelRef, onScans); res != nil {
