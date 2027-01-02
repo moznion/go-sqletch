@@ -413,8 +413,9 @@ WHERE EXISTS (SELECT 1 FROM tags AS t WHERE t.label = tenant_id);  -- only orgs 
 An item can define a name when its table has the column in the catalog or
 implicitly, or when its columns are not known: a derived table, a CTE, a
 table function, a table that the catalog does not hold, a column alias
-list. The alias of SQLite parentheses (`(tags JOIN blocks) AS o`) has the
-columns of the tables inside. The facades **over-collect** here: an unqualified table name that is
+list. The alias of SQLite parentheses around a join (`(tags JOIN blocks)
+AS o`) has the columns of the tables inside and hides the alias of a join
+further in; around one item it replaces the item's name. The facades **over-collect** here: an unqualified table name that is
 also a CTE's anywhere in the statement counts as one, and the ORDER BY of
 a set operation sees one item that can have any name.
 

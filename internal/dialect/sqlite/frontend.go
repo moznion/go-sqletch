@@ -1187,7 +1187,7 @@ func (w *refWalker) walkSelect(s *rsql.SelectStatement, inSub bool, enclosing []
 	scope := enclosing
 	if inSub {
 		var own []dialect.ScopeItem
-		sourceItems(s.Source, &own)
+		sourceItems(s.Source, nil, nil, &own)
 		scope = slices.Concat(enclosing, own)
 	}
 	w.walkWith(s.WithClause, inSub, enclosing)
@@ -1420,50 +1420,53 @@ func namesTable(v *rsql.BinaryExpr) bool {
 // sourceItems collects the FROM items of a single select's own FROM
 // source. Nested subquery/derived-table bodies are not descended (their
 // names belong to deeper scopes).
-func sourceItems(src rsql.Source, out *[]dialect.ScopeItem) {
-	opaque := func(name, alias *rsql.Ident) {
-		it := dialect.ScopeItem{Aliased: alias != nil}
-		if alias != nil {
-			it.Name = alias.Name
-		} else if name != nil {
+//
+// Parentheses can carry an alias. Around one item it replaces the item's
+// name (alias is the outermost such). Around a join it is one more name for
+// the columns of every item inside, and hides the alias of a join further
+// in (group is the outermost such). So an item has at most two entries,
+// however deep the parentheses nest.
+func sourceItems(src rsql.Source, alias, group *rsql.Ident, out *[]dialect.ScopeItem) {
+	add := func(name, own *rsql.Ident, it dialect.ScopeItem) {
+		own = cmp.Or(alias, own)
+		it.Aliased = own != nil
+		if name = cmp.Or(own, name); name != nil {
 			it.Name = name.Name
 		}
 		*out = append(*out, it)
+		if group != nil {
+			it.Name, it.Aliased = group.Name, true
+			*out = append(*out, it)
+		}
 	}
 	switch v := src.(type) {
 	case nil:
 	case *rsql.JoinClause:
-		sourceItems(v.X, out)
-		sourceItems(v.Y, out)
+		group = cmp.Or(group, alias)
+		sourceItems(v.X, nil, group, out)
+		sourceItems(v.Y, nil, group, out)
 	case *rsql.QualifiedTableName:
-		opaque(v.Name, v.Alias)
-		it := &(*out)[len(*out)-1]
+		var it dialect.ScopeItem
 		if v.Name != nil {
 			it.Table = v.Name.Name
 		}
 		if v.Schema != nil {
 			it.Schema = v.Schema.Name
 		}
+		add(v.Name, v.Alias, it)
 	case *rsql.ParenSource:
 		if _, ok := v.X.(*rsql.SelectStatement); ok {
-			opaque(nil, v.Alias)
+			add(nil, v.Alias, dialect.ScopeItem{})
 			return
 		}
-		first := len(*out)
-		sourceItems(v.X, out) // parenthesized join
-		if v.Alias != nil {   // names every relation inside too
-			for _, it := range (*out)[first:] {
-				it.Name, it.Aliased = v.Alias.Name, true
-				*out = append(*out, it)
-			}
-		}
+		sourceItems(v.X, cmp.Or(alias, v.Alias), group, out)
 	case *rsql.QualifiedTableFunctionName:
 		// A TVF introduces an effective FROM name (alias else function
 		// name) that a qualified ref can target, so it belongs in the
 		// scope set exactly like a table's own name.
-		opaque(v.Name, v.Alias)
+		add(v.Name, v.Alias, dialect.ScopeItem{})
 	default:
-		opaque(nil, nil)
+		add(nil, nil, dialect.ScopeItem{})
 	}
 }
 
