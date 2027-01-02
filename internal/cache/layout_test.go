@@ -226,6 +226,23 @@ func TestStore_Sweep(t *testing.T) {
 	}
 }
 
+// Names that fold to an entry's file name keep it; a stored name that only
+// resembles one in case does not, unless it is the same file.
+func TestStore_SweepComparesFileNames(t *testing.T) {
+	dir := t.TempDir()
+	s := NewStore(dir)
+	live := OracleRef{Target: "gen/a.b", Query: "Keep", Shape: "maximal"}
+	writeStoreFile(t, dir, OracleFileName(live))
+	writeStoreFile(t, dir, "oracle/gen/a_c/Keep/maximal.json")
+	writeStoreFile(t, dir, "oracle/gen/a_b/KEEP/other.json")
+	if err := s.Sweep(map[OracleRef]bool{live: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := storeTree(t, dir); strings.Join(got, "\n") != "oracle/gen/a_b/Keep/maximal.json" {
+		t.Fatalf("after Sweep: %v", got)
+	}
+}
+
 func TestStore_SweepEmptyStore(t *testing.T) {
 	if err := NewStore(t.TempDir()).Sweep(nil); err != nil {
 		t.Errorf("Sweep on a store nothing has written: %v", err)
