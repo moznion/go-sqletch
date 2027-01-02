@@ -29,7 +29,8 @@ jobs:
       # tagpr has tagged this commit as vX.Y.Z, tag it as
       # contrib/otel/vX.Y.Z too, so both modules have the same versions.
       # It is done here because a tag pushed with GITHUB_TOKEN starts no
-      # other workflow.
+      # other workflow. Running the job again for the same commit leaves
+      # the tag as it is.
       #
       # Before that, build the adapter the way a consumer does. Inside
       # the repository a replace directive points it at the root module
@@ -70,6 +71,22 @@ jobs:
             v[0-9]*.[0-9]*.[0-9]*) ;;
             *) echo "unexpected tag: $TAG" >&2; exit 1 ;;
           esac
+          # A re-run finds the tag of the first run: the same commit is
+          # success, another commit is an error, and so is any answer
+          # other than "no such tag" to the question.
+          ref="tags/contrib/otel/$TAG"
+          if existing="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/$ref" --jq .object.sha 2>&1)"; then
+            if [ "$existing" = "$GITHUB_SHA" ]; then
+              echo "contrib/otel/$TAG already tags $GITHUB_SHA"
+              exit 0
+            fi
+            echo "contrib/otel/$TAG exists at $existing, not $GITHUB_SHA" >&2
+            exit 1
+          fi
+          case "$existing" in
+            *"HTTP 404"*) ;;
+            *) echo "cannot read contrib/otel/$TAG: $existing" >&2; exit 1 ;;
+          esac
           gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
-            -f "ref=refs/tags/contrib/otel/$TAG" \
+            -f "ref=refs/$ref" \
             -f "sha=$GITHUB_SHA"
