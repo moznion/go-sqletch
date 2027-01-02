@@ -1306,7 +1306,8 @@ Rules, settled deliberately (D1–D6 in the design record):
   without writing it (`FROM`, `USING`, a MySQL join, a subquery) decides
   which rows are written, so it is governed when `applies_to` covers the
   statement's kind or `select`; the statement's target is governed by the
-  statement's kind alone. Where a MySQL multi-table statement writes
+  statement's kind alone. A PostgreSQL data-modifying CTE is such a
+  statement with its own kind, whatever the outer one is. Where a MySQL multi-table statement writes
   several tables, or an unqualified `SET` column leaves the target open,
   each of its tables counts as read. The rules below apply to governed
   occurrences.

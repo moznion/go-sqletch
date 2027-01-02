@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/moznion/go-sqletch/internal/dialect"
@@ -76,5 +77,32 @@ func TestNestedDML(t *testing.T) {
 	}
 	if d := mustParse(t, "WITH a AS (UPDATE s.posts SET v = 1 RETURNING id) SELECT id FROM a").NestedDML(); len(d) != 1 || d[0].Schema != "s" {
 		t.Errorf("schema qualifier not reported: %+v", d)
+	}
+}
+
+// Reads holds every relation the nested statement reads, CTE bodies it
+// names included, and not its target.
+func TestNestedDML_Reads(t *testing.T) {
+	for sql, want := range map[string][]string{
+		"WITH u AS (UPDATE a SET v = 1 RETURNING id) SELECT id FROM u, b":                                                  {""},
+		"WITH u AS (UPDATE a SET v = b.v FROM b WHERE b.id IN (SELECT id FROM c) RETURNING a.id) SELECT id FROM u":         {"b c"},
+		"WITH u AS (UPDATE a SET v = 1 FROM a AS a2 RETURNING a.id) SELECT id FROM u":                                      {"a"},
+		"WITH x AS (SELECT id FROM b), y AS (SELECT id FROM x), d AS (DELETE FROM a USING y) SELECT 1":                     {"b x y"},
+		"WITH d AS (WITH x AS (SELECT id FROM b) DELETE FROM a USING x) SELECT 1":                                          {"b b x"},
+		"WITH RECURSIVE x AS (SELECT id FROM b UNION SELECT id FROM x), d AS (DELETE FROM a USING x) SELECT 1":             {"b x x"},
+		"WITH x AS (SELECT id FROM b), d AS (DELETE FROM a USING s.x) SELECT id FROM x":                                    {"x"},
+		"WITH d AS (DELETE FROM b RETURNING id), u AS (UPDATE a SET v = 1 FROM d), i AS (INSERT INTO c SELECT 1) SELECT 1": {"", "b d", ""},
+	} {
+		var got []string
+		for _, d := range mustParse(t, sql).NestedDML() {
+			var names []string
+			for _, r := range d.Reads {
+				names = append(names, r.Name)
+			}
+			got = append(got, strings.Join(names, " "))
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s:\n got %q\nwant %q", sql, got, want)
+		}
 	}
 }

@@ -250,6 +250,13 @@ func EnforceWithRelations(profile dialect.LexerProfile, fe dialect.Frontend, pol
 				WithHint("a WITH-body DML cannot carry a woven conjunct; move the modification to its own top-level statement or opt out with `-- @policy-optout: %s (reason)`", p.Name))
 			continue
 		}
+		if a.nestedRead != "" {
+			diags = append(diags, diagnostics.Errorf(diagnostics.CodePolicyUnscoped, q.HeaderSpan,
+				"query reads policy-designated table %q in a data-modifying CTE (%s inside WITH), which policy %q cannot scope",
+				a.nestedRead, nestedDMLVerb(*a.nestedReader), p.Name).
+				WithHint("a WITH-body DML cannot carry a woven conjunct; move it to its own top-level statement or opt out with `-- @policy-optout: %s (reason)`", p.Name))
+			continue
+		}
 		if kind == dialect.StmtInsert {
 			// Weaver-regression backstop for the upsert case (audit-12 M10):
 			// an INSERT … ON CONFLICT DO UPDATE on a designated target
@@ -507,8 +514,8 @@ func (rel *CatalogRelations) Catalog() *cache.Catalog {
 // policy p governs without designating it. A view counts when it is
 // read and the policy governs reads of this statement kind, or written
 // and the policy covers the kind (an INSERT target only through a
-// row-modifying conflict arm; the target of a data-modifying CTE under
-// that CTE's kind), the rules analyzeApplicability applies to a
+// row-modifying conflict arm; what a data-modifying CTE writes or reads
+// under that CTE's kind), the rules analyzeApplicability applies to a
 // designated table. over is the non-maximal overread set
 // (overreadDeep): a view read only there is a read too. A name is
 // matched to every catalog view sharing its "may" key, whatever its
@@ -572,10 +579,16 @@ func viewReadFor(p *Policy, may func(string) string, inherits bool, rel *Catalog
 	}
 	// A data-modifying CTE writes under its own kind, whatever the
 	// outer statement is.
-	nestedWrite := map[string]bool{}
+	// A view it reads answers to that kind, too.
+	nestedUse := map[string]bool{}
 	for _, d := range nested {
 		if d.Table != "" && p.coversNested(d) {
-			nestedWrite[may(d.Table)] = true
+			nestedUse[may(d.Table)] = true
+		}
+		if p.governsReads(d.Kind) {
+			for _, r := range d.Reads {
+				nestedUse[may(r.Name)] = true
+			}
 		}
 	}
 	reads := p.governsReads(kind)
@@ -599,7 +612,7 @@ func viewReadFor(p *Policy, may func(string) string, inherits bool, rel *Catalog
 	}
 	slices.Sort(overKeys)
 	for _, k := range append(order, overKeys...) {
-		governed := (written[k] > 0 && writes) || (total[k] > written[k] && reads) || nestedWrite[k]
+		governed := (written[k] > 0 && writes) || (total[k] > written[k] && reads) || nestedUse[k]
 		if !governed {
 			continue
 		}

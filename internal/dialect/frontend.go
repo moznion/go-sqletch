@@ -645,6 +645,12 @@ type NestedDML struct {
 	// each kind of action its WHEN clauses have.
 	Merge bool
 	Loc   int // byte offset of the target relation in the parsed SQL
+	// Reads are the relations the statement reads at any depth: every
+	// occurrence in its own text but the target, and everything in the
+	// body of a CTE it names, whose rows decide what it writes. A CTE is
+	// found by name whatever its scope, so the list can hold too much,
+	// never too little. Document order.
+	Reads []TableRef
 }
 
 // ValueTarget is one direct value position: the placeholder at Loc (a

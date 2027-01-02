@@ -180,6 +180,16 @@ DELETE FROM invoices
 WHERE order_id IN (SELECT id FROM orders)     -- SQLETCH125
 ```
 
+An `UPDATE` or `DELETE` inside `WITH` (PostgreSQL) answers to its own kind,
+whatever the outer statement is. With `applies_to: [update]`, this is
+`SQLETCH125`, because the rows of `orders` decide what is written:
+
+```sql
+WITH u AS (UPDATE invoices i SET note = o.note FROM orders o
+           WHERE i.order_id = o.id RETURNING i.id)
+SELECT id FROM u
+```
+
 On MySQL, qualify every `SET` column of a multi-table `UPDATE`. If the
 written table is not clear, or there are several, sqletch treats all of
 the statement's tables as read and scopes the designated ones.

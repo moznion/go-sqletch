@@ -73,6 +73,53 @@ var wcteRefusals = []struct {
 		src:   "-- name: Q :exec\nWITH m AS (MERGE INTO posts AS p USING incoming AS i ON p.id = i.id WHEN MATCHED AND i.keep THEN UPDATE SET title = i.title WHEN MATCHED THEN DELETE RETURNING p.id) INSERT INTO audit (post_id) SELECT id FROM m\n",
 		kinds: []dialect.StmtKind{dialect.StmtDelete},
 	},
+	// A table the nested statement only READS decides which rows it
+	// writes, like one a top-level UPDATE/DELETE reads (§D6).
+	{
+		name:  "read in UPDATE … FROM under SELECT",
+		src:   "-- name: Q :many\nWITH u AS (UPDATE accounts SET note = p.note FROM posts p WHERE p.id = :id RETURNING accounts.note) SELECT note FROM u\n",
+		kinds: []dialect.StmtKind{dialect.StmtUpdate, dialect.StmtDelete},
+	},
+	{
+		name:  "read in DELETE … USING under SELECT",
+		src:   "-- name: Q :many\nWITH d AS (DELETE FROM accounts USING posts p WHERE p.id = accounts.id RETURNING accounts.id) SELECT id FROM d\n",
+		kinds: []dialect.StmtKind{dialect.StmtDelete},
+	},
+	{
+		name:  "read in a subquery of an UPDATE wCTE",
+		src:   "-- name: Q :many\nWITH u AS (UPDATE accounts SET note = (SELECT p.note FROM posts p WHERE p.id = :id) RETURNING note) SELECT note FROM u\n",
+		kinds: []dialect.StmtKind{dialect.StmtUpdate},
+	},
+	{
+		name:  "read in RETURNING of a DELETE wCTE",
+		src:   "-- name: Q :many\nWITH d AS (DELETE FROM accounts RETURNING (SELECT max(p.note) FROM posts p)) SELECT * FROM d\n",
+		kinds: []dialect.StmtKind{dialect.StmtDelete},
+	},
+	{
+		name:  "read in a DELETE wCTE under INSERT",
+		src:   "-- name: Q :exec\nWITH d AS (DELETE FROM accounts USING posts p WHERE p.id = accounts.id RETURNING accounts.id) INSERT INTO log (id) SELECT id FROM d\n",
+		kinds: []dialect.StmtKind{dialect.StmtDelete},
+	},
+	{
+		name:  "read in a DELETE wCTE under UPDATE",
+		src:   "-- name: Q :exec\nWITH d AS (DELETE FROM accounts USING posts p WHERE p.id = accounts.id RETURNING accounts.id) UPDATE log SET n = 1 WHERE id IN (SELECT id FROM d)\n",
+		kinds: []dialect.StmtKind{dialect.StmtDelete},
+	},
+	{
+		name:  "read through another CTE",
+		src:   "-- name: Q :many\nWITH s AS (SELECT p.id FROM posts p), t AS (SELECT id FROM s), u AS (UPDATE accounts SET note = 'x' FROM t WHERE t.id = accounts.id RETURNING accounts.id) SELECT id FROM u\n",
+		kinds: []dialect.StmtKind{dialect.StmtUpdate},
+	},
+	{
+		name:  "read through the rows another wCTE returns",
+		src:   "-- name: Q :many\nWITH d AS (DELETE FROM posts RETURNING id), u AS (UPDATE accounts SET note = 'x' FROM d WHERE d.id = accounts.id RETURNING accounts.id) SELECT id FROM u\n",
+		kinds: []dialect.StmtKind{dialect.StmtUpdate},
+	},
+	{
+		name:  "read in the second wCTE",
+		src:   "-- name: Q :many\nWITH d AS (UPDATE posts SET n = 1 WHERE id = :id RETURNING id), e AS (DELETE FROM accounts USING posts p RETURNING 1) SELECT id FROM d\n",
+		kinds: []dialect.StmtKind{dialect.StmtDelete},
+	},
 }
 
 func TestWeaveWCTE_CoveredNestedDMLRefused(t *testing.T) {
@@ -205,5 +252,31 @@ func TestWCTE_NonMaximalChooseAlternativeRefused(t *testing.T) {
 	diags := enforceOn(t, scanOne(t, src), pol)
 	if len(diags) != 1 || diags[0].Code != diagnostics.CodePolicyUnscoped {
 		t.Fatalf("want exactly one SQLETCH124, got %+v", diags)
+	}
+}
+
+// A read answers to the nested statement's own kind or select, never to
+// the other kind, and the body of a CTE that no covered statement reads is
+// outside the policy.
+func TestWCTE_UncoveredReadsUnaffected(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		kind dialect.StmtKind
+	}{
+		{"WITH u AS (UPDATE accounts SET note = p.note FROM posts p RETURNING accounts.id) SELECT id FROM u", dialect.StmtDelete},
+		{"WITH d AS (DELETE FROM accounts USING posts p RETURNING accounts.id) SELECT id FROM d", dialect.StmtUpdate},
+		{"WITH i AS (INSERT INTO accounts (id) SELECT p.id FROM posts p RETURNING id) SELECT id FROM i", dialect.StmtUpdate},
+		{"WITH s AS (SELECT p.id FROM posts p), u AS (UPDATE accounts SET note = 'x' RETURNING id) SELECT u.id FROM u, s", dialect.StmtUpdate},
+		{"WITH u AS (UPDATE posts SET note = 'x' RETURNING id) SELECT id FROM u", dialect.StmtDelete},
+	} {
+		src := "-- name: Q :many\n" + tc.body + "\n"
+		res := weaveOne(t, src, postsPolicy(tc.kind))
+		noDiags(t, res)
+		if len(res.Woven) != 0 {
+			t.Errorf("woven: %s", tc.body)
+		}
+		if diags := enforceOn(t, scanOne(t, src), postsPolicy(tc.kind)); len(diags) != 0 {
+			t.Errorf("%s: %+v", tc.body, diags)
+		}
 	}
 }
