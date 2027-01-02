@@ -47,7 +47,8 @@ func parseDepth(sql string, limit int) (depth, pos int) {
 		outer := &open[len(open)-1]
 		outer.inner = max(outer.inner, h)
 	}
-	setOp := false // the last token is a word that can be a set operation
+	setOp := false     // the last token is a word that can be a set operation
+	qualified := false // the last token is the dot of a qualified name
 	src := []byte(sql)
 	for pos < len(src) {
 		tok, err := Profile{}.NextToken(src, pos)
@@ -69,15 +70,19 @@ func parseDepth(sql string, limit int) (depth, pos int) {
 			text = dialect.ASCIIUpper(text)
 		}
 		if setOp {
-			// A set operation has an operand behind it, the names `t.union`
-			// and `1 AS union` have not.
+			// A set operation has an operand behind it, the name in
+			// `1 AS union` has not. AS itself does not tell them apart: it
+			// can be a name too (`1 AS as UNION SELECT 1`).
 			switch text {
 			case "SELECT", "VALUES", "TABLE", "ALL", "DISTINCT", "(":
 				cur.item--
 				cur.setOps++
 			}
 		}
-		setOp = text == "UNION" || text == "INTERSECT" || text == "EXCEPT"
+		// Behind a dot stands a name (`t.union`, `s.union(1)`); the lexer
+		// keeps the point of `1.` in the number.
+		setOp = !qualified && (text == "UNION" || text == "INTERSECT" || text == "EXCEPT")
+		qualified = text == "."
 		switch text {
 		case "(", "[", "{":
 			if len(open) > limit {

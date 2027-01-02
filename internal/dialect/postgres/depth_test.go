@@ -42,6 +42,13 @@ func TestParseDepth(t *testing.T) {
 		{"SELECT 1, 2 UNION (SELECT 1) UNION SELECT 1, 2 UNION (SELECT 1) UNION SELECT 1, 2", 10},
 		{"SELECT t.union, t.union, t.union", 4}, // names
 		{"SELECT 1 AS union, 1 AS union", 4},
+		{"SELECT s.union(1), s.union(1), s . except (1), s.intersect (1)", 6}, // functions
+		{"SELECT 1, s.union(1) UNION SELECT 1, s.union(1) UNION SELECT 1, 2", 9},
+		{"SELECT 1, 1. UNION SELECT 1, 1. UNION SELECT 1, 1.", 5}, // the point of a number is no qualifier
+		{"SELECT 1, 1.UNION SELECT 1, 1.UNION SELECT 1, 1.", 5},
+		{"SELECT 1, t.* UNION SELECT 1, t.* UNION SELECT 1, t.*", 7},
+		{"SELECT 1, (a).b UNION SELECT 1, (a).b UNION SELECT 1, (a).b", 8},
+		{"SELECT 1, a[1:] UNION SELECT 1, a[1:] UNION SELECT 1, 2", 8},
 		{"SELECT 1 AS as UNION SELECT 1 AS as UNION SELECT 1", 12}, // a name, then a set operation
 		{"SELECT a.as, 1. UNION SELECT a.as, 1. UNION SELECT 1", 7},
 		{"SELECT 1, 2 FROM a, b, c", 3}, // PostgreSQL's FROM list is flat
@@ -92,7 +99,7 @@ func TestParseDepth_BoundsTheTree(t *testing.T) {
 	}
 	expr = func(n int) string {
 		if n <= 0 {
-			return pick("a", "1", "1.", "'s'", "t.a", "t.union", "t.as", "NULL")
+			return pick("a", "1", "1.", "'s'", "t.a", "t.union", "s.union(1)", "t.as", "NULL")
 		}
 		e := expr(0)
 		switch rng.IntN(10) {
@@ -111,7 +118,7 @@ func TestParseDepth_BoundsTheTree(t *testing.T) {
 		case 7:
 			e = "(" + prefix(3*n) + "a)"
 		case 6:
-			e = "(SELECT 1" + strings.Repeat(pick(", 2 UNION SELECT 1", " EXCEPT ALL SELECT 1", ", t.union UNION SELECT 1", ", 1 AS as UNION SELECT 1", ", 1. UNION VALUES (1)", ", 1 AS union UNION SELECT 1", ", 2 INTERSECT (SELECT 1)", " UNION TABLE t"), rng.IntN(n)+1) + ", 2)"
+			e = "(SELECT 1" + strings.Repeat(pick(", 2 UNION SELECT 1", " EXCEPT ALL SELECT 1", ", t.union UNION SELECT 1", ", 1 AS as UNION SELECT 1", ", 1. UNION VALUES (1)", ", t.* UNION SELECT 1", ", (a).b UNION SELECT 1", ", s.union(1) UNION SELECT 1", ", 1.UNION SELECT 1", ", 1 AS union UNION SELECT 1", ", 2 INTERSECT (SELECT 1)", " UNION TABLE t"), rng.IntN(n)+1) + ", 2)"
 		}
 		for range rng.IntN(n + 1) {
 			e += pick(" + 1", " || a", "::text", " IS NULL", " ISNULL", " AND a", " OR a", "[1]", " AT TIME ZONE 'x'", " COLLATE \"C\"", " - "+expr(0))
@@ -221,6 +228,31 @@ func TestParseDepth_CommaLists(t *testing.T) {
 		}
 		if long != short || estLong != estShort {
 			t.Errorf("%s: 100 more items make the tree %d higher and the estimate %d", form.name, long-short, estLong-estShort)
+		}
+	}
+}
+
+// A chain of set operations counts whatever its select lists end with: a
+// number may end in a point, and no such point makes the next word a name.
+func TestParseDepth_SetOperationsBehindEveryEnding(t *testing.T) {
+	for _, last := range []string{"1", "1.", "1_000.", "0.", "$1", "0x1f", "1e5", ".5", "t.*", "(a).b", "(a).*", "a[1:]", "t.as", "t.union", "s.union(1)", "1 AS as", "1 AS union", "'x'", `"."`, `U&"."`, "$$.$$", "1. /* . */", "1. -- .\n"} {
+		for _, op := range []string{" UNION ", " INTERSECT ALL ", " EXCEPT DISTINCT ", "UNION "} {
+			sql := func(n int) string { return strings.Repeat("SELECT 1, "+last+op, n) + "SELECT 1, 2" }
+			short, err := pg_query.Parse(sql(3))
+			if err != nil {
+				if op != "UNION " { // some endings need a space
+					t.Errorf("%q: %v", sql(1), err)
+				}
+				continue
+			}
+			long, err := pg_query.Parse(sql(103))
+			if err != nil {
+				t.Fatal(err)
+			}
+			high := messageHeight(long.ProtoReflect()) - messageHeight(short.ProtoReflect())
+			if got := estimate(sql(103)) - estimate(sql(3)); high < 100 || got < 100 {
+				t.Errorf("%q: 100 more make the tree %d higher, the estimate says %d", sql(1), high, got)
+			}
 		}
 	}
 }

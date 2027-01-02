@@ -148,6 +148,7 @@ func TestFrontend_LongSQLParses(t *testing.T) {
 			"minus":         "SELECT 1" + strings.Repeat(", minus", 50_000) + " FROM t",
 			"t.minus":       "SELECT 1" + strings.Repeat(", t.minus", 50_000) + " FROM t",
 			"t.union":       "SELECT 1" + strings.Repeat(", t.union", 50_000) + " FROM t",
+			"s.union()":     "SELECT 1" + strings.Repeat(", s.union(1)", 50_000) + " FROM t",
 			"as union":      "SELECT 1" + strings.Repeat(", 1 AS union", 50_000) + " FROM t",
 			"from":          "SELECT 1 FROM t" + strings.Repeat(", t", 50_000),
 		} {
@@ -165,7 +166,7 @@ func TestFrontend_LongSQLParses(t *testing.T) {
 // FROM, and its parser limits the joins of a FROM list).
 var longFlat = map[string]bool{
 	"postgres distinct from": true, "postgres array": true, "postgres trim": true, "postgres minus": true,
-	"postgres t.minus": true, "postgres t.union": true, "postgres as union": true, "postgres from": true,
+	"postgres t.minus": true, "postgres t.union": true, "postgres as union": true, "postgres s.union()": true, "postgres from": true,
 	"mysql minus": true, "mysql t.minus": true, "mysql t.union": true,
 	"sqlite distinct from": true, "sqlite minus": true, "sqlite t.minus": true, "sqlite from": true,
 }
