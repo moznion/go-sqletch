@@ -167,6 +167,21 @@ files (design 04 §3). The foreign-descendant rule reads
 `Catalog.Inherits` as every snapshot with a nullability record already
 wrote it, so it needs no new version of that record.
 
+**One name in two schemas**: the server's search path decides which table
+an unqualified name reads, and the catalog does not hold that path. So
+`nameKeys.tables` returns every table of the name, and the rules part:
+
+- A hazard lands on each of them.
+- A column that reports one of them as its source narrows by that table: the
+  report settles which one the name denotes.
+- A verdict by name alone must hold for each of them: a strict aggregate's
+  argument must be NOT NULL in all, and an `IS NOT NULL` filter needs the
+  column in all and counts for a table that the query reads only there.
+- A view that shares its name with a table of another schema does not disable
+  the statement: PostgreSQL reports a view's columns as the view's own.
+
+`TestNullabilitySearchPath` executes these under `search_path = app, public`.
+
 **Foreign table names**: the catalog holds no table for a foreign
 table, so a name written in a query could be taken for the catalog table
 of the same name in another schema, although the search path finds the
@@ -324,6 +339,7 @@ relation, CTE, view, qualifier and column name up through its keys
   body may read.
 - A **grant** needs the one thing the name MUST denote ("must" key):
   presence, an `IS NOT NULL` filter and a strict aggregate's argument.
+  For presence, one of several tables of different schemas is enough (§2a).
   Hiding needs it too: a CTE hides the catalog, and a visible CTE hides a
   later one, only when the reference must denote it.
 - A reference that only may denote a CTE contributes the CTE body's

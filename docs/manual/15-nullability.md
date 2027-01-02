@@ -307,6 +307,11 @@ What this means in practice:
   so is `count (x)` with a space before the parenthesis, because MySQL looks
   up a stored function for it. Write `count(x)`, `now()` and
   `coalesce(a, 1)`.
+- **PostgreSQL tables of one name in two schemas**: `search_path` decides
+  which one `users` reads, and sqletch does not know it. `max(u.score)` is
+  then non-null only if `score` is `NOT NULL` in both, and
+  `u.score IS NOT NULL` counts only if both have the column. Write the schema
+  (`public.users AS u`) to name one. Plain columns are not affected.
 - **PostgreSQL `NOT NULL … NOT VALID`** (PostgreSQL 18): a constraint
   added with `NOT VALID` does not check the rows that were there, so the
   column stays nullable until `ALTER TABLE … VALIDATE CONSTRAINT` is in

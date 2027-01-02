@@ -303,9 +303,9 @@ func TestNameKeys_QualifiedTable(t *testing.T) {
 		schema  string
 		certain bool
 	}{{"db", true}, {"DB", false}} {
-		certain, may := k.tables(tc.schema, "ta")
-		if len(may) != 1 || may[0].OID != oidTA || (certain != nil) != tc.certain {
-			t.Errorf("%s.ta: certain %v, may %v", tc.schema, certain, may)
+		oneOf, may := k.tables(tc.schema, "ta")
+		if len(may) != 1 || may[0].OID != oidTA || (len(oneOf) == 1) != tc.certain {
+			t.Errorf("%s.ta: certain %v, may %v", tc.schema, oneOf, may)
 		}
 	}
 }
