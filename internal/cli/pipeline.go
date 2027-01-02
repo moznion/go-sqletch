@@ -313,6 +313,9 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 			}
 		}
 	}
+	if !diagnostics.HasErrors(res.Diags) { // else a query may be missing for another reason
+		res.Diags = append(res.Diags, unknownOverrideQueryDiags(cfg, queryTargets)...)
+	}
 	res.Diags = append(res.Diags, nameScopeDiags(cfg, queryTargets)...)
 	res.QueryCount = len(queries)
 	pols, polDiags := compilePolicies(drv, cfg)
@@ -323,10 +326,16 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 	}
 	for _, cq := range queries {
 		wres, rs, d, err := scanChecks(drv, pols, cq.q, cfg.Verification.MaxShapes, lintOn)
+		res.Diags = append(res.Diags, d...)
 		if err != nil {
+			if diagnostics.HasErrors(res.Diags) {
+				// A template the scanner refused (an unterminated string,
+				// say) can fail to render. Its diagnostics say why, and
+				// the run stops on them below.
+				continue
+			}
 			return nil, err
 		}
-		res.Diags = append(res.Diags, d...)
 		cq.q = wres.Query
 		cq.woven = wres.Woven
 		cq.rs = rs
@@ -673,7 +682,7 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 	for _, name := range cfg.Expansion.Queries {
 		if _, ok := queryTargets[name]; !ok {
 			res.Diags = append(res.Diags, diagnostics.Errorf(diagnostics.CodeConfigInvalid,
-				diagnostics.Span{File: cfg.Dir}, "static_expansion.queries lists unknown query %q", name))
+				diagnostics.Span{File: cfg.Path}, "static_expansion.queries lists unknown query %q", name))
 		}
 		expandedNames[name] = true
 	}
@@ -1103,6 +1112,26 @@ func writeExplainData(cfg config.Config, resolution config.Resolution, queries [
 		}
 	}
 	return w.diags, nil
+}
+
+// unknownOverrideQueryDiags warns about `overrides` entries whose query
+// no target defines: they are as dead as an entry that names no result
+// column (SQLETCH312), and nothing else would mention them.
+func unknownOverrideQueryDiags(cfg config.Config, queryTargets map[string][]string) []diagnostics.Diagnostic {
+	unknown := map[string]bool{}
+	for _, o := range cfg.Overrides {
+		if o.Query != "" && len(queryTargets[o.Query]) == 0 {
+			unknown[o.Query] = true
+		}
+	}
+	var diags []diagnostics.Diagnostic
+	for _, name := range sortedKeys(unknown) {
+		diags = append(diags, diagnostics.Warnf(diagnostics.CodeOverrideUnknownColumn,
+			diagnostics.Span{File: cfg.Path},
+			"an `overrides` entry names query %q, which no target defines — the override is dead", name).
+			WithHint("check for a typo or a renamed query"))
+	}
+	return diags
 }
 
 // nameScopeDiags warns when a query name that `overrides` or

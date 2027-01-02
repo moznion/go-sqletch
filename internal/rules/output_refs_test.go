@@ -196,6 +196,9 @@ func TestUntypedOutputRef_HintNamesAnUnaliasedColumn(t *testing.T) {
 		if want := "`:" + param + "::text AS \"?column?\"`"; !strings.Contains(byName, want) {
 			t.Errorf(":%s: hint by name %q, want the rewrite %s", param, byName, want)
 		}
+		if !strings.Contains(byName, "SQLETCH307") {
+			t.Errorf(":%s: hint by name %q does not say that a returned column needs another alias", param, byName)
+		}
 		if strings.Contains(byName, " AS "+param) {
 			t.Errorf(":%s: hint by name %q uses the parameter's name as an unquoted alias", param, byName)
 		}

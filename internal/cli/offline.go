@@ -709,6 +709,7 @@ func resolvedChecks(drv driver, dialectName string, pols []policy.Policy, q *tem
 		// from `-- @column` annotations, in every rendering's Desc
 		// (the cache stores the raw oracle answer).
 		known := map[string]bool{}
+		reported := map[string]bool{} // one diagnostic per column, not per rendering
 		for di := range descs {
 			for ci := range descs[di].Columns {
 				col := &descs[di].Columns[ci]
@@ -718,7 +719,8 @@ func resolvedChecks(drv driver, dialectName string, pols []policy.Policy, q *tem
 				}
 				hint, ok := q.ColumnHints[col.Name]
 				if !ok {
-					if di == 0 { // one diagnostic per column, not per rendering
+					if !reported[col.Name] {
+						reported[col.Name] = true
 						diags = append(diags, diagnostics.Errorf(diagnostics.CodeUnsupportedType,
 							q.HeaderSpan,
 							"result column %q is an expression with no declared type on %s; add `-- @column %s: <type>`",
@@ -728,7 +730,8 @@ func resolvedChecks(drv driver, dialectName string, pols []policy.Policy, q *tem
 				}
 				tr, ok := drv.typeByName(hint.SQLType)
 				if !ok {
-					if di == 0 {
+					if !reported[col.Name] {
+						reported[col.Name] = true
 						diags = append(diags, diagnostics.Errorf(diagnostics.CodeUnsupportedType,
 							hint.Span, "unknown SQL type %q in @column hint", hint.SQLType))
 					}
@@ -748,6 +751,11 @@ func resolvedChecks(drv driver, dialectName string, pols []policy.Policy, q *tem
 			diags = append(diags, diagnostics.Errorf(diagnostics.CodeUnsupportedType,
 				q.ColumnHints[name].Span, "@column hint for unknown result column %q", name))
 		}
+	}
+	if drv.annotationsRequired {
+		// Tier 1 compared the columns in CheckTypeAgreement above. Here
+		// the annotations had to fill the untyped ones first.
+		diags = append(diags, rules.CheckColumnAgreement(q, rs, descs, sameShapeType(drv))...)
 	}
 	// `-- @column` hints ASSERT against any column type the oracle
 	// supplied (SQLETCH216, the SQLETCH213 rule applied to columns):

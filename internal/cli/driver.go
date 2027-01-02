@@ -40,6 +40,9 @@ type driver struct {
 	// annotationsRequired: the oracle cannot type parameters; every
 	// parameter needs a `-- @param` annotation (Tier 2).
 	annotationsRequired bool
+	// nullType, when set, tells the type the oracle gives to a NULL
+	// literal. A column of it scans into every nullable field.
+	nullType func(oid uint32) bool
 	// columnHintsRequired: the oracle cannot type expression result
 	// columns (SQLite decltype); they need `-- @column` annotations.
 	columnHintsRequired bool
@@ -177,6 +180,7 @@ func driverFor(cfg config.Config) driver {
 			explain:             runtime.ExplainMySQL,
 			expandIn:            true,
 			annotationsRequired: true,
+			nullType:            mysql.IsNullType,
 			staleEntry:          mysql.StaleEntry,
 			acquire: func(ctx context.Context, cfg config.Config, schema []cache.SchemaFile, allowDestructive bool, det *devdb.Detected, onPowerful func(why string)) (dialect.Oracle, func(), error) {
 				if cfg.NativeOracle() {
