@@ -55,8 +55,10 @@ type RelRef struct {
 	// referenceable, so a qualified reference to it written in the
 	// core's WHERE resolves to a same-named relation of an ENCLOSING
 	// query level when one exists (a correlated sublink, a LATERAL
-	// subquery) — or fails. MySQL cannot alias a join group; SQLite sets
-	// JoinAliased instead.
+	// subquery) — or fails. SQLite does the same to one table in aliased
+	// parentheses (`(a) AS j`), and then the name can also be another FROM
+	// item's; the members of an aliased join keep their names there
+	// (JoinAliased). MySQL cannot alias a join group.
 	JoinAliasHidden bool
 	// JoinAliased reports that the relation sits inside parentheses that
 	// carry an alias (SQLite `(a JOIN b) AS j`, `(a) AS j`). Relations does

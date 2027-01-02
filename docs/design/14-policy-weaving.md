@@ -1203,7 +1203,7 @@ in the policy path did not match any engine:
 
 Pinned by `designate_fold_test.go` and `bound_name_fold_test.go`.
 
-### 11.11 A join-group alias hides the bound name (PostgreSQL)
+### 11.11 A join-group alias hides the bound name (PostgreSQL, SQLite)
 
 Found 2026-11-27 reviewing the §15 implementation. PostgreSQL's alias on a parenthesized
 join group, `(orders o JOIN users u ON …) AS j`, hides the member names:
@@ -1228,8 +1228,18 @@ SQLETCH124 (never credited) in Enforce, through the shared
 take, even an ON inside the group where the name is visible: one rule
 for both passes, failing closed. The top-level case now gets a
 diagnostic instead of SQL that fails at run time. A predicate without
-`{}` is unaffected (top level only, §14.1). MySQL and SQLite cannot
-alias a join group. The compliant rewrite drops the group's alias.
+`{}` is unaffected (top level only, §14.1). MySQL cannot alias a join
+group. The compliant rewrite drops the group's alias.
+
+SQLite accepts an alias on parentheses. Around a join, `(orders o JOIN
+users u ON …) AS j`, the members' names stay visible: a conjunct on `o`
+reaches orders, and a second `o` in the FROM clause makes it ambiguous,
+which SQLite rejects. Such a group is woven. Around one table,
+`(orders AS o) AS j`, the alias replaces the table's own name, and `o`
+can be another FROM item. Of nested aliases the outermost counts:
+`((orders AS o) AS j) AS o` is `o` again. The SQLite facade sets
+`JoinAliasHidden` for that table, unless the outermost alias is the
+table's own name, so the rule above refuses it.
 
 Pinned by `weave_joinalias_test.go`, `TestFrontend_JoinAliasHidden`,
 and the devdb counterexample

@@ -520,9 +520,15 @@ func collectSource(src rsql.Source, join dialect.JoinType, nullable bool, out *[
 		first := len(*out)
 		collectSource(v.X, join, nullable, out) // parenthesized join
 		if v.Alias != nil {
-			for i := range (*out)[first:] {
-				(*out)[first+i].JoinAliased = true
-				(*out)[first+i].JoinAlias = v.Alias.Name
+			rels := (*out)[first:]
+			for i := range rels {
+				rels[i].JoinAliased = true
+				rels[i].JoinAlias = v.Alias.Name
+			}
+			if isTable(v.X) {
+				// Of several aliases the outermost counts: it can give the
+				// name back that an inner one hid.
+				rels[0].JoinAliasHidden = dialect.ASCIILower(cmp.Or(rels[0].Alias, rels[0].Table)) != dialect.ASCIILower(v.Alias.Name)
 			}
 		}
 	case *rsql.QualifiedTableFunctionName:
@@ -541,6 +547,21 @@ func collectSource(src rsql.Source, join dialect.JoinType, nullable bool, out *[
 	case *rsql.SelectStatement:
 		*out = append(*out, dialect.RelRef{Loc: -1, Join: join, NullableSide: nullable})
 	}
+}
+
+// isTable reports whether src is one table, in any number of parentheses.
+// SQLite then gives the table the alias of the parentheses in place of its
+// own name. Around a join the members' names stay visible beside the alias.
+func isTable(src rsql.Source) bool {
+	for {
+		p, ok := src.(*rsql.ParenSource)
+		if !ok {
+			break
+		}
+		src = p.X
+	}
+	_, ok := src.(*rsql.QualifiedTableName)
+	return ok
 }
 
 // subTree wraps a subquery (a derived-table body or a CTE body) in
