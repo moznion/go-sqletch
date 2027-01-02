@@ -66,7 +66,9 @@ const genericPlanPrefix = "EXPLAIN (GENERIC_PLAN) "
 
 // Plan surfaces planner-stage errors invisible to prepare. GENERIC_PLAN
 // (PostgreSQL 16+) plans a parameterized statement without values —
-// exactly the shape-verification need.
+// exactly the shape-verification need. The caller has described sql
+// before: this is a simple query too (see PlanText), and it is the
+// Prepare of Describe that refuses a second statement.
 func (o *Oracle) Plan(ctx context.Context, sql string) error {
 	if _, err := o.conn.Exec(ctx, genericPlanPrefix+sql); err != nil {
 		return dialect.ShiftOracleErrPos(mapOracleErr(err), len(genericPlanPrefix))
@@ -78,7 +80,14 @@ func (o *Oracle) Plan(ctx context.Context, sql string) error {
 // `explain --analyze` payload. It goes through pgconn's raw simple
 // query: GENERIC_PLAN takes bare $n placeholders without values, and
 // pgx's higher-level paths would demand arguments for them.
+//
+// A simple query runs every statement of its text and the EXPLAIN in
+// front covers the first one only, so the rendering is prepared first:
+// the server refuses to prepare more than one statement.
 func (o *Oracle) PlanText(ctx context.Context, sql string) (string, error) {
+	if _, err := o.conn.PgConn().Prepare(ctx, "", sql, nil); err != nil {
+		return "", mapOracleErr(err)
+	}
 	results, err := o.conn.PgConn().Exec(ctx, genericPlanPrefix+sql).ReadAll()
 	if err != nil {
 		return "", dialect.ShiftOracleErrPos(mapOracleErr(err), len(genericPlanPrefix))
