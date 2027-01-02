@@ -56,6 +56,11 @@ type Config struct {
 	// are undefined. Callers that do not care leave it nil, and then
 	// the extra round trip is skipped unless the version pin needs it.
 	Detected *Detected
+	// OnPowerfulAccount, when non-nil, is called at most once, before the
+	// schema is reset, when the account of a user-supplied DSN has
+	// rights beyond its database or its rights could not be read. why
+	// completes "the account …". It never stops the run.
+	OnPowerfulAccount func(why string)
 }
 
 // Detected is the connected server's own account of itself, reported
@@ -168,11 +173,8 @@ func Acquire(ctx context.Context, cfg Config) (*pgx.Conn, func(), error) {
 		var err error
 		connCfg, ambientDropped, err = postgres.DevConnConfig(cfg.DSN)
 		if err != nil {
-			var pe *postgres.DSNPolicyError
-			if errors.As(err, &pe) {
-				return nil, func() {}, err
-			}
-			return nil, func() {}, fmt.Errorf("parse database.dsn: %w", err)
+			// Neither kind of error repeats a part of the DSN.
+			return nil, func() {}, err
 		}
 	} else {
 		image := "postgres:16-alpine"
@@ -244,6 +246,13 @@ func Acquire(ctx context.Context, cfg Config) (*pgx.Conn, func(), error) {
 		}
 	}
 
+	// Before anything is reset or applied, and again below.
+	if err := checkPostgresSession(ctx, conn); err != nil {
+		closeAll()
+		return nil, func() {}, err
+	}
+
+	cfg.reportAccount(func() (string, error) { return postgresRights(ctx, conn) })
 	if hasSchema(cfg.SchemaSQL) {
 		// Dev databases are disposable by contract (see Config.DSN):
 		// reset so schema application is idempotent across runs.
@@ -260,6 +269,12 @@ func Acquire(ctx context.Context, cfg Config) (*pgx.Conn, func(), error) {
 				closeAll()
 				return nil, func() {}, fmt.Errorf("apply schema input %d: %w", i, err)
 			}
+		}
+		// The oracle describes on this session: a SET of a schema file
+		// stays in effect.
+		if err := checkPostgresSession(ctx, conn); err != nil {
+			closeAll()
+			return nil, func() {}, err
 		}
 	}
 	return conn, closeAll, nil

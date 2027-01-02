@@ -67,7 +67,7 @@ func Acquire(ctx context.Context, cfg config.Database)
 `Acquire` is called lazily: only when a cache miss occurs (see §4
 flow). `check` on a warm cache never calls it.
 
-### 2.0 SQLite file-access restriction (`SQLETCH322`)
+### 2.0 SQLite schema restrictions: files and temp (`SQLETCH322`)
 
 The SQLite engine runs in-process over the host filesystem, so a
 repo-controlled schema statement naming a database file (`ATTACH`,
@@ -85,6 +85,21 @@ installs it before any repo SQL runs and applies schema inputs through
 `sqlite.NewOracle` re-installs it, so a template doing the same fails
 its prepare as SQLETCH202. Loadable extensions and fileio functions do
 not exist in the engine build (pinned by `TestRestrict_NoFileFunctions`).
+
+`Guard.Exec`, which runs schema scripts only, also refuses every
+statement that creates something in the temp schema, with the same code.
+A temp relation hides a table, view or table function of its name from
+every query on the connection, the catalog snapshot reads `main` alone,
+and a policy would judge the hidden relation. The authorizer denies the
+create actions of the temp schema (`SQLITE_CREATE_TEMP_*`, and the plain
+ones with the schema name `temp`). SQLite reports `CREATE TRIGGER temp.x
+ON t` as a trigger of `main`, and with `PRAGMA writable_schema` an
+`INSERT INTO sqlite_temp_schema` creates a view without any create
+action, so `sqlite_temp_master` must also be empty after each statement.
+The check reads it only when `PRAGMA database_list` shows the temp
+database as open: the read would open it, and SQLite then refuses
+`PRAGMA temp_store` inside a transaction.
+`ALTER TABLE` cannot move a relation to another schema.
 
 A `file:` DSN's `_pragma` parameters are repo SQL too, and the driver
 runs them inside `Open`. `AcquireSQLite` therefore takes them out of
@@ -132,6 +147,30 @@ leaves the target's data untouched. `SQLETCH204` reaches `--json`/editors like a
 diagnostic. The error carries only the engine name, never the DSN
 (which may embed credentials).
 
+The schema files run with every right of the DSN's account, which can
+reach beyond the named database. `devdb/account.go` therefore reads the
+account's rights after connecting and before the reset, and a powerful
+account is a `SQLETCH204` **warning** (`cli.powerfulAccountDiag`), one
+line per run, which never changes the exit code: a disposable server,
+in CI for example, commonly has no lesser account.
+
+- PostgreSQL: the session user is a superuser, or a direct or indirect
+  member of a superuser role, `pg_execute_server_program`,
+  `pg_read_server_files` or `pg_write_server_files`, inherited or not (a
+  schema file can `SET ROLE`).
+- MySQL: `SHOW GRANTS` states a privilege on `*.*` other than `USAGE`,
+  or any right on another database than the DSN's. Granted roles count,
+  active or not, and so do the server's `mandatory_roles`. A database
+  pattern with an unescaped `%` counts as other databases; an unescaped
+  `_` is read as part of the name.
+- Rights that cannot be read, a row of an unknown form included, are
+  reported as unreadable, without the server's error text.
+
+The commands print it at once, so it is visible before the reset and
+also when a schema file fails afterwards. SQLite has no accounts
+(§2.0 limits its statements), a container sqletch starts is not
+reported, and a run that applies no schema statement is not either.
+
 ### 2.2 Container exposure
 
 A container sqletch starts (empty `dsn`, PostgreSQL and MySQL) holds
@@ -140,8 +179,9 @@ a container port on every interface of its host unless told otherwise.
 Two rules keep the database off the network; `devdb/container.go` is
 the one place both live.
 
-- **Loopback-only ports.** `devdb.LoopbackPublish` binds every
-  published port (PostgreSQL 5432; MySQL 3306 and 33060) to
+- **Loopback-only ports.** The container publishes one port, the one
+  sqletch connects to (PostgreSQL 5432, MySQL 3306; not MySQL's X
+  protocol port 33060), and `devdb.LoopbackPublish` binds it to
   `127.0.0.1`, with a host port Docker picks. It does so only when the
   host at which testcontainers reaches published ports
   (`DockerProvider.DaemonHost`, the value `Container.Host` returns) is
@@ -150,7 +190,7 @@ the one place both live.
   in a container itself (docker-in-docker, where the host is the bridge
   gateway), `TESTCONTAINERS_HOST_OVERRIDE` — means the daemon publishes
   on another machine's interfaces, where a loopback binding cannot be
-  reached from the sqletch process. There the ports stay on all
+  reached from the sqletch process. There the port stays on all
   interfaces of the daemon's host and the password is the only
   protection.
 - **Random password.** Each container gets its own password: 128 bits
@@ -166,12 +206,22 @@ the one place both live.
 Test helpers that start their own container may keep a fixed password
 when they pass the `LoopbackPublish` customizer.
 
-Limit: testcontainers also starts its reaper container (Ryuk), which
-removes containers a crashed run left behind. Its port is published by
-testcontainers on all interfaces and is outside sqletch's control. It
-speaks only the reaper's own protocol (which containers to remove at the
-end of the session) and holds no project data; `TESTCONTAINERS_RYUK_DISABLED=true`
-turns it off.
+Two limits:
+
+- **The schema files are not confined inside the container.** On
+  PostgreSQL they run as the image's bootstrap user, a superuser, so a
+  schema file can run programs in the container (`COPY … FROM PROGRAM`).
+  The container is on Docker's default network, which allows outbound
+  connections. On MySQL they run as a user with rights on the `sqletch`
+  database only.
+- **The reaper's port is open.** testcontainers also starts its reaper
+  container (Ryuk), which removes containers a crashed run left behind.
+  It holds no project data, but it has access to the Docker daemon, and
+  testcontainers publishes its port on all interfaces, outside sqletch's
+  control. Ryuk takes filters from any client without authentication and
+  removes the containers, networks and volumes that match them after the
+  session has ended. `TESTCONTAINERS_RYUK_DISABLED=true` turns it off;
+  containers of a run that was killed then stay.
 
 Pinned by `TestDevContainer_*` (e2e, devdb), which ask Docker for the
 bindings of the running container, try the former fixed password, and
@@ -200,6 +250,69 @@ connection (go-mysql) applies no session variables from the DSN, so the
 session mode is the server's global one; the container sqletch starts
 runs the default mode and always passes. The native oracle contacts no
 server and models the default mode.
+
+### 2.4 MySQL connection settings
+
+`database.dsn` has go-sql-driver's format, and go-mysql makes the
+connection. `devdb.dialMySQL` applies the settings of the DSN that
+decide what crosses the network, with go-sql-driver's meaning:
+
+- `tls=true` and `tls=skip-verify`: the login happens inside TLS, with
+  and without a check of the server's certificate. A server that offers
+  no TLS is refused before the login. A name for a registered TLS
+  configuration is refused, because sqletch registers none.
+- `tls=preferred`, or `tls=true`/`tls=skip-verify` together with
+  `allowFallbackToPlaintext=true`: TLS when the server offers it,
+  otherwise a connection without it. The server's handshake on the
+  connection of the login decides; no error text does, and no second
+  connection is made.
+- `allowCleartextPasswords`: a server can answer a login with a request
+  for the password itself (`mysql_clear_password`). On a TCP connection
+  without TLS the login ends there unless the DSN sets this to `true`.
+
+Without `tls` the connection is not encrypted. The other parameters of
+the format act on go-sql-driver's own sessions and have no effect on
+this connection.
+
+#### Other session state (`SQLETCH208`)
+
+The same holds for the rest of the session: the oracle describes on the
+one that ran the schema files. `internal/devdb/session.go` reads it at
+the same two moments, before the reset and after the last schema
+statement, for a container and for a DSN, and returns
+`*devdb.SessionError`, which `cli.sessionDiag` maps to `SQLETCH208`
+against `config.Path`.
+
+| Server | Must hold | Otherwise |
+|---|---|---|
+| PostgreSQL | `standard_conforming_strings` is `on` | a string can end at another quote |
+| PostgreSQL | `transform_null_equals` is `off` | `x = NULL` is parsed as `x IS NULL` |
+| PostgreSQL | `client_encoding` is `UTF8` or the `server_encoding` | the bytes sqletch sends are read as other characters |
+| MySQL | `character_set_client` is none of `big5`, `cp932`, `gb18030`, `gbk`, `sjis` | a backslash can be the second byte of a character, so a string can end at another quote |
+| MySQL | `DATABASE()` is the same after the schema files as before them | the snapshot and the queries are read in another database |
+
+A PostgreSQL session starts in the encoding of its database, and every
+server encoding keeps ASCII bytes ASCII; the same is true of the other
+MySQL client character sets, `binary` included. A `SET NAMES` in a MySQL
+schema file says how that file is encoded, while sqletch sends and reads
+UTF-8: a session that passes the check is put back to `utf8mb4` with
+`SET NAMES utf8mb4` (client, connection and results together), so the
+snapshot and the descriptions carry names beyond ASCII unchanged. The
+check itself reads in `utf8mb4` too, because `character_set_results` in
+`utf16` would hide the values it compares. On PostgreSQL the
+check uses no prepared statement of the session, which a `DISCARD ALL` or
+`DEALLOCATE ALL` in a schema file removes. The check leaves
+`client_encoding` as the schema files left it: a session that stays in
+the encoding of a database that is not UTF-8 creates and finds a name
+beyond ASCII with the same bytes, and a `SET` after the files would
+separate the two. A schema file is sent as one query string, which the
+server converts before it runs the first statement, so a `SET` takes
+effect from the next file on. `search_path` is not
+checked, because it resolves names and does not change the parse, and a
+`pg_dump` file sets it; `backslash_quote` is not, because it only turns a
+statement into an error. `TestSchemaFileSession_*` (e2e, devdb) execute a
+statement per setting whose result differs, and try every character set
+of the server.
 
 ## 3. `internal/cache` — committed cache
 
@@ -242,6 +355,16 @@ Store-and-compare (spec: "hashes are an index, not identity"): on
 read, `rendered_sql` and `schema_fp` are compared byte-wise against
 the current values; mismatch = treated as miss, entry rewritten.
 Canonical JSON (sorted keys, LF, trailing newline) for clean diffs.
+A dialect can also name entries that no current Describe writes
+(`driver.staleEntry`, applied by `cli.loadOracleEntry` for the pipeline and
+the editor): they are misses too. PostgreSQL names entries without a
+user-defined type's kind (doc 26 D4). MySQL names entries that list the columns
+of `SELECT *` in the order of a parse tree that exchanged the operands of a
+`RIGHT JOIN` (`mysql.StaleEntry`); code generated from one scans values into
+the wrong fields. Statements with a `NATURAL` or `USING` join are exempt: the
+native oracle refuses them, and the server can list the right table first
+there. Such a rule must never match an entry that a server writes:
+an offline run could not replace it.
 `generate` — and only `generate` — prunes every `.json` under the cache
 directory that the run did not write or hit, which is what keeps the
 committed tree equal to the live set rather than the union of every
@@ -353,12 +476,21 @@ schema that has a view.
 
 On PostgreSQL the catalog lists every inheritance child and partition
 with its direct parents (`Catalog.Inherits`, from `pg_inherits`:
-ordinary, partitioned and foreign tables, not indexes), and `Catalog.Inheritance` states the version
-of that record, also when no table inherits. The policy pass uses both
-to refuse a read of a designated table's rows under another relation's
-name (design 14 §17), and the nullability analysis reads the edges to
-find the tables with a foreign descendant (design 05 §2a). MySQL and
-SQLite catalogs carry neither field.
+ordinary, partitioned and foreign tables, not indexes), and on MySQL
+the members of every MERGE table (design 14 §11.27). The policy pass uses
+the edges to refuse a read of a designated table's rows under another
+relation's name (design 14 §17), and on PostgreSQL the nullability
+analysis reads them to find the tables with a foreign descendant (design
+05 §2a).
+
+Every catalog states under which rules the snapshot listed the relations
+and these edges (`Catalog.Inheritance`, a version per dialect;
+`dialect.RelationsRecord` gives the current one), also when the schema has
+no edge. Such a rule can change what a correct snapshot of the same schema
+holds and leaves the schema fingerprint as it is; nothing in a catalog
+without a relation shows that the relation is missing. The policy pass
+therefore trusts only the current version (design 14 §17.2). The native
+MySQL backend states the same version as the server backend.
 
 The PostgreSQL catalog also lists the builtin function names of the
 nullability analyzer that a user-defined function carries
@@ -387,10 +519,11 @@ For `generate`, two kinds of committed catalog count as missing in the
 flow below, so that the run connects and takes the snapshot again:
 
 - one that lacks a record the declared policies read (`ViewReads` with
-  views present, `Inheritance` on PostgreSQL; design 14 §17.3);
+  views present, `Inheritance`, each in the version of the dialect's
+  current rules; design 14 §17.3);
 - a PostgreSQL catalog whose `Nullability` is below the current version,
-  or that has no inheritance record, which the nullability analysis
-  reads too (`cli.catalogPredatesNullabilityRecord`).
+  or that has no inheritance record of any version, which the nullability
+  analysis reads too (`cli.catalogPredatesNullabilityRecord`).
   The byte comparison of the flow then finds another catalog, every
   rendering is described again, and the generated code is written from
   the new snapshot. The next run finds the current version and stays
@@ -538,6 +671,13 @@ characters, not bytes, so a multibyte rendering can still drift the span
 by the count of multibyte runes left of the error — right span shape,
 right verdict; the all-ASCII prefix contributes none of it.)
 
+A rendering is planned, never run. `EXPLAIN (GENERIC_PLAN)` needs
+PostgreSQL's simple query protocol, which runs every statement of its
+text while the prefix covers the first one only. So the bare rendering
+is prepared first, by `Describe` in `check --exhaustive` and by
+`PlanText` itself in `explain --analyze`: the server refuses to prepare
+more than one statement.
+
 ## 5. Cross-rendering agreement (the R2/R9 type half)
 
 After all `Desc`s are in hand (from cache or live):
@@ -547,7 +687,7 @@ After all `Desc`s are in hand (from cache or live):
   (spec: `@choose` case type agreement; nullability union is P5).
 - **Params**: for each template param, collect the OID at every
   (rendering, position) it occupies via `ParamsSeq`; all must agree →
-  `SQLETCH211` (names both renderings; e.g. a param typed text in one
+  `SQLETCH211` (names both types; e.g. a param typed text in one
   ORDER BY case and int8 in another).
 - The agreed OID per param is the **pinned type** (premise P1) that
   codegen bakes into the bind path (06).

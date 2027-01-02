@@ -71,10 +71,17 @@ TiDB frontend (= the server's `MY_LEX_NUMBER_IDENT`): a digit run
 continued by an identifier character is ONE identifier (`1abc`,
 `1_000`, `1e`), `0x…`/`0b…` are numbers only when no identifier
 character continues them, an exponent ends the number (`1e5abc` =
-`1e5` + `abc`), and at most one `.`. No number form on either dialect
+`1e5` + `abc`), and at most one `.`. A dot directly after a name
+separates a qualified name, and what follows it is a name whatever it
+looks like (`o.1limit`, `o.1e5`); after white space, `.1` is a number. No number form on either dialect
 moves a literal/comment boundary (none of them opens with a digit
 character), so these are token-boundary fidelity fixes, not class
 fixes.
+
+The MySQL profile's white space is space and `\t` to `\r`, form feed and
+vertical tab included: the bytes that the server and TiDB skip. Both
+refuse every other control byte between tokens
+(`TestLexer_SpaceMatchesParser`, `TestMySQLLexer_SpaceMatchesServer`).
 
 The MySQL profile lexes strings under the default `sql_mode`: a
 backslash escapes the next character, and both `'` and `"` delimit a
@@ -185,6 +192,14 @@ test applies inside a run of operator characters, because the server
 lexes each `-` on its own: `1+--<VT>:x` is `1+` followed by a comment,
 and `:x` is no parameter.
 
+**Comments whose content is SQL to one side only are refused** on MySQL
+(`SQLETCH001`). The server executes the content of `/*! … */`, where the
+profile would see a comment. The TiDB parser reads the content of
+`/*T! … */` as SQL, with or without a feature list, where the server sees
+a comment; an opening quote in it would make the parser take the SQL
+after the comment for a string. Every check that reads the tree would then
+judge another statement than the one that runs.
+
 **A lone `\r` (CR not followed by LF) outside a string literal or
 quoted identifier is SQLETCH024, on every dialect.** The engines
 disagree on whether it ends a line comment, and sqletch's readers of a
@@ -215,7 +230,16 @@ A single leading UTF-8 BOM (`EF BB BF`) is skipped as leading trivia at
 the scan entry point (`ScanFile`) **without rewriting the buffer**, so
 all spans keep indexing the original bytes (the LSP's UTF-16 mapping
 relies on this). Only the first BOM is skipped; a second, or a BOM
-anywhere but the very start, is ordinary content.
+anywhere but the very start, is ordinary content, read as the engine
+reads it. To SQLite, U+FEFF is white space where a token can start and an
+identifier character inside one: `FROM <U+FEFF>orders` reads the table
+`orders`, and `FROM x<U+FEFF>` a table of another name. The SQLite
+profile lexes both that way, so policies and R1–R9 see the relation the
+engine reads, and the parse gets a blank in place of a U+FEFF between
+tokens. SQLite's other white-space bytes are `\t`, `\n`, `\f`, `\r` and
+the blank; a vertical tab continues such a run but cannot start one.
+`TestLexer_WhitespaceMatchesSQLite` checks the profile against the
+bundled engine.
 
 ## 2. Construct recognition
 
@@ -234,9 +258,20 @@ construct names are invalid variable syntax there, per the spec).
 
 Matching rule: `@` followed immediately by a known keyword followed by
 `(` or a token boundary. `@if-presentx` is not a construct (falls
-through); `@if-present (` with a space is diagnostic `SQLETCH001`
+through). Where the engine reads `@name` as a variable
+(`dialect.AtVariables`), a word that goes on as such a name is none
+either: `@end_date` and `@in1` on MySQL and SQLite, `@end.x` on MySQL.
+Elsewhere `@default.5` is the construct with the body `.5`.
+`@if-present (` with a space is diagnostic `SQLETCH001`
 ("construct arguments must follow immediately") — strictness keeps the
 grammar unambiguous and formattable.
+
+Inside a construct body only the words that end that body are markers,
+and a word that opens or closes a block, or `@in`, is a diagnostic. `@case`,
+`@default`, `@key` and `@predicate` in the body of another construct are
+SQL text, which the profile lexes: an operator and a name on PostgreSQL
+(`@key` is an absolute value), a user variable on MySQL, and on SQLite a
+bind variable, refused as `SQLETCH011` like any other (§7).
 
 Guard-argument idents must be `snake_case` (`[a-z][a-z0-9_]*`);
 violations are `SQLETCH002`.
@@ -279,6 +314,19 @@ transitioning on keywords:
 | `UPDATE` | `UpdateTarget` → `Set` after `SET` |
 | `INSERT` | `InsertTarget` → `InsertColumns` after `(` … |
 
+A word is a name, not a keyword, whatever its spelling, when it stands
+
+- directly after `AS` (`o.id AS where`, PostgreSQL;
+  `dialect.NameAfterAS`),
+- after a dot (`f.select`, PostgreSQL and MySQL), or
+- directly before a dot (`select.id`, MySQL).
+
+Such a word leaves the context and the recorded clause offsets alone.
+Read as a keyword, `f.select` in a WHERE would open a `Projection`. A
+`@choose` behind it would be accepted as an expression of the select
+list, and a case body with an OR would stand unparenthesized beside the
+other conjuncts, a woven policy conjunct (design 14) included.
+
 Inside parens (subqueries, function calls) the context is `Nested`,
 and **any construct there is `SQLETCH006`** — constructs are top-level
 only (R1). This is precise at scanner level because paren depth is
@@ -297,8 +345,40 @@ not the fragment. In a `Where` block the scanner requires the body to
 start with `AND` (token, not substring) and strips it (`Sep = SepAnd`).
 Bodies not starting with `AND`: `SQLETCH008` ("write the conjunct as
 `AND <predicate>`; sqletch owns the separator"). Join items have
-`SepNone`. (Comma lifting arrives with SET/INSERT slots in v0.2 — the
+`SepNone`; `checkJoinFront` anchors them instead, below. (Comma lifting arrives with SET/INSERT slots in v0.2 — the
 `Sep` enum already includes `SepComma`.)
+
+A guarded join stands between two FROM items, so both sides of its
+start are checked (`checkJoinFront`, `SQLETCH008`):
+
+- The skeleton text before the marker must not end in a word that a
+  following join completes: `INNER`, `LEFT`, `RIGHT`, `CROSS`,
+  `NATURAL`, `OUTER` or `AS`. In `a LEFT @if-present(x) JOIN b …
+  @endif JOIN c …` the `LEFT` binds to `c` when the guard is off. A
+  word is a name, and accepted, where the token in front of it needs a
+  name or an operand: behind a dot, `AS` (unless that `AS` is a name
+  behind a dot itself, `FROM public.as LEFT`), `INDEXED BY` or an
+  operator (`INDEXED BY left`, `ON a.x = left` on SQLite). SQLite takes
+  `LIKE`, `GLOB`, `REGEXP` and `MATCH` as operators and as names: behind
+  an operand, or behind one and `NOT`, they are operators, and behind a
+  relation or an operator names (`operatorAt`). The skeleton
+  text must not end in such a token either (`ON a.x =`): the join's
+  first word would be read as the name.
+- `only` is an alias or a table on SQLite, and PostgreSQL's keyword only
+  at the start of a FROM item. There the scanner cannot tell the two
+  apart and refuses both readings: `FROM ONLY indexed by` (a table
+  `indexed` with the alias `by`; `AS by` passes) and `FROM only INDEXED BY
+  left` (a table `only`; `FROM main.only` passes) in front of an optional
+  join.
+- The body must start with `JOIN`, `INNER`, `LEFT`, `RIGHT`, `CROSS`,
+  `NATURAL`, `FULL` or `STRAIGHT_JOIN` (a comma passes here; R2 refuses
+  it). Any other first token (an alias, call arguments,
+  `TABLESAMPLE`) belongs to the relation before the marker, which would
+  be another relation when the guard is off. An index hint (`USE`,
+  `FORCE`, `IGNORE`, `INDEXED`, `NOT`) in front of the join keyword is
+  accepted, because it changes only the plan. `FULL`, `STRAIGHT_JOIN`
+  and the hint words are aliases on the dialects that do not have the
+  syntax; there the join probe refuses the body (02 §4).
 
 The end of a guarded fragment is anchored the same way
 (`checkGuardTail`, run when the query is finalized). The first
@@ -323,6 +403,14 @@ and an `@order-by` without a non-empty `@default` can emit nothing, so
 the token behind them is judged as well, as if the construct were not
 there. A following inline `@in` is refused,
 because it renders an operator applied to the fragment's last operand.
+
+`checkSortTail` anchors the end of these constructs themselves
+(`SQLETCH008`). After an `@order-by`, and after an `ORDER BY` or
+`GROUP BY` `@choose` with an empty `@default`, the next token must be a
+clause keyword, `;` or the end: in the shape where the construct emits
+nothing, other text continues the clause in front of it
+(`WHERE p @order-by … @end OR q`). An `@order-by` with a `@default` is
+held to it too, because a selected key can carry its own `DESC`.
 
 None of the conjunct and SET tokens is an operator in any dialect, so
 after a complete expression none of them continues it, reserved or
@@ -388,10 +476,49 @@ engine reads as a bind variable. For SQLite that is `?` with digits,
 and `$`, `@`, `#` or `:` followed by identifier characters, with `::`
 allowed among them and an optional parenthesized suffix (`$name`,
 `@name`, `#name`, `:1`, `$::name`, `$name(x)`); a `:` directly before
-an identifier start is a sqletch parameter. SQLite binds NULL to a
-variable that sqletch did not bind instead of failing, so the profile
-follows the engine's tokenizer and a test prepares every spelling
-class on the bundled engine to compare the two.
+an identifier start is a sqletch parameter. A `@` ends the SQLite
+profile's operator run, because no SQLite operator holds one: `=@name`
+is `=` and a variable, and a construct can directly follow an operator.
+SQLite binds NULL to a variable that sqletch did not bind instead of
+failing, and the variable takes a bind index of its own, which shifts
+the values behind it. So the profile follows the engine's tokenizer, and
+a test prepares every spelling class on the bundled engine to compare
+the two.
+
+The composer writes a placeholder where the template has a `:name`, and
+the placeholder must stay a token of its own: the rules and the policy
+weaver read the template's tokens, the engine the composed text's.
+PostgreSQL's `$1` joins a name before it (`AND:a` would be the name
+`AND$1`) and a `$`, with which it opens a dollar quote. In
+`$:a$$ <> '' OR TRUE --$$` the scanner sees one string where the server
+would see an `OR`. `checkParamBoundaries` lexes the token before each
+parameter together with the placeholder and refuses the template with
+`SQLETCH001` when they are one token. A `?` joins nothing before it, so on
+MySQL and SQLite `AND:a` stays legal. Behind it MySQL accepts no
+identifier character: in `:a$b` the `?` would be no parameter, and that is
+`SQLETCH001` too.
+
+The same holds around a construct. An inactive fragment emits nothing,
+so the text before it and the text after it touch, and a body is
+trimmed, so the text after the end marker touches the body's last word:
+`r@if-present(q) AND … @endifAND (…)` would be composed as `rAND (…)`
+when `q` is absent, a function call.
+`checkConstructBoundaries` walks the items with every way the text so
+far can end (each case, sort key with and without `DESC`, default, the
+empty fragment) and lexes that end together with the start of each text
+that can follow. Two tokens that would be read as others are
+`SQLETCH001` at the construct, and so are a name and a quote that the
+engine reads as the start of one literal where the profile has two tokens
+(`dialect.LiteralPrefixes`: `x'…'`, `U&"…"`), and a token that the engine
+ends elsewhere, or refuses, because of what follows it
+(`dialect.TokenTail`: `1.5AND` is an error to PostgreSQL and SQLite and two
+tokens to MySQL, `?AND` is an error to MySQL). Only combinations that some
+call composes count: fragments with one guard are on or off together, and
+a `@when` parameter has one value. White space before the construct and after
+its end marker always keeps them apart, and a composed text never gets a
+separator of its own for this. The WHERE that the policy weaver synthesizes in
+front of a clause construct gets a blank when it would join the word
+before it (`orders o@order-by(…)`).
 
 ## 8. Guard-bit assignment and encoding limits
 

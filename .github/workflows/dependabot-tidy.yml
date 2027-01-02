@@ -38,6 +38,9 @@ jobs:
       - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: "go.mod"
+          # This job can write the repository. A build cache that another
+          # run saved must not decide what it executes.
+          cache: false
       - name: go mod tidy (contrib/otel)
         run: go mod tidy -C contrib/otel
       - name: Commit, push, and re-dispatch CI

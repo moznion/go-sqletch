@@ -1,6 +1,7 @@
 package devdb
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -37,6 +38,9 @@ func AcquireMySQL(ctx context.Context, cfg Config) (*gomysqlclient.Conn, func(),
 	return conn, cleanup, err
 }
 
+// errMySQLDSN is the whole report of a DSN that does not parse.
+var errMySQLDSN = errors.New("database.dsn is not a MySQL DSN that sqletch can read (its text is not repeated here, because it can hold a password): the form is user:password@tcp(host:port)/dbname?param=value, and tls takes true, false, skip-verify or preferred")
+
 func acquireMySQL(ctx context.Context, cfg Config) (*gomysqlclient.Conn, string, func(), error) {
 	if cfg.guardReset() {
 		// Before the DSN is parsed or dialed: nothing of it is used.
@@ -50,13 +54,14 @@ func acquireMySQL(ctx context.Context, cfg Config) (*gomysqlclient.Conn, string,
 			image = "mysql:" + cfg.ServerVersion
 		}
 		// Loopback-only ports and a random password (container.go). The
-		// image gives root the same password; 33060 is the X protocol
-		// port the module exposes beside 3306.
+		// image gives root the same password. The module also exposes
+		// 33060, the X protocol port; nothing here speaks it, so only
+		// 3306 is published.
 		password, err := containerPassword()
 		if err != nil {
 			return nil, "", func() {}, err
 		}
-		publish, err := LoopbackPublish(ctx, "3306/tcp", "33060/tcp")
+		publish, err := LoopbackPublish(ctx, "3306/tcp")
 		if err != nil {
 			return nil, "", func() {}, fmt.Errorf("start MySQL dev database container: %w", err)
 		}
@@ -64,6 +69,7 @@ func acquireMySQL(ctx context.Context, cfg Config) (*gomysqlclient.Conn, string,
 			tcmysql.WithDatabase("sqletch"),
 			tcmysql.WithUsername("sqletch"),
 			tcmysql.WithPassword(password),
+			exposeOnly("3306/tcp"),
 			publish,
 		)
 		if err != nil {
@@ -83,9 +89,11 @@ func acquireMySQL(ctx context.Context, cfg Config) (*gomysqlclient.Conn, string,
 	parsed, err := sqldriver.ParseDSN(dsn)
 	if err != nil {
 		stopContainer()
-		return nil, "", func() {}, fmt.Errorf("parse MySQL DSN: %w", err)
+		// The driver's error quotes what it could not read, and in a
+		// malformed DSN that can be the password.
+		return nil, "", func() {}, errMySQLDSN
 	}
-	conn, err := gomysqlclient.ConnectWithContext(ctx, parsed.Addr, parsed.User, parsed.Passwd, parsed.DBName, 0)
+	conn, err := dialMySQL(ctx, parsed)
 	if err != nil {
 		stopContainer()
 		return nil, "", func() {}, fmt.Errorf("connect to MySQL dev database: %w", err)
@@ -97,7 +105,8 @@ func acquireMySQL(ctx context.Context, cfg Config) (*gomysqlclient.Conn, string,
 
 	// Before anything is reset, applied or described: a session that
 	// parses statements differently verifies other statements.
-	if err := checkMySQLSQLMode(conn); err != nil {
+	database, err := checkMySQLSession(conn)
+	if err != nil {
 		closeAll()
 		return nil, "", func() {}, err
 	}
@@ -117,6 +126,7 @@ func acquireMySQL(ctx context.Context, cfg Config) (*gomysqlclient.Conn, string,
 		}
 	}
 
+	cfg.reportAccount(func() (string, error) { return mysqlRights(conn) })
 	if hasSchema(cfg.SchemaSQL) {
 		if err := resetMySQL(conn); err != nil {
 			closeAll()
@@ -132,12 +142,27 @@ func acquireMySQL(ctx context.Context, cfg Config) (*gomysqlclient.Conn, string,
 		}
 		// The schema statements ran on this session, and it is the one
 		// the oracle describes on: a SET they issued counts as well.
-		if err := checkMySQLSQLMode(conn); err != nil {
+		now, err := checkMySQLSession(conn)
+		if err == nil && now != database {
+			err = &SessionError{Server: "MySQL", Setting: SessionDatabase, Value: now, Want: database,
+				Why: "the schema and the queries would be read in another database than the one of database.dsn"}
+		}
+		if err != nil {
 			closeAll()
 			return nil, "", func() {}, err
 		}
 	}
 	return conn, dsn, closeAll, nil
+}
+
+// exposeOnly replaces the container ports a testcontainers module asks
+// to publish. It is passed after the module's own options, which are
+// applied first.
+func exposeOnly(ports ...string) testcontainers.ContainerCustomizer {
+	return testcontainers.CustomizeRequestOption(func(req *testcontainers.GenericContainerRequest) error {
+		req.ExposedPorts = ports
+		return nil
+	})
 }
 
 // SQLModeError signals that the MySQL dev database session runs with a
@@ -157,7 +182,7 @@ func (e *SQLModeError) Error() string {
 // checkMySQLSQLMode refuses a session that has a parse-changing
 // sql_mode. The connection takes no session variables from the DSN, so
 // the mode is the server's global default until a schema statement
-// changes it; acquireMySQL asks before and after the schema.
+// changes it; checkMySQLSession asks before and after the schema.
 func checkMySQLSQLMode(conn *gomysqlclient.Conn) error {
 	r, err := conn.Execute(runtime.MySQLSQLModeQuery)
 	if err != nil {
@@ -184,6 +209,14 @@ func splitStatements(input string) []string {
 	var out []string
 	pos, start := 0, 0
 	for {
+		if mysqldialect.TiDBCommentAt(src, pos) {
+			// Refused in a template, but the server that runs the schema
+			// skips it like any other comment.
+			if end := bytes.Index(src[pos:], []byte("*/")); end >= 0 {
+				pos += end + len("*/")
+				continue
+			}
+		}
 		tok, err := profile.NextToken(src, pos)
 		if err != nil || tok.Kind == dialect.KindEOF {
 			break

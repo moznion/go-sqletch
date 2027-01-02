@@ -186,7 +186,11 @@ func lastSignificantToken(profile dialect.LexerProfile, text string) (string, in
 		switch t.Kind {
 		case dialect.KindWhitespace, dialect.KindLineComment, dialect.KindBlockComment:
 		case dialect.KindIdent:
-			tok, end = dialect.ASCIIUpper(t.Text), t.End
+			if tok == "." {
+				tok, end = "."+t.Text, t.End // a column, also `o.where`
+			} else {
+				tok, end = dialect.ASCIIUpper(t.Text), t.End
+			}
 		default:
 			tok, end = t.Text, t.End
 		}

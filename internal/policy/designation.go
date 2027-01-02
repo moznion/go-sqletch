@@ -92,28 +92,17 @@ func UnknownDesignations(pols []Policy, rel *CatalogRelations, queried func() ma
 // tree names anywhere, read or written (Tree.DeepTables), whatever its
 // schema qualifier: the names Policy.designates is asked about.
 //
-// An unqualified name that the statement also defines as a CTE is left
-// out: it reads the CTE, which is no relation of the database, and the
-// CTE's body can read the very table a misspelled designation was meant
-// for. The CTE names are compared by "may" and taken from the whole
-// statement (Tree.DeepCTENames: every position DeepTables reads), not
-// from the scope of the reference: a name is rather reported once too
-// often than a misspelling passed.
+// A name that certainly stands for something the statement itself defines
+// (TableRef.Local: a CTE in scope, a FROM item named again by FOR UPDATE OF
+// or a multi-table DELETE) is left out: it is no relation of the database,
+// and the CTE's body can read the very table a misspelled designation was
+// meant for.
 func AddQueriedRelations(keys map[string]bool, profile dialect.LexerProfile, tree dialect.Tree) {
 	may, _ := dialect.RelationFolds(profile)
-	ctes := map[string]bool{}
-	for _, name := range tree.DeepCTENames() {
-		ctes[may(name)] = true
-	}
 	for _, tr := range tree.DeepTables() {
-		if tr.Name == "" {
-			continue
+		if tr.Name != "" && !tr.Local {
+			keys[may(tr.Name)] = true
 		}
-		k := may(tr.Name)
-		if tr.Schema == "" && ctes[k] {
-			continue
-		}
-		keys[k] = true
 	}
 }
 

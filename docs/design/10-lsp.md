@@ -116,12 +116,23 @@ Handled methods:
 | `textDocument/didOpen` | overlay content, run check cycle, publish |
 | `textDocument/didChange` | full sync (`TextDocumentSyncKind.Full`); same |
 | `textDocument/didSave` | re-run (cache/catalog may have changed on disk) |
-| `textDocument/didClose` | drop overlay, re-run, clear diagnostics for the closed doc if it left the workspace |
+| `textDocument/didClose` | drop overlay and, if the document was tracked, re-run, clear diagnostics for the closed doc if it left the workspace |
 | `textDocument/definition` | §5 |
 | `shutdown` / `exit` | LSP lifecycle; `exit` returns from Serve (exit code 0 after shutdown, 1 otherwise) |
 | `$/cancelRequest`, `$/setTrace` | ignored (all responses are fast) |
 | other requests | `MethodNotFound` error response |
 | other notifications | ignored |
+
+The session's state decides first (`server.accepts`, in front of the
+table above). Before the `initialize` request a request is answered with
+`-32002` (server not initialized); after `shutdown`, and for a second
+`initialize`, with `-32600` (invalid request). A notification in those
+states is dropped, so nothing is analyzed outside a session. `exit` ends
+the process in every state. The start-up message is sent for the first
+`initialized` only. Within the session the document messages are taken
+as they come: a second `didOpen` replaces the text, a `didChange` of an
+unopened document tracks it, and a `didClose` of an untracked document
+runs no check.
 
 Two message shapes are dropped rather than answered, since replying
 would be malformed: a **response-shaped** message (no `method`, an `id`
@@ -238,6 +249,9 @@ not kill the server (clients auto-restart in a loop and the user gets
 no message): the server starts, answers `initialize`, reports the
 config diagnostics once via `window/showMessage` after `initialized`,
 and then answers every request with empty results until restarted.
+A panic while the config loads or its policies are compiled
+(`cli.openWorkspace`) ends in the same degraded mode, with the stack on
+stderr.
 An unreadable glob-matched file mid-session no longer freezes the
 snapshot: it surfaces as a per-file `SQLETCH308` diagnostic (§4) while
 the rest of the workspace keeps checking. Genuine transport/framing

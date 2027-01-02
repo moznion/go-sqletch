@@ -7,6 +7,32 @@ import (
 	"github.com/moznion/go-sqletch/internal/dialect"
 )
 
+// relationsOf parses sql and returns its relations, located.
+func relationsOf(t *testing.T, sql string) []dialect.RelRef {
+	t.Helper()
+	tree, err := Frontend{}.Parse(sql)
+	if err != nil {
+		t.Fatalf("parse %q: %v", sql, err)
+	}
+	return tree.Relations()
+}
+
+// locOf returns the location of the one relation of sql named table.
+func locOf(t *testing.T, sql, table string) int {
+	t.Helper()
+	loc, n := -1, 0
+	for _, r := range relationsOf(t, sql) {
+		if r.Table == table {
+			loc = r.Loc
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("%d relations named %s in %q, want one", n, table, sql)
+	}
+	return loc
+}
+
 // locateRelations must pin a relation to its FROM-position token, not to
 // a same-named column reference, a backquoted identifier whose content
 // looks like a keyword, or a name inside a (VALUES …) constructor.
@@ -62,9 +88,7 @@ func TestLocateRelations_Precision(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			rels := []dialect.RelRef{{Table: c.tab}}
-			locateRelations(c.sql, rels)
-			if got, want := rels[0].Loc, c.want(c.sql); got != want {
+			if got, want := locOf(t, c.sql, c.tab), c.want(c.sql); got != want {
 				t.Errorf("Loc = %d (%q), want %d (%q)",
 					got, sliceAt(c.sql, got), want, sliceAt(c.sql, want))
 			}
@@ -160,9 +184,7 @@ func TestLocateRelations_FromContext(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			rels := []dialect.RelRef{{Table: c.tab}}
-			locateRelations(c.sql, rels)
-			if got, want := rels[0].Loc, c.want(c.sql); got != want {
+			if got, want := locOf(t, c.sql, c.tab), c.want(c.sql); got != want {
 				t.Errorf("Loc = %d (%q), want %d (%q)",
 					got, sliceAt(c.sql, got), want, sliceAt(c.sql, want))
 			}
@@ -191,11 +213,10 @@ func TestLocateRelations_MultiRelation(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			rels := make([]dialect.RelRef, len(c.names))
-			for i, n := range c.names {
-				rels[i].Table = n
+			rels := relationsOf(t, c.sql)
+			if len(rels) != len(c.names) {
+				t.Fatalf("relations = %+v, want %v", rels, c.names)
 			}
-			locateRelations(c.sql, rels)
 			// Each relation is the LAST bare occurrence of its own name in
 			// FROM position; for these shapes the only occurrence in FROM
 			// position is the table itself, at ascending offsets.
@@ -228,8 +249,7 @@ func TestLocateRelations_NonReservedKeywordTableName(t *testing.T) {
 		// SELECT * FROM offset o, t2 — pre-fix `t2` got Loc=-1 because
 		// `offset` (matched in FROM position) flipped inFrom=false.
 		sql := "SELECT * FROM offset o, t2"
-		rels := []dialect.RelRef{{Table: "offset"}, {Table: "t2"}}
-		locateRelations(sql, rels)
+		rels := relationsOf(t, sql)
 		if want := strings.Index(sql, "offset"); rels[0].Loc != want {
 			t.Errorf("offset Loc = %d (%q), want %d", rels[0].Loc, sliceAt(sql, rels[0].Loc), want)
 		}
@@ -241,8 +261,7 @@ func TestLocateRelations_NonReservedKeywordTableName(t *testing.T) {
 	t.Run("offset in the middle keeps trailing comma join located", func(t *testing.T) {
 		// SELECT * FROM t1, offset o, t2 — pre-fix `t2` got Loc=-1.
 		sql := "SELECT * FROM t1, offset o, t2"
-		rels := []dialect.RelRef{{Table: "t1"}, {Table: "offset"}, {Table: "t2"}}
-		locateRelations(sql, rels)
+		rels := relationsOf(t, sql)
 		for i, n := range []string{"t1", "offset", "t2"} {
 			if want := strings.Index(sql, n); rels[i].Loc != want {
 				t.Errorf("%s Loc = %d (%q), want %d (%q)", n, rels[i].Loc, sliceAt(sql, rels[i].Loc), want, sliceAt(sql, want))
@@ -255,13 +274,12 @@ func TestLocateRelations_NonReservedKeywordTableName(t *testing.T) {
 		// depth-0 comma inside GROUP BY is NOT a table separator — a name
 		// there must NOT be located as a FROM relation.
 		sql := "SELECT * FROM t1 WHERE id > 0 GROUP BY a, notarel"
-		rels := []dialect.RelRef{{Table: "t1"}, {Table: "notarel"}}
-		locateRelations(sql, rels)
+		rels := relationsOf(t, sql)
 		if want := strings.Index(sql, "t1"); rels[0].Loc != want {
 			t.Errorf("t1 Loc = %d (%q), want %d", rels[0].Loc, sliceAt(sql, rels[0].Loc), want)
 		}
-		if rels[1].Loc != -1 {
-			t.Errorf("notarel Loc = %d (%q), want -1 (region closed by WHERE)", rels[1].Loc, sliceAt(sql, rels[1].Loc))
+		if len(rels) != 1 {
+			t.Errorf("relations = %+v, want one", rels)
 		}
 	})
 }
@@ -274,15 +292,6 @@ func TestLocateRelations_NonReservedKeywordTableName(t *testing.T) {
 // (Loc=-1). An alias slot must not close the FROM region; a RESERVED
 // closer directly after a relation still closes.
 func TestLocateRelations_KeywordAlias(t *testing.T) {
-	locAll := func(t *testing.T, sql string, names ...string) []dialect.RelRef {
-		t.Helper()
-		rels := make([]dialect.RelRef, len(names))
-		for i, n := range names {
-			rels[i].Table = n
-		}
-		locateRelations(sql, rels)
-		return rels
-	}
 	wantAt := func(t *testing.T, sql string, r dialect.RelRef, name string) {
 		t.Helper()
 		if want := strings.Index(sql, name); r.Loc != want {
@@ -293,14 +302,14 @@ func TestLocateRelations_KeywordAlias(t *testing.T) {
 	t.Run("bare keyword alias keeps comma join located", func(t *testing.T) {
 		// `offset` here ALIASES t1; t1 and t2 are the relations.
 		sql := "SELECT * FROM t1 offset, t2"
-		rels := locAll(t, sql, "t1", "t2")
+		rels := relationsOf(t, sql)
 		wantAt(t, sql, rels[0], "t1")
 		wantAt(t, sql, rels[1], "t2")
 	})
 
 	t.Run("AS keyword alias keeps comma join located", func(t *testing.T) {
 		sql := "SELECT * FROM t1 AS offset, t2"
-		rels := locAll(t, sql, "t1", "t2")
+		rels := relationsOf(t, sql)
 		wantAt(t, sql, rels[0], "t1")
 		wantAt(t, sql, rels[1], "t2")
 	})
@@ -311,10 +320,10 @@ func TestLocateRelations_KeywordAlias(t *testing.T) {
 		// depth-0 comma in GROUP BY is NOT a table separator — notarel must
 		// stay unlocated.
 		sql := "SELECT * FROM offset GROUP BY a, notarel"
-		rels := locAll(t, sql, "offset", "notarel")
+		rels := relationsOf(t, sql)
 		wantAt(t, sql, rels[0], "offset")
-		if rels[1].Loc != -1 {
-			t.Errorf("notarel Loc = %d (%q), want -1 (region closed by GROUP)", rels[1].Loc, sliceAt(sql, rels[1].Loc))
+		if len(rels) != 1 {
+			t.Errorf("relations = %+v, want one", rels)
 		}
 	})
 
@@ -322,10 +331,10 @@ func TestLocateRelations_KeywordAlias(t *testing.T) {
 		// `FROM t1 o WHERE …`: o is the alias, WHERE closes; the later
 		// GROUP BY comma is not a separator.
 		sql := "SELECT * FROM t1 o WHERE id > 0 GROUP BY a, notarel"
-		rels := locAll(t, sql, "t1", "notarel")
+		rels := relationsOf(t, sql)
 		wantAt(t, sql, rels[0], "t1")
-		if rels[1].Loc != -1 {
-			t.Errorf("notarel Loc = %d (%q), want -1 (region closed by WHERE)", rels[1].Loc, sliceAt(sql, rels[1].Loc))
+		if len(rels) != 1 {
+			t.Errorf("relations = %+v, want one", rels)
 		}
 	})
 }
@@ -343,8 +352,7 @@ func TestLocateRelations_KeywordAlias(t *testing.T) {
 func TestLocateRelations_StraightJoinModifier(t *testing.T) {
 	t.Run("modifier before select list locates FROM t1", func(t *testing.T) {
 		sql := "SELECT STRAIGHT_JOIN t1, b FROM t1, t2"
-		rels := []dialect.RelRef{{Table: "t1"}, {Table: "t2"}}
-		locateRelations(sql, rels)
+		rels := relationsOf(t, sql)
 		// t1 must be the FROM occurrence (the LAST one), not the
 		// select-list t1.
 		if want := strings.LastIndex(sql, "t1"); rels[0].Loc != want {
@@ -357,8 +365,7 @@ func TestLocateRelations_StraightJoinModifier(t *testing.T) {
 
 	t.Run("modifier with several select-list columns locates FROM t1", func(t *testing.T) {
 		sql := "SELECT STRAIGHT_JOIN a, t1, b FROM t1, t2"
-		rels := []dialect.RelRef{{Table: "t1"}, {Table: "t2"}}
-		locateRelations(sql, rels)
+		rels := relationsOf(t, sql)
 		if want := strings.LastIndex(sql, "t1"); rels[0].Loc != want {
 			t.Errorf("t1 Loc = %d (%q), want %d (FROM occurrence)", rels[0].Loc, sliceAt(sql, rels[0].Loc), want)
 		}
@@ -369,8 +376,7 @@ func TestLocateRelations_StraightJoinModifier(t *testing.T) {
 
 	t.Run("control SQL_CALC_FOUND_ROWS modifier locates FROM t1", func(t *testing.T) {
 		sql := "SELECT SQL_CALC_FOUND_ROWS t1 FROM t1"
-		rels := []dialect.RelRef{{Table: "t1"}}
-		locateRelations(sql, rels)
+		rels := relationsOf(t, sql)
 		if want := strings.LastIndex(sql, "t1"); rels[0].Loc != want {
 			t.Errorf("t1 Loc = %d (%q), want %d (FROM occurrence)", rels[0].Loc, sliceAt(sql, rels[0].Loc), want)
 		}
@@ -378,8 +384,7 @@ func TestLocateRelations_StraightJoinModifier(t *testing.T) {
 
 	t.Run("join operator form still locates both relations", func(t *testing.T) {
 		sql := "SELECT * FROM t1 STRAIGHT_JOIN t2 ON t1.id=t2.id"
-		rels := []dialect.RelRef{{Table: "t1"}, {Table: "t2"}}
-		locateRelations(sql, rels)
+		rels := relationsOf(t, sql)
 		if want := strings.Index(sql, "t1"); rels[0].Loc != want {
 			t.Errorf("t1 Loc = %d (%q), want %d", rels[0].Loc, sliceAt(sql, rels[0].Loc), want)
 		}

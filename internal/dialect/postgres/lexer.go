@@ -4,7 +4,10 @@ package postgres
 
 import (
 	"bytes"
+	"slices"
+	"strings"
 
+	"github.com/moznion/go-sqletch/internal/cache"
 	"github.com/moznion/go-sqletch/internal/dialect"
 )
 
@@ -15,6 +18,7 @@ var (
 	_ dialect.Placeholders           = Profile{}
 	_ dialect.ReservedClauseKeywords = Profile{}
 	_ dialect.RowReferences          = Profile{}
+	_ dialect.PartialColumnLists     = Profile{}
 )
 
 // ReservedClauseKeyword leaves out only SET, which PostgreSQL does not
@@ -31,23 +35,53 @@ func (Profile) ReservedClauseKeyword(up string) bool {
 // PlaceholderStyle declares PostgreSQL's numbered-with-reuse binding.
 func (Profile) PlaceholderStyle() dialect.PlaceholderStyle { return dialect.PlaceholderDollar }
 
+// LiteralPrefixes are scan.l's xbstart, xhstart, xnstart, xusstart and
+// xuistart. NextToken reads an E'…' string as one token.
+func (Profile) LiteralPrefixes() []string { return []string{"b'", "x'", "n'", "u&'", "u&\""} }
+
+// BreaksToken is scan.l's integer_junk, numeric_junk, real_junk and
+// param_junk: a number or `$1` directly in front of a letter is an error.
+// A `$` continues a name, so behind a number that ends in letters and
+// digits it is one too: `1e5$` is the number 1 and the junk `e5$`.
+func (Profile) BreaksToken(_, tok string, kind dialect.TokenKind, next string) bool {
+	switch {
+	case kind != dialect.KindNumber && kind != dialect.KindPositionalParam:
+		return false
+	case next[0] == '$' && kind == dialect.KindNumber:
+		word := tok[strings.LastIndexAny(tok, ".+-")+1:]
+		return strings.ContainsFunc(word, func(r rune) bool { return r < '0' || r > '9' })
+	}
+	return isIdentStart(next[0])
+}
+
 // TableInheritance reports that PostgreSQL has inheritance children and
 // partitions (dialect.TableInheritance).
 func (Profile) TableInheritance() bool { return true }
+
+// RelationsVersion is the version of the relations record
+// (dialect.RelationsRecord), cache.InheritanceVersion.
+func (Profile) RelationsVersion() int { return cache.InheritanceVersion }
 
 // NullabilityRecord reports that a PostgreSQL snapshot states the version
 // of its nullability record (dialect.NullabilityRecord).
 func (Profile) NullabilityRecord() bool { return true }
 
+// PartialColumnLists reports that `WITH c (a) AS (SELECT 1, 2 AS b)` has
+// the columns a and b (dialect.PartialColumnLists).
+func (Profile) PartialColumnLists() bool { return true }
+
 // RowReference reports that PostgreSQL reads a bare name that is no
 // column as the row of the FROM item of that name (dialect.RowReferences).
 // The system column names are columns of every table.
 func (Profile) RowReference(name string) bool {
-	switch name {
-	case "tableoid", "xmin", "cmin", "xmax", "cmax", "ctid":
-		return false
-	}
-	return true
+	return !slices.Contains(systemColumns, name)
+}
+
+var systemColumns = []string{"tableoid", "xmin", "cmin", "xmax", "cmax", "ctid"}
+
+// NameResolution implements dialect.NameResolution.
+func (Profile) NameResolution() dialect.Resolution {
+	return dialect.Resolution{ImplicitColumns: systemColumns}
 }
 
 // isSpace is scan.l's {space} class, [ \t\n\r\f\v] (scansup.c's

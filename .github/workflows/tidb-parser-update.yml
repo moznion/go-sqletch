@@ -44,6 +44,9 @@ jobs:
       - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: "go.mod"
+          # This job can write the repository. A build cache that another
+          # run saved must not decide what it executes.
+          cache: false
       - name: Look for a newer version
         id: find
         env:

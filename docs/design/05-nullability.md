@@ -127,7 +127,11 @@ non-null only when the parse tree **confirms** the report
   (`dialect.StarMerger`). The order is not modelled for a `NATURAL` join
   (whether it merges an `INVISIBLE` column is unknown), for a `USING` join
   combined with any `RIGHT JOIN` (MySQL moves the right side first), or for
-  a `USING` join beside a parenthesized join on the right. For these, and for
+  a `USING` join beside a parenthesized join on the right. Nor is it known
+  where the parser exchanged the operands of a parenthesized `RIGHT JOIN`, as
+  in `a CROSS JOIN (b RIGHT JOIN c ON …) LEFT JOIN d ON …`: the tree then has
+  fewer right joins than the text (`joinsInWrittenOrder`), while the server
+  keeps the written order. For these, and for
   a relation whose columns are unknown, a column list has no sources, and
   every relation that has a statement column's name must confirm the report.
 
@@ -162,6 +166,21 @@ IS NOT NULL filter, whichever caller hands the analyzer the catalog.
 files (design 04 §3). The foreign-descendant rule reads
 `Catalog.Inherits` as every snapshot with a nullability record already
 wrote it, so it needs no new version of that record.
+
+**One name in two schemas**: the server's search path decides which table
+an unqualified name reads, and the catalog does not hold that path. So
+`nameKeys.tables` returns every table of the name, and the rules part:
+
+- A hazard lands on each of them.
+- A column that reports one of them as its source narrows by that table: the
+  report settles which one the name denotes.
+- A verdict by name alone must hold for each of them: a strict aggregate's
+  argument must be NOT NULL in all, and an `IS NOT NULL` filter needs the
+  column in all and counts for a table that the query reads only there.
+- A view that shares its name with a table of another schema does not disable
+  the statement: PostgreSQL reports a view's columns as the view's own.
+
+`TestNullabilitySearchPath` executes these under `search_path = app, public`.
 
 **Foreign table names**: the catalog holds no table for a foreign
 table, so a name written in a query could be taken for the catalog table
@@ -223,10 +242,13 @@ distrusting the whole statement. Mechanics:
   RECURSIVE definition marks every table its body mentions
   (schema-aware, via `DeepTables`) as poisoned; a poisoned OID never
   narrows, even when another path exposes it cleanly. On SQLite a body
-  that projects a scalar subquery is hazardous too: the engine attributes
-  the column through the subquery, which yields NULL when no row matches.
-  So is a body that selects columns beside an aggregate without GROUP BY
-  (§2c).
+  that projects a scalar subquery, in its select list or in a row of
+  `VALUES`, is hazardous too: the engine attributes the column through the
+  subquery, which yields NULL when no row matches. So is a body that selects
+  columns beside an aggregate without GROUP BY (§2c).
+- In the statement's own select list or RETURNING list, a scalar subquery on
+  SQLite is nullable for the same reason; beside a star its position is
+  unknown, and no column narrows from its source (`sublinkColumns`).
 - A LATERAL body can return a column of an OUTER relation, and PostgreSQL
   attributes it to that relation's table, which the body does not mention.
   If such a body is null-extended or hazardous, the tables behind the outer
@@ -320,6 +342,7 @@ relation, CTE, view, qualifier and column name up through its keys
   body may read.
 - A **grant** needs the one thing the name MUST denote ("must" key):
   presence, an `IS NOT NULL` filter and a strict aggregate's argument.
+  For presence, one of several tables of different schemas is enough (§2a).
   Hiding needs it too: a CTE hides the catalog, and a visible CTE hides a
   later one, only when the reference must denote it.
 - A reference that only may denote a CTE contributes the CTE body's
@@ -434,11 +457,14 @@ strict-aggregate verdict too). `count` is exempt: `count("any")` takes
 every argument, so the function is found before the field is tried.
 `TestNullabilityFieldCall` executes these on PostgreSQL.
 
-MySQL and SQLite record nothing. MySQL resolves an unqualified call to
-the builtin even when the default database holds a stored function of
-that name; the stored function needs its schema qualifier, and a
-qualified call has no `FuncName`
-(`TestMySQLStoredFunctionNeverShadowsBuiltin`). SQLite has no SQL
+MySQL and SQLite record nothing. On MySQL the spelling of a call says
+whether it can invoke a stored function of a builtin's name. It can when the
+name has a schema, when it is quoted (`` `now`() ``), and, for `count` and
+`now`, when anything stands between the name and the parenthesis
+(`count (x)`); `coalesce (x, 1)` is always the builtin. Such a call has no
+`FuncName` and is not total (`builtinCall`,
+`TestMySQLStoredFunctionNeverShadowsBuiltin`). The analysis assumes the default
+`sql_mode`, like the rest of sqletch (design 06 §2.1). SQLite has no SQL
 statement that defines a function.
 
 ## 2c. Aggregates without GROUP BY
@@ -659,6 +685,12 @@ escape hatches pinned by the adversarial suite:
    relation's NOT NULL column. Resolution is name-based over the parse
    tree, so it needs `trustSrc` (a CTE shadowing a table name would
    otherwise resolve to the wrong catalog entry).
+   **On SQLite only `min` and `max` are strict** (`dialect.NullSums`): the
+   sum of `+Inf` and `-Inf` is NaN, which SQLite returns as NULL from `sum`
+   and `avg`. The column's declared type does not rule it out: an INTEGER
+   column can store an infinity as REAL, and the text `9e999` converts to
+   one. Whether a given column can store one is not judged; the sums of every
+   column are nullable.
 3. **Skeleton `IS NOT NULL` narrowing** (the §3.4 deferral, now
    implemented): a depth-0 statement-level WHERE conjunct of the
    exact form `col IS NOT NULL` narrows the filtered column past

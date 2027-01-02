@@ -121,7 +121,7 @@ breaks one is not done, whatever the unit suites say.
 | Generated-module full loop | real CLI generates cold, the generated package is compiled as its own module and run against the live database, scanning NULL-heavy seed data into generated structs | `TestGeneratedModuleEndToEnd` | `TestMySQLCLIAndGeneratedModule` | `TestSQLiteCLIAndGeneratedModule` |
 | Cold → warm offline round trip | after the cache is committed, `check`/`generate` succeed with an unreachable DSN | `TestCLIColdWarmRoundTrip` | inside the full loop | inside the full loop |
 | SQL-shape conformance | the exact SQL text and binds each generated call hands the driver, through the public API | `TestSQLShapesPostgres` | `TestSQLShapesMySQL` | `TestSQLShapesSQLite` |
-| Policy weaving | the woven query hides the other tenant and keeps every own row; leak harness liveness + seeds | `TestPolicyWeavingEndToEnd`, `FuzzPolicyWeaveNoLeak_Postgres` | `TestMySQLPolicyWeaveCLI`, `FuzzPolicyWeaveNoLeak_MySQL` | `TestSQLitePolicyWeaveCLI`, `FuzzPolicyWeaveNoLeak_SQLite` |
+| Policy weaving | the woven query hides the other tenant and keeps every own row; leak harness liveness + seeds | `TestPolicyWeavingEndToEnd`, `FuzzPolicyWeaveNoLeak_Postgres`, `TestPolicyWeaveNoLeak_Conjuncts_Postgres` (§7.9) | `TestMySQLPolicyWeaveCLI`, `FuzzPolicyWeaveNoLeak_MySQL`, `TestPolicyWeaveNoLeak_Conjuncts_MySQL` | `TestSQLitePolicyWeaveCLI`, `FuzzPolicyWeaveNoLeak_SQLite`, `TestPolicyWeaveNoLeak_Conjuncts_SQLite` |
 
 Cross-cutting suites with the same standing: the oracle ground truth
 (`TestMySQLCorpusGroundTruth`, `TestNativeDifferential` — the ONLY
@@ -363,12 +363,16 @@ policy must refuse a read that returns a designated table's rows under
 another name (design 14 §16, §17). The queries the leak fuzzers generate
 run on one fixed schema, so they never vary those connections.
 `FuzzPolicyRelationCoverage` (`internal/policy`) generates the schema
-too.
+too, a PostgreSQL or a MySQL one. On PostgreSQL tables share rows through
+inheritance and partitions, on MySQL through MERGE tables: a MERGE table
+returns the rows of the tables in its UNION list, and gives their columns
+other names when it declares them in another order.
 
 ```
 fuzz bytes ──decode──▶ model: tables, direct inheritance edges, partitions,
-                              views and the relations they name, policies,
-                              one query, the catalog's age
+                              MERGE tables and their members, views and the
+                              relations they name, policies, one query, the
+                              catalog's age
                          │                              │
              hand rows to parents until            build the catalog with
              nothing changes (the model)           the production closures
@@ -383,6 +387,14 @@ Rules for such a target:
   direct parents until nothing changes; two relations share rows when
   their row sets meet. It never calls `cache.SetInherits`,
   `InheritedFrom`, `SetViewReads` or a helper of `viewReadFor`.
+- **Where only the snapshot knows an edge, the catalog is the snapshot's.**
+  The MySQL snapshot reads a MERGE table's members from its `SHOW CREATE
+  TABLE` text. A catalog written from the model would hold them whether
+  the snapshot finds them or not, so a MySQL model is served by
+  `modelServer`, which answers the snapshot's statements over the wire
+  protocol, and `Oracle.Snapshot` builds the catalog. `modelServer` fails
+  on a statement it does not know: a new snapshot statement gets its
+  answer there.
 - **Both directions are compared**, and the reports in their order: an
   implementation that never refuses and one that always refuses both
   fail. Where the specification allows a conservative refusal (a name the
@@ -405,14 +417,19 @@ Rules for such a target:
 - **What must not matter is varied in every case**: OIDs, the order of
   tables and of edges, a repeated edge. The closures and the reports
   must be the same.
-- **The engine judges the model** (`TestPolicyRelationCoverage_Postgres`,
-  devdb, in a container of its own): each model is created from its DDL,
+- **The engine judges the model** (`TestPolicyRelationCoverage_Postgres`
+  and `TestPolicyRelationCoverage_MySQL`, devdb, each in a container of
+  its own; each replays the models of its engine): each model is created from its DDL,
   the rows a read of each relation returns must be the model's, the real
   snapshot's closures must be the model's, and a relation that returns a
   designated table's row is refused whatever the model says.
+  `TestPolicyRelationCoverage_PostgresWithoutColumns` takes the columns
+  away and requires the same closures: a relation without columns still
+  returns rows.
 - **The liveness test counts structures, not only reach**: multiple
   inheritance, a shared descendant, partitions, views over views,
-  unknown reads, a name in two schemas, each catalog age and each query
+  unknown reads, a name in two schemas, MERGE tables, a shared member, a
+  view over a MERGE table, each catalog age and each query
   form have a floor (`TestPolicyRelationCoverage_GeneratorIsLive`).
 
 ### 7.6 Rows computed from the logical parameters
@@ -529,15 +546,66 @@ project through edits and compares every state with a fresh project.
   start and after each edit, and which of these states a run refuses
   (`TestWarmCold_FixedTrajectories`), so a seed cannot come to mean
   another trajectory.
-- **Not compared**: the generated files of an accepted state without
-  any query. A target that matches no file is not tracked (design 19
-  §5), so its earlier package stays until a query returns.
+- **Packages of no target are the one difference**: an accepted state
+  without any query leaves the earlier package in place (design 07
+  §2.1). `generate` must warn about exactly the files that were there and
+  change none, and `check` must report the same files as errors. In every
+  other state such a report is a failure.
 
 One run of a trajectory is about ten `generate` runs, so the target runs
 nightly only; `TestWarmCold_FixedTrajectories` and
 `TestWarmCold_GeneratorIsLive` (60 trajectories) run in `go test`.
 PostgreSQL's catalog epoch, which needs a database whose OIDs change, is
 `TestCatalogEpoch_ResetDevDBKeepsNullability`.
+
+### 7.9 Every small expression around the policy conjunct
+
+§7.4 varies the join tree and keeps the predicates simple. The other way
+to misplace a conjunct is to misread the text of the WHERE or ON: an
+operator looser than AND, an AND that joins no conjuncts, a name taken
+for a clause keyword, a construct taken for the end of the clause.
+`TestPolicyWeaveNoLeak_Conjuncts_*` (`internal/cli`) fixes the joins and
+enumerates the expression.
+
+- **Generated**: every text of a small grammar per dialect
+  (`conjGrammarFor`), in each place of `conjContexts` (WHERE, the ON of
+  LEFT, RIGHT and inner joins, the ON of a join that preserves the table, a
+  UNION branch, and on PostgreSQL the select list behind a label spelled
+  `where`), with each continuation of the clause. Three families: chains
+  of operators with at most one unusual form; names and calls spelled like
+  keywords behind each operator that expects an operand; template
+  constructs behind or in front of an expression. The policy's own text is
+  one of the operands, so crediting is judged as well.
+- **The grammar adds no parentheses**, so a text can bind in another way
+  than it was built. Only the engine says what it means.
+- **The engine judges** each shape: the answer for tenant 1 is the same
+  whatever rows tenant 2 has, and it is the unwoven answer where no other
+  tenant has a row. A statement that fails only as woven is a failure
+  too, whether the engine refuses it or `ast.RenderShape` does. An
+  optional parameter takes the caller's tenant number and another one,
+  so a mixed-up bind changes the answer. No scanner of `internal/policy`
+  takes part.
+- **Statements run in batches**, each one a derived table of a UNION ALL.
+  Every context returns the same columns and all of them are compared;
+  `TestConjunctBatches_*` checks that an answer does not depend on the
+  batch.
+  The first finding of each kind and form is repeated with the statement
+  on its own.
+- **What was not judged is counted** per context: refused by another
+  rule, refused by the engine as written, refused by the weaver or the
+  enforcement. A refusal is a *needless* one when the engine accepts the
+  same statement with the conjunct in front of the parenthesized
+  expression. Refusals are logged and fail nothing.
+- **Liveness**: each context has a floor of judged shapes, most of them
+  must read tenant 2 unwoven, and every production must reach a judgment
+  unless `conjNeverJudged` names it with its reason.
+
+SQLite runs in `go test`, the server dialects under `devdb`.
+`SQLETCH_LEAK_FULL=1` adds one production to the longest text, every
+surrounding of a keyword-like name and every continuation; run it with
+`-run NoLeak_Conjuncts -timeout 60m`. A construct, operator or spelling
+that a clause reader learns to handle goes into the grammar first, and the
+test must fail without the change.
 
 ## 8. Gates before a change is "done"
 
@@ -580,6 +648,7 @@ every pull request.
 | The module-root package imports neither go-optional nor `encoding/json` | depguard `root-package` |
 | No Unicode case folding or classification (`strings.ToLower`, `strings.EqualFold`, `unicode.IsSpace`, …) and no `strings.Fields` outside generated-identifier naming in `internal/codegen` | forbidigo |
 | Codegen resolves types through `queryGen.resolveType` | forbidigo |
+| Each dialect's SQL parser is called in one place, where its depth is bounded (design 02 §3) | forbidigo |
 | A loop over a map does not decide an output | `tools/maporder` |
 
 The depguard and forbidigo rules are in `.golangci.yml`; the map-order

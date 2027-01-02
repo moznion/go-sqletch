@@ -32,8 +32,9 @@ func TestFrontend_DeepTables_InTableOperand(t *testing.T) {
 		{"SELECT x FROM t WHERE x IN secret_table()", []string{"secret_table", "t"}},
 		{"SELECT x FROM t WHERE x NOT IN secret_table()", []string{"secret_table", "t"}},
 		{"SELECT x FROM t WHERE x IN aux2.secret_table()", []string{"secret_table", "t"}},
+		// With arguments the name can be a virtual table's (TableRef.Call).
+		{"SELECT x FROM t WHERE x IN json_each('[1]')", []string{"json_each", "t"}},
 		// negatives: no new base-table ref for these forms.
-		{"SELECT x FROM t WHERE x IN json_each('[1]')", []string{"t"}},
 		{"SELECT x FROM t WHERE x = random()", []string{"t"}},
 		{"SELECT x FROM t WHERE x IN (SELECT id FROM users)", []string{"t", "users"}},
 		{"SELECT x FROM t WHERE x IN (1, 2, 3)", []string{"t"}},

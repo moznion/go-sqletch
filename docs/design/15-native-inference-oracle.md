@@ -194,8 +194,29 @@ v1 subset:
   `NotNull`, as MySQL does implicitly).
 - `DROP TABLE IF EXISTS`, `SET`, and other statements with no catalog
   effect in a fresh schema: ignored.
+- Comments are read as the pinned server reads them, before the parser
+  sees the text. `/*! … */` is SQL, and so is `/*!NNNNN … */` from server
+  version NNNNN on; with a later version it is a comment, and so is
+  `/*T! … */`. The TiDB parser would execute all of them. Refused: a
+  version that `server_version` does not settle (`80410` against `8.4`),
+  a version not written with five digits, nested forms, and a comment
+  directly behind `--`.
+- `SET sql_mode` accepts a closed list of values, because the builder parses
+  every statement under the default `sql_mode`: a constant without a mode of
+  `runtime.MySQLParseModes`, `DEFAULT`, `@@sql_mode`, and the restore of a
+  dump, `@v` or `IFNULL(@v, 'constant')`. `@v` counts as a restore only if
+  every assignment to it in the schema inputs is `@v = @@sql_mode`
+  (`savedModes`); no value of a variable is followed. Everything else is
+  fail-closed. The server backend refuses a session with such a mode
+  (SQLETCH206, design 04 §2.3).
+- `CREATE TABLE` and `DROP TABLE` must name their tables in one database,
+  and a name without one is in `sqletch`. A second database is fail-closed,
+  because its tables are not the ones of the same names in the first.
+  `DROP TEMPORARY TABLE IF EXISTS` has no effect, because
+  `CREATE TEMPORARY TABLE` is refused.
 - Everything else — `ALTER TABLE`, `CREATE VIEW`, generated columns,
-  spatial columns, triggers, `CREATE TABLE … SELECT` — is **fail-closed** (D5) with a
+  spatial columns, triggers, `CREATE TABLE … SELECT`, a table of an engine
+  that does not store its own rows (`MERGE`, `FEDERATED`) — is **fail-closed** (D5) with a
   diagnostic naming the statement and the escape hatches.
 
 The builder's output is a `cache.Catalog` byte-identical (after
@@ -217,8 +238,12 @@ Input: rendered SQL (one shape). Steps:
    refuses to half-build. (R3's documented skip of unqualified refs in
    subquery scopes is a *rule* relaxation; an oracle cannot relax —
    it must answer or refuse.)
-3. Expand stars in catalog order; type direct references from the
-   catalog; match `-- @column` hints to remaining output positions;
+3. Expand stars in catalog order, an unqualified one over the relations in
+   written order. The parser exchanges the operands of a parenthesized
+   `RIGHT JOIN` inside a longer join; the order then comes from a second
+   parse with every right join written as a left one (`writtenJoins`), which
+   the parser leaves in place. Type direct references
+   from the catalog; match `-- @column` hints to remaining output positions;
    any expression column without a hint is refused (D3).
 4. Count `?` placeholders and emit that many zero `TypeRef`s — the
    annotation-fill downstream is unchanged.

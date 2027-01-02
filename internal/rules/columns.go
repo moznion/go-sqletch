@@ -31,7 +31,7 @@ func NewColumnResolver(profile dialect.LexerProfile, q *template.QueryTemplate, 
 func (c *ColumnResolver) Column(qualifier, name string) (col *cache.Column, relation string) {
 	var rel *relInfo
 	if qualifier == "" {
-		cands := c.res.columnCandidates(name)
+		cands := c.res.columnCandidates(name, c.res.rels)
 		if len(cands) != 1 {
 			return nil, ""
 		}

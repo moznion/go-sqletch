@@ -81,6 +81,10 @@ SELECT c.name FROM d JOIN c ON 1 = 1`, false},
 		{"sqlite: the sublink is not projected", `WITH c AS (SELECT o.id, o.name FROM orgs AS o),
      d AS (SELECT c.name FROM c WHERE EXISTS (SELECT 1 FROM c AS e WHERE e.id = c.id))
 SELECT d.name FROM d JOIN orgs AS z ON 1 = 1`, false},
+		{"sqlite: sublink in a VALUES body", `SELECT d.column1 FROM (VALUES ((SELECT o.name FROM orgs AS o WHERE o.id = 99))) AS d JOIN orgs AS z ON 1 = 1`, true},
+		{"sqlite: sublink in a later row and column of a VALUES body", `WITH d AS (VALUES (1, 'x'), (2, ((SELECT o.name FROM orgs AS o WHERE o.id = 99))))
+SELECT d.column2 FROM d JOIN orgs AS z ON 1 = 1`, true},
+		{"sqlite: a VALUES body without a sublink", `SELECT z.name FROM (VALUES (1, 'x')) AS d JOIN orgs AS z ON 1 = 1`, false},
 
 		// ---- PostgreSQL ----
 		{"postgres: recursive list", `WITH RECURSIVE c AS (SELECT o.id, o.name FROM orgs AS o),

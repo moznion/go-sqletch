@@ -167,6 +167,11 @@ which files are the store's to delete. `cli.pruneCache` keeps only what
 is genuinely the CLI's: the project-containment policy below. Nothing
 outside `internal/cache` rebuilds an entry path to discover one;
 `Store.Walk` is the shared traversal (the oracle corpus uses it too).
+A file is live when its name is the one `OracleFileName` gives a live
+ref: the name is a folded form of the ref (`gen/a.b` is stored as
+`gen/a_b`), so the ref cannot be read back from it. A name that differs
+only in case is live when it is the same file, which a case-insensitive
+filesystem decides.
 
 Rules, mirroring `removeStaleGenerated`:
 

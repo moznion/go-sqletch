@@ -24,7 +24,10 @@ over SQL highlighting instead of re-implementing it**:
   the workspace folder: opening a SQL file of a cloned repository must
   not run a program the repository names or holds. The server finds
   its project through `--config` alone, so the extension passes the
-  absolute path of the first workspace folder's `sqletch.yaml`.
+  absolute path of the first workspace folder's `sqletch.yaml`. The
+  server reads the configuration, templates, schema and cache of the
+  workspace, so in an untrusted workspace the extension starts it only
+  once trust is granted.
 - **tree-sitter** (`editors/tree-sitter-sqletch`): a grammar that
   parses the *template structure* — query headers, construct blocks
   with their bodies, parameter references, directives — and treats SQL

@@ -18,7 +18,17 @@ function workspaceDir() {
   return folders && folders.length > 0 ? folders[0].uri.fsPath : undefined;
 }
 
-exports.activate = function activate() {
+// The server reads the workspace (configuration, templates, schema,
+// cache), so it waits until the user trusts the workspace.
+exports.activate = function activate(context) {
+  if (workspace.isTrusted) {
+    startServer();
+  } else {
+    context.subscriptions.push(workspace.onDidGrantWorkspaceTrust(startServer));
+  }
+};
+
+function startServer() {
   const cfg = workspace.getConfiguration('sqletch');
   if (!cfg.get('lsp.enabled', true)) {
     return;
@@ -34,7 +44,7 @@ exports.activate = function activate() {
   // start() surfaces spawn failures (missing binary) as a client
   // error notification; the grammar keeps working regardless.
   client.start();
-};
+}
 
 exports.deactivate = function deactivate() {
   return client ? client.stop() : undefined;

@@ -101,8 +101,14 @@ The discipline, relative to the server backend:
 
 - **Schema files must be plain DDL**: `CREATE TABLE`, `DROP TABLE`,
   and `SET` statements only. `ALTER TABLE`, views, generated columns,
-  and spatial columns are refused (`SQLETCH215`) — consolidate migrations into a
+  spatial columns, and tables of a second database (`archive.users` beside `users`) are
+  refused (`SQLETCH215`), and so is a `SET sql_mode` that changes how MySQL
+  parses (`ANSI_QUOTES`, `NO_BACKSLASH_ESCAPES`, …) or that is computed or taken from a variable other than a saved `@@sql_mode` — consolidate migrations into a
   dump, or use the server backend.
+  A comment `/*!NNNNN … */` takes effect
+  when `server_version` has reached that version; when a short
+  `server_version` leaves it open (`80410` against `"8.4"`), it is
+  refused too.
 - **Expression result columns** (`count(*)`, arithmetic, `concat`)
   need an `AS` alias *and* a `-- @column alias: type` annotation
   (`SQLETCH214` otherwise). Direct column references are typed from
@@ -136,7 +142,14 @@ EXPLAIN-grade exhaustive pass) against one committed cache.
   `DETACH`, `VACUUM` (including `VACUUM INTO`), and the
   `temp_store_directory`/`data_store_directory` pragmas are refused
   (SQLETCH322 in a schema file; SQLETCH202 in a query). Declare every
-  table in the main database.
+  table in the main database: a schema file may not create anything in
+  the temp schema either (`CREATE TEMP TABLE`, `CREATE VIEW temp.x`;
+  SQLETCH322). Such a relation exists only on the connection that
+  created it, and it hides a table or table function of the same name.
+  The restriction applies when the schema files run. In a project
+  without policies, `generate` and plain `check` do not run them again
+  for a cache that an older version wrote from such a schema; `check
+  --exhaustive` does and reports the statement.
 - Prepare compiles through SQLite's planner, so prepare alone is the
   full validity check; errors carry exact byte offsets.
 - Types follow the declared-type affinity rules with two deliberate

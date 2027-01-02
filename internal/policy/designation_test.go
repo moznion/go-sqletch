@@ -114,6 +114,27 @@ func TestUnknownDesignations_CTENameIsNotAQueriedRelation(t *testing.T) {
 		{"sqlite CTE of a CTE body", sqlite.Profile{}, sqlite.Frontend{}, "WITH a AS (WITH remote_orders AS (SELECT id FROM users) SELECT id FROM remote_orders) SELECT a.id FROM a", false},
 		{"sqlite CTE of an UPDATE", sqlite.Profile{}, sqlite.Frontend{}, "WITH remote_orders AS (SELECT id FROM users) UPDATE users SET id = 1 WHERE id IN (SELECT id FROM remote_orders)", false},
 		{"postgres qualified beside a SELECT-list CTE", postgres.Profile{}, postgres.Frontend{}, "SELECT (WITH remote_orders AS (SELECT 1 AS id) SELECT id FROM remote_orders) AS id FROM ext.remote_orders AS o", true},
+		// A CTE hides the table only where it is in scope.
+		{"postgres CTE body reads the table of its name", postgres.Profile{}, postgres.Frontend{}, "WITH remote_orders AS (SELECT id FROM remote_orders WHERE id > 1) SELECT id FROM remote_orders", true},
+		{"mysql CTE body reads the table of its name", mysql.Profile{}, mysql.Frontend{}, "WITH remote_orders AS (SELECT id FROM remote_orders WHERE id > 1) SELECT id FROM remote_orders", true},
+		{"postgres recursive CTE reads itself", postgres.Profile{}, postgres.Frontend{}, "WITH RECURSIVE remote_orders AS (SELECT 1 AS id UNION ALL SELECT id + 1 FROM remote_orders WHERE id < 9) SELECT id FROM remote_orders", false},
+		{"postgres table beside a subquery's CTE", postgres.Profile{}, postgres.Frontend{}, "SELECT o.id FROM remote_orders AS o WHERE o.id IN (WITH remote_orders AS (SELECT 1 AS id) SELECT id FROM remote_orders)", true},
+		{"mysql table beside a subquery's CTE", mysql.Profile{}, mysql.Frontend{}, "SELECT o.id FROM remote_orders AS o WHERE o.id IN (WITH remote_orders AS (SELECT 1 AS id) SELECT id FROM remote_orders)", true},
+		// The target of a write is never a CTE.
+		{"postgres INSERT beside a CTE", postgres.Profile{}, postgres.Frontend{}, "WITH remote_orders AS (SELECT id FROM users) INSERT INTO remote_orders (id) SELECT id FROM remote_orders", true},
+		{"postgres UPDATE beside a CTE", postgres.Profile{}, postgres.Frontend{}, "WITH remote_orders AS (SELECT id FROM users) UPDATE remote_orders SET id = 1", true},
+		{"postgres DELETE beside a CTE", postgres.Profile{}, postgres.Frontend{}, "WITH remote_orders AS (SELECT id FROM users) DELETE FROM remote_orders", true},
+		{"postgres MERGE beside a CTE", postgres.Profile{}, postgres.Frontend{}, "WITH remote_orders AS (SELECT id FROM users) MERGE INTO remote_orders AS o USING users AS u ON u.id = o.id WHEN MATCHED THEN DELETE", true},
+		{"postgres nested write beside a CTE", postgres.Profile{}, postgres.Frontend{}, "WITH remote_orders AS (SELECT id FROM users), d AS (DELETE FROM remote_orders RETURNING id) SELECT id FROM d", true},
+		{"sqlite INSERT beside a CTE", sqlite.Profile{}, sqlite.Frontend{}, "WITH remote_orders AS (SELECT id FROM users) INSERT INTO remote_orders (id) SELECT id FROM remote_orders", true},
+		{"sqlite UPDATE beside a CTE", sqlite.Profile{}, sqlite.Frontend{}, "WITH remote_orders AS (SELECT id FROM users) UPDATE remote_orders SET id = 1", true},
+		{"sqlite DELETE beside a CTE", sqlite.Profile{}, sqlite.Frontend{}, "WITH remote_orders AS (SELECT id FROM users) DELETE FROM remote_orders", true},
+		// An alias that names a FROM item again is no relation.
+		{"postgres FOR UPDATE OF", postgres.Profile{}, postgres.Frontend{}, "SELECT remote_orders.id FROM users AS remote_orders FOR UPDATE OF remote_orders", false},
+		{"mysql FOR UPDATE OF", mysql.Profile{}, mysql.Frontend{}, "SELECT remote_orders.id FROM users AS remote_orders FOR UPDATE OF remote_orders", false},
+		{"mysql multi-table DELETE", mysql.Profile{}, mysql.Frontend{}, "DELETE remote_orders FROM users AS remote_orders JOIN items AS i ON i.id = remote_orders.id", false},
+		{"postgres FOR UPDATE OF the table", postgres.Profile{}, postgres.Frontend{}, "SELECT remote_orders.id FROM remote_orders FOR UPDATE OF remote_orders", true},
+		{"mysql multi-table DELETE of the table", mysql.Profile{}, mysql.Frontend{}, "DELETE remote_orders FROM remote_orders JOIN items AS i ON i.id = remote_orders.id", true},
 		// A qualified name is never a CTE.
 		{"postgres qualified beside a CTE", postgres.Profile{}, postgres.Frontend{}, "WITH remote_orders AS (SELECT id FROM users) SELECT o.id FROM ext.remote_orders AS o", true},
 		{"mysql qualified beside a CTE", mysql.Profile{}, mysql.Frontend{}, "WITH remote_orders AS (SELECT id FROM users) SELECT o.id FROM otherdb.remote_orders AS o", true},

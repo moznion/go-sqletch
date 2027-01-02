@@ -16,7 +16,7 @@ func TestReturningItems(t *testing.T) {
 		{"INSERT INTO t (id) VALUES (1) RETURNING old.v, new.v, v, t.v",
 			[]item{{Old: true}, {New: true}, {}, {}}},
 		{"INSERT INTO t (id) VALUES (1) RETURNING old.*, *, new.*",
-			[]item{{Star: true, Old: true}, {Star: true}, {Star: true, New: true}}},
+			[]item{{Star: true, Old: true}, {Star: true, AllRelations: true}, {Star: true, New: true}}},
 		{"INSERT INTO t (id) VALUES (1) RETURNING (old).v, (new).*, (old.v), old",
 			[]item{{Old: true}, {Star: true, New: true}, {Old: true}, {Old: true}}},
 		// A whole row, whatever reads it.
@@ -61,6 +61,12 @@ func TestReturningItems(t *testing.T) {
 			t.Fatalf("%s: %v", tc.sql, err)
 		}
 		got := tr.(dialect.ReturningRows).ReturningItems()
+		for i := range got {
+			if got[i].AllRelations && tc.sql[got[i].Loc] != '*' {
+				t.Errorf("%s: Loc %d is not the star", tc.sql, got[i].Loc)
+			}
+			got[i].Loc = 0
+		}
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("%s:\n got %+v\nwant %+v", tc.sql, got, tc.want)
 		}

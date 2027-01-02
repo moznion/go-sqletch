@@ -190,6 +190,43 @@ func TestTargetItems_SchemaQualifiedFuncNotWhitelisted(t *testing.T) {
 	}
 }
 
+// A call invokes the stored function of a builtin's name when the name is
+// qualified or quoted, or when a space follows a name that is a function only
+// directly before the parenthesis. The server's side is
+// TestMySQLStoredFunctionNeverShadowsBuiltin in internal/e2e.
+func TestTargetItems_StoredFunctionNamedLikeBuiltin(t *testing.T) {
+	for _, tc := range []struct {
+		expr, name string
+		total      bool
+	}{
+		{"count(t.x)", "count", false},
+		{"COUNT(t.x)", "count", false},
+		{"count (t.x)", "", false},
+		{"count\n(t.x)", "", false},
+		{"count/**/(t.x)", "", false},
+		{"`count`(t.x)", "", false},
+		{"now()", "now", false},
+		{"Now(3)", "now", false},
+		{"`now`()", "", false},
+		{"'é', now()", "now", false},
+		{"'é', `now`()", "", false},
+		{"coalesce(t.x, 1)", "coalesce", true},
+		{"coalesce (t.x, 1)", "coalesce", true},
+		{"(COALESCE(t.x, 1))", "", true},
+		{"`coalesce`(t.x, 1)", "", false},
+		{"mydb.coalesce(t.x, 1)", "", false},
+		{"`mydb`.`coalesce`(t.x, 1)", "", false},
+		{"coalesce(`coalesce`(t.x, 1), t.x)", "coalesce", false},
+		{"coalesce(t.x, coalesce(t.x, 1))", "coalesce", true},
+	} {
+		items := parse(t, "SELECT "+tc.expr+" FROM t").TargetItems()
+		got := items[len(items)-1]
+		if got.FuncName != tc.name || got.Total != tc.total {
+			t.Errorf("%s: FuncName = %q, Total = %v, want %q, %v", tc.expr, got.FuncName, got.Total, tc.name, tc.total)
+		}
+	}
+}
+
 func TestTopConjunctLocs(t *testing.T) {
 	sql := "SELECT 1 FROM t WHERE TRUE AND (t.a = ? OR t.b = ?) AND t.c = ?"
 	locs := parse(t, sql).TopConjunctLocs()

@@ -256,3 +256,29 @@ func TestCheck_VersionPinMismatchExitCodeAndJSON(t *testing.T) {
 		t.Errorf("hint must spell the fix, got %q", h)
 	}
 }
+
+// The stream reaches terminals and CI logs as well, so a character that
+// acts on a terminal is written as a JSON escape. The decoded text is the
+// diagnostic's own.
+func TestPrintDiags_JSONEscapesControls(t *testing.T) {
+	const s = "é 表 \U0001f600 <&> \" \\ \\u202e \x1b[2J \x7f \u0085 \u009b \u061c \u200e \u2028 \u202e \u2066 \u2069 ##[error]x ##vso[y # ## end"
+	d := diagnostics.Errorf(diagnostics.CodeConfigInvalid, diagnostics.Span{File: "a" + s}, "%s", "m"+s).WithHint("h%s", s)
+	var b bytes.Buffer
+	PrintDiags(&b, &Result{Diags: []diagnostics.Diagnostic{d}}, true)
+	line := strings.TrimSuffix(b.String(), "\n")
+	if got := diagnostics.EscapeLine(line); got != line {
+		t.Errorf("the line holds characters that EscapeLine writes visibly:\n%q", line)
+	}
+	for _, want := range []string{"é 表 \U0001f600", `\u007f`, `\u0085`, `\u202e`, `\u0023#[error]x \u0023#vso[y # ## end`} {
+		if !strings.Contains(line, want) {
+			t.Errorf("%q is missing in %q", want, line)
+		}
+	}
+	var got struct{ File, Message, Hint string }
+	if err := json.Unmarshal([]byte(line), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.File != "a"+s || got.Message != "m"+s || got.Hint != "h"+s {
+		t.Errorf("decoded %+q, want the original text", got)
+	}
+}

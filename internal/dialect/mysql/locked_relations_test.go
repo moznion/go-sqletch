@@ -2,6 +2,8 @@ package mysql
 
 import (
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/moznion/go-sqletch/internal/dialect"
@@ -71,6 +73,83 @@ func TestLockedNameLocs(t *testing.T) {
 	} {
 		if got := lockedNameLocs(sql); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: locs = %v, want %v", sql, got, want)
+		}
+	}
+}
+
+// The table list of a multi-table DELETE names relations of its FROM
+// clause, in both spellings.
+func TestColumnRefs_DeletedRelations(t *testing.T) {
+	type refs = []dialect.ColRef
+	rel := func(loc int, fields ...string) dialect.ColRef {
+		return dialect.ColRef{Fields: fields, Relation: true, Loc: loc}
+	}
+	for sql, want := range map[string]refs{
+		"DELETE u.*, o FROM users AS u JOIN orgs AS o ON true":         {rel(7, "u"), rel(12, "o")},
+		"DELETE LOW_PRIORITY QUICK `o` FROM users AS u JOIN orgs AS o": {rel(26, "o")},
+		"DELETE FROM u, db.orgs.* USING users AS u JOIN db.orgs":       {rel(12, "u"), rel(18, "db", "orgs")},
+		"DELETE /* a, b */ o FROM orgs AS o":                           {rel(18, "o")},
+		"DELETE FROM orgs WHERE id = 1":                                nil,
+	} {
+		if got := relationRefs(parse(t, sql)); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: relation refs = %+v, want %+v", sql, got, want)
+		}
+	}
+}
+
+// In `DELETE FROM … USING …` the relations stand behind USING; the names
+// in front of it only refer to them.
+func TestRelations_DeleteUsing(t *testing.T) {
+	for _, sql := range []string{
+		"DELETE FROM o, u USING ^orgs AS o JOIN ^users AS u ON u.org_id = o.id",
+		"DELETE FROM orgs, users USING ^orgs JOIN ^users USING (org_id) WHERE orgs.id = 1",
+		"DELETE QUICK FROM db.orgs.*, `users` USING db.^orgs, ^`users`",
+		"DELETE FROM o /* using */ USING (^orgs AS o JOIN ^users AS u ON true)",
+		"DELETE FROM db.using USING db.^using",
+		"DELETE orgs, users FROM ^orgs JOIN ^users USING (org_id)",
+		"DELETE FROM ^orgs WHERE id = 1",
+	} {
+		var want, got []int
+		plain := sql
+		for i := strings.IndexByte(plain, '^'); i >= 0; i = strings.IndexByte(plain, '^') {
+			want = append(want, i)
+			plain = plain[:i] + plain[i+1:]
+		}
+		for _, r := range parse(t, plain).Relations() {
+			got = append(got, r.Loc)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: relations at %v, want %v", plain, got, want)
+		}
+	}
+}
+
+// DEFAULT(col) and MATCH (a, b) hold column names for which the parser
+// keeps no offset of their own; each is reported where it is written.
+func TestColumnRefs_NamesInsideDefaultAndMatch(t *testing.T) {
+	for _, sql := range []string{
+		"SELECT 1 FROM n WHERE DEFAULT(^body) IS NULL",
+		"SELECT 1 FROM n WHERE default /* ( */ ( ^n.body ) = ^id",
+		"SELECT 1 FROM n WHERE 'é' <> DEFAULT(^`db`.`n` . `body`)",
+		"SELECT 1 FROM n WHERE MATCH(^n.title, ^n.body) AGAINST ('x, (y')",
+		"SELECT 1 FROM n WHERE MATCH /* a, b */ (^title /* , */ ,^`a,b`, -- )\n ^db.n.body) AGAINST ('x' IN BOOLEAN MODE)",
+		"SELECT 1 FROM n WHERE (MATCH(^a) AGAINST ('x')) AND (MATCH(^b, ^a) AGAINST ('y'))",
+		"SELECT 1 FROM n WHERE COALESCE(DEFAULT(^a), DEFAULT(^b)) = 1",
+		"UPDATE n SET a = DEFAULT(^b) WHERE ^c = DEFAULT(^a)",
+		"INSERT INTO n (a) VALUES (1) ON DUPLICATE KEY UPDATE a = DEFAULT(^b)",
+	} {
+		var want, got []int
+		plain := sql
+		for i := strings.IndexByte(plain, '^'); i >= 0; i = strings.IndexByte(plain, '^') {
+			want = append(want, i)
+			plain = plain[:i] + plain[i+1:]
+		}
+		for _, cr := range parse(t, plain).ColumnRefs() {
+			got = append(got, cr.Loc)
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: columns at %v, want %v", plain, got, want)
 		}
 	}
 }

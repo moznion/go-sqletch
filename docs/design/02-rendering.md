@@ -36,7 +36,11 @@ type Rendering struct {
 - `:name` → `$n`: numbered in first-occurrence order *within this
   rendering*; `ParamsSeq[n-1]` records the name. The rewrite happens
   token-wise using the lexer profile (never regex), so params inside
-  strings/comments are untouched.
+  strings/comments are untouched. Each `@predicate` of a `@filter-tree`
+  numbers its parameters anew, also those that an earlier predicate has:
+  the runtime binds them as separate arguments of separate leaves, and
+  PostgreSQL types each placeholder by itself. `SQLETCH211` then reports
+  two predicates that give one parameter two types.
 
 The set of renderings for v0.1: 1 maximal + (cases−1) per `@choose`
 block (each non-first case substituted into the otherwise-maximal
@@ -132,6 +136,23 @@ Deliberately narrow: P3 consumes exactly this; extending the facade is
 a compile-visible act, keeping the "nothing outside dialect/postgres
 imports pg_query" rule honest.
 
+Each driver calls its parser in one function. The parsers, and the code
+that walks their trees, recurse per nested node, and a stack overflow ends
+the process: neither libpg_query's C stack nor a Go stack can be recovered,
+so the language server would die with the text still in the editor. Each
+dialect therefore bounds the depth in front of that call, and SQL beyond the
+bound is an ordinary parse error (`SQLETCH100`):
+
+| Dialect | Bound | Why it holds |
+| --- | --- | --- |
+| PostgreSQL | 10,000 tokens that no comma separates, those of nested brackets included (`postgres.checkParseDepth`) | A node needs a token of its own, and every comma stands between siblings. A set operation nests across commas, so each one counts as well. libpg_query overflows an 8 MB stack from about 20,000 nested operators on. |
+| MySQL | The parser's own, about 10,000 levels | The TiDB parser refuses deeper brackets and trees with an error. |
+| SQLite | 500,000 bytes per statement text (`sqlite.maxSQLBytes`) | A level needs at least one byte. rqlite/sql limits brackets, but not chains (`a AND b AND …`, `FROM a, b, …`); the walks over its tree overflow from about 800,000 comma joins (1.6 MB) on. |
+
+On PostgreSQL a run of operator characters counts its length, since it can
+be many operators (`+++1`). Lists of values of any length stay legal on
+PostgreSQL and MySQL, and up to the byte limit on SQLite.
+
 pg_query gives start locations only. We do **not** compute node end
 offsets; every check that would need extents is instead formulated as
 a probe (§4) or a location-membership test ("is this location inside
@@ -197,7 +218,12 @@ clause context against the parsed maximal tree:
   `SQLETCH102` ("fragment must be a single predicate; got trailing
   tokens / multiple clauses").
 - Join item: `ProbeJoinItem` parses `SELECT 1 FROM sqletch_probe_t
-  <item>` and requires exactly 2 relations and no WHERE. `SQLETCH102`.
+  <item>` and requires exactly 2 relations, the first of them still the
+  plain probe table (no alias, no schema, no function call), and no
+  WHERE. `SQLETCH102`. On MySQL the item also needs its own `ON` or
+  `USING`: the grammar takes an inner join without one and gives it the
+  second of two `ON`s that follow the next join (`JOIN z JOIN b ON …
+  ON …`), which the shape without `z` has no join for.
 - `@choose` ORDER BY case: `ProbeOrderBy` parses
   `SELECT 1 <case-body>` requiring the body to contribute only an
   ORDER BY clause. `SQLETCH102`.

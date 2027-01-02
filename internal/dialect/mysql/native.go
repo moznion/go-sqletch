@@ -36,7 +36,7 @@ type NativeOracle struct {
 // and the pinned server version (which it reports verbatim — under a
 // native backend the pin IS the modeled engine).
 func NewNativeOracle(schema []cache.SchemaFile, serverVersion string) (*NativeOracle, error) {
-	cat, err := BuildCatalog(schema)
+	cat, err := BuildCatalog(schema, serverVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -56,7 +56,23 @@ func (o *NativeOracle) Describe(ctx context.Context, sql string) (dialect.Desc, 
 			Msg: fmt.Sprintf("expected one statement, got %d", len(stmts))}
 	}
 
-	d := describer{cat: o.cat, hints: parseColumnHints(sql)}
+	n, err := countPlaceholders(sql)
+	if err != nil {
+		// A lex error here means a construct whose placeholders the lexer
+		// cannot see (a `/*! … */` executable comment). Refuse rather than
+		// size the wrong number of param slots. Preserve the offset when
+		// the lexer reported one.
+		var le *dialect.LexError
+		pos := -1
+		if errors.As(err, &le) {
+			pos = le.Pos
+		}
+		return dialect.Desc{}, &dialect.NativeUnsupportedError{Pos: pos,
+			Construct: "a MySQL executable comment (/*! … */) in the bind stream",
+			Hint:      "drop the /*! and */ markers so every placeholder is visible to sqletch, or switch to database.oracle: \"server\""}
+	}
+
+	d := describer{cat: o.cat, hints: parseColumnHints(sql), sql: sql, writtenOrder: joinsInWrittenOrder(sql, stmts)}
 	desc := dialect.Desc{}
 	switch s := stmts[0].(type) {
 	case *ast.SelectStmt:
@@ -86,21 +102,6 @@ func (o *NativeOracle) Describe(ctx context.Context, sql string) (dialect.Desc, 
 	// Parameter slots are untyped by the protocol on MySQL; the
 	// pipeline fills them from the mandatory `-- @param` annotations.
 	// Emitting the same zero slots keeps entries byte-identical.
-	n, err := countPlaceholders(sql)
-	if err != nil {
-		// A lex error here means a construct whose placeholders the lexer
-		// cannot see (a `/*! … */` executable comment). Refuse rather than
-		// size the wrong number of param slots. Preserve the offset when
-		// the lexer reported one.
-		var le *dialect.LexError
-		pos := -1
-		if errors.As(err, &le) {
-			pos = le.Pos
-		}
-		return dialect.Desc{}, &dialect.NativeUnsupportedError{Pos: pos,
-			Construct: "a MySQL executable comment (/*! … */) in the bind stream",
-			Hint:      "drop the /*! and */ markers so every placeholder is visible to sqletch, or switch to database.oracle: \"server\""}
-	}
 	if n > 0 {
 		desc.Params = make([]dialect.TypeRef, n)
 	}
@@ -139,6 +140,9 @@ type describer struct {
 	cat   *cache.Catalog
 	hints map[string]dialect.TypeRef
 	scope []nativeRel
+	sql   string
+	// writtenOrder is joinsInWrittenOrder of the statement.
+	writtenOrder bool
 	// aliases holds output-column names, visible to GROUP BY / HAVING
 	// / ORDER BY resolution like MySQL's.
 	aliases map[string]bool
@@ -404,6 +408,18 @@ func (d *describer) describeSelect(s *ast.SelectStmt) ([]dialect.ColumnDesc, err
 	scope, err := d.scopeFrom(s.From)
 	if err != nil {
 		return nil, err
+	}
+	if s.From != nil && !d.writtenOrder {
+		// The order of the scope is that of a star's columns.
+		from, ok := writtenJoins(d.sql)
+		if !ok {
+			return nil, &dialect.NativeUnsupportedError{Pos: -1,
+				Construct: "a RIGHT JOIN whose place in the FROM clause is not certain",
+				Hint:      "write the join as a LEFT JOIN, or switch to database.oracle: \"server\""}
+		}
+		if scope, err = d.scopeFrom(from); err != nil {
+			return nil, err
+		}
 	}
 	d.scope = scope
 	d.aliases = map[string]bool{}

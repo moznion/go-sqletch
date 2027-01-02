@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/moznion/go-sqletch/internal/diagnostics"
 	"github.com/moznion/go-sqletch/internal/dialect"
 	"github.com/moznion/go-sqletch/internal/dialect/mysql"
+	"github.com/moznion/go-sqletch/internal/dialect/postgres"
 	"github.com/moznion/go-sqletch/internal/dialect/sqlite"
 	"github.com/moznion/go-sqletch/internal/template"
 )
@@ -434,5 +436,184 @@ WHERE TRUE
 	diags := checkResolvedDialectCat(t, mysql.Profile{}, mysql.Frontend{}, src, cat)
 	if hasCode(diags, diagnostics.CodeScopeViolation) || hasCode(diags, diagnostics.CodeAmbiguousRef) {
 		t.Fatalf("`ẞ` is users' own column, not audits' `ß`; got %+v", diags)
+	}
+}
+
+// What a USING or NATURAL join can find in a relation whose columns the
+// statement or the catalog states only in part.
+func TestMergingJoins_PartlyKnownColumns(t *testing.T) {
+	cat := &cache.Catalog{Tables: []cache.Table{
+		{Name: "docs", Cols: []cache.Column{{Name: "id"}}},
+		{Name: "orgs", Cols: []cache.Column{{Name: "oid"}, {Name: "tenant_id"}}},
+		{Name: "tags", Cols: []cache.Column{{Name: "label"}}},
+		{Name: "tag_view", IsView: true, Cols: []cache.Column{{Name: "label"}}},
+		{Name: "files", Cols: []cache.Column{{Name: "fid"}, {Name: "tenant_id"}}},
+		{Schema: "public", Name: "plain", Cols: []cache.Column{{Name: "id"}}},
+		{Schema: "archive", Name: "plain", Cols: []cache.Column{{Name: "id"}, {Name: "tenant_id"}}},
+		{Schema: "public", Name: "notes", Cols: []cache.Column{{Name: "nid"}, {Name: "tenant_id"}}},
+		{Schema: "archive", Name: "notes", Cols: []cache.Column{{Name: "nid"}, {Name: "tenant_id"}}},
+	}}
+	from := func(rel, optional, between string) string {
+		return "-- name: Q :many\n-- @param x: integer\nSELECT 1 AS n FROM " + rel + " AS d\n@if-present(x)\nJOIN " + optional + " AS g ON 1 = :x\n@endif\n" +
+			between + "JOIN files USING (tenant_id);\n"
+	}
+	cte := func(def, join string) string {
+		return "-- name: Q :many\n-- @param x: integer\nWITH " + def + " SELECT docs.id FROM docs\n@if-present(x)\nJOIN c ON c.k = :x\n@endif\n" + join + ";\n"
+	}
+	opt := func(rel string) string {
+		return "-- name: Q :many\n-- @param x: integer\nSELECT docs.id FROM docs\n@if-present(x)\nJOIN " + rel + " AS g ON g.label = :x\n@endif\n" +
+			"JOIN orgs ON orgs.oid = docs.id\nJOIN files USING (tenant_id);\n"
+	}
+	opt2 := func(rel, between string) string {
+		return strings.Replace(opt(rel), "JOIN orgs ON orgs.oid = docs.id", between, 1)
+	}
+	const natural = "NATURAL JOIN files"
+	for _, tt := range []struct {
+		name    string
+		src     string
+		refused []string
+	}{
+		{"a list over the first column", cte("c (k) AS (SELECT oid, tenant_id FROM orgs)", natural), []string{"postgres"}},
+		{"a list over every column", cte("c (k, t) AS (SELECT oid, tenant_id FROM orgs)", natural), nil},
+		{"the rest has no common column", cte("c (k) AS (SELECT oid, label FROM orgs, tags)", natural), nil},
+		{"a listed expression", cte("c (k) AS (SELECT oid + 1, label FROM orgs, tags)", natural), nil},
+		{"a list over a star", cte("c (k) AS (SELECT * FROM orgs)", natural), []string{"postgres"}},
+		{"a list over a set operation", cte("c (k) AS (SELECT oid, tenant_id FROM orgs UNION SELECT 1, 2)", natural), []string{"postgres"}},
+		{"a set operation, settled by a later table", cte("c (k) AS (SELECT oid, tenant_id FROM orgs UNION SELECT 1, 2)", "JOIN orgs ON orgs.oid = docs.id JOIN files USING (tenant_id)"), nil},
+
+		// The SQLite catalog lists no generated column, and there the first
+		// relation that has the name is the one compared.
+		{"a table that can have a generated column", opt("tags"), []string{"sqlite"}},
+		{"a view has none", opt("tag_view"), nil},
+		{"a generated column in front of unknown columns", opt2("tags", "CROSS JOIN (SELECT * FROM orgs) AS e"), []string{"sqlite"}},
+		{"a generated column in front of unknown columns, NATURAL", strings.Replace(opt2("tags", "CROSS JOIN (SELECT * FROM orgs) AS e"), "JOIN files USING (tenant_id)", natural, 1), []string{"sqlite"}},
+		{"a view in front of unknown columns", opt2("tag_view", "CROSS JOIN (SELECT * FROM orgs) AS e"), nil},
+		{"unknown columns in front of the optional table", strings.Replace(opt2("tags", ""), "FROM docs", "FROM (SELECT * FROM orgs) AS docs", 1), nil},
+
+		// The catalog lists the column in no relation: on SQLite one has it
+		// as a generated column, and a relation that the statement or a view
+		// defines has none.
+		{"USING a generated column beside a CTE", "-- name: Q :many\n-- @param x: integer\nWITH g AS (SELECT 1 AS label) " + strings.SplitN(strings.Replace(from("docs", "g", ""), "tenant_id", "zone", 1), "\n", 3)[2], nil},
+		{"USING a generated column beside a view", strings.Replace(from("docs", "tag_view", ""), "tenant_id", "zone", 1), nil},
+		{"USING a generated column beside a table", strings.Replace(from("docs", "tags", ""), "tenant_id", "zone", 1), []string{"postgres", "mysql", "sqlite"}},
+		{"USING a generated column beside a CTE and a table", "-- name: Q :many\n-- @param x: integer\nWITH c AS (SELECT 1 AS label) " +
+			strings.SplitN(strings.Replace(from("docs", "c", "@if-present(x)\nJOIN tags AS t ON t.label = :x\n@endif\n"), "tenant_id", "zone", 1), "\n", 3)[2], []string{"postgres", "mysql", "sqlite"}},
+		{"USING a generated column beside a CTE of unknown names", "-- name: Q :many\n-- @param x: integer\nWITH c AS (SELECT * FROM tags) " +
+			strings.SplitN(strings.Replace(from("docs", "c", ""), "tenant_id", "zone", 1), "\n", 3)[2], []string{"postgres", "mysql", "sqlite"}},
+
+		// One name, two tables: only what both have is certain.
+		{"a name in two schemas, one with the column", from("plain", "orgs", ""), []string{"postgres", "mysql", "sqlite"}},
+		{"a name in two schemas, both with the column", from("notes", "orgs", ""), nil},
+		{"a stated schema with the column", from("archive.plain", "orgs", ""), nil},
+		{"a stated schema without the column", from("public.plain", "orgs", ""), []string{"postgres", "mysql", "sqlite"}},
+		{"a name in two schemas beside an optional table without the column", from("plain", "tag_view", ""), nil},
+		{"a name in two schemas beside a table that can have a generated column", from("plain", "tags", ""), nil},
+		{"an optional name in two schemas", from("docs", "plain", ""), []string{"postgres", "mysql", "sqlite"}},
+		{"an optional name in two schemas, settled by a later table", from("docs", "plain", "CROSS JOIN orgs "), []string{"sqlite"}},
+
+		// SQLite renames the second one to "k:1".
+		{"a repeated output name", cte("c AS (SELECT 1 AS k, 2 AS K)", natural), []string{"sqlite"}},
+		{"a repeated name in a list", cte("c (k, k) AS (SELECT 1, 2)", natural), []string{"sqlite"}},
+		{"a repeated output name on the right", cte("c AS (SELECT 1 AS k)", "NATURAL JOIN (SELECT 1 AS q, 2 AS q) AS f"), []string{"sqlite"}},
+		{"a CTE has none", "-- name: Q :many\n-- @param x: integer\nWITH tags AS (SELECT 1 AS label) " + strings.SplitN(opt("tags"), "\n", 3)[2], nil},
+	} {
+		for _, d := range []struct {
+			name    string
+			profile dialect.LexerProfile
+			fe      dialect.Frontend
+		}{
+			{"postgres", postgres.Profile{}, postgres.Frontend{}},
+			{"mysql", mysql.Profile{}, mysql.Frontend{}},
+			{"sqlite", sqlite.Profile{}, sqlite.Frontend{}},
+		} {
+			t.Run(tt.name+"/"+d.name, func(t *testing.T) {
+				diags := checkResolvedCat(t, d.profile, d.fe, cat, tt.src)
+				if got, want := hasCode(diags, diagnostics.CodeScopeViolation), slices.Contains(tt.refused, d.name); got != want {
+					t.Errorf("SQLETCH115 = %v, want %v: %+v\n%s", got, want, diags, tt.src)
+				}
+			})
+		}
+	}
+}
+
+// The table list of a multi-table DELETE names an optional relation in
+// either spelling, and both are located inside their guard.
+func TestR3_MySQLDeleteListNamesTheOptionalRelation(t *testing.T) {
+	for head, refused := range map[string]bool{
+		"DELETE FROM u, a USING users AS u":              true,
+		"DELETE u, a FROM users AS u":                    true,
+		"DELETE FROM u USING users AS u":                 false,
+		"DELETE FROM users, a USING users":               true,
+		"DELETE FROM u, users.* USING users, users AS u": false,
+	} {
+		src := "-- name: Q :exec\n-- @param x: bigint\n" + head + "\n@if-present(x)\nJOIN audits AS a ON a.id = :x\n@endif\nWHERE TRUE;\n"
+		diags := checkResolvedDialect(t, mysql.Profile{}, mysql.Frontend{}, src)
+		if got := hasCode(diags, diagnostics.CodeScopeViolation); got != refused {
+			t.Errorf("%s: SQLETCH115 = %v, want %v: %+v", head, got, refused, diags)
+		}
+	}
+}
+
+// A name that states a schema does not name an optional relation that
+// states another one. A relation without a schema, and a name without
+// one, keep the finding.
+func TestR2R3_SchemaQualifiedNames(t *testing.T) {
+	my, pg, sq := "mysql", "postgres", "sqlite"
+	const (
+		r2 = diagnostics.CodeStarExpansion
+		r3 = diagnostics.CodeScopeViolation
+	)
+	src := func(head, opt, tail string) string {
+		return "-- name: Q :many\n-- @param x: bigint\n" + head + "\n@if-present(x)\nJOIN " + opt + " ON u.id = :x\n@endif\nWHERE TRUE" + tail + ";\n"
+	}
+	for _, tt := range []struct {
+		dialects []string
+		src      string
+		code     diagnostics.Code
+	}{
+		{[]string{my}, src("DELETE db1.orgs FROM db1.orgs JOIN users AS u", "db2.orgs", ""), ""},
+		{[]string{my}, src("DELETE FROM db1.orgs.* USING db1.orgs JOIN users AS u", "db2.orgs", ""), ""},
+		{[]string{my}, src("DELETE db2.orgs FROM db1.orgs JOIN users AS u", "db2.orgs", ""), r3},
+		{[]string{my}, src("DELETE DB2.orgs FROM db1.orgs JOIN users AS u", "db2.orgs", ""), r3},
+		{[]string{my}, src("DELETE db1.orgs FROM users AS u", "orgs", ""), r3},
+		{[]string{my}, src("DELETE orgs FROM db1.orgs JOIN users AS u", "db2.orgs", ""), r3},
+
+		{[]string{my, pg, sq}, src("SELECT db1.orgs.id FROM db1.orgs JOIN users AS u ON TRUE", "db2.orgs", ""), ""},
+		{[]string{my, pg, sq}, src("SELECT u.id FROM db1.orgs JOIN users AS u ON TRUE", "db2.orgs", " AND db1.orgs.id = 1"), ""},
+		{[]string{my, pg, sq}, src("SELECT u.id FROM db1.orgs JOIN users AS u ON TRUE", "db2.orgs", " AND db2.orgs.id = 1"), r3},
+		{[]string{my, pg, sq}, src("SELECT u.id FROM users AS u", "orgs", " AND db1.orgs.id = 1"), r3},
+		{[]string{my, pg, sq}, src("SELECT u.id FROM db1.orgs JOIN users AS u ON TRUE", "db2.orgs", " AND orgs.id = 1"), r3},
+
+		{[]string{my, pg}, src("SELECT db1.orgs.* FROM db1.orgs JOIN users AS u ON TRUE", "db2.orgs", ""), ""},
+		{[]string{my, pg}, src("SELECT db2.orgs.* FROM db1.orgs JOIN users AS u ON TRUE", "db2.orgs", ""), r2},
+		{[]string{my, pg}, src("SELECT orgs.* FROM db1.orgs JOIN users AS u ON TRUE", "db2.orgs", ""), r2},
+		{[]string{my, pg}, src("SELECT db1.orgs.* FROM users AS u", "orgs", ""), r2},
+		{[]string{pg}, src("SELECT (db1.orgs.*) FROM db1.orgs JOIN users AS u ON TRUE", "db2.orgs", ""), ""},
+		{[]string{pg}, src("SELECT u.id, ((db1.orgs.*)) FROM db1.orgs JOIN users AS u ON TRUE", "db2.orgs", ""), ""},
+		{[]string{pg}, src("SELECT (db2.orgs.*) FROM db1.orgs JOIN users AS u ON TRUE", "db2.orgs", ""), r2},
+		{[]string{pg}, src("SELECT (orgs.*) FROM db1.orgs JOIN users AS u ON TRUE", "db2.orgs", ""), r2},
+		{[]string{pg}, src("SELECT (o.*) FROM users AS u", "orgs AS o", ""), r2},
+		{[]string{pg}, src("SELECT row_to_json(db1.orgs.*) FROM db1.orgs JOIN users AS u ON TRUE", "db2.orgs", ""), ""},
+		{[]string{pg}, src("SELECT row_to_json(db2.orgs.*) FROM db1.orgs JOIN users AS u ON TRUE", "db2.orgs", ""), r3},
+	} {
+		for _, d := range tt.dialects {
+			var profile dialect.LexerProfile
+			var fe dialect.Frontend
+			switch d {
+			case my:
+				profile, fe = mysql.Profile{}, mysql.Frontend{}
+			case pg:
+				profile, fe = postgres.Profile{}, postgres.Frontend{}
+			default:
+				profile, fe = sqlite.Profile{}, sqlite.Frontend{}
+			}
+			diags := checkResolvedDialect(t, profile, fe, tt.src)
+			if tt.code == "" && len(diags) != 0 {
+				t.Errorf("%s: unexpected %+v\n%s", d, diags, tt.src)
+			}
+			if tt.code != "" && (len(diags) != 1 || diags[0].Code != tt.code) {
+				t.Errorf("%s: want one %s, got %+v\n%s", d, tt.code, diags, tt.src)
+			}
+		}
 	}
 }

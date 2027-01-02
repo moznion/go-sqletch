@@ -180,7 +180,8 @@ database, every run that needs the database is refused (`SQLETCH204`)
 until you state that it is a disposable dev database with
 `--allow-destructive` — the guard is there so cloning and running a
 project cannot silently wipe a database you care about, or copy its
-schema into the committed cache.
+schema into the committed cache. The schema files run with all rights
+of the DSN's account; sqletch warns when those go beyond the database.
 
 ```console
 $ cat sqletch.yaml

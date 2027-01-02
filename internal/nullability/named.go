@@ -287,7 +287,8 @@ func (tr *tracer) from(t dialect.Tree, maxR ast.Rendering, env cteEnv) fromClaus
 }
 
 func (tr *tracer) table(rel dialect.RelRef) outputs {
-	tbl, may := tr.names.tables(rel.Schema, rel.Table)
+	oneOf, may := tr.names.tables(rel.Schema, rel.Table)
+	tbl := only(oneOf)
 	if tbl == nil {
 		if len(may) != 1 {
 			return outputs{}

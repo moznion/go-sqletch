@@ -139,6 +139,18 @@ user-supplied PostgreSQL DSN becomes a connection config, used by
    forced, so cleartext and MD5 requests are refused and trust auth is
    refused too.
 
+Two kinds of refusal repeat no part of `database.dsn`, on PostgreSQL or
+MySQL, other than a key that sqletch knows: a DSN that does not parse,
+and one that this policy refuses. Both drivers quote the text they cannot
+read, which in a malformed DSN can be the password, and pgx masks only
+the spellings it recognizes. A DSN that does not parse is reported by the
+setting at fault (`postgres.DSNParseError`) or by the expected form; a
+refused key is named only when it is a known one
+(`postgres.knownDSNKeys`), because an unquoted password with a blank and
+a `=` reads as a key. A failed connection is another matter: its error is
+the driver's or the server's and can name the host, the user and the
+database.
+
 Ambient settings that are not credentials (PGUSER, PGSSLMODE, a client
 certificate from `~/.postgresql`, which proves possession without
 disclosing the key) still apply. sqletch's own container DSN is not
@@ -153,10 +165,23 @@ performs, so they are validated (`SQLETCH306`) — at `Load` for a
 is the first moment the written path exists (design 19 §4): a **relative** path escaping
 the project directory via `..` is an **error** (a committed relative
 path climbing out of the repo is the clone-and-run write-redirection
-vector), while an **absolute** path is a deliberate operator choice and
-only **warns**; in-tree relative paths are unaffected. Combined with the
-symlink-safe writes in design 04 §3, this closes the arbitrary-overwrite
-surface for an untrusted cloned repository.
+vector); in-tree relative paths are unaffected. An **absolute**
+`output.path`, or one that starts with a path separator (which Go does
+not call absolute on Windows), is an **error** too, also one inside the
+project, with a capture in it, or absolute only because a leading
+capture matched no directory: the committed config names it, not the
+person who runs sqletch. An absolute `cache.path` only **warns**. Symlinks are
+followed for this judgement, and only a component that does not exist is
+taken as one the run will create. A component that exists and cannot be
+resolved — a dangling link, a loop, a link the system would open but
+whose resolved path is too long, a name with a NUL byte — is the same
+**error**: a dangling link starts to lead outside as soon as the run
+creates a directory it passes through. The rule covers the files read
+through `schema.files`, `targets[].queries` and `server_version_file`
+too, except that a dangling link matched by a pattern is no escape: it
+leads to no file, so reading it fails (`SQLETCH308` in the editor).
+Combined with the symlink-safe writes in design 04 §3, this closes the
+arbitrary-overwrite surface for an untrusted cloned repository.
 
 A SQLite `database.dsn` names a file the engine creates and opens, so
 its relative forms are held to the same check (an absolute path is
@@ -184,6 +209,17 @@ one pointing back inside the project — refuses the write with a
 a committed `.sqletch/explain/r -> /` plus `output.path:
 r/home/runner/.docker` would otherwise atomically replace a file
 outside the repository). `cli.explainWriter` is that seam.
+
+Every match of a `schema.files` pattern is held to the same boundary, for
+reading. `Config.ExpandGlobs` first judges the pattern's text: when the
+components before the first wildcard name a place that is neither inside
+nor above the project directory, the pattern is refused with `SQLETCH306`
+and never looked up, because listing a path can already contact another
+host (a UNC path on Windows, an automounted directory). It then refuses
+each match outside the project directory the same way, symlinks followed,
+and returns the cleaned path that it checked. The order and the
+duplicates of the list follow the patterns as written, because both are
+part of the schema fingerprint.
 
 The loaded config carries its own canonical hash — a config
 change that affects renderings or keys (dialect, server_version,
@@ -234,6 +270,7 @@ the hint ``run `sqletch generate` ``:
 | different bytes | present | `SQLETCH323` (out of date) |
 | absent | present | `SQLETCH323` (missing) |
 | a `*.gen.go` file | absent | `SQLETCH323` (left over) |
+| a generated file in a directory of no target | — | `SQLETCH323` (left over, see below) |
 | any other file, any directory | absent | nothing |
 
 Rules:
@@ -251,10 +288,8 @@ Rules:
   `querier.gen.go`, `enums.gen.go`, `policy.gen.go` and whatever else
   codegen emits. The derived trees under `.sqletch/explain` and
   `.sqletch/expanded` are not compared: they are not committed.
-- **Leftovers follow the sweep.** A `*.gen.go` file is left over
-  exactly where `generate` would remove it; an output directory
-  outside the project is never swept, so only the files `generate`
-  writes there are compared.
+- **Leftovers follow the sweep.** In a target's directory, a `*.gen.go`
+  file is left over exactly where `generate` would remove it.
 - **Missing counts.** A project that has never run `generate` has
   every file missing and fails.
 - **After everything else.** The comparison is reported only when the
@@ -263,6 +298,53 @@ Rules:
 - **Read-only and offline.** It reads files and nothing else; a run
   whose cache lookups all hit still opens no database.
 - The language server does not run it.
+
+**Packages of no target.** A target that is removed, moved, or matches no
+template any more leaves its package behind. The package compiles on with
+the SQL of its last run, without a policy added later. `check` reports
+each of its files as a `SQLETCH323` error. `generate` reports the same
+as a warning and deletes nothing: it removes files in the directories of
+its current targets only.
+
+No list of former outputs is kept. `cli.leftoverPackages` walks the
+project directory for `*.gen.go` files whose first line is sqletch's
+header and whose directory no current target writes into.
+
+- **Several configs.** A `*.yaml` or `*.yml` file found on the walk whose
+  top level has the keys `dialect` and `targets` is another sqletch config
+  (`config.IsConfig`). The config decoder decides this, so keys from a
+  YAML merge (`<<`) count. Its targets are resolved, and their
+  directories are not left over. When such a config cannot be loaded or
+  resolved, or a YAML file cannot be read, the run warns at that file and
+  reports no package of no target. The warning gives the diagnostic's code
+  only, because its text can quote a file that the other config names. The
+  other configs are read only when there is a file in question.
+- **Configs above the project.** When a file is still in question, the
+  `*.yaml` and `*.yml` files that lie directly in the directories above the
+  project count the same way, up to the directory with `.git` (without
+  one, up to the root of the filesystem). One that cannot be read is
+  passed over: nothing says that it is a sqletch config.
+- **Not searched:** hidden directories, `vendor`, `node_modules`,
+  `testdata`, the cache directory, directories with a `go.mod` or a
+  `sqletch.yaml` of their own, directories whose name is not valid UTF-8,
+  anything behind a symlink, and what the user has no permission to read.
+- **Bounds.** A YAML file larger than a config may be (256 KiB) is no
+  config. Above 200,000 files and directories the search stops with a
+  warning. A directory is listed whole before its entries are counted. All
+  reads go through an `os.Root` of the project directory, except that
+  another config is loaded like the run's own, and that the YAML files
+  above the project are read where they lie.
+- **Not found:** leftovers in the places above, and files whose name or
+  first line was changed.
+- **Found by mistake:**
+  - The output of a config that this search does not see: one whose name
+    does not end in `.yaml` or `.yml`, or one elsewhere in the repository
+    (beside the project, not above it).
+  - The output of a config with a syntax error that is written in flow
+    style on one line (`{dialect: …, targets: …`).
+  - A copy of generated files kept elsewhere in the project, for example
+    as a fixture. Keep it under `testdata` or a hidden directory, or
+    outside the project.
 
 The **verification rendering set** every check builds up front (the
 maximal rendering plus one per additional `@choose` ordinal, per
@@ -298,6 +380,24 @@ its guards (param → bit), choose blocks/cases, shape count, param and
 column types with nullability, maximal SQL. No DB, no recompilation.
 (`--enumerate` and `--analyze` are v0.2/v0.3 flags; the command
 structure reserves them.)
+
+`--analyze` checks everything that needs no database first: the targets,
+the policies, whether every named query exists, and for every selected query
+the same catalog-free sequence `generate` and `check` run
+(`cli.scanChecks`). Any error there ends the command before the database
+is acquired, because acquiring it resets its schema. `--enumerate`
+connects to nothing and still prints the shapes of a query whose policy
+could not be woven.
+
+In every mode, a name on the command line that no query has ends the
+command with exit 1 before anything is printed; the message lists the
+missing names (`cli.allNamesFound`). Under `--enumerate` and `--analyze`,
+the errors found in the named queries that do exist are reported with it:
+policies that cannot be woven, and for `--analyze` those of
+`cli.scanChecks`. A template that does not scan and a defective policy set
+(`SQLETCH303`) end the command earlier, with exit 1 as well, and the
+missing names are then not listed. `explain` without a flag looks for the
+names in the data of the last `generate`.
 
 Both enumerating modes are capped — `--enumerate` at 4096 shapes,
 `--analyze` at 64 (it plans each shape against the DB) — and
@@ -345,13 +445,43 @@ help: move this predicate inside @if-present(organization_id)
 - Format: `file:line:col` (computed from byte offset + a lazily built
   line index), stable code, message, source excerpt with caret span,
   `help:` from the Hint field.
+- Text that sqletch did not write (file names, template lines, database
+  errors, query plans, SQL, the strings of the committed explain data)
+  can hold characters that a terminal obeys. `internal/diagnostics/terminal.go`
+  is the one place that makes them visible, as `\x1b` or `\u202e`: the
+  C0 and C1 controls, DEL, the line and paragraph separators, the
+  bidirectional controls and bytes that are not UTF-8. `EscapeLine` is
+  for a name, `EscapeText` for text with lines of its own, such as SQL
+  (LF, CRLF and tabs stay), and `EscapeMessage` for messages and errors:
+  their further lines start with `    | `. A CI runner reads commands
+  from the same output, so the first character of these is escaped too
+  (`\x3a`, `\x23`): a `::` that only blanks precede in the output line,
+  and `##[` and `##vso[` anywhere. `EscapeText` leaves a `::` that no
+  second one follows in the line, such as a cast. SQL is printed through
+  `cli.printedSQL`: where code outside strings, quoted names and comments
+  looks like such a command (a line that starts with
+  `::text::bigint`), an empty comment `/**/` is put in front instead, so
+  that the shape stream stays executable. A form feed or vertical tab
+  there separates tokens and is printed as a space. What opens a comment
+  stays as well: of MySQL's `##[note]` the second `#` is escaped, and a
+  form feed right behind `--` is a space. Inside a string the escape
+  changes the value, as it does for a control character. Everything else is
+  shown as it is. The diagnostics renderer and every print of foreign
+  text in `internal/cli/commands.go` use these functions, whether or not
+  the output is a terminal. The caret is placed by the escaped text and
+  covers whole characters, also for a span that begins or ends inside
+  one.
+  `TestTerminalOutput_IsEscaped` holds one case per output path.
 - `--json` (a persistent root flag; earlier drafts of this doc called
   it `--format json`) emits one JSON object per line per diagnostic for
   editor/CI integration — this is also the LSP's data source, so it
   ships in v0.1. The key set is exactly `code`, `severity`, `file`,
   `line`, `col`, `message`, `hint`; `col` counts **bytes**, unlike the
   excerpt renderer's rune-aligned caret and the LSP's UTF-16 code
-  units. It is a machine contract: `internal/cli/jsondiag_test.go` pins
+  units. The characters that the text output writes visibly are `\u`
+  escapes here (`diagnostics.EscapeJSON`, the same definition of the
+  set), so the decoded strings are the original text. It is a machine
+  contract: `internal/cli/jsondiag_test.go` pins
   the key set field for field, so any change breaks a test rather than
   a downstream editor. `generate` and `check` honour the flag through
   both `PrintDiags` and `printBare`; `explain` does not take it.

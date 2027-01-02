@@ -869,6 +869,106 @@ SELECT min(o.id) AS lo, now() AS at FROM orgs AS o GROUP BY o.id;
 	}
 }
 
+// TestNullabilitySearchPath: search_path decides which of two tables of one
+// name an unqualified name reads. Here it is app's, not public's.
+func TestNullabilitySearchPath(t *testing.T) {
+	const drop = "DROP SCHEMA IF EXISTS app CASCADE"
+	const schema = drop + `;
+CREATE SCHEMA app;
+CREATE TABLE users (id bigint PRIMARY KEY, team bigint NOT NULL, score bigint NOT NULL);
+CREATE TABLE app.users (id bigint PRIMARY KEY, team bigint NOT NULL, score bigint);
+CREATE TABLE teams (id bigint PRIMARY KEY);
+CREATE TABLE squads (id bigint PRIMARY KEY);
+CREATE VIEW app.squads AS SELECT s.id FROM teams AS t LEFT JOIN public.squads AS s ON s.id = t.id;
+SET search_path = app, public;
+`
+	const seed = `
+INSERT INTO public.users VALUES (1, 1, 1);
+INSERT INTO app.users VALUES (1, 1, NULL);
+INSERT INTO teams VALUES (1), (2);
+INSERT INTO public.squads VALUES (1);`
+	runNullSoundCases(t, schema, seed, []nullSoundCase{
+		{
+			name: "strict_aggregate",
+			src: `-- name: Top :many
+SELECT u.team, max(u.score) AS top FROM users AS u GROUP BY u.team;
+`,
+			note:    "max reads app.users.score; public.users.score is NOT NULL",
+			null:    "top",
+			notNull: "team",
+		},
+		{
+			name: "null_extended_beside_the_qualified_table",
+			src: `-- name: Beside :many
+SELECT a.id AS aid, u.id AS uid FROM app.users AS a LEFT JOIN users AS u ON u.id = a.id + 99;
+`,
+			note: "both relations are app.users, and only the clean one names it with its schema",
+			null: "uid",
+		},
+		{
+			name: "filter_on_the_other_table",
+			src: `-- name: Filtered :many
+SELECT p.score FROM users AS u JOIN teams AS t ON t.id = u.team LEFT JOIN public.users AS p ON p.id = u.id + 99 WHERE u.team IS NOT NULL;
+`,
+			note: "the filter is on app.users, the column is public.users'",
+			null: "score",
+		},
+		{
+			name: "filter_on_the_only_instance",
+			src: `-- name: FilteredOne :many
+SELECT u.team, u.id, NULLIF(1, 1) AS n FROM teams AS t LEFT JOIN users AS u ON u.id = t.id WHERE u.team IS NOT NULL;
+`,
+			note:    "positive: the filter is on whichever users the name reads",
+			null:    "n",
+			notNull: "team",
+		},
+		{
+			name: "aggregate_of_a_column_not_null_in_both",
+			src: `-- name: TopID :many
+SELECT max(u.id) AS top, NULLIF(1, 1) AS n FROM users AS u GROUP BY u.team;
+`,
+			note:    "positive: id is NOT NULL in both tables",
+			null:    "n",
+			notNull: "top",
+		},
+		{
+			name: "poisoned_through_the_unqualified_name",
+			src: `-- name: Poisoned :many
+SELECT a.id AS aid, d.id AS did FROM app.users AS a CROSS JOIN (SELECT u.id FROM users AS u GROUP BY GROUPING SETS ((u.id), ())) AS d;
+`,
+			note: "the grouping sets null app.users.id",
+			null: "did",
+		},
+		{
+			name: "plain_columns_keep_their_verdict",
+			src: `-- name: Plain :many
+SELECT u.id, u.score FROM users AS u;
+`,
+			note:    "positive: PostgreSQL names the source table of a plain column",
+			null:    "score",
+			notNull: "id",
+		},
+		{
+			name: "a_view_and_a_table_of_one_name",
+			src: `-- name: ViewOrTable :many
+SELECT s.id AS sid, p.id AS pid, t.id AS tid FROM squads AS s CROSS JOIN public.squads AS p CROSS JOIN teams AS t;
+`,
+			note:    "squads is the view, which null-extends public.squads; PostgreSQL names the view as the source",
+			null:    "sid",
+			notNull: "tid",
+		},
+		{
+			name: "qualified_aggregate",
+			src: `-- name: Qualified :many
+SELECT max(p.score) AS top, NULLIF(1, 1) AS n FROM public.users AS p GROUP BY p.team;
+`,
+			note:    "positive: a name with its schema is certain",
+			null:    "n",
+			notNull: "top",
+		},
+	}, drop)
+}
+
 // TestNullabilityBuiltinOverload_SystemSchema: a superuser's schema file
 // can define the function in pg_catalog itself, where the schema says
 // nothing about who wrote it. min(boolean) is no builtin (PostgreSQL has
@@ -1660,6 +1760,23 @@ SELECT o.id FROM orgs AS o RIGHT JOIN (SELECT m.id FROM members AS m) AS d USING
 		note: "the merged id is the one of the right side",
 		null: "id",
 	},
+	{
+		name: "star_over_a_right_join_the_parser_turns_around",
+		src: `-- name: StarSwapped :many
+SELECT * FROM badges AS b CROSS JOIN (orgs AS o RIGHT JOIN (SELECT DISTINCT m.org_id AS id, m.email FROM members AS m) AS d ON o.id = d.id + 99) LEFT JOIN teams AS t ON t.org_id = 99;
+`,
+		note: "the server lists o before d, the parse tree d before o; d.id is org_id, reported as members.id",
+		null: "id",
+	},
+	{
+		name: "star_over_a_parenthesized_left_join",
+		src: `-- name: StarWritten :many
+SELECT * FROM badges AS b CROSS JOIN ((SELECT DISTINCT m.id, m.org_id FROM members AS m) AS d LEFT JOIN orgs AS o ON o.id = 99) LEFT JOIN teams AS t ON t.org_id = 99;
+`,
+		note:    "positive: the parser keeps the operands of a left join",
+		null:    "name",
+		notNull: "badge",
+	},
 }
 
 func TestMySQLNullabilitySoundnessAdversarial(t *testing.T) {
@@ -1738,11 +1855,11 @@ func TestMySQLNullabilitySoundnessAdversarial(t *testing.T) {
 	}
 }
 
-// TestMySQLStoredFunctionNeverShadowsBuiltin: MySQL resolves an
-// unqualified call to the builtin even when the default database holds a
-// stored function of the same name (the stored one needs its schema
-// qualifier, and a qualified call has no FuncName). So the count/now/max
-// verdicts need no record of user functions there.
+// TestMySQLStoredFunctionNeverShadowsBuiltin: MySQL resolves a call in a
+// builtin's own spelling to the builtin even when the default database holds a
+// stored function of the same name, and every other spelling (a qualified or
+// quoted name, a space after count) to the stored one. So the verdicts need no
+// record of user functions there, only the spelling.
 func TestMySQLStoredFunctionNeverShadowsBuiltin(t *testing.T) {
 	// The dev database user may create a stored function only when the
 	// server trusts function creators, so this test always starts its own
@@ -1765,6 +1882,7 @@ func TestMySQLStoredFunctionNeverShadowsBuiltin(t *testing.T) {
 			"CREATE TABLE orgs (id bigint PRIMARY KEY, name varchar(64) NOT NULL);\n" +
 				"CREATE FUNCTION `count` (x bigint) RETURNS bigint DETERMINISTIC RETURN NULL;\n" +
 				"CREATE FUNCTION `now` () RETURNS datetime DETERMINISTIC RETURN NULL;\n" +
+				"CREATE FUNCTION `coalesce` (x bigint, y bigint) RETURNS bigint DETERMINISTIC RETURN NULL;\n" +
 				"CREATE FUNCTION `max` (x varchar(64)) RETURNS varchar(64) DETERMINISTIC RETURN NULL;\n"},
 	})
 	if err != nil {
@@ -1803,7 +1921,9 @@ func TestMySQLStoredFunctionNeverShadowsBuiltin(t *testing.T) {
 -- @column n: bigint
 -- @column at: datetime
 -- @column m: varchar
-SELECT count(o.id) AS n, now() AS at, max(o.name) AS m FROM orgs AS o GROUP BY o.id;
+-- @column c: bigint
+-- @column cs: bigint
+SELECT count(o.id) AS n, now() AS at, max(o.name) AS m, coalesce(NULL, 1) AS c, coalesce (NULL, 1) AS cs FROM orgs AS o GROUP BY o.id;
 `)
 	rs, err := ast.Renderings(mysql.Profile{}, q)
 	if err != nil {
@@ -1833,6 +1953,44 @@ SELECT count(o.id) AS n, now() AS at, max(o.name) AS m FROM orgs AS o GROUP BY o
 		if v.Value() == nil {
 			t.Errorf("column %d %q returned NULL: a stored function shadowed the builtin", i, desc.Columns[i].Name)
 		}
+	}
+
+	// Every other spelling calls the stored function, which returns NULL.
+	q = compileMySQL(t, `-- name: Stored :many
+-- @column a: bigint
+-- @column b: bigint
+-- @column c: datetime
+-- @column d: bigint
+SELECT count (o.id) AS a, `+"`count`(o.id) AS b, `now`() AS c, `coalesce`(o.id, 1) AS d"+` FROM orgs AS o;
+`)
+	rs, err = ast.Renderings(mysql.Profile{}, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stmts := []string{rs[0].SQL, "SELECT " + qual + "`coalesce`(o.id, 1) AS d, " + db + ".coalesce(o.id, 1) AS e FROM orgs AS o"}
+	for _, sql := range stmts {
+		desc, err := oracle.Describe(ctx, sql)
+		if err != nil {
+			t.Fatalf("describe %s: %v", sql, err)
+		}
+		tree, err := mysql.Frontend{}.Parse(sql)
+		if err != nil {
+			t.Fatal(err)
+		}
+		verdict := nullability.Analyze(mysql.Profile{}, tree, ast.Rendering{SQL: sql}, desc, cat, nil)
+		out, err := conn.Execute(sql)
+		if err != nil {
+			t.Fatalf("execute %s: %v", sql, err)
+		}
+		for i, v := range out.Values[0] {
+			if v.Value() != nil {
+				t.Errorf("%s: column %q returned %v, want the stored function's NULL", sql, desc.Columns[i].Name, v.Value())
+			}
+			if !verdict[i] {
+				t.Errorf("SOUNDNESS VIOLATION: %s: column %q claimed non-nullable but execution returned NULL", sql, desc.Columns[i].Name)
+			}
+		}
+		out.Close()
 	}
 }
 
@@ -1876,6 +2034,7 @@ CREATE TABLE w (x INT, v INT);
 		{"a JOIN b USING (k) LEFT JOIN c USING (r)", "r k p q m s m t k"},
 		{"a JOIN b USING (k) JOIN e ON 1 = 1 JOIN c USING (k)", "k p q m r s m e t r"},
 		{"h JOIN w USING (v)", "v i z x"},
+		{"e CROSS JOIN (a RIGHT JOIN b ON 1 = 1) LEFT JOIN w ON 1 = 1", "e p k q m r k s m x v"},
 		// Not counted: the right side first, moved relations, and a natural
 		// join that does not merge an INVISIBLE column.
 		{"a RIGHT JOIN b USING (k)", "k r s m p q m"},
@@ -2112,6 +2271,17 @@ CREATE TABLE tags (
     doc_id INTEGER,
     label  BLOB NOT NULL
 );
+CREATE TABLE ledger (
+    account INTEGER NOT NULL,
+    r       REAL NOT NULL,
+    i       INTEGER NOT NULL,
+    s       TEXT NOT NULL
+);
+-- ret_orgs is dedicated to the INSERT and DELETE … RETURNING cases.
+CREATE TABLE ret_orgs (
+    id   INTEGER PRIMARY KEY,
+    name TEXT NOT NULL
+);
 CREATE TABLE gens (id INTEGER PRIMARY KEY, org_id INTEGER GENERATED ALWAYS AS (id + 100));
 `
 
@@ -2167,6 +2337,40 @@ SELECT c.sl FROM c ORDER BY c.sl;
 		note: "same as sublink_in_derived_table_body but through a CTE body (audit-20).",
 	},
 	{
+		name: "sublink_in_derived_values_body",
+		src: `-- name: SublinkInDerivedValues :many
+SELECT o.name, d.column1 AS parent FROM orgs AS o CROSS JOIN (VALUES ((SELECT p.name FROM orgs AS p WHERE p.id = 99))) AS d;
+`,
+		note: "the column of a VALUES body is attributed through the subquery to orgs.name, and the outer orgs is a clean instance of it",
+		null: "parent",
+	},
+	{
+		name: "sublink_in_any_row_of_a_values_body",
+		src: `-- name: SublinkInValuesRows :many
+SELECT o.name, d.column1 AS parent FROM orgs AS o CROSS JOIN (VALUES ((SELECT p.name FROM orgs AS p WHERE p.id = 99)), ((SELECT p.name FROM orgs AS p WHERE p.id = 1))) AS d;
+`,
+		note: "as above with several rows, of which only the first has no value",
+		null: "parent",
+	},
+	{
+		name: "sublink_in_cte_values_body",
+		src: `-- name: SublinkInCTEValues :many
+WITH d(pad, parent) AS (VALUES (1, (SELECT p.name FROM orgs AS p WHERE p.id = 99)))
+SELECT o.name, d.parent FROM orgs AS o CROSS JOIN d;
+`,
+		note: "as above through a CTE, in the second column",
+		null: "parent",
+	},
+	{
+		name: "values_body_without_sublink",
+		src: `-- name: PlainValues :many
+SELECT o.name, d.column1 AS pad FROM orgs AS o CROSS JOIN (VALUES (NULL)) AS d;
+`,
+		note:    "positive: a VALUES body without a subquery takes nothing from orgs.name",
+		null:    "pad",
+		notNull: "name",
+	},
+	{
 		name: "star_plus_sublink_projection",
 		src: `-- name: StarPlusSublink :many
 SELECT t.*,
@@ -2175,6 +2379,49 @@ FROM tags AS t
 ORDER BY t.id;
 `,
 		note: "a `*` de-aligns the projection so the per-column Sublink flag is unavailable; the sublink column sl is still attributed through to tags.label (BLOB) and must not narrow (audit-21). The subquery matches zero rows → NULL.",
+	},
+	{
+		name: "sublink_in_update_returning",
+		src: `-- name: SublinkInUpdateReturning :many
+UPDATE upd_members SET org_id = 5 WHERE id = 1 RETURNING id, (SELECT m.id FROM upd_members AS m WHERE m.id = 99) AS x;
+`,
+		note:    "RETURNING attributes the subquery to upd_members.id, the target's own NOT NULL column",
+		null:    "x",
+		notNull: "id",
+	},
+	{
+		name: "sublink_in_update_from_returning",
+		src: `-- name: SublinkInUpdateFromReturning :many
+UPDATE upd_members SET org_id = 5 FROM orgs AS o WHERE o.id = upd_members.id RETURNING ((SELECT p.name FROM orgs AS p WHERE p.id = 99)) AS x;
+`,
+		note: "as above with the table of a FROM source",
+		null: "x",
+	},
+	{
+		name: "sublink_beside_a_star_in_returning",
+		src: `-- name: SublinkBesideAStarInReturning :many
+UPDATE upd_members SET org_id = 5 WHERE id = 1 RETURNING *, (SELECT m.id FROM upd_members AS m WHERE m.id = 99) AS x;
+`,
+		note: "the star hides the position of the subquery",
+		null: "x",
+	},
+	{
+		name: "sublink_in_insert_returning",
+		src: `-- name: SublinkInInsertReturning :many
+INSERT INTO ret_orgs (id, name) VALUES (2, 'b') RETURNING name, (SELECT p.name FROM ret_orgs AS p WHERE p.id = 99) AS x;
+`,
+		note:    "as above for INSERT",
+		null:    "x",
+		notNull: "name",
+	},
+	{
+		name: "sublink_in_delete_returning",
+		src: `-- name: SublinkInDeleteReturning :many
+DELETE FROM ret_orgs WHERE id = 1 RETURNING name, (SELECT p.name FROM ret_orgs AS p WHERE p.id = 99) AS x;
+`,
+		note:    "as above for DELETE",
+		null:    "x",
+		notNull: "name",
 	},
 	{
 		name: "view_with_internal_left_join",
@@ -2651,6 +2898,76 @@ SELECT g.id FROM (SELECT 1 AS k) AS e LEFT JOIN (orgs AS j) AS g ON g.id = 99 CR
 		note: "j is the derived table: the alias g hides orgs AS j",
 		null: "id",
 	},
+	{
+		name: "sum_of_infinities_real",
+		src: `-- name: SumInfReal :many
+-- @column x: real
+SELECT sum(l.r) AS x, l.account FROM ledger AS l GROUP BY l.account;
+`,
+		note:    "the sum of +Inf and -Inf is NaN, which SQLite returns as NULL, and the column can hold both",
+		null:    "x",
+		notNull: "account",
+	},
+	{
+		name: "avg_of_infinities_real",
+		src: `-- name: AvgInfReal :many
+-- @column x: real
+SELECT avg(l.r) AS x, l.account FROM ledger AS l GROUP BY l.account;
+`,
+		note:    "the sum of +Inf and -Inf is NaN, which SQLite returns as NULL, and the column can hold both",
+		null:    "x",
+		notNull: "account",
+	},
+	{
+		name: "sum_of_infinities_integer",
+		src: `-- name: SumInfInteger :many
+-- @column x: real
+SELECT sum(l.i) AS x, l.account FROM ledger AS l GROUP BY l.account;
+`,
+		note:    "the sum of +Inf and -Inf is NaN, which SQLite returns as NULL, and the column can hold both",
+		null:    "x",
+		notNull: "account",
+	},
+	{
+		name: "avg_of_infinities_integer",
+		src: `-- name: AvgInfInteger :many
+-- @column x: real
+SELECT avg(l.i) AS x, l.account FROM ledger AS l GROUP BY l.account;
+`,
+		note:    "the sum of +Inf and -Inf is NaN, which SQLite returns as NULL, and the column can hold both",
+		null:    "x",
+		notNull: "account",
+	},
+	{
+		name: "sum_of_infinities_text",
+		src: `-- name: SumInfText :many
+-- @column x: real
+SELECT sum(l.s) AS x, l.account FROM ledger AS l GROUP BY l.account;
+`,
+		note:    "the sum of +Inf and -Inf is NaN, which SQLite returns as NULL, and the column can hold both",
+		null:    "x",
+		notNull: "account",
+	},
+	{
+		name: "avg_of_infinities_text",
+		src: `-- name: AvgInfText :many
+-- @column x: real
+SELECT avg(l.s) AS x, l.account FROM ledger AS l GROUP BY l.account;
+`,
+		note:    "the sum of +Inf and -Inf is NaN, which SQLite returns as NULL, and the column can hold both",
+		null:    "x",
+		notNull: "account",
+	},
+	{
+		name: "max_of_infinities",
+		src: `-- name: MaxInf :many
+-- @column x: real
+SELECT max(l.r) AS x, NULLIF(1, 1) AS n FROM ledger AS l GROUP BY l.account;
+`,
+		note:    "positive: max returns one of its input values",
+		null:    "n",
+		notNull: "x",
+	},
 }
 
 func TestSQLiteNullabilitySoundnessAdversarial(t *testing.T) {
@@ -2660,6 +2977,9 @@ func TestSQLiteNullabilitySoundnessAdversarial(t *testing.T) {
 INSERT INTO orgs VALUES (1, 'acme');
 INSERT INTO members VALUES (1, 'a@example.com', 1), (2, 'b@example.com', NULL);
 INSERT INTO upd_members VALUES (1, 5);
+INSERT INTO ret_orgs VALUES (1, 'a');
+-- 9e999 is infinity; an INTEGER column stores it, too.
+INSERT INTO ledger VALUES (1, 9e999, 9e999, '9e999'), (1, -9e999, -9e999, '-9e999');
 INSERT INTO gens (id) VALUES (1);
 -- one tag whose doc has no sibling: the sibling scalar subquery matches
 -- zero rows and yields NULL for its BLOB column.

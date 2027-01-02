@@ -44,6 +44,9 @@ jobs:
         if: steps.tagpr.outputs.tag != ''
         with:
           go-version-file: "go.mod"
+          # This job can write the repository. A build cache that another
+          # run saved must not decide what it executes.
+          cache: false
       - name: build contrib/otel as a consumer does
         if: steps.tagpr.outputs.tag != ''
         env:

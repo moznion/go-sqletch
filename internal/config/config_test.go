@@ -84,9 +84,8 @@ func TestLoad_NoEnvExpansion(t *testing.T) {
 
 // TestLoad_PathEscape pins the M6 fix: a committed RELATIVE cache/output
 // path climbing out of the project with `..` is refused (SQLETCH306
-// error) because a cloned repo could redirect writes; an ABSOLUTE path
-// is a deliberate operator choice and only warns; an in-tree relative
-// path is unaffected.
+// error) because a cloned repo could redirect writes; an in-tree relative
+// path is unaffected. Absolute paths: TestAbsoluteOutputPathIsRefused.
 func TestLoad_PathEscape(t *testing.T) {
 	hasCode := func(diags []diagnostics.Diagnostic, sev diagnostics.Severity) bool {
 		for _, d := range diags {
@@ -106,19 +105,6 @@ func TestLoad_PathEscape(t *testing.T) {
 		}
 		if !diagnostics.HasErrors(diags) {
 			t.Error("a relative escape must fail the load")
-		}
-	})
-
-	t.Run("absolute path only warns", func(t *testing.T) {
-		dir := t.TempDir()
-		abs := filepath.Join(t.TempDir(), "out")
-		y := strings.Replace(validYAML, "path: gen", "path: "+abs, 1)
-		_, diags := Load(write(t, dir, "sqletch.yaml", y))
-		if !hasCode(diags, diagnostics.Warning) {
-			t.Fatalf("want SQLETCH306 warning, got %+v", diags)
-		}
-		if diagnostics.HasErrors(diags) {
-			t.Error("an absolute path must not fail the load")
 		}
 	})
 
@@ -483,6 +469,31 @@ func TestLoad_VerificationMaxShapes(t *testing.T) {
 	}
 }
 
+// static_expansion.max_shapes bounds the files and the table that one
+// listed query expands to; a negative one is no bound and is refused.
+func TestLoad_StaticExpansionMaxShapes(t *testing.T) {
+	for value, tc := range map[string]struct {
+		want    int
+		invalid bool
+	}{
+		"":   {want: 256},
+		"0":  {want: 256},
+		"1":  {want: 1},
+		"-1": {invalid: true},
+	} {
+		t.Run("max_shapes="+value, func(t *testing.T) {
+			cfg, diags := Load(write(t, t.TempDir(), "sqletch.yaml",
+				validYAML+"static_expansion:\n  queries: [Q]\n  max_shapes: "+value+"\n"))
+			if got := hasConfigCode(diags, diagnostics.CodeConfigInvalid); got != tc.invalid {
+				t.Fatalf("SQLETCH301 = %v, want %v: %+v", got, tc.invalid, diags)
+			}
+			if !tc.invalid && cfg.Expansion.MaxShapes != tc.want {
+				t.Errorf("max_shapes = %d, want %d", cfg.Expansion.MaxShapes, tc.want)
+			}
+		})
+	}
+}
+
 func hasConfigCode(diags []diagnostics.Diagnostic, code diagnostics.Code) bool {
 	for _, d := range diags {
 		if d.Code == code {
@@ -522,6 +533,27 @@ func TestNullOverridesFor(t *testing.T) {
 	}
 	if cfg.NullOverridesFor("None") != nil {
 		t.Error("no overrides must yield nil")
+	}
+}
+
+// Two overrides entries that force one column both ways are refused;
+// entries that agree, or that name different columns, still load.
+func TestLoad_ConflictingOverrides(t *testing.T) {
+	for _, tc := range []struct {
+		name, entries string
+		want          bool
+	}{
+		{"opposite", "  - {query: Q, column: c, nullable: true}\n  - {query: Q, column: c, nullable: false}\n", true},
+		{"agreeing", "  - {query: Q, column: c, nullable: true}\n  - {query: Q, column: c, nullable: true}\n", false},
+		{"other column", "  - {query: Q, column: c, nullable: true}\n  - {query: Q, column: d, nullable: false}\n", false},
+		{"other query", "  - {query: Q, column: c, nullable: true}\n  - {query: R, column: c, nullable: false}\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, diags := Load(write(t, t.TempDir(), "sqletch.yaml", validYAML+"overrides:\n"+tc.entries))
+			if got := hasCode(diags, diagnostics.CodeConfigInvalid); got != tc.want {
+				t.Errorf("SQLETCH301 = %v, want %v: %+v", got, tc.want, diags)
+			}
+		})
 	}
 }
 

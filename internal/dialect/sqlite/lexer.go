@@ -4,6 +4,8 @@
 package sqlite
 
 import (
+	"bytes"
+
 	"github.com/moznion/go-sqletch/internal/dialect"
 )
 
@@ -11,12 +13,15 @@ type Profile struct{}
 
 var (
 	_ dialect.LexerProfile           = Profile{}
+	_ dialect.AtVariables            = Profile{}
 	_ dialect.Placeholders           = Profile{}
 	_ dialect.InEmpty                = Profile{}
 	_ dialect.CaseInsensitiveIdents  = Profile{}
 	_ dialect.IdentFolds             = Profile{}
 	_ dialect.TrailingJoinQual       = Profile{}
+	_ dialect.FirstColumnMerges      = Profile{}
 	_ dialect.ReservedClauseKeywords = Profile{}
+	_ dialect.NullSums               = Profile{}
 )
 
 // ReservedClauseKeyword leaves out OFFSET, FETCH, FOR and WINDOW, which
@@ -54,11 +59,74 @@ func (Profile) FoldRelationMust(name string) string { return dialect.ASCIILower(
 // `a LEFT JOIN b JOIN c ON p` is `(a LEFT JOIN b) JOIN c ON p`.
 func (Profile) TrailingJoinQual() bool { return true }
 
+// BreaksToken is the end of tokenize.c's CC_DIGIT: a number directly in
+// front of an identifier character is an illegal token. `?` is not.
+func (Profile) BreaksToken(_, _ string, kind dialect.TokenKind, next string) bool {
+	return kind == dialect.KindNumber && isIdentCont(next[0])
+}
+
+// FirstColumnMerges reports that `a JOIN b JOIN c USING (k)` compares
+// a.k even when b has a k too.
+func (Profile) FirstColumnMerges() bool { return true }
+
+// RelationsVersion is the version of the relations record
+// (dialect.RelationsRecord). A catalog without it can lack the tables and
+// views whose name starts with "sqlite"; version 1 does not say which
+// relations a virtual table reads, version 2 not which constraints delete a
+// colliding row.
+func (Profile) RelationsVersion() int { return 3 }
+
+// ViewReadsVersion is the version of the rules of setViewReads
+// (dialect.ViewReadsRecord). 1 left out a virtual table that a view reads
+// in function form (`FROM docs('x')`); 2 records it.
+func (Profile) ViewReadsVersion() int { return 2 }
+
+// TableFunction lists the table-valued functions of the bundled engine
+// that read no relation (dialect.TableFunctions). Every other name in
+// function form can be a virtual table's.
+func (Profile) TableFunction(name string) bool {
+	switch dialect.ASCIILower(name) {
+	case "json_each", "json_tree", "jsonb_each", "jsonb_tree", "generate_series":
+		return true
+	}
+	return false
+}
+
+// NullSums reports that SQLite returns NULL for the sum of +Inf and -Inf. The
+// declared type of a column does not rule them out.
+func (Profile) NullSums() bool { return true }
+
 // InEmptySQL is the arity-0 @in emission (FALSE even for NULL
 // operands; SQLite allows a FROM-less SELECT with WHERE).
 func (Profile) InEmptySQL() string { return "IN (SELECT NULL WHERE 0)" }
 
-func isSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' }
+// isSpace is the engine's sqlite3Isspace.
+func isSpace(c byte) bool { return c == ' ' || (c >= '\t' && c <= '\r') }
+
+// byteOrderMark (U+FEFF) is white space where a token can start
+// (tokenize.c CC_BOM) and an identifier character inside one.
+const byteOrderMark = "\xEF\xBB\xBF"
+
+// spaceEnd returns the end of the white space that starts at pos, or pos.
+// A vertical tab continues a run of blanks but does not start one
+// (tokenize.c: CC_ILLEGAL, accepted by CC_SPACE's sqlite3Isspace loop).
+func spaceEnd(src []byte, pos int) int {
+	blank := false // the previous byte is one of isSpace
+	for pos < len(src) {
+		switch {
+		case isSpace(src[pos]) && (blank || src[pos] != '\v'):
+			blank = true
+			pos++
+		case bytes.HasPrefix(src[pos:], []byte(byteOrderMark)):
+			blank = false
+			pos += len(byteOrderMark)
+		default:
+			return pos
+		}
+	}
+	return pos
+}
+
 func isDigit(c byte) bool { return c >= '0' && c <= '9' }
 func isHexDigit(c byte) bool {
 	return isDigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
@@ -71,6 +139,10 @@ func isIdentStart(c byte) bool {
 // and `$` (tokenize.c; the engine runs `SELECT a$b FROM t`). A leading
 // `$` is not an identifier start: it opens an engine variable.
 func isIdentCont(c byte) bool { return isIdentStart(c) || isDigit(c) || c == '$' }
+
+// AtVariableByte reports the characters of an @name bind variable. A
+// template cannot use one: NextToken returns the token the scanner refuses.
+func (Profile) AtVariableByte(c byte) bool { return isIdentCont(c) }
 
 // SQLite operator characters, minus paren/comma handled separately.
 // '@' is included for a bare one: template constructs are matched by
@@ -94,12 +166,8 @@ func (Profile) NextToken(src []byte, pos int) (dialect.Token, error) {
 	}
 
 	switch {
-	case isSpace(c):
-		i := pos
-		for i < len(src) && isSpace(src[i]) {
-			i++
-		}
-		return mk(dialect.KindWhitespace, i)
+	case spaceEnd(src, pos) > pos:
+		return mk(dialect.KindWhitespace, spaceEnd(src, pos))
 
 	// SQLite line comments need no whitespace after the dashes, and end
 	// ONLY at '\n' — SQLite's tokenizer (`c!='\n'`) and rqlite's scanner
@@ -231,10 +299,13 @@ func (Profile) NextToken(src []byte, pos int) (dialect.Token, error) {
 	}
 }
 
-// opEnd returns the end of the operator run starting at pos.
+// opEnd returns the end of the operator run starting at pos. A `@`
+// behind another operator character is not part of the run: no SQLite
+// operator holds one, and it can open a variable (`=@x`) or a template
+// construct.
 func opEnd(src []byte, pos int) int {
 	i := pos
-	for i < len(src) && isOpChar(src[i]) {
+	for i < len(src) && isOpChar(src[i]) && (i == pos || src[i] != '@') {
 		// operators never absorb a comment start
 		if i+1 < len(src) && ((src[i] == '-' && src[i+1] == '-') || (src[i] == '/' && src[i+1] == '*')) {
 			break
@@ -272,7 +343,7 @@ func variableEnd(src []byte, pos int) (end int, ok bool) {
 			continue
 		case c == '(' && n > 0:
 			j := i + 1
-			for j < len(src) && src[j] != ')' && src[j] != 0 && !isEngineSpace(src[j]) {
+			for j < len(src) && src[j] != ')' && src[j] != 0 && !isSpace(src[j]) {
 				j++
 			}
 			if j < len(src) && src[j] == ')' {
@@ -282,11 +353,6 @@ func variableEnd(src []byte, pos int) (end int, ok bool) {
 		break
 	}
 	return i, n > 0
-}
-
-// isEngineSpace is sqlite3Isspace.
-func isEngineSpace(c byte) bool {
-	return c == ' ' || (c >= '\t' && c <= '\r')
 }
 
 // lexNumber returns the end of the numeric literal starting at pos,
@@ -355,4 +421,12 @@ func lexQuoted(src []byte, i int, q byte) (int, error) {
 		i++
 	}
 	return 0, &dialect.LexError{Pos: start - 1, Msg: "unterminated quoted token"}
+}
+
+// NameResolution implements dialect.NameResolution.
+func (Profile) NameResolution() dialect.Resolution {
+	return dialect.Resolution{
+		QualifierFallsThrough: true,
+		ImplicitColumns:       []string{"rowid", "oid", "_rowid_"},
+	}
 }

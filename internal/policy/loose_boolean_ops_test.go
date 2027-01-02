@@ -184,3 +184,54 @@ func TestWeave_PipesConcat_NotORClass(t *testing.T) {
 		}
 	}
 }
+
+// An assignment to a user variable takes everything behind it as its
+// value, ANDs included: `NOT @v := 0 AND tenant` is true for every row.
+// The readers split at that AND, so a hand-written conjunct was credited
+// and one appended to an ON was swallowed.
+func TestWeave_MySQL_Assignment_IsLooserThanAnd(t *testing.T) {
+	p, fe := mysql.Profile{}, mysql.Frontend{}
+	const tenant = "(o.tenant_id = ?)"
+	cases := []struct {
+		sql, want string
+		scoped    bool // the statement as written carries the conjunct
+	}{
+		{"SELECT o.id FROM orders o WHERE NOT @v := 0 AND o.tenant_id = :tenant_id", "SELECT o.id FROM orders o WHERE " + tenant + " AND (NOT @v := 0 AND o.tenant_id = ?)", false},
+		{"SELECT o.id FROM orders o WHERE NOT @v:=0 AND o.tenant_id = :tenant_id LIMIT 5", "SELECT o.id FROM orders o WHERE " + tenant + " AND (NOT @v:=0 AND o.tenant_id = ?) LIMIT 5", false},
+		{"SELECT o.id FROM orders o WHERE 0 = @v := 0 AND o.tenant_id = :tenant_id", "SELECT o.id FROM orders o WHERE " + tenant + " AND (0 = @v := 0 AND o.tenant_id = ?)", false},
+		{"SELECT o.id FROM acc a LEFT JOIN orders o ON o.aid = a.id AND NOT @v := 0", "SELECT o.id FROM acc a LEFT JOIN orders o ON (o.aid = a.id AND NOT @v := 0) AND " + tenant, false},
+		{"SELECT o.id FROM acc a LEFT JOIN orders o ON NOT @v := 0 AND o.tenant_id = :tenant_id WHERE a.ok", "SELECT o.id FROM acc a LEFT JOIN orders o ON (NOT @v := 0 AND o.tenant_id = ?) AND " + tenant + " WHERE a.ok", false},
+		{"DELETE FROM orders o WHERE NOT @v := 0 AND o.tenant_id = :tenant_id", "DELETE FROM orders o WHERE " + tenant + " AND (NOT @v := 0 AND o.tenant_id = ?)", false},
+		// Closed in parentheses or a CASE, it takes nothing from outside.
+		{"SELECT o.id FROM orders o WHERE NOT (@v := 0) AND o.tenant_id = :tenant_id", "SELECT o.id FROM orders o WHERE NOT (@v := 0) AND o.tenant_id = ?", true},
+		{"SELECT o.id FROM orders o WHERE CASE WHEN o.a THEN @v := 0 ELSE 1 END AND o.tenant_id = :tenant_id", "SELECT o.id FROM orders o WHERE CASE WHEN o.a THEN @v := 0 ELSE 1 END AND o.tenant_id = ?", true},
+	}
+	for _, tc := range cases {
+		src := "-- name: Q :many\n" + tc.sql + "\n"
+		f, diags := template.NewScanner(p).ScanFile("t.sql", []byte(src))
+		if diagnostics.HasErrors(diags) {
+			t.Fatalf("scan %q: %+v", tc.sql, diags)
+		}
+		enforce := func(q *template.QueryTemplate) []diagnostics.Diagnostic {
+			r, err := ast.Render(p, q, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tree, err := fe.Parse(r.SQL)
+			if err != nil {
+				t.Fatalf("parse %q: %v", r.SQL, err)
+			}
+			return Enforce(p, fe, []Policy{tenantPolicy()}, q, tree, r)
+		}
+		ds := enforce(f.Queries[0])
+		if scoped := len(ds) == 0; scoped != tc.scoped || !scoped && ds[0].Code != diagnostics.CodePolicyUnscoped {
+			t.Errorf("%s: as written: scoped=%v, want %v (%+v)", tc.sql, scoped, tc.scoped, ds)
+		}
+		if got := weaveRender(t, p, fe, src, tenantPolicy()); got != tc.want {
+			t.Errorf("woven\n got: %s\nwant: %s", got, tc.want)
+		}
+		if ds := enforce(Weave(p, fe, []Policy{tenantPolicy()}, f.Queries[0]).Query); len(ds) != 0 {
+			t.Errorf("%s: enforcement rejects the woven output: %+v", tc.sql, ds)
+		}
+	}
+}

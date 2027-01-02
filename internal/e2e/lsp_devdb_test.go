@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -114,7 +115,11 @@ cache:
 	if err != nil {
 		t.Fatalf("cold run: %v", err)
 	}
-	want := codesOf(res.Diags)
+	// The warning about the DSN's account comes from connecting, which the
+	// LSP never does.
+	want := codesOf(slices.DeleteFunc(slices.Clone(res.Diags), func(d diagnostics.Diagnostic) bool {
+		return d.Code == diagnostics.CodeDestructiveReset && d.Severity == diagnostics.Warning
+	}))
 	if !contains(want, string(diagnostics.CodeScopeViolation)) {
 		t.Fatalf("fixture must produce %s; got %v", diagnostics.CodeScopeViolation, want)
 	}
