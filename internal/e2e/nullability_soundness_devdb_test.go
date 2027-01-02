@@ -1660,6 +1660,23 @@ SELECT o.id FROM orgs AS o RIGHT JOIN (SELECT m.id FROM members AS m) AS d USING
 		note: "the merged id is the one of the right side",
 		null: "id",
 	},
+	{
+		name: "star_over_a_right_join_the_parser_turns_around",
+		src: `-- name: StarSwapped :many
+SELECT * FROM badges AS b CROSS JOIN (orgs AS o RIGHT JOIN (SELECT DISTINCT m.org_id AS id, m.email FROM members AS m) AS d ON o.id = d.id + 99) LEFT JOIN teams AS t ON t.org_id = 99;
+`,
+		note: "the server lists o before d, the parse tree d before o; d.id is org_id, reported as members.id",
+		null: "id",
+	},
+	{
+		name: "star_over_a_parenthesized_left_join",
+		src: `-- name: StarWritten :many
+SELECT * FROM badges AS b CROSS JOIN ((SELECT DISTINCT m.id, m.org_id FROM members AS m) AS d LEFT JOIN orgs AS o ON o.id = 99) LEFT JOIN teams AS t ON t.org_id = 99;
+`,
+		note:    "positive: the parser keeps the operands of a left join",
+		null:    "name",
+		notNull: "badge",
+	},
 }
 
 func TestMySQLNullabilitySoundnessAdversarial(t *testing.T) {
@@ -1876,6 +1893,7 @@ CREATE TABLE w (x INT, v INT);
 		{"a JOIN b USING (k) LEFT JOIN c USING (r)", "r k p q m s m t k"},
 		{"a JOIN b USING (k) JOIN e ON 1 = 1 JOIN c USING (k)", "k p q m r s m e t r"},
 		{"h JOIN w USING (v)", "v i z x"},
+		{"e CROSS JOIN (a RIGHT JOIN b ON 1 = 1) LEFT JOIN w ON 1 = 1", "e p k q m r k s m x v"},
 		// Not counted: the right side first, moved relations, and a natural
 		// join that does not merge an INVISIBLE column.
 		{"a RIGHT JOIN b USING (k)", "k r s m p q m"},

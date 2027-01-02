@@ -38,7 +38,118 @@ func (Frontend) Parse(sql string) (dialect.Tree, error) {
 	if err != nil {
 		return nil, toParseError(sql, err)
 	}
-	return &tree{sql: sql, stmts: stmts}, nil
+	return &tree{sql: sql, stmts: stmts, writtenOrder: joinsInWrittenOrder(sql, stmts)}, nil
+}
+
+// joinsInWrittenOrder reports whether every join's operands certainly stand in
+// the order of the text. The parser turns a parenthesized `b RIGHT JOIN c` at
+// the start of a longer join, as in `a CROSS JOIN (b RIGHT JOIN c ON …) LEFT
+// JOIN d ON …`, into `c LEFT JOIN b` (ast.NewCrossJoin), and nothing in the
+// tree tells. The tree then has fewer right joins than the text has the word.
+func joinsInWrittenOrder(sql string, stmts []ast.StmtNode) bool {
+	words, ok := rightJoinWords(sql)
+	if !ok {
+		return false
+	}
+	v := rightJoins{}
+	if len(words) > 0 {
+		for _, s := range stmts {
+			s.Accept(v)
+		}
+	}
+	return len(v) >= len(words)
+}
+
+// rightJoinWords returns the offsets of the word RIGHT where JOIN or OUTER JOIN
+// follows it: RIGHT(s, n) is a function and @right a variable. ok is false when
+// the text does not lex.
+func rightJoinWords(sql string) (words []int, ok bool) {
+	prof, src := Profile{}, []byte(sql)
+	right := -1    // where the word RIGHT starts that JOIN would complete
+	outer := false // OUTER stands after it
+	dot := false   // the token before is a dot: a name follows
+	for pos := 0; ; {
+		tok, err := prof.NextToken(src, pos)
+		if err != nil {
+			return nil, false
+		}
+		pos = tok.End
+		word := ""
+		switch tok.Kind {
+		case dialect.KindWhitespace, dialect.KindLineComment, dialect.KindBlockComment:
+			continue
+		case dialect.KindEOF:
+			return words, true
+		case dialect.KindIdent:
+			if !dot {
+				word = dialect.ASCIIUpper(tok.Text)
+			}
+		}
+		switch {
+		case word == "RIGHT":
+			right, outer = tok.Start, false
+		case word == "OUTER" && right >= 0 && !outer:
+			outer = true
+		default:
+			if word == "JOIN" && right >= 0 {
+				words = append(words, right)
+			}
+			right = -1
+		}
+		dot = tok.Text == "."
+	}
+}
+
+// writtenJoins returns the FROM clause of the SELECT statement sql with its
+// relations in the order of the text. It parses the text with every right join
+// written as a left one, whose operands the parser leaves in place, so the
+// result tells the order and nothing about null extension.
+func writtenJoins(sql string) (*ast.TableRefsClause, bool) {
+	words, ok := rightJoinWords(sql)
+	if !ok {
+		return nil, false
+	}
+	text := []byte(sql)
+	for _, at := range words {
+		copy(text[at:], "LEFT ") // as long as RIGHT: every offset stays
+	}
+	stmts, err := parseSQL(string(text))
+	if err != nil || len(stmts) != 1 {
+		return nil, false
+	}
+	s, ok := stmts[0].(*ast.SelectStmt)
+	if !ok || s.From == nil {
+		return nil, false
+	}
+	return s.From, true
+}
+
+// rightJoins collects the right joins of a tree, each once however often a
+// visit reaches it.
+type rightJoins map[*ast.Join]bool
+
+func (v rightJoins) Enter(n ast.Node) (ast.Node, bool) {
+	if j, ok := n.(*ast.Join); ok && j.Tp == ast.RightJoin {
+		v[j] = true
+	}
+	return n, false
+}
+
+func (v rightJoins) Leave(n ast.Node) (ast.Node, bool) { return n, true }
+
+// hasParenthesizedLeftJoin reports whether a FROM clause has a join that the
+// parser may have made from a right join (joinsInWrittenOrder).
+func hasParenthesizedLeftJoin(node ast.ResultSetNode) bool {
+	switch v := node.(type) {
+	case *ast.Join:
+		return v.ExplicitParens && v.Tp == ast.LeftJoin ||
+			hasParenthesizedLeftJoin(v.Left) || hasParenthesizedLeftJoin(v.Right)
+	case *ast.TableSource:
+		if j, ok := v.Source.(*ast.Join); ok {
+			return hasParenthesizedLeftJoin(j)
+		}
+	}
+	return false
 }
 
 // parseSQL wraps parser.ParseSQL with a panic guard. The test_driver
@@ -250,6 +361,9 @@ func hasLock(sel *ast.SelectStmt) bool {
 type tree struct {
 	sql   string
 	stmts []ast.StmtNode
+	// writtenOrder is joinsInWrittenOrder of the whole statement; false in a
+	// facade that does not know it.
+	writtenOrder bool
 }
 
 func (t *tree) StmtCount() int { return len(t.stmts) }
@@ -588,7 +702,9 @@ func (t *tree) SetOpBranches() []dialect.Tree {
 		rels := make([]dialect.RelRef, len(per[i]))
 		copy(rels, flat[k:k+len(per[i])])
 		k += len(per[i])
-		out[i] = &branchTree{tree: subTree(l), rels: rels}
+		branch := subTree(l)
+		t.pass(branch)
+		out[i] = &branchTree{tree: branch, rels: rels}
 	}
 	return out
 }
@@ -634,7 +750,17 @@ func (t *tree) DerivedRels() []dialect.SubRel {
 			collectDerived(s.TableRefs.TableRefs, false, &out)
 		}
 	}
+	for _, d := range out {
+		t.pass(d.Tree)
+	}
 	return out
+}
+
+// pass gives a sub-facade of t what t knows of the statement's text.
+func (t *tree) pass(sub dialect.Tree) {
+	if s, ok := sub.(*tree); ok {
+		s.writtenOrder = t.writtenOrder
+	}
 }
 
 func collectDerived(node ast.ResultSetNode, nullable bool, out *[]dialect.SubRel) {
@@ -722,12 +848,13 @@ func (t *tree) MergingJoins() []dialect.MergingJoin {
 
 // StarMerges reports how the FROM joins merge a star's columns. MySQL puts
 // the right side of a merging RIGHT JOIN first and moves the relations of
-// any RIGHT JOIN below a merging one, so ok is false when both are present.
+// any RIGHT JOIN below a merging one, so ok is false when both are present,
+// and when the parser may have exchanged the operands of a right join.
 // It is false for a NATURAL join too: which columns that merges depends on
 // INVISIBLE ones, which the catalog does not tell apart.
 func (t *tree) StarMerges() (using [][]string, ok bool) {
 	s := t.sel()
-	if s == nil || s.From == nil {
+	if s == nil || s.From == nil || !t.writtenOrder && hasParenthesizedLeftJoin(s.From.TableRefs) {
 		return nil, false
 	}
 	var merges, natural, reorders bool
@@ -790,6 +917,7 @@ func (t *tree) CTEs() []dialect.CTEDef {
 		if c.Query != nil {
 			if body, ok := c.Query.Query.(ast.StmtNode); ok {
 				def.Tree = subTree(body)
+				t.pass(def.Tree)
 			}
 		}
 		out = append(out, def)

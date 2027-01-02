@@ -127,7 +127,11 @@ non-null only when the parse tree **confirms** the report
   (`dialect.StarMerger`). The order is not modelled for a `NATURAL` join
   (whether it merges an `INVISIBLE` column is unknown), for a `USING` join
   combined with any `RIGHT JOIN` (MySQL moves the right side first), or for
-  a `USING` join beside a parenthesized join on the right. For these, and for
+  a `USING` join beside a parenthesized join on the right. Nor is it known
+  where the parser exchanged the operands of a parenthesized `RIGHT JOIN`, as
+  in `a CROSS JOIN (b RIGHT JOIN c ON …) LEFT JOIN d ON …`: the tree then has
+  fewer right joins than the text (`joinsInWrittenOrder`), while the server
+  keeps the written order. For these, and for
   a relation whose columns are unknown, a column list has no sources, and
   every relation that has a statement column's name must confirm the report.
 

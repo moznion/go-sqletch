@@ -24,6 +24,9 @@ CREATE TABLE orgs (
 CREATE TABLE dupes (
     email VARCHAR(255) NOT NULL
 );
+CREATE TABLE zones (
+    ` + "`right`" + ` BIGINT NOT NULL
+);
 CREATE TABLE wirey (
     y  YEAR,
     b  BIT(5),
@@ -199,6 +202,35 @@ func TestNativeDescribeSubsetRefusals(t *testing.T) {
 				t.Errorf("refusal %q/%q should mention %q", ne.Construct, ne.Hint, tt.want)
 			}
 		})
+	}
+}
+
+// The parser exchanges the operands of a parenthesized RIGHT JOIN that starts
+// the right side of a longer join. A star lists the columns in the written
+// order all the same, as the server does (TestNativeDifferential).
+func TestNativeDescribeStarOverTurnedRightJoin(t *testing.T) {
+	for _, tc := range []struct{ from, want string }{
+		{"wirey CROSS JOIN (orgs RIGHT JOIN dupes ON 1 = 1) LEFT JOIN orgs AS o ON 1 = 1", "y b tt mb id name email id name"},
+		{"dupes AS d CROSS JOIN ((orgs right/**/JOIN dupes ON 1 = 1)) LEFT JOIN orgs AS o ON 1 = 1", "email id name email id name"},
+		{"dupes AS d CROSS JOIN (orgs RIGHT OUTER JOIN dupes ON 1 = 1) RIGHT JOIN zones AS o ON 1 = 1", "email id name email right"},
+		// RIGHT as a function and as a column is no join.
+		{"dupes AS d CROSS JOIN (orgs RIGHT JOIN dupes ON RIGHT('ab', 1) = 'b') LEFT JOIN zones ON zones.right = 1", "email id name email right"},
+		{"dupes AS d CROSS JOIN (orgs LEFT JOIN dupes ON RIGHT('ab', 1) = 'b') LEFT JOIN orgs AS o ON 1 = 1", "email id name email id name"},
+		{"dupes AS d CROSS JOIN (orgs RIGHT JOIN dupes ON 1 = 1)", "email id name email"},
+		{"(orgs RIGHT JOIN dupes ON 1 = 1) LEFT JOIN orgs AS o ON 1 = 1", "id name email id name"},
+	} {
+		desc, err := describe(t, "SELECT * FROM "+tc.from)
+		if err != nil {
+			t.Errorf("%s: %v", tc.from, err)
+			continue
+		}
+		var got []string
+		for _, c := range desc.Columns {
+			got = append(got, c.Name)
+		}
+		if g := strings.Join(got, " "); g != tc.want {
+			t.Errorf("%s: columns %q, want %q", tc.from, g, tc.want)
+		}
 	}
 }
 
