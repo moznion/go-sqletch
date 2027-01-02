@@ -1097,6 +1097,18 @@ var shapeCases = []shapeCase{
 		src: "WITH q AS (SELECT 1 AS tenant_id) SELECT d.id FROM sh_plain AS d\n@if-present(org)\nJOIN q ON d.id = :org\n@endif\nWHERE tenant_id = 1",
 	},
 	{
+		name: "an output alias in a named window", dialects: []string{"sqlite"}, code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = :org\n@endif\nWHERE EXISTS (SELECT t.id AS tenant_id, row_number() OVER w FROM sh_tags AS t WINDOW w AS (ORDER BY tenant_id))",
+	},
+	{
+		name: "a name behind parentheses with an alias", dialects: []string{"sqlite"}, code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = :org\n@endif\nWHERE EXISTS (SELECT 1 FROM (sh_tags) AS t WHERE tenant_id = 1)",
+	},
+	{
+		name: "parentheses with the alias of the optional join lack the column", dialects: []string{"sqlite"}, code: diagnostics.CodeScopeViolation,
+		src: "SELECT d.id FROM sh_docs AS d\n@if-present(org)\nJOIN sh_orgs AS o ON o.oid = :org\n@endif\nWHERE EXISTS (SELECT 1 FROM (sh_tags) AS o WHERE o.tenant_id = 1)",
+	},
+	{
 		name: "a generated column behind a same-named relation of a subquery", dialects: []string{"sqlite"}, code: diagnostics.CodeScopeViolation,
 		src: "SELECT d.id FROM sh_docs AS d\n@if-present(id)\nJOIN sh_gen AS g ON g.gid = :id\n@endif\nWHERE EXISTS (SELECT 1 FROM sh_tags AS g WHERE g.zone = 1)",
 	},

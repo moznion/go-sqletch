@@ -1232,6 +1232,7 @@ func (w *refWalker) walkSelect(s *rsql.SelectStatement, inSub bool, enclosing []
 	}
 	w.walkExpr(s.LimitExpr, inSub, scope)
 	w.walkExpr(s.OffsetExpr, inSub, scope)
+	w.outputs = outputs // a named window reads no output alias of its select
 	for _, win := range s.Windows {
 		if win != nil {
 			w.walkWindowDef(win.Definition, inSub, scope)
@@ -1448,9 +1449,13 @@ func sourceItems(src rsql.Source, out *[]dialect.ScopeItem) {
 			opaque(nil, v.Alias)
 			return
 		}
+		first := len(*out)
 		sourceItems(v.X, out) // parenthesized join
-		if v.Alias != nil {
-			opaque(nil, v.Alias)
+		if v.Alias != nil {   // names every relation inside too
+			for _, it := range (*out)[first:] {
+				it.Name, it.Aliased = v.Alias.Name, true
+				*out = append(*out, it)
+			}
 		}
 	case *rsql.QualifiedTableFunctionName:
 		// A TVF introduces an effective FROM name (alias else function

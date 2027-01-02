@@ -413,7 +413,8 @@ WHERE EXISTS (SELECT 1 FROM tags AS t WHERE t.label = tenant_id);  -- only orgs 
 An item can define a name when its table has the column in the catalog or
 implicitly, or when its columns are not known: a derived table, a CTE, a
 table function, a table that the catalog does not hold, a column alias
-list. The facades **over-collect** here: an unqualified table name that is
+list. The alias of SQLite parentheses (`(tags JOIN blocks) AS o`) has the
+columns of the tables inside. The facades **over-collect** here: an unqualified table name that is
 also a CTE's anywhere in the statement counts as one, and the ORDER BY of
 a set operation sees one item that can have any name.
 
@@ -421,7 +422,7 @@ a set operation sees one item that can have any name.
 |---|---|
 | PostgreSQL | an ORDER BY, GROUP BY or DISTINCT ON item that is the name and nothing else; GROUP BY also takes items out of grouping sets and of rows without ROW |
 | MySQL | GROUP BY, HAVING, ORDER BY |
-| SQLite | ON and every clause behind the FROM clause |
+| SQLite | ON and every clause behind the FROM clause, except a named `WINDOW` |
 
 PostgreSQL names an output column without an alias after its function,
 column or type. The facade reports these names too, and one item that can
@@ -439,7 +440,13 @@ Known limits: a name stays unreported beside a subquery item whose columns
 are not known, and beside one whose unqualified name also means a table of
 another schema that has the column. A SQLite generated column of a subquery's table is not in
 the catalog, so its bare name is reported when an uncovered optional join
-has a column of that name; qualify it.
+has a column of that name; qualify it. A SQLite table declared `WITHOUT
+ROWID`, and a view, count as having `rowid`, `oid` and `_rowid_`, because
+the catalog does not say that they lack them: such a name in a subquery,
+bare or qualified, can read the optional join and stays unreported. When
+another table of the statement has the name too, every shape prepares and
+the shapes read different values, so `check --exhaustive` does not show it
+either.
 
 ## 7. R2 — star expansion & shape constancy (catalog-dependent)
 
