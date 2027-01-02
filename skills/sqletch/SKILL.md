@@ -363,6 +363,8 @@ filtered, err := q.FilterUsers(ctx,
   - `max(x)` and other aggregates over a table whose name exists in two
     schemas, unless `x` is `NOT NULL` in both (PostgreSQL): write
     `public.users`
+  - `sum(x)` or `avg(x)` (SQLite): NULL when a group holds both `+Inf` and
+    `-Inf`. Use `coalesce(sum(x), 0)`
   - a column renamed inside a derived table or CTE (MySQL), or by an alias
     list such as `members AS m(k, org)` (PostgreSQL): rename it in the
     outermost select list instead

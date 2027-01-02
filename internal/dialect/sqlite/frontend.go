@@ -1671,6 +1671,9 @@ func (t *tree) TargetItems() []dialect.TargetItem {
 	if sel == nil {
 		return nil
 	}
+	if len(sel.ValueLists) > 0 {
+		return t.valuesItems(sel.ValueLists)
+	}
 	var out []dialect.TargetItem
 	for _, rc := range sel.Columns {
 		item := dialect.TargetItem{}
@@ -1715,6 +1718,44 @@ func (t *tree) TargetItems() []dialect.TargetItem {
 	}
 	for i := range out {
 		out[i].Loc = t.b(out[i].Loc)
+	}
+	return out
+}
+
+// ReturningItems implements dialect.ReturningRows: SQLite attributes a
+// RETURNING item through a scalar subquery as it does a select item.
+func (t *tree) ReturningItems() []dialect.ReturningItem {
+	var rc *rsql.ReturningClause
+	switch s := t.first().(type) {
+	case *rsql.InsertStatement:
+		rc = s.ReturningClause
+	case *rsql.UpdateStatement:
+		rc = s.ReturningClause
+	case *rsql.DeleteStatement:
+		rc = s.ReturningClause
+	}
+	if rc == nil {
+		return nil
+	}
+	out := make([]dialect.ReturningItem, len(rc.Columns))
+	for i, c := range rc.Columns {
+		out[i] = dialect.ReturningItem{Star: c.Star.IsValid(), Sublink: isScalarSubquery(c.Expr)}
+	}
+	return out
+}
+
+// valuesItems returns one item per column of a VALUES body. A column is a
+// scalar subquery when it is one in any row: SQLite attributes it through the
+// subquery of some row, and the value of any row can be NULL.
+func (t *tree) valuesItems(rows []*rsql.ExprList) []dialect.TargetItem {
+	out := make([]dialect.TargetItem, len(rows[0].Exprs))
+	for i, e := range rows[0].Exprs {
+		out[i].Loc = t.b(exprPos(e))
+	}
+	for _, row := range rows {
+		for i, e := range row.Exprs[:min(len(row.Exprs), len(out))] {
+			out[i].Sublink = out[i].Sublink || isScalarSubquery(e)
+		}
 	}
 	return out
 }

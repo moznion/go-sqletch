@@ -43,6 +43,7 @@ var funcWhitelist = map[string]bool{
 // row; with grouping sets the () set aggregates a possibly-empty
 // input. FILTER clauses empty a group's aggregated input and OVER
 // changes the semantics entirely — TargetItem.AggArg is nil for both.
+// sum and avg are not strict where dialect.SumsCanBeNull.
 var strictAggs = map[string]bool{
 	"sum": true,
 	"min": true,
@@ -232,15 +233,12 @@ func analyzeShape(profile dialect.LexerProfile, maxTree dialect.Tree, maxR ast.R
 	// equal lengths.
 	targets := maxTree.TargetItems()
 	aligned := len(targets) == len(desc.Columns)
-	hasSublinkTarget := false
 	for _, ti := range targets {
 		if ti.Star {
 			aligned = false
 		}
-		if ti.Sublink {
-			hasSublinkTarget = true
-		}
 	}
+	sublink := sublinkColumns(maxTree, targets, len(desc.Columns))
 
 	// Strict aggregates narrow only when every output row's group is
 	// non-empty: a statement-level GROUP BY in every shape, with no
@@ -284,9 +282,7 @@ func analyzeShape(profile dialect.LexerProfile, maxTree dialect.Tree, maxR ast.R
 		// which desc column it is, so no through-attributed column may be
 		// narrowed (audit-21; a star + a sublink over a BLOB otherwise
 		// narrows the sublink column that returns NULL on zero matches).
-		suppressSrc := (aligned && targets[i].Sublink) ||
-			(!aligned && hasSublinkTarget)
-		if col.SrcRel != 0 && cat != nil && !suppressSrc {
+		if col.SrcRel != 0 && cat != nil && !sublink(i) {
 			out[i] = srcVerdict(col, cat, trustSrc, untrusted, present, filtered)
 			if !out[i].Nullable && confirmed != nil && !confirmed[i] {
 				t := cat.LookupOID(col.SrcRel)
@@ -326,6 +322,10 @@ func analyzeShape(profile dialect.LexerProfile, maxTree dialect.Tree, maxR ast.R
 				out[i] = Verdict{Nullable: false,
 					Reason: "total expression (literal/EXISTS/null test/total coalesce)"}
 				continue
+			case (ti.FuncName == "sum" || ti.FuncName == "avg") && dialect.SumsCanBeNull(profile):
+				out[i] = Verdict{Nullable: true,
+					Reason: ti.FuncName + "() is NULL when its input holds both +Inf and -Inf, which the declared type of a column does not rule out"}
+				continue
 			case groupedAggs && strictAggs[ti.FuncName] && ti.AggArg != nil:
 				if inst, cols, ok := res.resolve(ti.AggArg); ok && !inst.NullableSide &&
 					!slices.ContainsFunc(cols, func(c tableColumn) bool {
@@ -342,6 +342,29 @@ func analyzeShape(profile dialect.LexerProfile, maxTree dialect.Tree, maxR ast.R
 			Reason: "expression column without a totality proof"}
 	}
 	return out
+}
+
+// sublinkColumns returns, for a statement of n described columns, which of
+// them can be a scalar subquery of its select list (targets) or its RETURNING
+// list: every one when there is such an item and a star hides its position.
+func sublinkColumns(t dialect.Tree, targets []dialect.TargetItem, n int) func(i int) bool {
+	var items []bool
+	star := false
+	for _, ti := range targets {
+		items = append(items, ti.Sublink)
+		star = star || ti.Star
+	}
+	if r, ok := t.(dialect.ReturningRows); ok && len(targets) == 0 {
+		for _, item := range r.ReturningItems() {
+			items = append(items, item.Sublink)
+			star = star || item.Star
+		}
+	}
+	if star || len(items) != n {
+		hidden := slices.Contains(items, true)
+		return func(int) bool { return hidden }
+	}
+	return func(i int) bool { return items[i] }
 }
 
 const absentRowReason = "RETURNING reads the row before an INSERT or the row after a DELETE, which is all NULL"

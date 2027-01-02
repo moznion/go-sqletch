@@ -163,11 +163,12 @@ type StrayAggregator interface {
 	HasStrayAggregate() bool
 }
 
-// ReturningRows is an optional Tree capability, for an engine whose RETURNING
-// list can read the row before and the row after the change (PostgreSQL 18
-// `old` and `new`). The row a statement does not have is all NULL, and the
-// engine reports its columns with the target table as their source like any
-// other column (design 05 §3b). A Tree without it has no such references.
+// ReturningRows is an optional Tree capability, for an engine that names a
+// base column as the source of a RETURNING item which can be NULL whatever
+// that column declares: PostgreSQL 18 for the row before or after the change
+// (`old` and `new`; the row a statement does not have is all NULL, design 05
+// §3b), SQLite for a scalar subquery (design 05 §2b). A Tree without it has no
+// such items.
 type ReturningRows interface {
 	// ReturningItems returns one entry per item of the statement's own
 	// RETURNING list, in order; nil without one.
@@ -184,8 +185,12 @@ type ReturningItem struct {
 	Loc          int
 	// Old and New report that the item reads the row before or after the
 	// change, anywhere in its expression. A qualifier that names a relation
-	// of the statement is that relation and is not reported.
+	// of the statement is that relation and is not reported. Only the
+	// PostgreSQL facade sets them.
 	Old, New bool
+	// Sublink: the item is a scalar subquery, as TargetItem.Sublink. Only the
+	// SQLite facade sets it.
+	Sublink bool
 }
 
 // UnsettledQualifiers is an optional Tree capability: the qualifiers whose
@@ -433,7 +438,8 @@ type TargetItem struct {
 	// PostgreSQL/MySQL report no base-table provenance for it (SrcRel=0),
 	// but SQLite's sqlite3_column_origin_name resolves THROUGH the sublink
 	// to the base column, so the analyzer must not trust that provenance
-	// for a Sublink item (audit-19).
+	// for a Sublink item (audit-19). ReturningItem.Sublink is the same for a
+	// RETURNING list, which TargetItems does not report.
 	Sublink bool
 	// Loc of a qualified star is that of its ColRef.
 	Loc int

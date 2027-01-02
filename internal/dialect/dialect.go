@@ -452,6 +452,20 @@ func ColumnListIsPartial(profile LexerProfile) bool {
 	return ok && p.PartialColumnLists()
 }
 
+// NullSums is implemented by lexer profiles whose engine can return NULL for
+// sum and avg over values that are all non-NULL. SQLite does: the sum of +Inf
+// and -Inf is NaN, which it returns as NULL. PostgreSQL returns NaN and MySQL
+// stores no infinity, so they leave it unimplemented.
+type NullSums interface {
+	NullSums() bool
+}
+
+// SumsCanBeNull reports whether profile's engine has such sums.
+func SumsCanBeNull(profile LexerProfile) bool {
+	p, ok := profile.(NullSums)
+	return ok && p.NullSums()
+}
+
 // RowReferences is implemented by lexer profiles whose engine reads an
 // unqualified name that is no column as the row of the FROM item of that
 // name (PostgreSQL: `WHERE o IS NOT NULL`, `count(o)`, `to_jsonb(o)`,

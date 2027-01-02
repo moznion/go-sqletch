@@ -242,10 +242,13 @@ distrusting the whole statement. Mechanics:
   RECURSIVE definition marks every table its body mentions
   (schema-aware, via `DeepTables`) as poisoned; a poisoned OID never
   narrows, even when another path exposes it cleanly. On SQLite a body
-  that projects a scalar subquery is hazardous too: the engine attributes
-  the column through the subquery, which yields NULL when no row matches.
-  So is a body that selects columns beside an aggregate without GROUP BY
-  (§2c).
+  that projects a scalar subquery, in its select list or in a row of
+  `VALUES`, is hazardous too: the engine attributes the column through the
+  subquery, which yields NULL when no row matches. So is a body that selects
+  columns beside an aggregate without GROUP BY (§2c).
+- In the statement's own select list or RETURNING list, a scalar subquery on
+  SQLite is nullable for the same reason; beside a star its position is
+  unknown, and no column narrows from its source (`sublinkColumns`).
 - A LATERAL body can return a column of an OUTER relation, and PostgreSQL
   attributes it to that relation's table, which the body does not mention.
   If such a body is null-extended or hazardous, the tables behind the outer
@@ -682,6 +685,12 @@ escape hatches pinned by the adversarial suite:
    relation's NOT NULL column. Resolution is name-based over the parse
    tree, so it needs `trustSrc` (a CTE shadowing a table name would
    otherwise resolve to the wrong catalog entry).
+   **On SQLite only `min` and `max` are strict** (`dialect.NullSums`): the
+   sum of `+Inf` and `-Inf` is NaN, which SQLite returns as NULL from `sum`
+   and `avg`. The column's declared type does not rule it out: an INTEGER
+   column can store an infinity as REAL, and the text `9e999` converts to
+   one. Whether a given column can store one is not judged; the sums of every
+   column are nullable.
 3. **Skeleton `IS NOT NULL` narrowing** (the §3.4 deferral, now
    implemented): a depth-0 statement-level WHERE conjunct of the
    exact form `col IS NOT NULL` narrows the filtered column past

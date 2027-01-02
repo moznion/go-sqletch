@@ -20,6 +20,7 @@ var (
 	_ dialect.TrailingJoinQual       = Profile{}
 	_ dialect.FirstColumnMerges      = Profile{}
 	_ dialect.ReservedClauseKeywords = Profile{}
+	_ dialect.NullSums               = Profile{}
 )
 
 // ReservedClauseKeyword leaves out OFFSET, FETCH, FOR and WINDOW, which
@@ -89,6 +90,10 @@ func (Profile) TableFunction(name string) bool {
 	}
 	return false
 }
+
+// NullSums reports that SQLite returns NULL for the sum of +Inf and -Inf. The
+// declared type of a column does not rule them out.
+func (Profile) NullSums() bool { return true }
 
 // InEmptySQL is the arity-0 @in emission (FALSE even for NULL
 // operands; SQLite allows a FROM-less SELECT with WHERE).
