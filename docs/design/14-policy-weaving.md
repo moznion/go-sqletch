@@ -2842,7 +2842,7 @@ never a WITH entry.
 |---|---|
 | PostgreSQL | every name in `pg_catalog`; the listed names of `information_schema`; unqualified, the listed names of `pg_catalog` |
 | MySQL | every name in `information_schema` and `performance_schema`; the listed names of `mysql` and `sys` |
-| SQLite | `sqlite_master`, `sqlite_schema`, their `temp` forms, `sqlite_sequence`, `sqlite_stat1` to `sqlite_stat4` |
+| SQLite | `sqlite_master`, `sqlite_schema`, their `temp` forms, `sqlite_sequence`, `sqlite_stat1` to `sqlite_stat4`; the `pragma_…` functions that describe the schema or the engine |
 
 A schema counts as a whole where the server lets no user create a
 relation in it. In the others a user's view can stand beside the
