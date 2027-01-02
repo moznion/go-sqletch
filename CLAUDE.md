@@ -205,7 +205,9 @@ it cannot show harmless from the shape of their statements
 (testing.md §8.1; what it does not see is in its README, "Limits"). A new "must not import / must
 not call" rule goes into those checks in the same change. A harmless
 map loop the analyzer cannot prove carries `//maporder:ok <reason>`;
-never mark one to silence a finding you have not read.
+never mark one to silence a finding you have not read. In the analyzer
+itself, fix crashes, endless work and false reports; a newly found missed
+form goes into its README "Limits" (owner decision 2027-01-02).
 
 ## Load-bearing invariants — do not break
 
@@ -352,6 +354,21 @@ never mark one to silence a finding you have not read.
   its columns on as `c(old)`, `(old::t).c`, a function argument. A relation
   of the statement named `old`/`new` is that relation. The suites run on
   PostgreSQL 16: `TestPostgres18ReturningOldNew` starts its own 18 server.
+- **A name-based nullability grant holds for every table in
+  `nameKeys.tables`**; never use `Catalog.Lookup` for one. SQLite
+  `sum`/`avg` are never strict (`dialect.NullSums`).
+- **Composed tokens equal the template's tokens**
+  (`checkParamBoundaries`, `checkConstructBoundaries`, SQLETCH001):
+  extend `composedTexts` with every new construct, and never add
+  separators to emitted text. What may follow a token
+  (`BreaksToken`) and which prefixes join a quote (`LiteralPrefixes`) are
+  judged by the engines, not by the profile.
+- **Each dialect calls its SQL parser in one function, and the depth is
+  bounded there or by the parser itself** (design 02 §3): a stack
+  overflow ends the process.
+- **Foreign text reaches the terminal only through
+  `diagnostics.EscapeLine`, `EscapeText` or `EscapeMessage`**, and
+  `--json` output through `EscapeJSON`.
 - **Determinism everywhere**: byte-identical outputs for identical
   inputs (renderings, cache JSON, generated Go, composed SQL). Never
   range over a map into output without sorting.
@@ -409,7 +426,8 @@ never mark one to silence a finding you have not read.
   exists; `checkCaps` refuses it on every entry point, after the caps).
   Only `Unscoped()` renders TRUE on purpose.
 - Guarded fragments are anchored at BOTH ends (design 01 §5): the lifted
-  `AND`/comma in front, and `checkGuardTail` behind — the skeleton token
+  `AND`/comma in front (a join item: `checkJoinFront`), and
+  `checkGuardTail` behind — the skeleton token
   after `@endif`/`@end` must be one that cannot extend the fragment's
   last node (SQLETCH008; per-slot whitelists, a following `@in` refused).
   R1's conjunct membership compares expression STARTS on TiDB/rqlite and
@@ -566,6 +584,17 @@ never mark one to silence a finding you have not read.
   (except on a reference to a CTE named like a designated table).
 - Policy edits re-key only affected oracle entries (rendered SQL
   changes); the policy config must NEVER enter the cache fingerprint.
+- Reads of a nested DML (`NestedDML.Reads`, CTE bodies included) answer
+  to its own kind or `select`; extend `analyzeApplicability` and
+  `viewReadFor` together.
+- Predicate text is bound only through `Policy.bind`; never replace the
+  placeholder in the raw text (`'{}'` can be a literal).
+- Text behind a clause construct that can emit nothing
+  (`canEmitNothing`) belongs to the WHERE in some shape: refused. A
+  nested region that does not parse belongs to no core (`disown`).
+- `TestPolicyWeaveNoLeak_Conjuncts_*` (testing.md §7.9) enumerates the
+  text around the conjunct and lets the engine judge it: add every form
+  a clause reader learns to `conjGrammarFor` first.
 
 ## Known decisions: views over designated tables (doc 14 §16)
 
@@ -577,13 +606,16 @@ never mark one to silence a finding you have not read.
   `cli.resolvedChecks`, and it also feeds the SQLETCH126 applicability.
 - The snapshot records what each view reads (`cache.Table.Reads`,
   closed over views by `Catalog.SetViewReads`): pg_depend of the
-  rewrite rule (PG), `VIEW_TABLE_USAGE` (MySQL), the parsed CREATE VIEW
-  text (SQLite). Unknown is REFUSED, never assumed harmless: a
+  rewrite rule (PG), `VIEW_TABLE_USAGE` completed by the view's
+  stored body (MySQL: the server hides usage rows by the account's
+  rights, so a missing row proves nothing; `completeReads`), the parsed
+  CREATE VIEW text (SQLite). Unknown is REFUSED, never assumed harmless: a
   `ReadsUnknown` view (unparsable SQLite body, MySQL cross-database
   reference), and a catalog holding views without
   `Catalog.ViewReads` (written before the record). All fields are
-  omitempty and set only when a view exists: view-free catalogs keep
-  their bytes.
+  omitempty. `Catalog.ViewReads` is set only when a view exists; on
+  SQLite, `Reads`/`ReadsUnknown` are also set for virtual tables and
+  their shadow tables, without any view too.
 - Fail-closed matching: "may" key, every schema, a same-named CTE does
   not hide the view. `viewReadFor` mirrors `analyzeApplicability` for
   which occurrences a policy governs (reads, write target, conflict
@@ -599,10 +631,10 @@ never mark one to silence a finding you have not read.
   edges of every TABLE relkind, r/p/f, never an index's; written by
   `Catalog.SetInherits`, closure by `InheritedFrom`) carries it at catalog level, never per table: a
   foreign table can be a child or partition and is not in
-  `Catalog.Tables`. `Catalog.Inheritance` = `cache.InheritanceVersion`
-  says the record was taken, in inheritance-free catalogs too (the one
-  byte they gain).
-  A PostgreSQL catalog without it (`dialect.TableInheritance` profile)
+  `Catalog.Tables`. MySQL MERGE tables list their members there too.
+  `Catalog.Inheritance` is the version of the relations record, on every
+  dialect, in catalogs without an edge too; each dialect counts its own
+  (`dialect.RelationsVersion`). A catalog of a lower version
   refuses every undesignated table: never infer "no inheritance" from
   absent fields (a partitioned parent has no `HasChildren`). It lives
   inside `viewReadFor`: one rule, one occurrence analysis.
@@ -621,12 +653,20 @@ never mark one to silence a finding you have not read.
   `cli.catalogPredatesPolicyRecords` makes `generate` (only generate:
   `check` and the LSP keep reporting, an old cache must not make them
   need a database) treat a catalog without a record the declared
-  policies read (view reads, inheritance) as missing, so it connects.
-  Extend it with every new catalog record a policy check reads.
+  policies read (view reads, inheritance), or of a lower version, as
+  missing, so it connects.
+  Extend it with every new catalog record a policy check reads. Raise a
+  dialect's `RelationsVersion` or `ViewReadsVersion` whenever its snapshot lists
+  more than before or calls a view unknown that it did not, and add an
+  old-cache test.
+- A governed name the snapshot does not hold is SQLETCH134 unless the
+  policy designates it or the query opts out
+  (`CatalogRelations.outside`, doc 14 §20). `TableRef.Local` and
+  `dialect.SystemRelations` must under-report.
 - **A PostgreSQL snapshot rule that feeds nullability is versioned**
   (design 04 §3): `cache.Catalog.Nullability` = `cache.NullabilityVersion`
-  (profile `dialect.NullabilityRecord`; MySQL/SQLite catalogs keep their
-  bytes). The fingerprint does not move when such a rule changes, so
+  (profile `dialect.NullabilityRecord`; MySQL/SQLite catalogs have no such
+  field). The fingerprint does not move when such a rule changes, so
   `cli.catalogPredatesNullabilityRecord` makes `generate` (only generate,
   with or without policies) treat a catalog of a lower version as missing:
   it connects once and rewrites catalog, entries and code. Raise the
@@ -639,7 +679,7 @@ never mark one to silence a finding you have not read.
   `catalog.json`, and `check` stops there (the SQLETCH323 comparison is
   computed from the same old catalog and would pass or mislead).
   `check --exhaustive` names both versions in SQLETCH205
-  (`nullabilityRecordDifference`, compared first).
+  (`recordDifference`, compared first).
 - `FuzzPolicyRelationCoverage` (testing.md §7.5) judges these rules
   against a model that hands rows to direct parents. Never compute its
   expectation with `SetInherits`/`InheritedFrom`/`SetViewReads` or a
@@ -746,7 +786,12 @@ never mark one to silence a finding you have not read.
 - TiDB parser: expression nodes carry byte offsets, relation nodes do
   NOT — relation locations are recovered lexically (FROM-position
   predecessors: FROM/JOIN/','/'('/'.'/INTO/UPDATE; subqueries skipped
-  whole). Parser needs the test_driver blank import.
+  whole) by `mysql/locate.go`: all or none; never search for a table by
+  name. Parser needs the test_driver blank import.
+- The TiDB tree can lack or turn what the text says: `losesWithClause`
+  refuses a lost inner WITH, `joinsInWrittenOrder` tells whether a
+  RIGHT JOIN was turned around. `builtinCall` decides builtin or stored
+  function from the spelling, never from the name alone.
 - MySQL oracle: COM_STMT_PREPARE column metadata is reliable
   (org_table/org_name resolve to synthetic-OID catalog positions);
   parameter slots are untyped — `-- @param` annotations are MANDATORY
@@ -789,7 +834,9 @@ never mark one to silence a finding you have not read.
   authorizer) refuses ATTACH/DETACH/VACUUM [INTO] and the directory
   pragmas on the devdb AND oracle connection; in schema files that is
   SQLETCH322 at the statement (F15, design 04 §2.0). Never apply
-  schema SQL with a bare `conn.Exec`.
+  schema SQL with a bare `conn.Exec`. A schema script creates nothing in
+  temp (SQLETCH322): keep both checks of `Guard.Exec`, the authorizer and
+  the empty `sqlite_temp_master`.
 - Version-pin mismatch is a DIAGNOSTIC, not an environment error:
   `devdb.VersionMismatchError` (which names its own engine — it is
   shared by all three dialects) maps to SQLETCH200 against
@@ -845,6 +892,8 @@ never mark one to silence a finding you have not read.
   disagreement gets its triple committed as a case.
 - `-- @column` hints ASSERT against any oracle-typed column
   (SQLETCH216, oracle wins) — the SQLETCH213 rule applied to columns.
+- The native builder reads schema text only through `serverComments`:
+  the TiDB parser executes version comments that the server skips.
 - The native catalog builder models MySQL >= 8.0.19 COLUMN_TYPE
   rendering (TiDB `InfoSchemaStr` + `TiDBStrictIntegerDisplayWidth`).
 
@@ -1176,8 +1225,17 @@ never mark one to silence a finding you have not read.
 - `cli.staleGenerated` reads the SAME `codegen.Generate` result the
   write loop in `pipeline.Run` uses: never produce the compared bytes
   another way, and keep it in step with `removeStaleGenerated`
-  (leftovers are reported exactly where generate sweeps). Byte equality
+  (in a target's directory, leftovers are reported
+  exactly where generate sweeps). Byte equality
   of whole files, no normalization.
+- Generated files in directories of no target are SQLETCH323 too
+  (`cli.leftoverPackages`); `generate` only warns and never deletes them.
+  Every generated file starts with `codegen.Header`, which the search
+  looks for.
+- Containment (SQLETCH306): a path that does not resolve is refused
+  unless it is absent (`config.resolveExistingPrefix`). Derived output
+  goes only through `cli.openDerivedRoot`; a new write in `pipeline.Run`
+  goes after `createOutputDirs`.
 - Read-only, no database: a warm check stays offline. Reported only
   when no target has an error. The LSP does not run it.
 
@@ -1203,6 +1261,12 @@ never mark one to silence a finding you have not read.
   refuses such a session before the reset AND after the schema
   statements, which run on the oracle's session
   (`*devdb.SQLModeError` → SQLETCH206 via `cli.sqlModeDiag`).
+
+- SQLETCH208 covers further session settings (`devdb/session.go`): one
+  joins the list only with an executed statement whose result differs.
+  Never add `search_path`.
+- `devdb.dialMySQL` is the one place that applies a MySQL DSN's transport
+  settings. DSN errors never repeat the DSN.
 
 ## Known decisions: server_version_file (design 07 §1.1)
 
@@ -1411,9 +1475,12 @@ never mark one to silence a finding you have not read.
   populated by all three facades) shadows a same-named top-level
   relation, so its guard is not re-derived; a correlated qualified ref
   (qualifier absent from every enclosing subquery FROM) is still
-  checked. UNqualified refs inside subquery scopes are still skipped
-  (bare-column innermost resolution unmodeled). The exhaustive/property
-  tests are the backstop.
+  checked. UNqualified refs inside a subquery are judged by
+  `resolver.outerCandidates`: SQLETCH115 only when nothing in the
+  enclosing subqueries can define the name and every relation of the
+  statement that can have it is an uncovered optional join.
+  `TestReachableShapes_*` lets the engines judge the boundary cases: add
+  a new form there first.
 - R3 also judges references to a relation that name no column (design 03
   §6): the facades report `alias.*` (`ColRef.Star`) and the statement's
   own locking list (`ColRef.Relation`, PG and MySQL), and a bare name
