@@ -51,10 +51,13 @@ the fix is the same.
 
 The search for packages of no target covers the project directory, except
 hidden directories, `vendor`, `node_modules`, `testdata`, the cache,
-directories with their own `go.mod` or `sqletch.yaml`, and links. With
-several configs in one project, each one's output is recognised as long as
-the config's name ends in `.yaml` or `.yml` and it lies inside the project
-directory; when one of them is broken, the run warns and skips this search.
+directories with their own `go.mod` or `sqletch.yaml`, directories whose
+name is not valid UTF-8, and links. With several configs in one project,
+each one's output is recognised as long as the config's name ends in
+`.yaml` or `.yml` and it lies inside the project directory; when one of
+them is broken, the run warns and skips this search.
+A config with a syntax error that is written in flow style on one line
+(`{dialect: …, targets: …`) is not recognised, and its output is reported.
 A copy of generated files kept elsewhere in the project, for example as a
 fixture, is reported too: keep it under `testdata` or a hidden directory,
 or outside the project.

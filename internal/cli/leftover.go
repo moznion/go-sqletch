@@ -109,6 +109,9 @@ func searchProject(root *os.Root, cfg config.Config) (projectFiles, error) {
 			if rel == "." {
 				return nil
 			}
+			if !fs.ValidPath(rel) { // not UTF-8: root.FS cannot list it
+				return fs.SkipDir
+			}
 			if strings.HasPrefix(name, ".") || name == "vendor" || name == "node_modules" || name == "testdata" ||
 				hasFile(root, path.Join(rel, "go.mod")) || hasFile(root, path.Join(rel, "sqletch.yaml")) {
 				return fs.SkipDir

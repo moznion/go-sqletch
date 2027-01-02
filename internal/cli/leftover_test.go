@@ -384,6 +384,23 @@ func TestLeftover_UnreadableDirectory(t *testing.T) {
 	wantFiles(t, "errors", errs, "old/db.gen.go")
 }
 
+// A directory whose name is not valid UTF-8 does not fail the run. Linux
+// allows such names; the test needs a filesystem that does.
+func TestLeftover_DirectoryNameNotUTF8(t *testing.T) {
+	cfg := writeFanOutProject(t, oneTarget("app/signin/queries/q.sql", "gen"))
+	mustGenerate(t, cfg)
+	if err := os.Mkdir(filepath.Join(cfg.Dir, "data\xff"), 0o755); err != nil {
+		t.Skipf("the filesystem refuses the name: %v", err)
+	}
+	put(t, cfg.Dir, "data\xff/db.gen.go", generatedHeader)
+	put(t, cfg.Dir, "data\xff/inner/db.gen.go", generatedHeader)
+	put(t, cfg.Dir, "old/db.gen.go", generatedHeader)
+	errs, _, _ := findings(t, cfg, ModeCheck)
+	wantFiles(t, "errors of check", errs, "old/db.gen.go")
+	_, warns, _ := findings(t, cfg, ModeGenerate)
+	wantFiles(t, "warnings of generate", warns, "old/db.gen.go")
+}
+
 // A project too large to search is told so, and passes otherwise.
 func TestLeftover_TooManyFiles(t *testing.T) {
 	cfg := writeFanOutProject(t, oneTarget("app/signin/queries/q.sql", "gen"))

@@ -298,8 +298,8 @@ header and whose directory no current target writes into.
   other configs are read only when there is a file in question.
 - **Not searched:** hidden directories, `vendor`, `node_modules`,
   `testdata`, the cache directory, directories with a `go.mod` or a
-  `sqletch.yaml` of their own, anything behind a symlink, and what the
-  user has no permission to read.
+  `sqletch.yaml` of their own, directories whose name is not valid UTF-8,
+  anything behind a symlink, and what the user has no permission to read.
 - **Bounds.** A YAML file larger than a config may be (256 KiB) is no
   config. Above 200,000 files and directories the search stops with a
   warning. A directory is listed whole before its entries are counted. All
@@ -311,6 +311,8 @@ header and whose directory no current target writes into.
   - The output of a config that the walk does not see. That is a config
     above the project directory that writes into it, or one whose name does
     not end in `.yaml` or `.yml`.
+  - The output of a config with a syntax error that is written in flow
+    style on one line (`{dialect: …, targets: …`).
   - A copy of generated files kept elsewhere in the project, for example
     as a fixture. Keep it under `testdata` or a hidden directory, or
     outside the project.
