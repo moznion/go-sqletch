@@ -1,5 +1,58 @@
 # Changelog
 
+## [v0.0.15](https://github.com/moznion/go-sqletch/compare/v0.0.14...v0.0.15) - 2027-01-02
+
+- fix(check): keep the column's name in the SQLETCH135 hint by @moznion in https://github.com/moznion/go-sqletch/pull/313
+- fix(template): keep the newline that ends a body's trailing line comment by @moznion in https://github.com/moznion/go-sqletch/pull/314
+- fix(policy): count square brackets and braces as nesting in the clause scanners by @moznion in https://github.com/moznion/go-sqletch/pull/315
+- fix(runtime): a combination without operands never opts out of a filter tree by @moznion in https://github.com/moznion/go-sqletch/pull/316
+- fix(devdb): run a SQLite DSN's _pragma only after the reset guard by @moznion in https://github.com/moznion/go-sqletch/pull/317
+- fix(sqlite): refuse the engine's own bind variables in templates by @moznion in https://github.com/moznion/go-sqletch/pull/318
+- fix(rules): a @key body must stay a sort key with DESC appended by @moznion in https://github.com/moznion/go-sqletch/pull/319
+- chore: remove the committed wasm-oracle binary by @moznion in https://github.com/moznion/go-sqletch/pull/320
+- docs: add a security policy by @moznion in https://github.com/moznion/go-sqletch/pull/321
+- feat(codegen)!: one filter-tree type per query by @moznion in https://github.com/moznion/go-sqletch/pull/322
+- fix(scanner): anchor the end of a guarded fragment by @moznion in https://github.com/moznion/go-sqletch/pull/323
+- feat(check): report generated code that generate would change (SQLETCH323) by @moznion in https://github.com/moznion/go-sqletch/pull/324
+- fix(codegen): keep database names inside generated comments by @moznion in https://github.com/moznion/go-sqletch/pull/325
+- fix(devdb): apply the user-DSN guard when the schema files hold no statement by @moznion in https://github.com/moznion/go-sqletch/pull/326
+- fix(cli): open a relative SQLite file: DSN under the project by @moznion in https://github.com/moznion/go-sqletch/pull/327
+- feat(check): --exhaustive re-verifies the committed cache (SQLETCH205) by @moznion in https://github.com/moznion/go-sqletch/pull/328
+- fix(nullability): RETURNING old/new can be all NULL on PostgreSQL 18 by @moznion in https://github.com/moznion/go-sqletch/pull/329
+- fix(postgres): a NOT VALID not-null constraint does not make a column non-null by @moznion in https://github.com/moznion/go-sqletch/pull/330
+- fix(policy): a policy parameter shares a name only with a plain value parameter by @moznion in https://github.com/moznion/go-sqletch/pull/331
+- feat(policy): refuse a policy that designates an unknown table (SQLETCH136) by @moznion in https://github.com/moznion/go-sqletch/pull/332
+- fix(vscode): a workspace cannot choose the language-server binary by @moznion in https://github.com/moznion/go-sqletch/pull/333
+- fix(contrib/otel): require a released version of the root module by @moznion in https://github.com/moznion/go-sqletch/pull/334
+- test(runtime): pin six safety checks that no unit test covered by @moznion in https://github.com/moznion/go-sqletch/pull/335
+- fix(observe): classify ErrTreeArity rejections by @moznion in https://github.com/moznion/go-sqletch/pull/336
+- fix(scanner): @when literals on one parameter must be of one kind (SQLETCH025) by @moznion in https://github.com/moznion/go-sqletch/pull/337
+- fix(mysql): two dashes inside an operator run open a comment like the server by @moznion in https://github.com/moznion/go-sqletch/pull/338
+- fix(nullability): a user function named like a trusted builtin withdraws the non-null verdict by @moznion in https://github.com/moznion/go-sqletch/pull/339
+- fix(nullability): a foreign-table partition can return NULL in a NOT NULL column by @moznion in https://github.com/moznion/go-sqletch/pull/340
+- fix(rules): R3 covers row references and locking lists of an optional join by @moznion in https://github.com/moznion/go-sqletch/pull/341
+- fix(devdb): dev-database containers listen on loopback with a random password by @moznion in https://github.com/moznion/go-sqletch/pull/342
+- fix(nullability): a cast is non-null only when its source type is known by @moznion in https://github.com/moznion/go-sqletch/pull/343
+- ci: tag contrib/otel together with the root module by @moznion in https://github.com/moznion/go-sqletch/pull/344
+- fix(rules): check @when literals against the parameter type on every dialect by @moznion in https://github.com/moznion/go-sqletch/pull/345
+- fix(codegen): predicate parameter named by one initialism compiles by @moznion in https://github.com/moznion/go-sqletch/pull/346
+- chore(examples): record the bundled SQLite version in the sqlite example cache by @moznion in https://github.com/moznion/go-sqletch/pull/347
+- fix(explain): ANALYZE inside a caller's transaction uses a savepoint name of its own by @moznion in https://github.com/moznion/go-sqletch/pull/348
+- fix(explain): report a failed ANALYZE rollback and bound the cleanup by @moznion in https://github.com/moznion/go-sqletch/pull/349
+- ci: run govulncheck on every change and daily by @moznion in https://github.com/moznion/go-sqletch/pull/350
+- feat(mysql): check the session sql_mode the verification relies on by @moznion in https://github.com/moznion/go-sqletch/pull/351
+- fix(check): refuse sort and grouping items that type a parameter they do not bind by @moznion in https://github.com/moznion/go-sqletch/pull/297
+- feat(codegen): typed @order-by key chains by @moznion in https://github.com/moznion/go-sqletch/pull/301
+- Check import boundaries, Unicode folds and map order statically by @moznion in https://github.com/moznion/go-sqletch/pull/352
+- chore(deps): Bump the go-modules group across 1 directory with 4 updates by @dependabot[bot] in https://github.com/moznion/go-sqletch/pull/360
+- chore(deps): Bump minimatch from 11.0.22 to 11.0.33 in /editors/vscode in the npm_and_yarn group across 1 directory by @dependabot[bot] in https://github.com/moznion/go-sqletch/pull/362
+- build(deps): update the TiDB parser to v0.0.0-20261230161811-bdac64e7c04e by @github-actions[bot] in https://github.com/moznion/go-sqletch/pull/361
+- fix: close soundness gaps in policies, optional fragments, nullability and the dev database by @moznion in https://github.com/moznion/go-sqletch/pull/363
+- fix(policy): a CTE name does not make a designated table known by @moznion in https://github.com/moznion/go-sqletch/pull/359
+- fix(maporder): report accumulation into shared map elements, aliases and misplaced marks by @moznion in https://github.com/moznion/go-sqletch/pull/356
+- fix(release): tagging contrib/otel again for the same commit succeeds by @moznion in https://github.com/moznion/go-sqletch/pull/357
+- ci(vulncheck): scan the tools/maporder module too by @moznion in https://github.com/moznion/go-sqletch/pull/358
+
 ## [v0.0.14](https://github.com/moznion/go-sqletch/compare/v0.0.13...v0.0.14) - 2026-12-28
 
 - test(policy): enumerate name collisions and statement positions, check bind order by @moznion in https://github.com/moznion/go-sqletch/pull/270
