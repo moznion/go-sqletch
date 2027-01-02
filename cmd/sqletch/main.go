@@ -99,7 +99,7 @@ func newRootCommand() *cobra.Command {
 		},
 	}
 	check.Flags().BoolVar(&exhaustive, "exhaustive", false,
-		"compare the committed cache with the dev DB, then prepare and EXPLAIN every enumerable shape")
+		"compare the committed cache with the dev DB, then prepare and EXPLAIN every enumerable shape (with database.oracle: native: checked against the schema files, no EXPLAIN)")
 	check.Flags().BoolVar(&checkDrift, "allow-server-drift", false, driftFlagUsage)
 	check.Flags().BoolVar(&checkDestructive, "allow-destructive", false, destructiveFlagUsage)
 	check.Flags().Bool("lint", false, lintFlagUsage)
