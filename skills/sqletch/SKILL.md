@@ -172,6 +172,9 @@ LIMIT :limit;
   used only in blocks with the same guard, never in the projection.
 - The guard parameter must be bound inside its own block and nowhere outside.
 - Without `@default`, a `@choose` value is required.
+- Two `@choose` blocks with the same parameter (a projection and its
+  `GROUP BY`) are selected together by one field. Give both the same cases
+  in the same order, and both or neither a `@default`.
 - The caller picks the cases of different `@choose`/`@order-by` blocks
   independently, so every combination must be valid SQL. A projection case
   that selects `u.email` beside a `GROUP BY` case that groups only by

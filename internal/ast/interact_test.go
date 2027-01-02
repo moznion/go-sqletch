@@ -286,3 +286,56 @@ ORDER BY u.b = :q
 		}
 	}
 }
+
+// Blocks of one parameter are chosen together: their cases are rendered
+// once, side by side, and no rendering or shape mixes them.
+const coupledBlocks = `-- name: Q :many
+SELECT
+@choose(grp)
+@case(a)
+u.a
+@case(b)
+u.b
+@end
+ AS v, count(*) AS n
+FROM users AS u
+@choose(grp)
+@case(a)
+GROUP BY u.a
+@case(b)
+GROUP BY u.b
+@end
+@choose(sort)
+@case(n)
+ORDER BY n
+@default
+@end
+;
+`
+
+func TestRenderings_CoupledChooseBlocks(t *testing.T) {
+	for _, prof := range []dialect.LexerProfile{postgres.Profile{}, mysql.Profile{}, sqlite.Profile{}} {
+		q := scanOne(t, coupledBlocks)
+		got := map[string]string{}
+		rs := mustRenderings(t, prof, q)
+		for _, r := range rs {
+			got[r.Shape] = strings.Join(strings.Fields(r.SQL), " ")
+		}
+		wantInteractions(t, got, map[string]string{
+			"maximal":                           "SELECT u.a AS v, count(*) AS n FROM users AS u GROUP BY u.a ORDER BY n ;",
+			"case-grp-b":                        "SELECT u.b AS v, count(*) AS n FROM users AS u GROUP BY u.b ORDER BY n ;",
+			"case-sort-default":                 "SELECT u.a AS v, count(*) AS n FROM users AS u GROUP BY u.a ;",
+			"case-grp-b-with-case-sort-default": "SELECT u.b AS v, count(*) AS n FROM users AS u GROUP BY u.b ;",
+		})
+		if n := countOnly(t, prof, q, 0); n != len(rs) {
+			t.Errorf("RenderingCount = %d, len(Renderings) = %d", n, len(rs))
+		}
+	}
+}
+
+func TestInteractions_SharedParameterInCoupledCases(t *testing.T) {
+	src := strings.ReplaceAll(coupledBlocks, "u.b\n", "u.b + :p\n")
+	wantInteractions(t, interactionSQL(t, postgres.Profile{}, strings.Replace(src, "FROM users AS u\n", "FROM users AS u WHERE u.c = :p\n", 1)), map[string]string{
+		"case-grp-b-with-case-sort-default": "SELECT u.b + $1 AS v, count(*) AS n FROM users AS u WHERE u.c = $1 GROUP BY u.b + $1 ;",
+	})
+}

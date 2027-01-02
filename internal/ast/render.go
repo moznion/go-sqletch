@@ -53,7 +53,7 @@ type FragRange struct {
 
 type Rendering struct {
 	Kind      RenderKind
-	ChooseIdx int // which @choose block differs from maximal (RenderCase)
+	ChooseIdx int // which @choose block differs from maximal (RenderCase); the first of its parameter
 	CaseIdx   int // selected ordinal: 0..len(Cases)-1, len(Cases)=default
 	OrderIdx  int // which @order-by block (RenderOrderDefault)
 	InIdx     int // which @in construct (RenderInEmpty)
@@ -106,7 +106,9 @@ func (m SourceMap) ToTemplate(rOff int) (tOff int, synth bool) {
 }
 
 // CaseSelection selects one ordinal per @choose block (by block order
-// among the template's Choose items). Missing entries default to 0.
+// among the template's Choose items). Missing entries default to 0. Of
+// the blocks that share a parameter only the first one's entry is read
+// (template.ChooseLeaders).
 type CaseSelection map[int]int
 
 // maxOrdinal returns the number of selectable ordinals of a choose
@@ -142,12 +144,14 @@ func caseBody(c *template.Choose, ord int) (body string, tOff int) {
 // limit; limit <= 0 counts them all.
 func RenderingCount(profile dialect.LexerProfile, q *template.QueryTemplate, limit int) (int, error) {
 	n := 1 // maximal
+	leaders, chooseIdx := template.ChooseLeaders(q), 0
 	for _, it := range q.Items {
 		switch c := it.(type) {
 		case *template.Choose:
-			if extra := maxOrdinal(c) - 1; extra > 0 {
+			if extra := maxOrdinal(c) - 1; extra > 0 && leaders[chooseIdx] == chooseIdx {
 				n += extra
 			}
+			chooseIdx++
 		case *template.OrderBy:
 			if c.Default != nil {
 				n++
@@ -187,10 +191,11 @@ func Renderings(profile dialect.LexerProfile, q *template.QueryTemplate) ([]Rend
 	}
 	out := []Rendering{max}
 	chooseIdx, orderCount := 0, 0
+	leaders := template.ChooseLeaders(q)
 	for _, it := range q.Items {
 		switch c := it.(type) {
 		case *template.Choose:
-			for ord := 1; ord < maxOrdinal(c); ord++ {
+			for ord := 1; ord < maxOrdinal(c) && leaders[chooseIdx] == chooseIdx; ord++ {
 				r, err := Render(profile, q, CaseSelection{chooseIdx: ord})
 				if err != nil {
 					return nil, err
@@ -332,6 +337,7 @@ func renderCore(profile dialect.LexerProfile, q *template.QueryTemplate,
 		question: dialect.StyleOf(profile) == dialect.PlaceholderQuestion,
 	}
 	chooseIdx, orderIdx, inIdx, treeIdx := 0, 0, 0, 0
+	leaders := template.ChooseLeaders(q)
 	for _, it := range q.Items {
 		switch v := it.(type) {
 		case *template.Skeleton:
@@ -358,7 +364,7 @@ func renderCore(profile dialect.LexerProfile, q *template.QueryTemplate,
 			}
 			r.frags = append(r.frags, FragRange{Item: v, Start: fragStart, End: r.len()})
 		case *template.Choose:
-			ord := sel[chooseIdx]
+			ord := sel[leaders[chooseIdx]]
 			body, tOff := caseBody(v, ord)
 			r.emitSynth("\n", v.Span.Start)
 			fragStart := r.len()

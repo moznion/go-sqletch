@@ -72,7 +72,7 @@ func TestGeneratedModuleEndToEnd(t *testing.T) {
 	// Full pipeline for the corpus + the :one/:maybe-one nullable-
 	// columns queries.
 	var inputs []codegen.QueryInput
-	for _, src := range []string{corpus["search_users"], corpus["list_audit_logs"], corpus["update_user_profile"], corpus["create_user"], corpus["signups_by_bucket"], corpus["when_and_having"], corpus["order_by_users"], corpus["filter_tree"], corpus["filter_tree_having"], corpus["in_list"], corpus["create_note"], corpus["set_note_tag"], getUserProfile, findUserByEmail} {
+	for _, src := range []string{corpus["search_users"], corpus["list_audit_logs"], corpus["update_user_profile"], corpus["create_user"], corpus["signups_by_bucket"], corpus["coupled_choose"], corpus["when_and_having"], corpus["order_by_users"], corpus["filter_tree"], corpus["filter_tree_having"], corpus["in_list"], corpus["create_note"], corpus["set_note_tag"], getUserProfile, findUserByEmail} {
 		q := compile(t, src)
 		if d := rules.CheckLexical(postgres.Profile{}, q); len(d) != 0 {
 			t.Fatalf("lexical: %+v", d)
@@ -400,6 +400,19 @@ func main() {
 	expect(total == 5, "daily buckets count all five users")
 	_, err = q.SignupsByBucket(ctx, gen.SignupsByBucketParams{Since: time.Now()})
 	expect(err != nil, "zero-value required @choose errors before touching the DB")
+
+	// One @choose parameter drives the projection and the GROUP BY.
+	oneGroup, err := q.UsersGrouped(ctx, gen.UsersGroupedParams{})
+	die(err)
+	expect(len(oneGroup) == 1 && oneGroup[0].Key.TakeOr("") == "all" && oneGroup[0].N == 5, "the @default of both blocks: one group")
+	byStatus, err := q.UsersGrouped(ctx, gen.UsersGroupedParams{Grouping: gen.UsersGroupedGroupingStatus, Sort: gen.UsersGroupedSortN})
+	die(err)
+	grouped := int64(0)
+	for _, g := range byStatus {
+		expect(g.Key.TakeOr("") != "all", "the projection follows the GROUP BY case")
+		grouped += g.N
+	}
+	expect(len(byStatus) > 1 && grouped == 5, "grouped by status")
 
 	// @when value guard + HAVING conjunct: audit_logs has one row with
 	// a NULL actor (the cron entry). include_cron=false filters it.

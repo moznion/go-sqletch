@@ -45,6 +45,9 @@ type Rendering struct {
 The set of renderings for v0.1: 1 maximal + (cases−1) per `@choose`
 block (each non-first case substituted into the otherwise-maximal
 query). `@default` is one of the cases (spec: verified like any case).
+Blocks with the same parameter count as one block here, in the
+interactions and in the shape enumeration: a case is substituted into all
+of them (`template.ChooseLeaders`).
 Later phases extend the set: one `@order-by` `@default` substitution
 per block, one arity-0 form per `@in` (expanding dialects,
 `RenderInEmpty`), and one empty form per `@filter-tree`

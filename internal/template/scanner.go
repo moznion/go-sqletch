@@ -2131,6 +2131,7 @@ func (fs *fileScan) finalize(file *QueryFile, upTo int) {
 	fs.checkJoinFront(qb.q)
 	fs.checkGuardTail(qb.q)
 	fs.checkParamBoundaries(qb.q)
+	fs.checkCoupledChoose(qb.q)
 	fs.checkSortTail(qb.q)
 	encodable := fs.checkEncodingLimits(qb.q)
 	if fs.assignGuardBits(qb.q) && encodable {
@@ -2520,6 +2521,40 @@ func (fs *fileScan) checkGuardTail(q *QueryTemplate) {
 		fs.emit(diagnostics.Errorf(diagnostics.CodeConjunctNeedsAnd, g.Span,
 			"%s but is followed by %q; the text after the end marker would attach to the fragment when its guard is on and to the item before it when the guard is off (R1)", what, first).
 			WithHint("%s", hint))
+	}
+}
+
+// checkCoupledChoose holds the @choose blocks of one parameter to the same
+// cases in the same order, and to a @default in all of them or in none:
+// one value selects the case of every block.
+func (fs *fileScan) checkCoupledChoose(q *QueryTemplate) {
+	cases := func(c *Choose) []string {
+		var names []string
+		for _, cs := range c.Cases {
+			names = append(names, "@case("+cs.Name+")")
+		}
+		if c.Default != nil {
+			names = append(names, "@default")
+		}
+		return names
+	}
+	first := map[string]*Choose{}
+	for _, it := range q.Items {
+		c, ok := it.(*Choose)
+		if !ok {
+			continue
+		}
+		f, known := first[c.Param]
+		if !known {
+			first[c.Param] = c
+			continue
+		}
+		if want, got := cases(f), cases(c); !slices.Equal(want, got) {
+			fs.emit(diagnostics.Errorf(diagnostics.CodeChooseStructure, c.Span,
+				"this @choose(%s) declares %s, but the first one declares %s; one parameter selects the same case in every block, so the blocks must declare the same cases in the same order",
+				c.Param, strings.Join(got, ", "), strings.Join(want, ", ")).
+				WithHint("add the missing cases, or use another parameter name if the blocks are chosen independently"))
+		}
 	}
 }
 

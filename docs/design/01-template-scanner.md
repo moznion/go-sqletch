@@ -455,6 +455,9 @@ Grammar checks done here (lexically):
 
 - At least one `@case`. `@default` at most once, last. `SQLETCH009`.
 - Case names unique per block, `snake_case`. `SQLETCH002`/`SQLETCH009`.
+- Blocks with the same parameter declare the same case names in the same
+  order, and all or none of them a `@default`: one value selects the case
+  of every block. `SQLETCH009`.
 - In `OrderBy` context, each case body must itself start with
   `ORDER BY` (token check) or be empty (for `@default` only). Empty
   non-default cases: `SQLETCH009`. The composer owns nothing inside a

@@ -454,7 +454,9 @@ winning** (see Phase 3).
 
 The same `@choose` parameter may drive multiple slots; the selected
 case applies to all of them simultaneously (coupled), so verification
-cost stays linear in the number of cases. Cases of distinct `@choose`
+cost stays linear in the number of cases. The blocks of one parameter
+declare the same cases in the same order, and all or none of them a
+`@default`. Cases of distinct `@choose`
 parameters can depend on each other — a projection case may need a
 column that only one `GROUP BY` case groups by — so every pair of cases
 from two blocks is verified as well. Case bodies have an empty

@@ -107,3 +107,47 @@ func TestRenderShape_Minimal(t *testing.T) {
 		t.Fatalf("minimal shape does not parse: %v\n%s", err, r.SQL)
 	}
 }
+
+// The blocks of one @choose parameter are one dimension.
+func TestEnumerate_CoupledChooseBlocks(t *testing.T) {
+	q := scanOne(t, `-- name: Q :many
+SELECT
+@choose(g)
+@case(a)
+t.a
+@case(b)
+t.b
+@default
+'all'
+@end
+ AS v, count(*) AS n FROM t
+@choose(s)
+@case(x)
+GROUP BY t.a, t.b
+@case(y)
+GROUP BY t.b, t.a
+@end
+@choose(g)
+@case(a)
+ORDER BY t.a
+@case(b)
+ORDER BY t.b
+@default
+@end
+;
+`)
+	keys, _ := Enumerate(q, 0)
+	if n := Count(q); n.Int64() != 6 || len(keys) != 6 {
+		t.Fatalf("Count = %v, enumerated %d, want 6", n, len(keys))
+	}
+	seen := map[string]bool{}
+	for _, k := range keys {
+		if k.Choices[0] != k.Choices[2] {
+			t.Errorf("shape %s mixes the cases of one parameter", k)
+		}
+		seen[k.String()] = true
+	}
+	if len(seen) != 6 {
+		t.Errorf("%d distinct shapes, want 6", len(seen))
+	}
+}
