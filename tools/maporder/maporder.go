@@ -440,17 +440,19 @@ func (l *loop) effect(x ast.Expr) {
 // iteration: a variable declared inside the loop (the key and the
 // element included), something reached through one, or the element of
 // the ranged map at the loop's key, unless the body puts a value from
-// outside there. Through a variable that holds the entry of another map,
-// what a field or an element of the entry refers to does not belong to it
-// (r.parent.children): several entries can share it.
+// outside there. A part of the entry of another map at that key is one
+// too, but not what a field or an element of the entry refers to
+// (recs[k].parent.children): several entries can share it.
 func (l *loop) perIteration(x ast.Expr) bool {
 	whole := unwrapped(x)
-	behind := false // x goes on behind a reference below the variable
+	behind := false // x goes on behind a reference below the entry
 	for {
 		part := ast.Unparen(x)
 		switch part.(type) {
 		case *ast.SelectorExpr, *ast.IndexExpr:
-			behind = behind || part != whole && isReference(l.info.TypeOf(part))
+			if _, root := l.entry(part); !root {
+				behind = behind || part != whole && isReference(l.info.TypeOf(part))
+			}
 		}
 		switch e := part.(type) {
 		case *ast.Ident:
@@ -469,6 +471,9 @@ func (l *loop) perIteration(x ast.Expr) bool {
 		case *ast.IndexExpr:
 			if same(e.X, l.rs.X) && l.isLoopKey(e.Index) {
 				return !l.sharesEntries(e.X)
+			}
+			if _, ok := l.entry(e); ok && part != whole {
+				return !behind && !l.sharesEntries(e.X)
 			}
 			x = e.X
 		default:
@@ -1031,13 +1036,26 @@ func (l *loop) outside(x ast.Expr) bool {
 	if ix, ok := l.entry(x); ok {
 		return l.sharesEntries(ix.X)
 	}
+	// The address of a part is the part's own; its value can be a reference.
+	value := ast.Unparen(x)
+	if p, ok := value.(*ast.UnaryExpr); ok && p.Op == token.AND {
+		value = nil
+		x = p.X
+	}
+	behind := false // x is, or goes on behind, a reference below the entry
 	for e := ast.Unparen(x); ; {
+		switch e.(type) {
+		case *ast.SelectorExpr, *ast.IndexExpr:
+			if _, root := l.entry(e); !root {
+				behind = behind || (value != nil || e != ast.Unparen(x)) && isReference(l.info.TypeOf(e))
+			}
+		}
 		switch p := e.(type) {
 		case *ast.Ident:
 			if _, ok := l.info.ObjectOf(p).(*types.Var); !ok {
 				return false // nil, a constant, a function
 			}
-			if _, whole := unwrapped(x).(*ast.Ident); !whole && l.entries[l.info.ObjectOf(p)] {
+			if behind && l.entries[l.info.ObjectOf(p)] {
 				return true
 			}
 			return !l.perIteration(x)
@@ -1056,6 +1074,9 @@ func (l *loop) outside(x ast.Expr) bool {
 		case *ast.SliceExpr:
 			e = ast.Unparen(p.X)
 		case *ast.IndexExpr:
+			if _, ok := l.entry(p); ok && !same(p.X, l.rs.X) {
+				return behind || l.sharesEntries(p.X)
+			}
 			e = ast.Unparen(p.X)
 		case *ast.TypeAssertExpr:
 			e = ast.Unparen(p.X)

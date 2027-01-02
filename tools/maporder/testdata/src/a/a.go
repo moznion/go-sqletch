@@ -1517,3 +1517,55 @@ func ownStructPartWrittenThroughAnEntry(m map[string]int, recs map[string]any, w
 		r.(*holder).names = append(r.(*holder).names, k)
 	}
 }
+
+func innerMapOfTheOwnEntry(m map[string][]node2, out map[string]map[string][]string) {
+	for k, vs := range m {
+		out[k] = map[string][]string{}
+		for _, v := range vs {
+			out[k][v.group] = append(out[k][v.group], v.name)
+		}
+	}
+}
+
+type node2 struct{ group, name string }
+
+func innerMapOfASharedEntry(m map[string][]node2, out map[string]map[string][]string, all map[string][]string) {
+	for k, vs := range m { // want `appends to the map element out\[k\]\[v.group\], which several elements can share`
+		out[k] = all
+		for _, v := range vs {
+			out[k][v.group] = append(out[k][v.group], v.name)
+		}
+	}
+}
+
+func addressInsideTheOwnEntry(m map[string]int, ws map[string]*wrapped) {
+	for k := range m {
+		w := ws[k]
+		in := &w.inner
+		in.names = append(in.names, k)
+		direct := &ws[k].inner
+		direct.names = append(direct.names, k)
+		list := &w.inner.names
+		*list = append(*list, k)
+	}
+}
+
+func addressBehindAReferenceOfTheEntry(m map[string]int, nodes map[string]*node) {
+	for k := range m { // want `appends to \*list, which this function does not sort afterwards`
+		r := nodes[k]
+		list := &r.parent.children
+		*list = append(*list, k)
+	}
+}
+
+func partOfTheOwnEntryWritten(m map[string]int, recs map[string]*holder) {
+	for k := range m {
+		recs[k].names = append(recs[k].names, k)
+	}
+}
+
+func sharedPartOfTheOwnEntryWritten(m map[string]int, nodes map[string]*node) {
+	for k := range m { // want `appends to nodes\[k\].parent.children, which this function does not sort afterwards`
+		nodes[k].parent.children = append(nodes[k].parent.children, k)
+	}
+}

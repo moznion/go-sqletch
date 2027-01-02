@@ -115,14 +115,22 @@ are not seen:
   (`x := record(k)`);
 - a reference to an outside value that a call or conversion returns
   (`p := find(k)`), that a copied struct carries in a field
-  (`c := h; c.items[0] = k`), or that the elements of a map share (two
-  keys with one pointer);
+  (`c := h; c.items[0] = k`), that a type switch gives its variable
+  (`switch p := h.(type)`), that a nested range takes from an iterator
+  (`for p := range maps.Values(shared)`), or that the elements of a map
+  share (two keys with one pointer, `p := m[k].parent` of the ranged map);
+- an outside object put into every entry by an assignment with two results
+  (`recs[k], ok = hs["shared"]`);
+- a shared entry that is read under a computed index
+  (`b := k % 2; out[b] = append(out[k%2], k)`), by a nested range over it,
+  or through a field of a local struct;
 - another name of a map that a call returns (`dst := pick(out)`): an entry
   read through it is taken as a read of another map;
 - a sort that leaves ties (by span only, by one field): equal elements
   keep the map's order, also under a stable sort;
-- a function that is named like a sort and does not sort, and a sort
-  that a branch skips;
+- a function that is named like a sort and does not sort, a sort that a
+  branch skips, and a sort of another variable of the same name in an
+  inner block;
 - a slice that is appended to here and sorted by the caller: mark the
   loop and name the caller.
 
