@@ -249,6 +249,9 @@ not kill the server (clients auto-restart in a loop and the user gets
 no message): the server starts, answers `initialize`, reports the
 config diagnostics once via `window/showMessage` after `initialized`,
 and then answers every request with empty results until restarted.
+A panic while the config loads or its policies are compiled
+(`cli.openWorkspace`) ends in the same degraded mode, with the stack on
+stderr.
 An unreadable glob-matched file mid-session no longer freezes the
 snapshot: it surfaces as a per-file `SQLETCH308` diagnostic (§4) while
 the rest of the workspace keeps checking. Genuine transport/framing
