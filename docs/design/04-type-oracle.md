@@ -412,12 +412,21 @@ schema that has a view.
 
 On PostgreSQL the catalog lists every inheritance child and partition
 with its direct parents (`Catalog.Inherits`, from `pg_inherits`:
-ordinary, partitioned and foreign tables, not indexes), and `Catalog.Inheritance` states the version
-of that record, also when no table inherits. The policy pass uses both
-to refuse a read of a designated table's rows under another relation's
-name (design 14 §17), and the nullability analysis reads the edges to
-find the tables with a foreign descendant (design 05 §2a). MySQL and
-SQLite catalogs carry neither field.
+ordinary, partitioned and foreign tables, not indexes), and on MySQL
+the members of every MERGE table (design 14 §11.51). The policy pass uses
+the edges to refuse a read of a designated table's rows under another
+relation's name (design 14 §17), and on PostgreSQL the nullability
+analysis reads them to find the tables with a foreign descendant (design
+05 §2a).
+
+Every catalog states under which rules the snapshot listed the relations
+and these edges (`Catalog.Inheritance`, a version per dialect;
+`dialect.RelationsRecord` gives the current one), also when the schema has
+no edge. Such a rule can change what a correct snapshot of the same schema
+holds and leaves the schema fingerprint as it is; nothing in a catalog
+without a relation shows that the relation is missing. The policy pass
+therefore trusts only the current version (design 14 §17.2). The native
+MySQL backend states the same version as the server backend.
 
 The PostgreSQL catalog also lists the builtin function names of the
 nullability analyzer that a user-defined function carries
@@ -446,10 +455,11 @@ For `generate`, two kinds of committed catalog count as missing in the
 flow below, so that the run connects and takes the snapshot again:
 
 - one that lacks a record the declared policies read (`ViewReads` with
-  views present, `Inheritance` on PostgreSQL; design 14 §17.3);
+  views present, `Inheritance`, each in the version of the dialect's
+  current rules; design 14 §17.3);
 - a PostgreSQL catalog whose `Nullability` is below the current version,
-  or that has no inheritance record, which the nullability analysis
-  reads too (`cli.catalogPredatesNullabilityRecord`).
+  or that has no inheritance record of any version, which the nullability
+  analysis reads too (`cli.catalogPredatesNullabilityRecord`).
   The byte comparison of the flow then finds another catalog, every
   rendering is described again, and the generated code is written from
   the new snapshot. The next run finds the current version and stays

@@ -92,12 +92,17 @@ func EnforceWithRelations(profile dialect.LexerProfile, fe dialect.Frontend, pol
 	// the weaver regressed and let one through — the same
 	// catch-the-weaver role the conjunct re-derivation below plays.
 	may, _ := dialect.RelationFolds(profile)
-	inherits := dialect.TablesInherit(profile)
+	relationsVersion := dialect.RelationsVersion(profile)
+	readsVersion := dialect.ViewReadsVersion(profile)
 	over, overNested, overNamed := overreadDeep(profile, fe, q, deep)
 	named := append([]namedRelations{{deep, tree.NestedDML()}}, overNamed...)
 	nested := append(tree.NestedDML(), overNested...)
+	joined := func(t *cache.Table) bool { return contentJoined(profile, tree, maxR, rels, deep, over, t) }
 	applies := func(p *Policy) bool {
-		if _, ok := viewReadFor(p, may, inherits, rel, kind, rels, deep, over, named, conflict, nested); ok {
+		if _, ok := viewReadFor(p, may, relationsVersion, readsVersion, rel, kind, rels, deep, over, named, conflict, nested, joined); ok {
+			return true
+		}
+		if _, _, ok := constraintReplaces(p, may, relationsVersion, rel, tree, rels); ok {
 			return true
 		}
 		return analyzeApplicability(p, may, kind, rels, deep, conflict, nested).active || len(designatedOverread(p, may, over, kind)) > 0
@@ -181,7 +186,7 @@ func EnforceWithRelations(profile dialect.LexerProfile, fe dialect.Frontend, pol
 		if _, ok := optOutFor(q, p.Name); ok {
 			continue
 		}
-		if vr, ok := viewReadFor(p, may, inherits, rel, kind, rels, deep, over, named, conflict, nested); ok {
+		if vr, ok := viewReadFor(p, may, relationsVersion, readsVersion, rel, kind, rels, deep, over, named, conflict, nested, joined); ok {
 			d := diagnostics.Errorf(diagnostics.CodePolicyViewRead, q.HeaderSpan,
 				"query reads view %q, which reads policy-designated table %q: policy %q cannot scope a read through a view",
 				vr.view, vr.table, p.Name)
@@ -190,6 +195,10 @@ func EnforceWithRelations(profile dialect.LexerProfile, fe dialect.Frontend, pol
 			name, what := vr.view, fmt.Sprintf("table %q", vr.view)
 			if vr.throughView {
 				name, what = vr.dep, fmt.Sprintf("view %q, which reads table %q", vr.view, vr.dep)
+			}
+			if vr.columns != "" {
+				diags = append(diags, mergeColumnsDiag(q, vr, name, what, p.Name))
+				continue
 			}
 			switch {
 			case vr.child:
@@ -207,11 +216,16 @@ func EnforceWithRelations(profile dialect.LexerProfile, fe dialect.Frontend, pol
 					"query reads %s, and table %q inherits from both %q and policy-designated table %q: reading %[3]q returns rows of %[4]q, which policy %[5]q cannot scope there",
 					what, vr.via, name, vr.table, p.Name).
 					WithHint("add %q to the policy's `tables:`, or opt out with `-- @policy-optout: %s (reason)`", vr.view, p.Name)
+			case vr.unrecorded && vr.designated:
+				d = diagnostics.Errorf(diagnostics.CodePolicyViewRead, q.HeaderSpan,
+					"query reads %s, and the schema snapshot was taken by an older sqletch, which did not record MERGE tables: a condition of policy %q on a MERGE table can select other rows of its members",
+					what, p.Name).
+					WithHint("run `sqletch generate` against the dev database to take the snapshot again; or opt out with `-- @policy-optout: %s (reason)`", p.Name)
 			case vr.unrecorded:
 				d = diagnostics.Errorf(diagnostics.CodePolicyViewRead, q.HeaderSpan,
-					"query reads %s, and the schema snapshot does not record which tables inherit from which: %q may return rows of a table policy %q designates",
+					"query reads %s, and the schema snapshot was taken by an older sqletch, which did not record every relation that returns rows of another: %q may return rows of a table policy %q designates",
 					what, name, p.Name).
-					WithHint("run `sqletch generate` against the dev database to record the inheritance; or opt out with `-- @policy-optout: %s (reason)`", p.Name)
+					WithHint("run `sqletch generate` against the dev database to take the snapshot again; or opt out with `-- @policy-optout: %s (reason)`", p.Name)
 			}
 			if vr.outside {
 				what := fmt.Sprintf("%q, which the schema snapshot does not hold", vr.view)
@@ -224,14 +238,26 @@ func EnforceWithRelations(profile dialect.LexerProfile, fe dialect.Frontend, pol
 				continue
 			}
 			if vr.inheritance() {
+				if dialect.HasMergeTables(profile) && !vr.unrecorded {
+					d = mergeRead(d, vr, name, what, p.Name)
+				}
 				diags = append(diags, d)
+				continue
+			}
+			if vr.virtual {
+				diags = append(diags, virtualRead(q, vr, p.Name))
 				continue
 			}
 			if vr.unknown {
 				d = diagnostics.Errorf(diagnostics.CodePolicyViewRead, q.HeaderSpan,
 					"query reads view %q, and the schema snapshot does not say which tables it reads: policy %q cannot rule out a designated table behind it",
 					vr.view, p.Name).
-					WithHint("run `sqletch generate` against the dev database to record what the view reads; if the record stays unknown, add %q to the policy's `tables:` or opt out with `-- @policy-optout: %s (reason)`", vr.view, p.Name)
+					WithHint("run `sqletch generate` against the dev database to record what the view reads; or opt out with `-- @policy-optout: %s (reason)`", p.Name)
+				if !vr.outdated {
+					// The snapshot asked and got no answer: generate keeps a
+					// current catalog, so only a deleted one is taken again.
+					d.Hint = fmt.Sprintf("delete `catalog.json` in the cache directory and run `sqletch generate` with a dev database account that may see the view's definition (MySQL: SHOW VIEW on the view and a right on the tables behind it); if the reads stay unknown, add %q to the policy's `tables:` or opt out with `-- @policy-optout: %s (reason)`", vr.view, p.Name)
+				}
 			} else {
 				d = d.WithHint("add %q to the policy's `tables:` (the view must expose the columns the predicate names), read %q directly, or opt out with `-- @policy-optout: %s (reason)`", vr.view, vr.table, p.Name)
 			}
@@ -265,6 +291,10 @@ func EnforceWithRelations(profile dialect.LexerProfile, fe dialect.Frontend, pol
 				"query reads policy-designated table %q in a data-modifying CTE (%s inside WITH), which policy %q cannot scope",
 				a.nestedRead, nestedDMLVerb(*a.nestedReader), p.Name).
 				WithHint("a WITH-body DML cannot carry a woven conjunct; move it to its own top-level statement or opt out with `-- @policy-optout: %s (reason)`", p.Name))
+			continue
+		}
+		if table, why, ok := constraintReplaces(p, may, relationsVersion, rel, tree, rels); ok {
+			diags = append(diags, constraintRefusal(q, p, kind, table, why))
 			continue
 		}
 		if kind == dialect.StmtInsert {
@@ -414,10 +444,17 @@ func onScanFor(profile dialect.LexerProfile, q *template.QueryTemplate, maxR ast
 }
 
 // viewRead is a view the query reads that the policy cannot scope: it
-// reads the designated table, or (unknown) nothing says what it reads.
+// reads the designated table, or (unknown) nothing says what it reads:
+// the catalog has no record under the current rules (outdated), or the
+// snapshot could not tell.
 type viewRead struct {
-	view, table string
-	unknown     bool
+	view, table       string
+	unknown, outdated bool
+	// virtual: view names no view but a table that returns rows of other
+	// relations by its definition (design 14 §11.52). content is its
+	// record, if each of its rows is the row of one table.
+	virtual bool
+	content *cache.ContentRowid
 	// The remaining kinds are about inheritance (design 14 §17). When
 	// throughView is false, view names a table, not a view.
 	// child: view inherits from the designated table. parent: the
@@ -434,11 +471,68 @@ type viewRead struct {
 	// name, as `tables:` takes it. With throughView, the view reads dep.
 	outside bool
 	name    string
+	// designated (with unrecorded): the policy designates view, which can
+	// be a MERGE table whose columns are not its members'.
+	designated bool
+	// columns: view is designated, but it is a MERGE table, or reads one
+	// (dep), whose columns are not its members' for this reason.
+	columns string
 }
 
 // inheritance reports whether the refusal is one of the inheritance
 // kinds.
 func (v viewRead) inheritance() bool { return v.child || v.parent || v.shared || v.unrecorded }
+
+// mergeRead words the refusal d for a dialect whose tables share rows
+// through MERGE tables (MySQL) instead of inheritance: the snapshot
+// records a member as inheriting from the MERGE table. name returns the
+// designated table's rows, and what is how the query reaches it.
+func mergeRead(d diagnostics.Diagnostic, vr viewRead, name, what, pol string) diagnostics.Diagnostic {
+	why, condition := "", ""
+	if !vr.child { // name is the MERGE table
+		condition = fmt.Sprintf(" if %q has the columns of its members in the same order, with the same names, types and collations", name)
+	}
+	switch {
+	case vr.child:
+		why = fmt.Sprintf("policy-designated MERGE table %q returns the rows of its member %q", vr.table, name)
+	case vr.parent:
+		why = fmt.Sprintf("the MERGE table %q returns the rows of its member, policy-designated table %q", name, vr.table)
+	default:
+		why = fmt.Sprintf("the MERGE tables %q and %q (policy-designated) share the member %q", name, vr.table, vr.via)
+	}
+	d.Message = fmt.Sprintf("query reads %s, and %s: policy %q cannot scope those rows there", what, why, pol)
+	return d.WithHint("read %q instead, add %q to the policy's `tables:`%s, or opt out with `-- @policy-optout: %s (reason)`", vr.table, vr.view, condition, pol)
+}
+
+// mergeColumnsDiag words the refusal of a designated relation that returns
+// rows through MERGE table name, whose columns are not its members'.
+func mergeColumnsDiag(q *template.QueryTemplate, vr viewRead, name, what, pol string) diagnostics.Diagnostic {
+	if vr.unknown {
+		what = fmt.Sprintf("view %q, which may read table %q (the schema snapshot does not say)", vr.view, name)
+	}
+	return diagnostics.Errorf(diagnostics.CodePolicyViewRead, q.HeaderSpan,
+		"query reads %s, a MERGE table: MySQL maps its columns to its members' by position, and %s, so a condition of policy %q on it can select rows of the member that the policy excludes",
+		what, vr.columns, pol).
+		WithHint("give %q the columns of every member in the same order, with the same names, types and collations (all in this database), read the members instead, or opt out with `-- @policy-optout: %s (reason)`", name, pol)
+}
+
+// virtualRead is the refusal of a read of a virtual table, or of a table
+// that one keeps its data in.
+func virtualRead(q *template.QueryTemplate, vr viewRead, pol string) diagnostics.Diagnostic {
+	if vr.unknown {
+		return diagnostics.Errorf(diagnostics.CodePolicyViewRead, q.HeaderSpan,
+			"query reads %q, and its CREATE VIRTUAL TABLE statement does not say which relations it reads: policy %q cannot rule out a designated table behind it",
+			vr.view, pol).
+			WithHint("sqletch reads the statements of `fts5` and `fts5vocab`: write every option with its full name (`content=`) and no comment; or add %q to the policy's `tables:`, or opt out with `-- @policy-optout: %s (reason)`", vr.view, pol)
+	}
+	d := diagnostics.Errorf(diagnostics.CodePolicyViewRead, q.HeaderSpan,
+		"query reads %q, which returns data of policy-designated table %q: policy %q cannot scope a read through it",
+		vr.view, vr.table, pol)
+	if vr.content != nil && len(vr.content.Columns) > 0 { // a catalog file can lack them
+		return d.WithHint("join the designated table by rowid, in a SELECT without an outer join, subquery or CTE: `FROM %[1]s JOIN %[2]s ON %[2]s.%[3]s = %[1]s.rowid`; or add %[1]q to the policy's `tables:` (it must expose the columns the predicate names), or opt out with `-- @policy-optout: %[4]s (reason)`", vr.view, vr.table, vr.content.Columns[0], pol)
+	}
+	return d.WithHint("read %q directly, or opt out with `-- @policy-optout: %s (reason)`", vr.table, pol)
+}
 
 // CatalogRelations is what the catalog check reads of one snapshot,
 // computed once: the inheritance closure in both directions and the
@@ -450,7 +544,7 @@ func (v viewRead) inheritance() bool { return v.child || v.parent || v.shared ||
 // that asks (read), so a run without policies computes nothing.
 type CatalogRelations struct {
 	cat     *cache.Catalog
-	profile dialect.LexerProfile // whose name comparison keys named and known
+	profile dialect.LexerProfile // whose name comparison keys named
 
 	once     sync.Once
 	computed atomic.Bool
@@ -462,10 +556,12 @@ type CatalogRelations struct {
 	// order, then the relations only the inheritance record names (a
 	// foreign table as child or partition; tbl is nil).
 	named map[string][]relCandidate
-	known map[string]bool // the "may" keys of the catalog's tables
 	// foreignKeys: the "may" keys of the foreign tables, which the
 	// catalog's tables leave out.
 	foreignKeys map[string]bool
+	// mergeColumns: the MERGE tables (MySQL) whose columns are not shown
+	// to be their members'.
+	mergeColumns map[cache.RelName]string
 }
 
 type relCandidate struct {
@@ -498,12 +594,11 @@ func (rel *CatalogRelations) compute() {
 	cat := rel.cat
 	may, _ := dialect.RelationFolds(rel.profile)
 	rel.byName, rel.ancestors = map[cache.RelName]*cache.Table{}, cat.InheritedFrom()
-	rel.descendants, rel.named, rel.known = map[cache.RelName][]cache.RelName{}, map[string][]relCandidate{}, map[string]bool{}
+	rel.descendants, rel.named = map[cache.RelName][]cache.RelName{}, map[string][]relCandidate{}
 	for i := range cat.Tables {
 		t := &cat.Tables[i]
 		n := cache.RelName{Schema: t.Schema, Name: t.Name}
 		rel.byName[n] = t
-		rel.known[may(t.Name)] = true
 		rel.named[may(t.Name)] = append(rel.named[may(t.Name)], relCandidate{n, t})
 	}
 	rel.foreignKeys = map[string]bool{}
@@ -522,6 +617,7 @@ func (rel *CatalogRelations) compute() {
 			}
 		}
 	}
+	rel.mergeColumns = mergeColumns(rel.profile, cat, rel.byName)
 }
 
 // outside reports whether r can stand for a relation of which the
@@ -530,9 +626,9 @@ func (rel *CatalogRelations) compute() {
 // rows. A schema the query writes must be that of a table the snapshot
 // holds, compared by the "must" key: a table of the same name elsewhere
 // says nothing. An unqualified name that a foreign table carries too may
-// be either.
+// be either. One of the engine's table-valued functions reads no relation.
 func (rel *CatalogRelations) outside(r dialect.TableRef) bool {
-	if r.Local {
+	if r.Local || r.Call && r.Schema == "" && dialect.IsTableFunction(rel.profile, r.Name) {
 		return false
 	}
 	may, must := dialect.RelationFolds(rel.profile)
@@ -567,11 +663,14 @@ func (rel *CatalogRelations) Catalog() *cache.Catalog {
 // (overreadDeep): a view read only there is a read too. A name is
 // matched to every catalog view sharing its "may" key, whatever its
 // schema, and a CTE of the same name does not hide the view: both err
-// towards refusing. A governed name the snapshot does not hold is
-// reported too (outside); named is what each rendering names, the
-// maximal one included.
-func viewReadFor(p *Policy, may func(string) string, inherits bool, rel *CatalogRelations, kind dialect.StmtKind,
-	rels []topRel, deep []dialect.TableRef, over map[string]bool, named []namedRelations, conflict conflictArm, nested []dialect.NestedDML) (viewRead, bool) {
+// towards refusing. A table that returns rows of other relations by its
+// definition is judged like a view, unless joined says that the query
+// reads only those of its rows that the policy scopes. A governed name the
+// snapshot does not hold is reported too (outside); named is what each
+// rendering names, the maximal one included.
+func viewReadFor(p *Policy, may func(string) string, relationsVersion, readsVersion int, rel *CatalogRelations, kind dialect.StmtKind,
+	rels []topRel, deep []dialect.TableRef, over map[string]bool, named []namedRelations, conflict conflictArm, nested []dialect.NestedDML,
+	joined func(*cache.Table) bool) (viewRead, bool) {
 
 	if rel == nil {
 		return viewRead{}, false
@@ -580,7 +679,7 @@ func viewReadFor(p *Policy, may func(string) string, inherits bool, rel *Catalog
 	cat := rel.cat
 	// On a dialect with inheritance, a catalog without the record says
 	// nothing about it: every table may share rows with a designated one.
-	unrecorded := inherits && cat.Inheritance < cache.InheritanceVersion
+	unrecorded := cat.Inheritance < relationsVersion
 	// Inheritance (design 14 §17): a child's rows are also the rows of
 	// every relation it inherits from, so two relations return common
 	// rows when one inherits from the other or a third inherits from
@@ -668,19 +767,37 @@ func viewReadFor(p *Policy, may func(string) string, inherits bool, rel *Catalog
 		if !governed {
 			continue
 		}
+		name := cmp.Or(spelled[k], k)
+		if unrecorded && p.designates(may, name) && dialect.HasMergeTables(rel.profile) {
+			return viewRead{view: name, unrecorded: true, designated: true}, true
+		}
 		for _, c := range rel.named[k] {
 			if p.designates(may, c.name.Name) {
+				if vr, ok := rel.mergeColumnsRead(c); ok {
+					return vr, true
+				}
 				continue
 			}
 			v := c.tbl
+			if v != nil && !v.IsView && v.ReadsUnknown {
+				return viewRead{view: v.Name, unknown: true, virtual: true}, true
+			}
+			if v != nil && !v.IsView {
+				for _, r := range v.Reads {
+					scoped := v.ContentRowid != nil && v.ContentRowid.Table == r && joined(v)
+					if p.designates(may, r.Name) && !scoped {
+						return viewRead{view: v.Name, table: r.Name, virtual: true, content: v.ContentRowid}, true
+					}
+				}
+			}
 			if v == nil || !v.IsView {
 				if vr, ok := shares(c.name); ok {
 					return vr, true
 				}
 				continue
 			}
-			if !cat.ViewReads || v.ReadsUnknown {
-				return viewRead{view: v.Name, unknown: true}, true
+			if outdated := !cat.HasViewReads(readsVersion); outdated || v.ReadsUnknown {
+				return viewRead{view: v.Name, unknown: true, outdated: outdated}, true
 			}
 			for _, r := range v.Reads {
 				if p.designates(may, r.Name) {
@@ -705,10 +822,10 @@ func viewReadFor(p *Policy, may func(string) string, inherits bool, rel *Catalog
 				}
 			}
 		}
-		// A name the catalog's tables do not hold can still be a child
-		// (a foreign table). With the inheritance record it was a
-		// candidate above; without it, nothing says what it is.
-		if name := cmp.Or(spelled[k], k); unrecorded && !rel.known[k] && !p.designates(may, name) {
+		// An outdated record can leave out the relation the query reads,
+		// also when it holds one of that name in another schema: nothing
+		// says what the query reads.
+		if unrecorded && !p.designates(may, name) {
 			return viewRead{view: name, unrecorded: true}, true
 		}
 	}

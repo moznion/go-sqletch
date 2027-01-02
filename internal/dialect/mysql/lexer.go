@@ -26,6 +26,9 @@ var (
 	_ dialect.NamedProvenance        = Profile{}
 )
 
+// MergeTables implements dialect.MergeTables (ENGINE=MERGE).
+func (Profile) MergeTables() bool { return true }
+
 // ReservedClauseKeyword leaves out OFFSET and RETURNING, which are
 // unreserved, and INTERSECT, which is so before 8.0.31.
 func (Profile) ReservedClauseKeyword(up string) bool {
@@ -91,6 +94,16 @@ func (Profile) CTEReferenceScope() bool { return true }
 // CTE's name or an alias inside the subquery
 // (TestMySQLNullabilitySoundnessAdversarial).
 func (Profile) NamedProvenance() bool { return true }
+
+// RelationsVersion is the version of the relations record
+// (dialect.RelationsRecord). A catalog without it can hold a MERGE table
+// whose members it does not name.
+func (Profile) RelationsVersion() int { return 1 }
+
+// ViewReadsVersion is the version of the rules of Oracle.viewReads
+// (dialect.ViewReadsRecord). 1 took a usage row hidden from the account
+// for a relation the view does not read; 2 reads the view's body too.
+func (Profile) ViewReadsVersion() int { return 2 }
 
 // InEmptySQL is the arity-0 @in emission (FALSE even for NULL
 // operands; MySQL needs FROM DUAL to attach a WHERE).

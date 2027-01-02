@@ -1,6 +1,7 @@
 {
   "format": 2,
   "schema_fp": "a662b82ee1b8313dbbd5c6526dd148583cc95aa74f20dfd8ea82fc8405d1a46e",
+  "inheritance": 3,
   "tables": [
     {
       "schema": "main",

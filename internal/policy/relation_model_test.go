@@ -9,6 +9,8 @@ import (
 
 	"github.com/moznion/go-sqletch/internal/cache"
 	"github.com/moznion/go-sqletch/internal/dialect"
+	"github.com/moznion/go-sqletch/internal/dialect/mysql"
+	"github.com/moznion/go-sqletch/internal/dialect/postgres"
 )
 
 // The relation model (testing.md §7.5): a small schema of tables, views
@@ -25,6 +27,7 @@ const (
 	relPlain       relKind = iota // an ordinary table; may inherit from ordinary tables
 	relPartitioned                // PARTITION BY; holds no row of its own; may be a partition itself
 	relPartition                  // a leaf partition of a partitioned table
+	relMerge                      // MySQL: ENGINE=MERGE; holds no row of its own, returns its members'
 )
 
 // modelRel is a table or a view. Indexes are positions in relModel.rels:
@@ -34,9 +37,10 @@ type modelRel struct {
 	schema, name string
 	view         bool
 	kind         relKind
-	parents      []int // table: the tables it inherits from, or its partitioned parent
+	parents      []int // table: the tables it inherits from, its partitioned parent, or the MERGE tables that list it
 	reads        []int // view: the relations its body names
 	unknown      bool  // view: nothing says what the body reads
+	swapped      bool  // table, MySQL: declares tenant_id before id
 }
 
 type modelPolicy struct {
@@ -50,7 +54,7 @@ type catalogAge uint8
 
 const (
 	ageCurrent       catalogAge = iota
-	ageNoInheritance            // written before the inheritance record
+	ageNoInheritance            // written before the current relations record
 	ageNoViewReads              // written before the view-reads record
 )
 
@@ -72,6 +76,7 @@ const (
 )
 
 type relModel struct {
+	mysql  bool // the schema, the query and the snapshot are MySQL's, not PostgreSQL's
 	rels   []modelRel
 	pols   []modelPolicy
 	form   int
@@ -136,6 +141,7 @@ func decodeRelModel(data []byte) relModel {
 			}
 		}
 		rel.schema, rel.name = modelName(m.rels, i, "t", nameByte)
+		rel.swapped = nameByte%16 >= 12
 		m.rels = append(m.rels, rel)
 	}
 	nv := b.next() % (maxModelViews + 1)
@@ -170,7 +176,76 @@ func decodeRelModel(data []byte) relModel {
 		m.age = ageNoViewReads
 	}
 	m.perm = uint8(b.next())
+	if b.next()%4 == 1 {
+		m.toMySQL()
+	} else {
+		for i := range m.rels {
+			m.rels[i].swapped = false // PostgreSQL maps a child's columns by name
+		}
+	}
 	return m
+}
+
+// toMySQL turns a decoded PostgreSQL model into a MySQL one. There,
+// tables share rows through MERGE tables only: a table that had children
+// and no parent lists them as its members, a partitioned table is a MERGE
+// table (without members, since its partitions keep no edge), and every
+// other table is an ordinary one that keeps its edges to MERGE tables. A
+// MERGE table cannot be a member. One database has one schema, and no
+// statement of MySQL modifies data in a CTE.
+func (m *relModel) toMySQL() {
+	m.mysql = true
+	merge := make([]bool, len(m.rels))
+	for i, r := range m.rels {
+		merge[i] = r.kind == relPartitioned
+		for _, p := range r.parents {
+			if len(m.rels[p].parents) == 0 {
+				merge[p] = true
+			}
+		}
+	}
+	for i := range m.rels {
+		r := &m.rels[i]
+		if r.schema == "alt" {
+			prefix := "t"
+			if r.view {
+				prefix = "v"
+			}
+			r.schema, r.name = "public", prefix+fmt.Sprint(i)
+		}
+		if r.view {
+			continue
+		}
+		r.kind = relPlain
+		var parents []int
+		if merge[i] {
+			r.kind = relMerge
+		} else {
+			for _, p := range r.parents {
+				if merge[p] {
+					parents = append(parents, p)
+				}
+			}
+		}
+		r.parents = parents
+	}
+	if m.form == formDeleteCTE {
+		m.form = formSelect
+	}
+}
+
+func (m relModel) profile() dialect.LexerProfile {
+	if m.mysql {
+		return mysql.Profile{}
+	}
+	return postgres.Profile{}
+}
+
+func (m relModel) frontend() dialect.Frontend {
+	if m.mysql {
+		return mysql.Frontend{}
+	}
+	return postgres.Frontend{}
 }
 
 // modelName names relation i: its own name, the same name in capitals
@@ -216,7 +291,18 @@ func encodeRelModel(m relModel) []byte {
 	}
 	out = append(out, byte(nt-1))
 	for i := range nt {
-		out = append(out, byte(m.rels[i].kind), byte(mask(m.rels[i].parents)), nameByte(i))
+		kind := m.rels[i].kind
+		if kind == relMerge { // toMySQL's two sources of a MERGE table
+			kind = relPartitioned
+			if slices.ContainsFunc(m.rels, func(r modelRel) bool { return slices.Contains(r.parents, i) }) {
+				kind = relPlain
+			}
+		}
+		name := nameByte(i)
+		if m.rels[i].swapped {
+			name |= 12
+		}
+		out = append(out, byte(kind), byte(mask(m.rels[i].parents)), name)
 	}
 	out = append(out, byte(len(m.rels)-nt))
 	for i := nt; i < len(m.rels); i++ {
@@ -250,7 +336,27 @@ func encodeRelModel(m relModel) []byte {
 	case ageNoViewReads:
 		age = 7
 	}
-	return append(out, byte(m.form), byte(m.r), byte(m.s), byte(m.optOut), age, m.perm)
+	engine := byte(0)
+	if m.mysql {
+		engine = 1
+	}
+	return append(out, byte(m.form), byte(m.r), byte(m.s), byte(m.optOut), age, m.perm, engine)
+}
+
+// columns are the columns of relation i in their order.
+func (m relModel) columns(i int) []string {
+	if m.rels[i].swapped {
+		return []string{"tenant_id", "id"}
+	}
+	return []string{"id", "tenant_id"}
+}
+
+// mixesColumns reports that a MERGE table gives the columns of a member
+// each other's names: MySQL maps them by position.
+func (m relModel) mixesColumns(i int) bool {
+	return m.rels[i].kind == relMerge && slices.ContainsFunc(m.rels, func(r modelRel) bool {
+		return slices.Contains(r.parents, i) && r.swapped != m.rels[i].swapped
+	})
 }
 
 func (m relModel) relName(i int) cache.RelName {
@@ -268,8 +374,8 @@ func relNameLess(a, b cache.RelName) int {
 
 // rowSources gives, per table, the set of tables whose rows a read of it
 // returns: every table starts with a row of its own, and a row is handed
-// to each direct parent until nothing changes. No ancestor or descendant
-// list is computed anywhere.
+// to each direct parent (a MERGE table is one of its members) until
+// nothing changes. No ancestor or descendant list is computed anywhere.
 func (m relModel) rowSources() []uint16 {
 	src := make([]uint16, len(m.rels))
 	for i, r := range m.rels {
@@ -291,6 +397,23 @@ func (m relModel) rowSources() []uint16 {
 	return src
 }
 
+// usedBy lists what the engine reports view i to use: the relations its
+// body names, and on MySQL also the members of a MERGE table among them.
+func (m relModel) usedBy(i int) []int {
+	out := slices.Clone(m.rels[i].reads)
+	if !m.mysql {
+		return out
+	}
+	for _, d := range m.rels[i].reads {
+		for j, r := range m.rels {
+			if slices.Contains(r.parents, d) && !slices.Contains(out, j) {
+				out = append(out, j)
+			}
+		}
+	}
+	return out
+}
+
 // viewDeps gives, per view, every relation its rows can come through
 // (the relations it names, and what the views among them name), and
 // whether any of them is unknown. Same method: hand over until nothing
@@ -302,8 +425,8 @@ func (m relModel) viewDeps() (deps []uint16, unknown []bool) {
 	}
 	for changed := true; changed; {
 		changed = false
-		for i, r := range m.rels {
-			for _, d := range r.reads {
+		for i := range m.rels {
+			for _, d := range m.usedBy(i) {
 				want := deps[i] | 1<<d | deps[d]
 				if want != deps[i] || (unknown[d] && !unknown[i]) {
 					deps[i], unknown[i] = want, unknown[i] || unknown[d]
@@ -342,7 +465,7 @@ const (
 	roleInsert                      // a plain INSERT target: no existing row is touched
 	roleUpsert                      // an INSERT target whose conflict arm rewrites a row
 	roleNestedDelete                // the target of a DELETE in a CTE (its RETURNING is read)
-	roleCTE                         // a read of a WITH entry by its name, which the catalog does not hold
+	roleCTE                         // a name the statement defines (a WITH entry, an alias in a DELETE list), which the catalog does not hold
 )
 
 type relUse struct {
@@ -352,6 +475,9 @@ type relUse struct {
 
 // query returns the statement and the uses it makes of r and s.
 func (m relModel) query() (sql string, kind dialect.StmtKind, uses []relUse) {
+	if m.mysql {
+		return m.mysqlQuery()
+	}
 	ref := func(i int) string {
 		n := m.relName(i)
 		name := n.Name
@@ -392,6 +518,33 @@ func (m relModel) query() (sql string, kind dialect.StmtKind, uses []relUse) {
 		return "INSERT INTO " + r + " AS r (id, tenant_id) VALUES (1, 1) ON CONFLICT (id) DO UPDATE SET tenant_id = 2", dialect.StmtInsert,
 			[]relUse{{m.r, roleUpsert}}
 	}
+}
+
+// mysqlQuery is query in MySQL's grammar. The uses are the same, and one
+// more where the statement names its target by an alias.
+func (m relModel) mysqlQuery() (sql string, kind dialect.StmtKind, uses []relUse) {
+	pg := m
+	pg.mysql = false
+	sql, kind, uses = pg.query()
+	r, s := m.relName(m.r).Name, m.relName(m.s).Name
+	switch m.form {
+	case formInsert:
+		sql = "INSERT INTO " + r + " (id, tenant_id) VALUES (1, 1)"
+	case formDeleteUsing:
+		sql = "DELETE s FROM " + s + " AS s JOIN " + r + " AS r ON r.id = s.id"
+		// The frontend reports the target list's name too. It is an alias
+		// that the statement defines: the same case as a WITH entry.
+		uses = append(uses, relUse{len(m.rels), roleCTE})
+	case formInsertSelect:
+		sql = "INSERT INTO " + s + " (id, tenant_id) SELECT r.id, r.tenant_id FROM " + r + " AS r"
+	case formUpdateFrom:
+		sql = "UPDATE " + s + " AS s JOIN " + r + " AS r ON r.id = s.id SET s.tenant_id = r.tenant_id"
+	case formUpsert:
+		sql = "INSERT INTO " + r + " (id, tenant_id) VALUES (1, 1) ON DUPLICATE KEY UPDATE tenant_id = 2"
+	default:
+		sql = strings.NewReplacer("public.", "", `"`, "").Replace(sql)
+	}
+	return sql, kind, uses
 }
 
 // governs: does policy p answer for this use (design 14 §D6)? A read
@@ -435,7 +588,7 @@ func (m relModel) verdict(p modelPolicy) modelVerdict {
 	refusing := func(i int) bool {
 		rel := m.rels[i]
 		if !rel.view {
-			return m.age == ageNoInheritance || tableShares(i)
+			return tableShares(i)
 		}
 		if m.age == ageNoViewReads || unknown[i] {
 			return true
@@ -447,7 +600,21 @@ func (m relModel) verdict(p modelPolicy) modelVerdict {
 			if m.designatedName(p, m.rels[d].name) {
 				return true
 			}
-			if !m.rels[d].view && (m.age == ageNoInheritance || tableShares(d)) {
+			if !m.rels[d].view && tableShares(d) {
+				return true
+			}
+		}
+		return false
+	}
+	// A conjunct on relation i, which the policy designates, can test
+	// another column of a row: i is a MERGE table that mixes columns, or a
+	// view over one, or nothing says what the view is over.
+	mixed := func(i int) bool {
+		if !m.rels[i].view {
+			return m.mixesColumns(i)
+		}
+		for d := range len(m.rels) {
+			if (deps[i]&(1<<d) != 0 || m.age == ageNoViewReads || unknown[i]) && m.mixesColumns(d) {
 				return true
 			}
 		}
@@ -462,14 +629,29 @@ func (m relModel) verdict(p modelPolicy) modelVerdict {
 		name := m.relName(u.rel).Name
 		if m.designatedName(p, name) {
 			v.applies = true
+			// On MySQL it can be a MERGE table that mixes columns.
+			v.refuse = v.refuse || m.mysql && m.age == ageNoInheritance
+			for i, r := range m.rels {
+				if r.name == name && mixed(i) {
+					v.refuse = true
+				}
+			}
+			continue
+		}
+		if m.age == ageNoInheritance {
+			// Such a catalog can leave out any relation and any edge, so
+			// it says of no name what the query reads: a relation it
+			// holds can share the name with one it lacks, a foreign
+			// table can be a child, and a CTE's body can read the table
+			// that carries the CTE's own name.
+			v.refuse = true
 			continue
 		}
 		if u.rel == len(m.rels) {
 			// Nothing says what a relation outside the catalog returns.
 			// A CTE returns what its body reads, which the other uses
-			// account for; without the inheritance record the check
-			// refuses its name as well.
-			v.refuse = v.refuse || u.role != roleCTE || m.age == ageNoInheritance
+			// account for.
+			v.refuse = v.refuse || u.role != roleCTE
 			continue
 		}
 		// The name stands for every relation that carries it.
@@ -549,10 +731,15 @@ func (m relModel) catalog(shuffled bool) *cache.Catalog {
 		}
 	}
 	for i, r := range m.rels {
+		var cols []cache.Column
+		for c, name := range m.columns(i) {
+			cols = append(cols, cache.Column{Name: name, Att: int16(c + 1)})
+		}
 		cat.Tables = append(cat.Tables, cache.Table{
+			Cols:   cols,
 			Schema: r.schema, Name: r.name, OID: oid(i), IsView: r.view,
 			// The snapshot marks ordinary tables only (relkind 'r').
-			HasChildren: hasChild[i] && r.kind == relPlain,
+			HasChildren: hasChild[i] && r.kind == relPlain && !m.mysql,
 		})
 	}
 	slices.SortFunc(cat.Tables, func(a, b cache.Table) int {
@@ -564,7 +751,7 @@ func (m relModel) catalog(shuffled bool) *cache.Catalog {
 	reads, unknown := map[uint32][]cache.RelName{}, map[uint32]bool{}
 	inherits := map[cache.RelName][]cache.RelName{}
 	for i, r := range m.rels {
-		for _, d := range order(r.reads) {
+		for _, d := range order(m.usedBy(i)) {
 			reads[oid(i)] = append(reads[oid(i)], m.relName(d))
 		}
 		if r.unknown {
@@ -575,10 +762,23 @@ func (m relModel) catalog(shuffled bool) *cache.Catalog {
 		}
 	}
 	cat.SetViewReads(reads, unknown)
+	cat.SetViewReadsVersion(dialect.ViewReadsVersion(m.profile()))
 	cat.SetInherits(inherits)
+	cat.Inheritance = dialect.RelationsVersion(m.profile())
+	return m.aged(cat)
+}
+
+// aged takes out of a catalog what its release did not write yet.
+func (m relModel) aged(cat *cache.Catalog) *cache.Catalog {
 	switch m.age {
 	case ageNoInheritance:
-		cat.Inheritance, cat.Inherits = 0, nil
+		// Without the record, or with one of an older version, whose edges
+		// do not count either.
+		if old := int(m.perm) % dialect.RelationsVersion(m.profile()); old > 0 {
+			cat.Inheritance = old
+		} else {
+			cat.Inheritance, cat.Inherits = 0, nil
+		}
 	case ageNoViewReads:
 		cat.ViewReads = false
 		for i := range cat.Tables {
@@ -669,6 +869,7 @@ type modelShape struct {
 	multipleInheritance, sharedChild, deepInheritance bool
 	partition, viewOverView, viewJoin, unknownView    bool
 	constantView, twoSchemas, quotedName              bool
+	merge, sharedMember, viewOverMerge, mixedColumns  bool // MySQL
 }
 
 func (m relModel) shape() modelShape {
@@ -683,7 +884,14 @@ func (m relModel) shape() modelShape {
 			s.viewJoin = s.viewJoin || len(r.reads) > 1
 			for _, d := range r.reads {
 				s.viewOverView = s.viewOverView || m.rels[d].view
+				s.viewOverMerge = s.viewOverMerge || m.rels[d].kind == relMerge && src[d] != 1<<d
 			}
+			continue
+		}
+		if m.mysql {
+			s.merge = s.merge || len(r.parents) > 0
+			s.sharedMember = s.sharedMember || len(r.parents) > 1
+			s.mixedColumns = s.mixedColumns || m.mixesColumns(i)
 			continue
 		}
 		s.partition = s.partition || r.kind == relPartition
@@ -711,14 +919,17 @@ func (m relModel) String() string {
 		case r.view:
 			fmt.Fprintf(&b, " view reads=%v", r.reads)
 		default:
-			fmt.Fprintf(&b, " %s parents=%v", [...]string{"table", "partitioned", "partition"}[r.kind], r.parents)
+			fmt.Fprintf(&b, " %s parents=%v", [...]string{"table", "partitioned", "partition", "merge"}[r.kind], r.parents)
+			if r.swapped {
+				b.WriteString(" (tenant_id, id)")
+			}
 		}
 		b.WriteByte('\n')
 	}
 	for _, p := range m.pols {
 		fmt.Fprintf(&b, "  %s designates %v kinds=%v\n", p.name, p.designated, p.kinds)
 	}
-	fmt.Fprintf(&b, "  age=%d perm=%d rows=%v\n%s", m.age, m.perm, popcounts(m.rowSources()), m.source())
+	fmt.Fprintf(&b, "  mysql=%v age=%d perm=%d rows=%v\n%s", m.mysql, m.age, m.perm, popcounts(m.rowSources()), m.source())
 	return b.String()
 }
 

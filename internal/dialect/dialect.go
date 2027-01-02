@@ -215,6 +215,23 @@ func TokenBrokenBy(profile LexerProfile, before, tok string, kind TokenKind, nex
 	return ok && next != "" && p.BreaksToken(before, tok, kind, next)
 }
 
+// TableFunctions is implemented by lexer profiles whose dialect writes a
+// read of a table and a call of a table-valued function alike
+// (dialect.TableRef.Call). TableFunction reports whether name, as written,
+// is one of the engine's own functions that return rows made from their
+// arguments alone. A relation of the schema can still carry the name, and
+// the engine then reads the relation.
+type TableFunctions interface {
+	TableFunction(name string) bool
+}
+
+// IsTableFunction reports whether name is such a function of profile's
+// dialect; false for a dialect that implements no TableFunctions.
+func IsTableFunction(profile LexerProfile, name string) bool {
+	p, ok := profile.(TableFunctions)
+	return ok && p.TableFunction(name)
+}
+
 // PipesOr is implemented by lexer profiles whose dialect parses the `||`
 // operator as logical OR — binding LOOSER than AND — under its default
 // configuration (MySQL: unless sql_mode has PIPES_AS_CONCAT). Clause
@@ -238,8 +255,9 @@ func PipesAreOr(profile LexerProfile) bool {
 // children and partitions). A catalog of such a dialect says which
 // relations inherit from which (cache.Catalog.Inherits) and that it was asked
 // (cache.Catalog.Inheritance); without that mark, nothing rules out that
-// two of its tables share rows. MySQL and SQLite have no such tables and
-// leave it unimplemented.
+// two of its tables share rows. The nullability analyzer asks it. MySQL
+// leaves it unimplemented although its MERGE tables return the rows of
+// their members, which Inherits lists too: a MERGE table drops no NOT NULL.
 type TableInheritance interface {
 	TableInheritance() bool
 }
@@ -262,6 +280,42 @@ type SystemRelations interface {
 	SystemRelation(schema, name string) bool
 }
 
+// RelationsRecord is implemented by lexer profiles whose snapshot states
+// the version of the rules under which it lists the relations of a schema
+// and which of them return rows of another (cache.Catalog.Inheritance).
+// RelationsVersion is the version of the current rules; raise it with every
+// change that lets the snapshot list a relation or an edge it left out
+// before. The policy check does not trust a catalog of a lower version, and
+// generate takes the snapshot again when policies are declared (design 14
+// §17.3).
+type RelationsRecord interface {
+	RelationsVersion() int
+}
+
+// RelationsVersion returns the version of the relations record a catalog
+// of profile's dialect must state to be trusted by the policy check; 0 for
+// a dialect without the record.
+func RelationsVersion(profile LexerProfile) int {
+	if p, ok := profile.(RelationsRecord); ok {
+		return p.RelationsVersion()
+	}
+	return 0
+}
+
+// MergeTables is implemented by lexer profiles whose engine has MERGE
+// tables (MySQL): the snapshot records a member as inheriting from the
+// MERGE table (cache.Catalog.Inherits), whose columns the engine maps to
+// the member's by position, not by name.
+type MergeTables interface {
+	MergeTables() bool
+}
+
+// HasMergeTables reports whether profile's engine has MERGE tables.
+func HasMergeTables(profile LexerProfile) bool {
+	p, ok := profile.(MergeTables)
+	return ok && p.MergeTables()
+}
+
 // NullabilityRecord is implemented by lexer profiles whose catalog
 // snapshot states under which rules it read the facts the nullability
 // analyzer narrows from (cache.Catalog.Nullability, PostgreSQL). A
@@ -278,6 +332,27 @@ type NullabilityRecord interface {
 func RecordsNullability(profile LexerProfile) bool {
 	p, ok := profile.(NullabilityRecord)
 	return ok && p.NullabilityRecord()
+}
+
+// ViewReadsRecord is implemented by lexer profiles whose snapshot changed
+// how it determines what a view reads (cache.Table.Reads) after catalogs
+// with that record were released. ViewReadsVersion is the version of the
+// current rules, 2 or higher; raise it with every change that lets the
+// record name a relation it left out before, or call a view unknown it
+// did not. A catalog of a lower version is not trusted by the policy
+// check, and generate takes the snapshot again (design 14 §17.3). A
+// dialect with its first rules leaves it unimplemented.
+type ViewReadsRecord interface {
+	ViewReadsVersion() int
+}
+
+// ViewReadsVersion returns the version of the rules under which profile's
+// snapshot records what a view reads.
+func ViewReadsVersion(profile LexerProfile) int {
+	if p, ok := profile.(ViewReadsRecord); ok {
+		return p.ViewReadsVersion()
+	}
+	return 1
 }
 
 // TrailingJoinQual is implemented by lexer profiles whose dialect allows

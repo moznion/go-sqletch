@@ -12,8 +12,8 @@ import (
 // outsideCatalog holds the designated orders and the undesignated
 // accounts in schema; on PostgreSQL also a foreign table far, one named
 // like accounts in another schema, and a view over far.
-func outsideCatalog(schema string) *cache.Catalog {
-	cat := &cache.Catalog{Inheritance: cache.InheritanceVersion, ViewReads: true, Tables: []cache.Table{
+func outsideCatalog(profile dialect.LexerProfile, schema string) *cache.Catalog {
+	cat := &cache.Catalog{Inheritance: dialect.RelationsVersion(profile), ViewReads: true, ViewReadsVersion: dialect.ViewReadsVersion(profile), Tables: []cache.Table{
 		{Schema: schema, Name: "accounts", OID: 1},
 		{Schema: schema, Name: "orders", OID: 2},
 	}}
@@ -43,7 +43,7 @@ func (k dialectKit) enforceOutside(t *testing.T, sql, schema string, pol Policy)
 	if err != nil {
 		t.Fatalf("%s: %v", sql, err)
 	}
-	return EnforceWithCatalog(k.profile, k.fe, []Policy{pol}, q, tree, r, outsideCatalog(schema))
+	return EnforceWithCatalog(k.profile, k.fe, []Policy{pol}, q, tree, r, outsideCatalog(k.profile, schema))
 }
 
 // A relation the snapshot does not hold can be a view over a designated

@@ -21,16 +21,23 @@ type Catalog struct {
 	// the record, and what its views read is unknown. omitempty, and set
 	// only when a view exists, keeps view-free catalogs byte-identical.
 	ViewReads bool `json:"view_reads,omitempty"`
-	// Inheritance is the version of the inheritance record (Inherits)
-	// this snapshot carries: InheritanceVersion when the engine was
-	// asked which relations inherit from which, also when the answer was
-	// "none"; 0 when it was not asked. Only a dialect whose tables can
-	// inherit (dialect.TableInheritance) sets it. On such a dialect a
-	// catalog without it predates the record, and any two of its tables
-	// may share rows (design 14 §17).
+	// ViewReadsVersion is the version of the rules under which the
+	// snapshot determined what the views read, where its dialect has more
+	// than one (dialect.ViewReadsVersion). Absent means version 1, so a
+	// dialect that never changed its rules, and every catalog without
+	// views, keeps its bytes. Read it through HasViewReads.
+	ViewReadsVersion int `json:"view_reads_version,omitempty"`
+	// Inheritance is the version of the rules under which this snapshot
+	// lists the relations of the schema (Tables) and which of them return
+	// rows of another (Inherits), also when none does; each dialect
+	// counts its own versions (dialect.RelationsRecord). 0 and every
+	// version below the dialect's current one predate the record the
+	// policy check reads: a relation or an edge can be missing, and any
+	// two tables may share rows (design 14 §17.2).
 	Inheritance int `json:"inheritance,omitempty"`
 	// Inherits lists every relation that inherits from another
-	// (PostgreSQL: inheritance children and partitions) with its direct
+	// (PostgreSQL: inheritance children and partitions; MySQL: the
+	// members of a MERGE table, whose parent it is) with its direct
 	// parents, sorted by child. It names relations of every kind, also
 	// those Tables does not hold (a foreign table can be a child or a
 	// partition): the rows of a child are returned by a read of each
@@ -68,6 +75,14 @@ type Catalog struct {
 	Tables        []Table   `json:"tables"`
 }
 
+// ContentRowid names the table whose rows another table returns, and the
+// columns of it that hold the rowid, in lower case where the engine names
+// them (`rowid`) and as declared otherwise.
+type ContentRowid struct {
+	Table   RelName  `json:"table"`
+	Columns []string `json:"columns"`
+}
+
 // Inherit is one relation and the relations it inherits from directly,
 // sorted by (schema, name).
 type Inherit struct {
@@ -75,8 +90,18 @@ type Inherit struct {
 	Parents []RelName `json:"parents"`
 }
 
-// InheritanceVersion is the current version of the inheritance record.
-const InheritanceVersion = 1
+// InheritanceVersion is the current version of PostgreSQL's relations
+// record (Catalog.Inheritance):
+//
+//	1: Inherits lists the edges of pg_inherits.
+//	2: Tables holds the relations without columns.
+//
+// The nullability analyzer needs version 1 only (RecordsInherits).
+const InheritanceVersion = 2
+
+// RecordsInherits reports whether the engine was asked which relations
+// inherit from which, under any version of the record.
+func (c *Catalog) RecordsInherits() bool { return c.Inheritance > 0 }
 
 // NullabilityVersion is the current version of the nullability record:
 //
@@ -130,17 +155,38 @@ type Table struct {
 	// Reads lists, for a view, every relation its body reads, directly
 	// or through other views, sorted by (schema, name). ReadsUnknown
 	// marks a view whose body the snapshot could not read; whoever asks
-	// what it reads must assume anything.
+	// what it reads must assume anything. Both are also set for a table
+	// that returns rows of other relations by its definition (SQLite: a
+	// virtual table, and the tables a virtual table keeps its data in).
 	Reads        []RelName `json:"reads,omitempty"`
 	ReadsUnknown bool      `json:"reads_unknown,omitempty"`
-	Cols         []Column  `json:"cols"`
+	// ColumnsHidden marks a MERGE table (MySQL) with more columns than
+	// Cols: the server hides those the snapshot account has no right on.
+	// omitempty keeps every other catalog byte-identical.
+	ColumnsHidden bool `json:"columns_hidden,omitempty"`
+	// ContentRowid is set for a table whose every row is the row of
+	// another table with the same rowid (SQLite: FTS5 external content).
+	ContentRowid *ContentRowid `json:"content_rowid,omitempty"`
+	// ConflictReplace says that an INSERT or UPDATE of the table can delete
+	// another row: a UNIQUE or PRIMARY KEY constraint resolves a collision
+	// that way (SQLite ON CONFLICT REPLACE). ConflictUnknown says that the
+	// table's definition could not be read for it.
+	ConflictReplace bool     `json:"conflict_replace,omitempty"`
+	ConflictUnknown bool     `json:"conflict_unknown,omitempty"`
+	Cols            []Column `json:"cols"`
 }
 
 type Column struct {
-	Name       string `json:"name"`
-	Att        int16  `json:"att"`
-	TypeOID    uint32 `json:"type_oid"`
-	TypeName   string `json:"type_name"`
+	Name     string `json:"name"`
+	Att      int16  `json:"att"`
+	TypeOID  uint32 `json:"type_oid"`
+	TypeName string `json:"type_name"`
+	// Collation is the collation of a character column, which names its
+	// character set too, in a MERGE table and its members (MySQL): TypeName
+	// does not say it, and the server does not compare it (design 14
+	// §11.51). Every other table leaves it out, so a catalog without MERGE
+	// tables keeps its bytes.
+	Collation  string `json:"collation,omitempty"`
 	NotNull    bool   `json:"not_null"`
 	HasDefault bool   `json:"has_default"`
 }
@@ -216,7 +262,8 @@ func relNameCmp(a, b RelName) int {
 
 // SetInherits records which relations inherit from which, and that the
 // record was taken (Inheritance), also when none does. direct maps a
-// child to its direct parents.
+// child to its direct parents. A dialect with a version count of its own
+// states it after the call.
 func (c *Catalog) SetInherits(direct map[RelName][]RelName) {
 	c.Inheritance = InheritanceVersion
 	c.Inherits = nil
@@ -332,12 +379,37 @@ func (c *Catalog) ForeignDescendants() map[RelName]bool {
 	return out
 }
 
+// HasViewReads reports whether the catalog records what every view reads
+// under the rules of the given version or later ones.
+func (c *Catalog) HasViewReads(version int) bool {
+	return c.ViewReads && c.ViewReadsRecord() >= version
+}
+
+// ViewReadsRecord returns the version of the record of what the views read:
+// 0 without one, and 1 for one that states no version.
+func (c *Catalog) ViewReadsRecord() int {
+	if !c.ViewReads {
+		return 0
+	}
+	return max(c.ViewReadsVersion, 1)
+}
+
+// SetViewReadsVersion states the version of the rules behind the record
+// that SetViewReads made. Without views there is no record to state.
+func (c *Catalog) SetViewReadsVersion(version int) {
+	c.ViewReadsVersion = 0
+	if c.ViewReads && version > 1 {
+		c.ViewReadsVersion = version
+	}
+}
+
 // SetViewReads records what the views read. direct maps a view's OID to
 // the relations its body names; unknown holds the OIDs of views whose
 // body could not be read. Reads becomes the closure through views (a
 // name that is itself a view of this catalog contributes what that view
 // reads, and stays listed), and a view reading an unknown view is
-// unknown too. A catalog without views is left untouched.
+// unknown too. A table that is no view takes part when direct or unknown
+// holds it. Other tables, and ViewReads without a view, are left untouched.
 func (c *Catalog) SetViewReads(direct map[uint32][]RelName, unknown map[uint32]bool) {
 	byName := map[RelName]*Table{}
 	views := false
@@ -346,13 +418,13 @@ func (c *Catalog) SetViewReads(direct map[uint32][]RelName, unknown map[uint32]b
 		byName[RelName{t.Schema, t.Name}] = t
 		views = views || t.IsView
 	}
-	if !views {
-		return
+	reader := func(t *Table) bool { return t.IsView || direct[t.OID] != nil || unknown[t.OID] }
+	if views {
+		c.ViewReads = true
 	}
-	c.ViewReads = true
 	for i := range c.Tables {
 		t := &c.Tables[i]
-		if !t.IsView {
+		if !reader(t) {
 			continue
 		}
 		seen := map[RelName]bool{}
@@ -366,7 +438,7 @@ func (c *Catalog) SetViewReads(direct map[uint32][]RelName, unknown map[uint32]b
 				continue
 			}
 			seen[n] = true
-			if v := byName[n]; v != nil && v.IsView && !visited[v.OID] {
+			if v := byName[n]; v != nil && reader(v) && !visited[v.OID] {
 				visited[v.OID] = true
 				opaque = opaque || unknown[v.OID]
 				stack = append(stack, direct[v.OID]...)

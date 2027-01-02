@@ -422,8 +422,14 @@ func newNameKeys(profile dialect.LexerProfile, cat *cache.Catalog) nameKeys {
 	k := nameKeys{cat: cat, col: dialect.ColumnFold(profile), relMay: may, relMust: must,
 		refScope: dialect.CTEBodiesUseReferenceScope(profile)}
 	if cat != nil {
-		k.foreign = cat.ForeignDescendants()
-		k.unrecorded = dialect.TablesInherit(profile) && cat.Inheritance < cache.InheritanceVersion
+		// The record of a MySQL catalog names the members of MERGE tables.
+		// MySQL opens no MERGE table whose member allows a NULL where the
+		// MERGE table does not, so a member that the catalog does not hold
+		// (another database's) is no hazard.
+		if dialect.TablesInherit(profile) {
+			k.foreign = cat.ForeignDescendants()
+			k.unrecorded = !cat.RecordsInherits()
+		}
 	}
 	return k
 }
@@ -686,7 +692,7 @@ func srcVerdict(col dialect.ColumnDesc, cat *cache.Catalog,
 	}
 	if p.inherited {
 		reason := qual + "'s table has inheritance children, which may drop NOT NULL, or a foreign-table partition, which does not enforce it"
-		if cat.Inheritance < cache.InheritanceVersion {
+		if !cat.RecordsInherits() {
 			// Only a dialect whose tables inherit sets inherited at all.
 			reason = "the committed catalog has no inheritance record, so " + qual +
 				"'s table may have descendants that do not enforce NOT NULL: run sqletch generate"

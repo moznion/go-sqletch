@@ -313,3 +313,28 @@ func TestCacheVerify_EntryHintRepairs(t *testing.T) {
 		}
 	}
 }
+
+// The versions are compared as the catalog is read: a record of what the
+// views read that states no version has version 1, and no record has none.
+func TestRecordDifference_ViewReads(t *testing.T) {
+	cat := func(reads bool, version int) *cache.Catalog {
+		return &cache.Catalog{ViewReads: reads, ViewReadsVersion: version, Tables: []cache.Table{{Name: "v", IsView: true}}}
+	}
+	for _, tc := range []struct {
+		name            string
+		committed, live *cache.Catalog
+		want            string // "" = no difference
+	}{
+		{"version 1 and 2", cat(true, 0), cat(true, 2), "version 1, this sqletch reads the schema under version 2"},
+		{"no record and version 1", cat(false, 0), cat(true, 0), "version 0, this sqletch reads the schema under version 1"},
+		{"no record and version 2", cat(false, 0), cat(true, 2), "version 0, this sqletch reads the schema under version 2"},
+		{"version 1, stated and not", cat(true, 1), cat(true, 0), ""},
+		{"a version without a record", cat(false, 2), cat(true, 2), "version 0, this sqletch reads the schema under version 2"},
+		{"no views in the cache", &cache.Catalog{}, cat(true, 2), ""},
+	} {
+		got, differs := recordDifference(tc.committed, tc.live)
+		if differs != (tc.want != "") || !strings.Contains(got, tc.want) {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

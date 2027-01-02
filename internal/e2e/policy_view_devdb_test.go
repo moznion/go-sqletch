@@ -17,6 +17,7 @@ import (
 	"github.com/moznion/go-sqletch/internal/cache"
 	"github.com/moznion/go-sqletch/internal/cli"
 	"github.com/moznion/go-sqletch/internal/devdb"
+	"github.com/moznion/go-sqletch/internal/dialect/mysql"
 )
 
 // A policy names tables, and a query can read one of them through a
@@ -159,22 +160,28 @@ func runPolicyViewCLI(t *testing.T, ctx context.Context, dialectName, serverVers
 	}
 
 	// 4. A committed catalog from before a record says nothing about
-	// its views (or, on PostgreSQL, about inheritance). check, which
+	// its views or about the relations it left out. check, which
 	// stays offline on a warm cache, refuses and tells the author to run
 	// generate; generate must then not stay offline too: it takes the
 	// snapshot again, and the record is back.
 	//
-	// A PostgreSQL catalog without the inheritance record is reported
+	// A PostgreSQL catalog without the relations record is reported
 	// once, as SQLETCH207: the nullability analysis reads that record
 	// too, so nothing the catalog says of the generated code holds.
 	type record struct{ json, code, refused string }
 	records := []record{{`"view_reads": ?true,`, "SQLETCH134", `"actor_names"`}}
+	relations := record{`"inheritance": ?[0-9]+,`, "SQLETCH134", "older sqletch"}
 	if dialectName == "postgres" {
-		records = append(records, record{`"inheritance": ?1,`, "SQLETCH207", "inheritance record"})
+		relations.code, relations.refused = "SQLETCH207", "inheritance record"
 	}
+	records = append(records, relations)
 	for _, rec := range records {
 		raw, err = os.ReadFile(catPath)
 		if err != nil {
+			t.Fatal(err)
+		}
+		var before cache.Catalog
+		if err := json.Unmarshal(raw, &before); err != nil {
 			t.Fatal(err)
 		}
 		stripped := regexp.MustCompile(`\s*`+rec.json).ReplaceAll(raw, nil)
@@ -202,7 +209,7 @@ func runPolicyViewCLI(t *testing.T, ctx context.Context, dialectName, serverVers
 		if err := json.Unmarshal(again, &got); err != nil {
 			t.Fatal(err)
 		}
-		if !got.ViewReads || (dialectName == "postgres" && got.Inheritance != cache.InheritanceVersion) {
+		if !got.ViewReads || got.Inheritance == 0 || got.Inheritance != before.Inheritance {
 			t.Errorf("generate did not restore %s:\n%s", rec.json, again)
 		}
 	}
@@ -283,4 +290,160 @@ func TestMySQLPolicyViewCLI(t *testing.T) {
 	}
 	defer cleanup()
 	runPolicyViewCLI(t, ctx, "mysql", "8.4", dsn, "bigint", policyViewSchema("BIGINT", "VARCHAR(64)"))
+}
+
+// A MERGE table returns the rows of its members (design 14 §11.51). The
+// schema is the one above with MyISAM tables, a MERGE table over
+// audit_logs and a view over that.
+func TestMySQLPolicyMergeTableCLI(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	dsn, cleanup, err := devdb.AcquireMySQLDSN(ctx, devdb.Config{
+		DSN:              os.Getenv("SQLETCH_TEST_MYSQL_DSN"),
+		AllowDestructive: true,
+		ServerVersion:    "8.4",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	schema := strings.ReplaceAll(policyViewSchema("BIGINT", "VARCHAR(64)"), " NOT NULL);", " NOT NULL) ENGINE=MyISAM;") + `
+CREATE TABLE archived_audit LIKE audit_logs;
+CREATE TABLE all_audit (id BIGINT NOT NULL, tenant_id BIGINT NOT NULL, action VARCHAR(64) NOT NULL, KEY (id))
+  ENGINE=MERGE UNION=(audit_logs, archived_audit) COMMENT='x
+) UNION=(actors)';
+CREATE VIEW all_audit_v AS SELECT id, action FROM all_audit;
+`
+	// MERGE needs the same keys in every table: audit_logs has a PRIMARY
+	// KEY, which a MERGE table cannot have.
+	schema = strings.Replace(schema, "id BIGINT PRIMARY KEY, tenant_id", "id BIGINT NOT NULL, KEY (id), tenant_id", 1)
+	runPolicyViewCLI(t, ctx, "mysql", "8.4", dsn, "bigint", schema, "all_audit", "all_audit_v")
+}
+
+// MySQL maps the columns of a MERGE table to its members' by position: with
+// both tables designated, a conjunct on the MERGE table can still test
+// another column of the member. The server shows the other tenant's row.
+func TestMySQLPolicyMergeTableColumns(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	// A schema without the tables below: the common one has an audit_logs.
+	conn, _ := acquireMySQLWithSchema(t, "CREATE TABLE unrelated (id BIGINT);")
+	dsn, cleanup, err := devdb.AcquireMySQLDSN(ctx, devdb.Config{
+		DSN: os.Getenv("SQLETCH_TEST_MYSQL_DSN"), AllowDestructive: true, ServerVersion: "8.4",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	const member = "CREATE TABLE audit_logs (tenant_id BIGINT NOT NULL, account_id BIGINT NOT NULL) ENGINE=MyISAM"
+	for _, tc := range []struct {
+		name, columns string
+		leaks         bool
+	}{
+		{"same order", "TENANT_ID BIGINT NOT NULL, account_id BIGINT NOT NULL", false},
+		{"other order", "account_id BIGINT NOT NULL, tenant_id BIGINT NOT NULL", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			merge := "CREATE TABLE all_audit (" + tc.columns + ") ENGINE=MERGE UNION=(audit_logs)"
+			for _, s := range []string{
+				// What a generate run before left in a shared database.
+				"DROP VIEW IF EXISTS audit_v", "DROP TABLE IF EXISTS all_audit, audit_logs",
+				member, merge, "INSERT INTO audit_logs (tenant_id, account_id) VALUES (1, 2), (2, 1)",
+			} {
+				if _, err := conn.Execute(s); err != nil {
+					t.Fatalf("%s: %v", s, err)
+				}
+			}
+			deleted, err := conn.Execute("DELETE FROM all_audit WHERE tenant_id = 1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			deleted.Close()
+			left, err := conn.Execute("SELECT tenant_id FROM audit_logs")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer left.Close()
+			kept, err := left.GetInt(0, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := conn.Execute("DROP TABLE all_audit, audit_logs"); err != nil {
+				t.Fatal(err)
+			}
+			if leaks := kept != 2; leaks != tc.leaks {
+				t.Fatalf("the delete for tenant 1 left tenant %d's row, want a leak: %v", kept, tc.leaks)
+			}
+
+			for query, kind := range map[string]string{
+				"SELECT a.account_id FROM all_audit AS a LIMIT 9": ":many",
+				"SELECT v.account_id FROM audit_v AS v LIMIT 9":   ":many",
+				"DELETE FROM all_audit":                           ":exec",
+			} {
+				dir := t.TempDir()
+				writeFile(t, dir, "db/schema.sql", member+";\n"+merge+";\nCREATE VIEW audit_v AS SELECT tenant_id, account_id FROM all_audit;\n")
+				writeFile(t, dir, "queries/q.sql", "-- name: Q "+kind+"\n"+query+";\n")
+				writeFile(t, dir, "sqletch.yaml", policyViewConfig("mysql", "8.4", dsn, "bigint", "audit_logs, all_audit, audit_v"))
+				var out, errW bytes.Buffer
+				code := cli.Generate(ctx, filepath.Join(dir, "sqletch.yaml"), false, cli.RunOptions{AllowDestructive: true}, &out, &errW)
+				text := out.String() + errW.String()
+				if tc.leaks && (code == cli.ExitOK || !strings.Contains(text, "SQLETCH134") || !strings.Contains(text, "by position")) ||
+					!tc.leaks && code != cli.ExitOK {
+					t.Errorf("%s: exit %d\n%s", query, code, text)
+				}
+			}
+		})
+	}
+}
+
+// MySQL opens no MERGE table whose member allows NULL where the MERGE
+// table does not: the analyzer trusts the MERGE table's NOT NULL for that
+// reason (design 14 §11.51).
+func TestMySQLMergeTableRefusesNullableMember(t *testing.T) {
+	conn, _ := acquireMySQL(t)
+	for _, s := range []string{
+		"CREATE TABLE mm_null (id BIGINT NULL, KEY (id)) ENGINE=MyISAM",
+		"CREATE TABLE mm_all (id BIGINT NOT NULL, KEY (id)) ENGINE=MERGE UNION=(mm_null)",
+	} {
+		if _, err := conn.Execute(s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
+	defer func() { _, _ = conn.Execute("DROP TABLE mm_all, mm_null") }()
+	if _, err := conn.Execute("SELECT id FROM mm_all"); err == nil || !strings.Contains(err.Error(), "1168") {
+		t.Errorf("SELECT from the MERGE table: %v, want ERROR 1168", err)
+	}
+}
+
+// A table name can hold a line break, and SHOW CREATE TABLE prints it as it
+// is: the member list is still read whole.
+func TestMySQLMergeMembersWithLineBreaks(t *testing.T) {
+	conn, _ := acquireMySQL(t)
+	defer func() {
+		_, _ = conn.Execute("DROP TABLE IF EXISTS mb_all, mb_a, `mb\n# b`")
+	}()
+	for _, s := range []string{
+		"CREATE TABLE mb_a (id BIGINT NOT NULL, KEY (id) INVISIBLE) ENGINE=MyISAM",
+		"CREATE TABLE `mb\n# b` LIKE mb_a",
+		"CREATE TABLE mb_all (id BIGINT NOT NULL, KEY (id) INVISIBLE) ENGINE=MERGE UNION=(mb_a, `mb\n# b`)",
+	} {
+		if _, err := conn.Execute(s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
+	cat, err := mysql.NewOracle(conn).Snapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	members := map[string]bool{}
+	for _, in := range cat.Inherits {
+		for _, p := range in.Parents {
+			if p.Name == "mb_all" {
+				members[in.Child.Name] = true
+			}
+		}
+	}
+	if len(members) != 2 || !members["mb_a"] || !members["mb\n# b"] {
+		t.Errorf("members of mb_all: %v", members)
+	}
 }

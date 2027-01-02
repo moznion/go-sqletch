@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/moznion/go-sqletch/internal/diagnostics"
+	"github.com/moznion/go-sqletch/internal/dialect/sqlite"
 )
 
 // Audit-12 M9: a policy predicate may reference ONLY the designated
@@ -56,5 +57,15 @@ func TestValidate_RelationRestrictionAllowsRelationFreePredicates(t *testing.T) 
 				t.Errorf("unexpected diagnostics for %q: %+v", tc.pred, diags)
 			}
 		})
+	}
+}
+
+// SQLite: a table-valued function reads no relation, so a predicate may
+// use one.
+func TestValidate_PredicateMayUseTableValuedFunction(t *testing.T) {
+	p := tenantPolicy()
+	p.Predicate = "{}.tenant_id IN (SELECT j.value FROM json_each(:tenant_id) AS j)"
+	if diags := Validate(sqlite.Profile{}, sqlite.Frontend{}, []Policy{p}, "sqletch.yaml"); len(diags) != 0 {
+		t.Errorf("unexpected diagnostics: %+v", diags)
 	}
 }

@@ -695,9 +695,8 @@ rows, never the deleted one. Each arm answers only to its own kind: a
 delete-only policy still leaves `DO UPDATE` alone (it never deletes),
 and a select-only policy governs neither. `OR IGNORE`/`ABORT`/`FAIL`/
 `ROLLBACK` touch no existing row: such INSERTs stay non-targets, such
-UPDATEs are woven normally. Not covered: a table-level
-`… ON CONFLICT REPLACE` constraint clause in the DDL makes a PLAIN
-INSERT/UPDATE replace; that is a schema property no statement shows.
+UPDATEs are woven normally. A constraint with `ON CONFLICT REPLACE` makes
+a plain INSERT or UPDATE replace too; §11.53 covers it.
 
 ## 6. Enforcement
 
@@ -1369,6 +1368,195 @@ together with the query's own binds: in `h.tenant_id = $1 AND h.id > $1`
 the caller's `after` value selects the tenant. MySQL's `@x` is a session
 variable, no placeholder, and stays legal. The scanner refuses the same
 tokens in a template (`KindPositionalParam`).
+
+### 11.50 A virtual table read in function form (SQLite)
+
+SQLite passes the arguments of `docs(…)` to the hidden columns of the
+virtual table `docs`: with FTS5, `FROM docs(:q)` is
+`FROM docs WHERE docs MATCH :q`, and `x IN docs(:q)` reads the same rows.
+The text does not tell such a name from a table-valued function
+(`json_each`), and the parser classifies both as a function.
+
+`DeepTables()` therefore reports every name in function form, marked
+`TableRef.Call`, and `Relations()` keeps it as an opaque source. A
+designated name is a hidden read and is refused with `SQLETCH125`; a
+function carries no designated name and stays accepted. The form that can
+be woven is `FROM docs WHERE docs MATCH :q`.
+
+The record of what a view reads (§16.2) holds such a name only where the
+catalog has a relation of that name. SQLite catalogs with views state
+version 2 of that record; version 1 has no name in function form.
+
+The policy predicate itself may call a table-valued function
+(`{}.tenant_id IN (SELECT j.value FROM json_each(:ids) AS j)`). Only the
+engine's own functions that read no relation are accepted
+(`dialect.TableFunctions`: `json_each`, `json_tree`, `jsonb_each`,
+`jsonb_tree`, `generate_series`, without a schema name). Any other name in
+function form can be a virtual table's and is `SQLETCH303`. SQLite reads
+a relation of the schema before a function of the same name, so the run
+compares the called names with the snapshot too
+(`policy.ShadowedTableFunctions`, `SQLETCH303`).
+
+Pinned by `policy_fts5_test.go` (executed on the bundled engine) and
+`tvf_source_test.go`.
+
+### 11.51 A MERGE table returns its members' rows (MySQL)
+
+A MySQL table with `ENGINE=MERGE` stores nothing: a read returns the rows
+of the MyISAM tables in its `UNION` list, and an UPDATE or DELETE changes
+them. With `orders_2025` designated, `SELECT … FROM all_orders` would
+return its rows with no conjunct.
+
+The MySQL snapshot records each member as inheriting from the MERGE table
+(`cache.Catalog.Inherits`), and the rule of §17.1 refuses the query with
+`SQLETCH134`: a MERGE table over a designated member, a member of a
+designated MERGE table, and two MERGE tables that share a member, each
+also through a view. The member list is read from `SHOW CREATE TABLE`; no
+`information_schema` table holds it. The text is read by tokens, since a
+name can hold a line break. A list that cannot be read fails the
+snapshot. A MERGE table the server itself cannot open (ER_WRONG_MRG_TABLE)
+is left out, because no statement can read it.
+
+A MySQL catalog without the current relations record (§17.2) can hold a
+MERGE table whose members it does not name, so every undesignated name is
+refused on it, and every designated one, which can be a MERGE table that
+gives a column another name.
+
+MySQL maps the columns of a MERGE table to a member's by position and
+compares only how they are stored. With a member `(tenant_id, account_id)`
+and a MERGE table `(account_id, tenant_id)`, `tenant_id = 1` on the MERGE
+table selects the rows of account 1, whatever their tenant, so a conjunct
+on a designated MERGE table scopes nothing. A query on a designated MERGE
+table, or on a designated view over one, is therefore refused with
+`SQLETCH134` unless the MERGE table and every member have the same number
+of columns with the same names, types and collations in the same order
+(`policy.mergeColumns`). Names are compared as the server does
+(`dialect.ColumnFold`).
+
+The type matters because the server opens a MERGE table over a member whose
+bytes mean something else. Where the member has `ENUM('a','b')` and the MERGE
+table `ENUM('b','a')`, `tenant_id = 'a'` on the MERGE table selects the
+member's rows of `'b'`. The order of `SET` labels, `BIGINT` against `BIGINT
+UNSIGNED` or `DOUBLE`, and `INT` against `BINARY(4)` act alike. With
+`utf8mb4_bin` in the member and a case-insensitive collation in the MERGE
+table, `'a'` also selects the rows of `'A'`. The declared types are compared
+as `information_schema` prints them, so a harmless difference is refused too.
+They do not state the character set or the collation: the snapshot records
+the collation, which names the character set too, for the columns of a MERGE
+table and its members (`cache.Column.Collation`). A schema without MERGE
+tables records none.
+
+The whole list counts, not the columns of the predicate alone: the
+predicate is SQL text, and a view can give a column another name. What the
+snapshot does not show is refused too: a member of another database, a
+column the account has no right on, and a designated view of unknown reads
+in a schema with such a MERGE table. A hidden column leaves a gap in the
+positions, or, at the end of the list, a visible list shorter than the one
+`SHOW CREATE TABLE` prints for the MERGE table
+(`cache.Table.ColumnsHidden`). The server opens no MERGE table whose member
+has another number of columns, so a complete list of the MERGE table and
+one of the same length for the member are both complete. A query on a
+member is not affected.
+
+Nullability does not read this record. MySQL opens no MERGE table with a
+member that allows NULL in a column the MERGE table declares `NOT NULL`,
+so a `NOT NULL` of the MERGE table holds for the members' rows too.
+
+The native catalog builder refuses such a table in the schema files
+(`SQLETCH215`): it accepts only the engines that store their own rows, and
+no `UNION` or `CONNECTION` option.
+
+Pinned by `merge_table_test.go`, `enforce_merge_test.go` and, on a real
+server, `TestMySQLPolicyMergeTableCLI`, `TestMySQLPolicyMergeTableColumns`,
+`TestMySQLPolicyMergeTableTypes` and `TestMySQLMergeTableHiddenColumns`.
+The relation model (testing.md §7.5) draws the order of the columns too.
+
+### 11.52 A virtual table over another table (SQLite)
+
+An FTS5 table with external content stores an index alone: with
+`CREATE VIRTUAL TABLE docs USING fts5(body, content='notes',
+content_rowid='id')`, a read of `docs` returns the rows of `notes`. An
+`fts5vocab` table returns the words of an FTS5 table, and the shadow tables
+in which a virtual table keeps its data (`docs_data`, `docs_content`) hold
+the text or its index.
+
+The SQLite snapshot records for each of these tables what it reads
+(`cache.Table.Reads`, as for a view, closed over views and over each other):
+for a virtual table the relations its stored `CREATE VIRTUAL TABLE`
+statement names, for a shadow table its virtual table. Only the modules
+`fts5` and `fts5vocab` are known. Another module, an option that is not
+written with its full name (FTS5 takes `c=notes` for `content=notes`), a
+comment or a U+FEFF among the arguments and a content table outside the
+snapshot make the table unknown (`ReadsUnknown`), and so does a kind of
+relation that `PRAGMA table_list` does not report as a table, view, virtual
+or shadow table. The snapshot uses PRAGMA statements alone: in a query, a
+table of the schema named `pragma_table_list` hides the table-valued form.
+
+A query that reads such a table over a designated one, or an unknown one,
+is refused with `SQLETCH134`, unless the policy designates the table it
+names. One form is accepted, because the policy scopes it:
+
+```sql
+SELECT n.id, d.body
+FROM docs AS d JOIN notes AS n ON n.id = d.rowid
+WHERE d.body MATCH :q
+```
+
+Each row of `docs` is the row of `notes` with the same rowid, and `notes`
+carries the conjunct. The snapshot records the content table and the
+columns that hold its rowid (`cache.Table.ContentRowid`): the `INTEGER
+PRIMARY KEY` column, and `rowid` unless a column has that name. It does so
+only when the content is an ordinary table and `content_rowid` names such a
+column. `policy.contentJoined` accepts the read when all of this holds:
+
+- The statement is a SELECT without a set operation, a CTE or an outer
+  join, and its FROM clause names every relation the statement reads, each
+  under a name of its own.
+- It reads the virtual table once, and that table is not named `rowid`: FTS5
+  adds a hidden column of the table's own name, which hides the rowid.
+- One whole conjunct of its WHERE clause or of an ON clause is the equality
+  of the two rowids (`dialect.ColumnEqualities`), in every shape that holds
+  the virtual table.
+
+Everything else is refused, `n.id IN (SELECT d.rowid FROM docs …)`
+included. What FTS5 computes over the whole index (`bm25`, the `rank`
+column) depends on the rows of every tenant, as it does for a designated
+FTS5 table.
+
+Pinned by `virtual_table_test.go` and `TestPolicy_SQLiteFTS5Content`, whose
+answers the engine judges (with and without the rows of another tenant), and
+`TestPolicy_SQLiteFTS5RowidNames`.
+
+### 11.53 A constraint that deletes the colliding row (SQLite)
+
+A SQLite table can say how a violated UNIQUE or PRIMARY KEY constraint is
+resolved. With `slug TEXT UNIQUE ON CONFLICT REPLACE`, a plain INSERT or
+UPDATE deletes the row it collides with, like `INSERT OR REPLACE` (§5), and
+no conjunct reaches that row.
+
+The snapshot records per table whether such a constraint exists
+(`cache.Table.ConflictReplace`), from the stored `CREATE TABLE` statement.
+Shadow tables are read too: the engine gives that type to a user's own table
+whose name fits, such as `f_content` beside a contentless FTS5 table `f`.
+A statement without the words `CONFLICT REPLACE` has none. Unknown
+(`ConflictUnknown`), and treated as having one, is a statement that has them
+and that the SQLite frontend cannot parse, one that the lexer cannot read,
+and one with a symbol after `CONFLICT` that the lexer does not know. `NOT NULL ON CONFLICT REPLACE` puts the
+default in place of a NULL and deletes nothing.
+
+`policy.constraintReplaces` refuses the statement with `SQLETCH125` when it
+writes such a table, the policy designates the table and covers `update` or
+`delete` (`conflictArm.governedBy`), and the statement leaves a collision to
+the constraint (`dialect.ConstraintConflicts`). It does not when it has an
+`OR` clause (`OR REPLACE` is refused by §5) or `ON CONFLICT DO NOTHING`
+without a target. `ON CONFLICT (id) DO NOTHING` covers that key alone. The
+weaver has no catalog, so the check runs in `EnforceWithCatalog`. A catalog
+of an older relations version (§17.2) did not look: every such statement on
+a designated table is refused until `generate` takes the snapshot again.
+
+Pinned by `conflict_constraint_test.go` and
+`TestPolicy_SQLiteConstraintReplace` (`_ShadowTable`), where the engine shows
+for every case whether the other tenant's row is deleted.
 
 ## 12. Mandatory acknowledgment (`require_annotation`)
 
@@ -2143,19 +2331,57 @@ The catalog snapshot records, for every view, the relations it reads
 | Dialect | Source |
 |---|---|
 | PostgreSQL | `pg_depend` rows of the view's rewrite rule (materialized views included) |
-| MySQL | `information_schema.VIEW_TABLE_USAGE` |
+| MySQL | `information_schema.VIEW_TABLE_USAGE`, and the relations named in the stored body (`information_schema.VIEWS`) |
 | SQLite | the stored `CREATE VIEW` text, parsed by the SQLite frontend |
 
 `Catalog.ViewReads` states that the snapshot made this record. Two
 states mean "unknown" and are refused: a view marked `ReadsUnknown`
 (SQLite: the frontend cannot parse the body; MySQL: the view names a
-relation of another database, which the snapshot does not hold) and a
+relation that the snapshot does not hold, or its body is hidden) and a
 catalog that holds views without `ViewReads` (written before the record
 existed). The next run replaces such a catalog (§17.3).
+
+A dialect whose snapshot changed how it determines the reads states the
+version of its rules (`dialect.ViewReadsRecord`,
+`Catalog.ViewReadsVersion`). A record of an older version can leave out a
+relation, so it counts as no record: the view is refused until the
+snapshot is taken again. A dialect with its first rules states no version,
+and its catalogs keep their bytes.
+
+MySQL answers by the rights of the account. Without `SHOW VIEW` on a view
+it returns no usage row and an empty body, and without any right on a
+table it leaves out the row that names the table. A missing row is
+therefore no proof: the relations of the body complete the rows, and a
+view without a readable body is unknown. In the stored body every table
+and view carries its database, so a bare name is a CTE's. A body that
+the bundled parser refuses (`JSON_TABLE`) is read by its tokens. Every
+`FROM` and `JOIN` outside `EXTRACT(…)` and `TRIM(…)` must lead to a
+qualified name, a CTE of the body, a subquery or `JSON_TABLE`, and no
+other place may name a relation of the database; otherwise the view is
+unknown. That includes a body of this kind with an alias equal to the
+name of the database, which reads like the database: rename the alias. So is a view whose body has a bare name that is no CTE of it.
+For an account that sees everything, both sources name the same
+relations, and the usage rows also the members of a MERGE table (§11.51).
+A name of the body that
+differs from a relation of the snapshot in case alone is that relation
+only on a server that compares table names without case
+(`lower_case_table_names` 1 or 2); elsewhere the view is unknown. MySQL
+catalogs with views state version 2 of the record; version 1 takes a
+hidden row for none.
+
+A view that the current rules call unknown does not make `generate`
+connect, because every later run would connect too. The hint of the
+refusal says to delete `catalog.json`, which the next `generate` then
+takes again with the rights the account has by then.
 
 All three fields are `omitempty` and set only when the schema has a
 view, so the catalog of a view-free schema keeps its bytes. The native
 MySQL oracle refuses `CREATE VIEW`, so its catalogs hold no view.
+
+A PostgreSQL view can have no column (`CREATE VIEW v AS SELECT FROM
+audit_logs`), and `count(*)` still counts its rows. The snapshot holds
+such a view, and such a table, with an empty column list, so the rule
+applies to it.
 
 A function called in a view's body is not a dependency in any of the
 three sources. What it reads is not recorded.
@@ -2198,7 +2424,7 @@ relation T that P does not designate:
 | T and P | Result |
 |---|---|
 | T shares rows with a table P designates | `SQLETCH134` |
-| the catalog carries no inheritance record (§17.2) | `SQLETCH134` |
+| the catalog carries no relations record of the current version (§17.2) | `SQLETCH134` |
 | otherwise | nothing |
 
 T is any relation the inheritance record names, whether or not the
@@ -2232,20 +2458,36 @@ parents (`cache.Catalog.Inherits`, written by `Catalog.SetInherits`;
 `Catalog.InheritedFrom` gives the closure). The record covers every
 kind of table (ordinary, partitioned, foreign), also those the catalog's
 tables leave out; the edges `pg_inherits` holds between indexes are not
-recorded. It also
-records that it asked: `Catalog.Inheritance` holds the version of this
-record (`cache.InheritanceVersion`), in the catalog of a schema without
-inheritance too. MySQL partitions and SQLite have no separately named
-child relation; their profiles do not implement
-`dialect.TableInheritance`, and their catalogs carry neither field.
+recorded. The MySQL snapshot records the members of MERGE tables in the
+same fields (§11.51). MySQL partitions and SQLite have no separately named
+child relation.
 
-A PostgreSQL catalog without `Inheritance` was written before the
-record existed. Nothing in it tells whether two tables share rows (a
-partitioned parent carries no mark of its own), so the second row of
+Every snapshot also states the version of the rules under which it listed
+the relations and the edges (`Catalog.Inheritance`; the current version of
+a dialect is `dialect.RelationsVersion`), in the catalog of a schema
+without an edge too:
+
+| Dialect | Version | The snapshot holds |
+|---|---|---|
+| PostgreSQL | 1 | the edges of `pg_inherits` |
+| | 2 | also the relations without columns |
+| MySQL | 1 | the members of every MERGE table |
+| SQLite | 1 | every table and view but those named `sqlite_…` |
+| | 2 | also what a virtual table reads (§11.52) |
+| | 3 | also which tables delete a colliding row (§11.53) |
+
+A catalog without the field, or with an older version, was written under
+other rules. Nothing in it tells what it leaves out (a partitioned parent,
+a MERGE table and a missing view carry no mark), so the second row of
 §17.1 refuses every read of an undesignated relation by a query the
-policy governs. That includes a name the catalog's tables do not hold:
-a foreign table, and the name of a CTE, whose body can read the table
-that carries the same name.
+policy governs. That includes a name the catalog holds a harmless view
+for (the query can read a relation of that name in another schema, which
+the catalog lacks) and a name the catalog's tables do not hold: a foreign
+table, and the name of a CTE, whose body can read the table that carries
+the same name. The version of a dialect rises with every
+change that lets its snapshot list a relation or an edge it left out.
+The nullability analysis needs the edges of version 1 only, so an older
+version alone does not make it distrust a catalog.
 
 The closure and the relations behind each name depend on the snapshot
 alone. They are read once per snapshot (`policy.CatalogRelations`), at
@@ -2260,7 +2502,7 @@ again. A project without policies never computes them.
 The refusals for a missing record (§16.2, §17.2) tell the author to run
 `sqletch generate` against the dev database. A run whose cache is warm
 does not connect, so `generate` treats a committed catalog that lacks a
-record the declared policies read as missing
+record the declared policies read, or has it in an older version, as missing
 (`cli.catalogPredatesPolicyRecords`): it connects, takes the snapshot
 again and re-describes every rendering. Without policies the catalog is
 used as it is. `check` and the LSP report the refusal: an old committed
@@ -2284,7 +2526,11 @@ cache does not make them need a database.
   `TestPolicyRelationCoverage_PostgresSnapshotLeavesIndexEdgesOut`
   (devdb): a partitioned table with an index, ordinary and multiple
   inheritance and a foreign child give table edges only.
-- `internal/cli`: which catalogs count as missing.
+- `internal/cli`: which catalogs count as missing;
+  `TestPolicy_OldRelationsRecord` (MySQL, PostgreSQL) and
+  `TestPolicy_SQLiteOldRelationsRecord`: `check` and the LSP refuse an
+  older version offline, `generate` connects, and without a policy the
+  cache stays warm.
 - `internal/e2e` (devdb): `TestPostgresPolicyViewCLI`, a child table, a
   view over it and a child of two parents through the CLI, and on a
   catalog stripped of a record `check` refuses and `generate` replaces

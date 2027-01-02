@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -138,6 +139,52 @@ func TestEnforceViews_UnknownReadsRefused(t *testing.T) {
 	}
 	src = "-- name: Q :many\nSELECT v.id FROM account_names AS v\n"
 	wantCodes(t, src, enforceViews(t, src, old, tenantPolicy()), diagnostics.CodePolicyViewRead)
+}
+
+// secondViewReads is a dialect under its second rules for what a view
+// reads (dialect.ViewReadsRecord).
+type secondViewReads struct{ postgres.Profile }
+
+func (secondViewReads) ViewReadsVersion() int { return 2 }
+
+// A record made under older rules can leave out what the current ones
+// find: a view it calls harmless is refused like one without a record.
+func TestEnforceViews_OlderRecordRefused(t *testing.T) {
+	prof := secondViewReads{}
+	src := "-- name: Q :many\nSELECT v.id FROM account_names AS v\n"
+	res := weaveOne(t, src, tenantPolicy())
+	noDiags(t, res)
+	r, err := ast.Render(prof, res.Query, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, err := postgres.Frontend{}.Parse(r.SQL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for version, want := range map[int][]diagnostics.Code{0: {diagnostics.CodePolicyViewRead}, 1: {diagnostics.CodePolicyViewRead}, 2: nil, 3: nil} {
+		cat := viewCatalog()
+		cat.ViewReadsVersion = version
+		wantCodes(t, fmt.Sprintf("version %d: %s", version, src),
+			EnforceWithCatalog(prof, postgres.Frontend{}, []Policy{tenantPolicy()}, res.Query, tree, r, cat), want...)
+	}
+}
+
+// An outdated relations record can leave out the view a query reads while it
+// holds a harmless one of that name in another schema: the recorded one does
+// not say what the query reads.
+func TestEnforceViews_OutdatedRecordSameName(t *testing.T) {
+	src := "-- name: Q :many\nSELECT count(*) AS n FROM v\n"
+	for version, want := range map[int][]diagnostics.Code{
+		cache.InheritanceVersion - 1: {diagnostics.CodePolicyViewRead},
+		cache.InheritanceVersion:     nil,
+	} {
+		cat := viewCatalog()
+		cat.Inheritance = version
+		cat.Tables = append(cat.Tables, cache.Table{Schema: "b", Name: "v", OID: 990, IsView: true,
+			Cols: []cache.Column{{Name: "x", Att: 1, TypeOID: 23, TypeName: "int4"}}})
+		wantCodes(t, fmt.Sprintf("version %d: %s", version, src), enforceViews(t, src, cat, tenantPolicy()), want...)
+	}
 }
 
 // The kinds a policy covers decide, as for a designated table.

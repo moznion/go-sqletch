@@ -228,7 +228,16 @@ A single leading UTF-8 BOM (`EF BB BF`) is skipped as leading trivia at
 the scan entry point (`ScanFile`) **without rewriting the buffer**, so
 all spans keep indexing the original bytes (the LSP's UTF-16 mapping
 relies on this). Only the first BOM is skipped; a second, or a BOM
-anywhere but the very start, is ordinary content.
+anywhere but the very start, is ordinary content, read as the engine
+reads it. To SQLite, U+FEFF is white space where a token can start and an
+identifier character inside one: `FROM <U+FEFF>orders` reads the table
+`orders`, and `FROM x<U+FEFF>` a table of another name. The SQLite
+profile lexes both that way, so policies and R1–R9 see the relation the
+engine reads, and the parse gets a blank in place of a U+FEFF between
+tokens. SQLite's other white-space bytes are `\t`, `\n`, `\f`, `\r` and
+the blank; a vertical tab continues such a run but cannot start one.
+`TestLexer_WhitespaceMatchesSQLite` checks the profile against the
+bundled engine.
 
 ## 2. Construct recognition
 

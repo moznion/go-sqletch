@@ -206,7 +206,9 @@ null-extended side (no `ON` expression to extend — rewrite as an
 explicit `ON`), or there with an `ON` that is not certainly its own
 (above); introduced by a guarded `@if-present` join; inside a join group
 that has its own alias (`(orders o JOIN users u ON …) AS j` — the
-alias hides `o`, so drop it); or bound to a name that is not a bare
+alias hides `o`, so drop it); a SQLite virtual table read in function
+form (`FROM docs(:q)`, `x IN docs(:q)` — write `FROM docs WHERE docs
+MATCH :q`); or bound to a name that is not a bare
 identifier. Restructure the query, or
 opt out.
 
@@ -350,9 +352,15 @@ What each view reads is recorded in `.sqletch/cache/catalog.json` by a
 run that connects to the dev database. Two cases are refused without
 looking further: a view whose reads sqletch could not determine
 (SQLite: the body uses syntax the SQLite frontend does not parse;
-MySQL: the view names a table or view of another database), and a
-committed catalog written before sqletch recorded views (run `sqletch
-generate` once against the dev database). A function called by a view
+MySQL: the view names a table or view of another database, or the
+account of `database.dsn` may not see its definition), and a committed
+catalog written before sqletch recorded views, or recorded them under
+older rules (run `sqletch generate` once against the dev database).
+
+In the first case, once the cause is gone (MySQL: the account has `SHOW
+VIEW` on the view and a right on the tables behind it), delete
+`.sqletch/cache/catalog.json` and run `sqletch generate`: without the
+deletion it keeps the committed record. A function called by a view
 is not followed: if it reads a designated table, nothing reports it.
 
 ### Relations outside the schema snapshot
@@ -376,6 +384,66 @@ own relations (`information_schema.tables`, `pg_class`,
 `sqlite_master`) are not refused. The snapshot does not show a SQLite
 TEMP view that has the name of a table in `main`: do not create one.
 
+### FTS5 tables over another table (SQLite)
+
+An FTS5 table with `content='notes'` returns the rows of `notes`. With a
+policy on `notes`, sqletch refuses a query that reads the FTS5 table, its
+shadow tables (`docs_data`) or an `fts5vocab` table over it with
+`SQLETCH134`. Join the policy's table by rowid instead: the policy is added
+to it, and each row of the FTS5 table is joined to the row it comes from.
+
+```sql
+SELECT n.id, d.body
+FROM docs AS d JOIN notes AS n ON n.id = d.rowid
+WHERE d.body MATCH :q
+```
+
+The query must be a SELECT without an outer join, a CTE or a subquery that
+reads a table, and it may read the FTS5 table once. The column in the join
+is the `INTEGER PRIMARY KEY` of the content table, or its `rowid`. Rewrite
+`n.id IN (SELECT rowid FROM docs WHERE docs MATCH :q)` as this join. You can
+also store `tenant_id` in the FTS5 table and list that table in the policy.
+
+sqletch reads the `CREATE VIRTUAL TABLE` statement. It refuses the table
+under every policy when an option is abbreviated (`c=notes`), the arguments
+hold a comment, or the content table is not in the schema.
+
+### Constraints with `ON CONFLICT REPLACE` (SQLite)
+
+`slug TEXT UNIQUE ON CONFLICT REPLACE` makes a plain `INSERT` or `UPDATE`
+delete the row it collides with, which can be another tenant's. When a
+policy that covers `update` or `delete` lists the table, sqletch refuses
+such a statement with `SQLETCH125`, as it refuses `INSERT OR REPLACE`. State
+another resolution in the statement: `INSERT OR ABORT INTO orders …`,
+`UPDATE OR ABORT orders …` (or `OR FAIL`, `OR IGNORE`, `OR ROLLBACK`), or
+`ON CONFLICT DO NOTHING` without a column list. You can also remove the
+clause from the constraint. A `CREATE TABLE` statement that holds the clause
+and that sqletch cannot parse is refused in the same way.
+
+### MERGE tables (MySQL)
+
+A table with `ENGINE=MERGE` returns the rows of the tables in its `UNION`
+list. A policy on one of them does not scope a query on the MERGE table,
+so sqletch refuses that query with `SQLETCH134`, as it refuses a query on
+a member when only the MERGE table is designated. Read the members, or list
+every table of the union that queries name in the policy's `tables:`, or
+opt out.
+
+MySQL matches the columns of a MERGE table to its members' by position,
+not by name. A condition on `tenant_id` of the MERGE table tests
+whatever column a member has at that position. MySQL also accepts a
+column of another type that is stored alike: where a member has
+`ENUM('a','b')` and the MERGE table `ENUM('b','a')`, `'a'` selects the
+rows of `'b'`. Listing the MERGE table therefore helps only if it
+declares the columns of every member in the same order with the same
+names, types and collations, all members are in the same database, and
+the account in `database.dsn` has a right on every column of them.
+Otherwise sqletch refuses the query (`SQLETCH134`), also through a view
+that the policy lists: align the column lists, grant the account
+`SELECT` on the tables, read the members, or opt out. With
+`database.oracle: native`, sqletch refuses the MERGE table in the schema
+file (`SQLETCH215`).
+
 ### Child tables and partitions (PostgreSQL)
 
 A child table (table inheritance) and a partition hold rows that a read
@@ -395,12 +463,16 @@ designated table, list the parent in `tables:`: the predicate then
 applies to the foreign rows too. Listing only the foreign table makes
 a query on the parent `SQLETCH134`.
 
-The schema snapshot records which tables inherit from which. A
-committed catalog written before sqletch took that record is refused
-for every table the policy does not designate in the editor, and an
-offline `sqletch check` reports the catalog itself (SQLETCH207). Run
-`sqletch generate` once against the dev database: it takes the snapshot
-again.
+### Caches written by an older sqletch
+
+The schema snapshot records which relations exist and which of them
+return the rows of others. On a committed `catalog.json` of a release that
+recorded less, the editor and an offline `sqletch check` refuse every
+query that a policy governs and that names a table no policy designates
+(`SQLETCH134`), and on SQLite every plain `INSERT` or `UPDATE` of a listed
+table (`SQLETCH125`; for a PostgreSQL catalog that older nullability rules wrote,
+`check` reports the catalog itself, `SQLETCH207`). Run `sqletch generate`
+once against the dev database: it takes the snapshot again.
 
 `sqletch explain` reports per-query coverage — which policies apply,
 whether each is woven or opted out (with the reason) — and carries the

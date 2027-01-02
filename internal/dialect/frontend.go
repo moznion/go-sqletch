@@ -116,6 +116,10 @@ type TableRef struct {
 	// a whole statement: a sub-facade does not see the enclosing WITH
 	// lists, and false says nothing.
 	Local bool
+	// Call marks a name written in function form (SQLite `docs('x')`): a
+	// virtual table, or a table-valued function such as json_each, which
+	// reads no table. The text does not say which.
+	Call bool
 }
 
 // SubRel is one FROM-reachable derived table, wrapped in its own Tree
@@ -455,7 +459,8 @@ type Tree interface {
 	Kind() StmtKind
 	Relations() []RelRef
 	// DeepTables reports every base-table name referenced anywhere in
-	// the statement — subqueries and CTE bodies included, unlike
+	// the statement, and every name that may be one (TableRef.Call) —
+	// subqueries and CTE bodies included, unlike
 	// Relations, which stops at the statement's own FROM/target
 	// clauses. The policy weaver compares the two to reject designated
 	// tables in positions it cannot scope (design 14 §D6).
@@ -680,6 +685,18 @@ type ParseError struct {
 
 func (e *ParseError) Error() string { return fmt.Sprintf("parse error at %d: %s", e.Pos, e.Msg) }
 
+// ColumnEquality is a condition `a.x = b.y` between two qualified columns.
+type ColumnEquality struct{ Left, Right ColRef }
+
+// ColumnEqualities is an optional Tree capability of a dialect whose
+// catalog can hold cache.Table.ContentRowid: the equalities that are true
+// in every row the FROM and WHERE clauses of a SELECT let through, whatever
+// its other conditions are. nil for a set operation, for a statement with
+// an outer join, and where the facade is not certain.
+type ColumnEqualities interface {
+	ColumnEqualities() []ColumnEquality
+}
+
 // ConflictDeleter is an optional Tree capability: HasConflictDelete
 // reports a statement whose conflict handling DELETES an existing row
 // (MySQL `REPLACE`, F10; SQLite `INSERT OR REPLACE` / `REPLACE INTO` /
@@ -689,6 +706,15 @@ func (e *ParseError) Error() string { return fmt.Sprintf("parse error at %d: %s"
 // A Tree that does not implement it has no deleting conflict form.
 type ConflictDeleter interface {
 	HasConflictDelete() bool
+}
+
+// ConstraintConflicts is an optional Tree capability of a dialect whose
+// tables can say how a violated constraint is resolved
+// (cache.Table.ConflictReplace): ConstraintsResolveConflicts reports an
+// INSERT or UPDATE that leaves the resolution of at least one UNIQUE or
+// PRIMARY KEY collision to the table.
+type ConstraintConflicts interface {
+	ConstraintsResolveConflicts() bool
 }
 
 // Frontend parses rendered SQL and answers node-completeness probes

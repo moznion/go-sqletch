@@ -363,12 +363,16 @@ policy must refuse a read that returns a designated table's rows under
 another name (design 14 §16, §17). The queries the leak fuzzers generate
 run on one fixed schema, so they never vary those connections.
 `FuzzPolicyRelationCoverage` (`internal/policy`) generates the schema
-too.
+too, a PostgreSQL or a MySQL one. On PostgreSQL tables share rows through
+inheritance and partitions, on MySQL through MERGE tables: a MERGE table
+returns the rows of the tables in its UNION list, and gives their columns
+other names when it declares them in another order.
 
 ```
 fuzz bytes ──decode──▶ model: tables, direct inheritance edges, partitions,
-                              views and the relations they name, policies,
-                              one query, the catalog's age
+                              MERGE tables and their members, views and the
+                              relations they name, policies, one query, the
+                              catalog's age
                          │                              │
              hand rows to parents until            build the catalog with
              nothing changes (the model)           the production closures
@@ -383,6 +387,14 @@ Rules for such a target:
   direct parents until nothing changes; two relations share rows when
   their row sets meet. It never calls `cache.SetInherits`,
   `InheritedFrom`, `SetViewReads` or a helper of `viewReadFor`.
+- **Where only the snapshot knows an edge, the catalog is the snapshot's.**
+  The MySQL snapshot reads a MERGE table's members from its `SHOW CREATE
+  TABLE` text. A catalog written from the model would hold them whether
+  the snapshot finds them or not, so a MySQL model is served by
+  `modelServer`, which answers the snapshot's statements over the wire
+  protocol, and `Oracle.Snapshot` builds the catalog. `modelServer` fails
+  on a statement it does not know: a new snapshot statement gets its
+  answer there.
 - **Both directions are compared**, and the reports in their order: an
   implementation that never refuses and one that always refuses both
   fail. Where the specification allows a conservative refusal (a name the
@@ -405,14 +417,19 @@ Rules for such a target:
 - **What must not matter is varied in every case**: OIDs, the order of
   tables and of edges, a repeated edge. The closures and the reports
   must be the same.
-- **The engine judges the model** (`TestPolicyRelationCoverage_Postgres`,
-  devdb, in a container of its own): each model is created from its DDL,
+- **The engine judges the model** (`TestPolicyRelationCoverage_Postgres`
+  and `TestPolicyRelationCoverage_MySQL`, devdb, each in a container of
+  its own; each replays the models of its engine): each model is created from its DDL,
   the rows a read of each relation returns must be the model's, the real
   snapshot's closures must be the model's, and a relation that returns a
   designated table's row is refused whatever the model says.
+  `TestPolicyRelationCoverage_PostgresWithoutColumns` takes the columns
+  away and requires the same closures: a relation without columns still
+  returns rows.
 - **The liveness test counts structures, not only reach**: multiple
   inheritance, a shared descendant, partitions, views over views,
-  unknown reads, a name in two schemas, each catalog age and each query
+  unknown reads, a name in two schemas, MERGE tables, a shared member, a
+  view over a MERGE table, each catalog age and each query
   form have a floor (`TestPolicyRelationCoverage_GeneratorIsLive`).
 
 ### 7.6 Rows computed from the logical parameters
