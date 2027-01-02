@@ -2782,9 +2782,8 @@ before the check.
 The snapshot holds the tables and views of one MySQL database, of
 SQLite's `main` database, and of a PostgreSQL database without its
 foreign tables. A query can name more: a view of another MySQL
-database, a SQLite TEMP view, a foreign table. Each can return the rows
-of a designated table, and nothing in the snapshot says whether it
-does.
+database, a foreign table. Each can return the rows of a designated
+table, and nothing in the snapshot says whether it does.
 
 ### 20.1 The rule
 
@@ -2796,6 +2795,7 @@ one of these holds:
 | is designated by P | it is scoped like a table |
 | stands for something the statement defines (`TableRef.Local`) | a WITH entry in scope, whose body is judged itself; an item of the FROM clause that `FOR UPDATE OF` or the list of a multi-table `DELETE` names |
 | certainly is a relation of the engine (`dialect.SystemRelations`) | it holds no table of the schema |
+| is a table-valued function of the engine, in function form (`dialect.TableFunctions`, §11.26) | its rows are made from its arguments |
 
 The opt-out works as in §16.1. Every rendering is read, so a name that
 only one `@choose` case has counts.
@@ -2810,9 +2810,10 @@ Occurrences are told apart by schema and name: `INSERT INTO reporting.t
 SELECT … FROM app.t` only writes `reporting.t`, which no policy governs
 without a row-modifying conflict arm, and passes when `app.t` is held.
 The target of an `INSERT` in a PostgreSQL `WITH` entry is only written
-too, and a name the statement defines is no read of a target of that
-name (`WITH t AS (…) INSERT INTO t … SELECT … FROM t`). A target that the
-statement also reads, in any clause, is refused.
+too (a `MERGE` there matches its target's rows, so it reads them), and a
+name the statement defines is no read of a target of that name (`WITH t
+AS (…) INSERT INTO t … SELECT … FROM t`). A target that the statement
+also reads, in any clause, is refused.
 
 A view of the snapshot that reads such a relation is refused for the
 same reason: a PostgreSQL view over a foreign table, or over a user's
@@ -2849,9 +2850,10 @@ engine's, so the names are listed.
 
 ### 20.4 Limits
 
-A SQLite TEMP view that has the name of a table or view of `main` hides
-it, and the snapshot does not show that: a query that reads the name is
-accepted.
+A SQLite TEMP table or view hides one of the same name in `main`. A
+schema file cannot create one (`SQLETCH322`, design 04 §2.0), but an
+application can at run time, on its own connection. The snapshot does not
+show that, and a query that reads the name is accepted.
 
 A read of a PostgreSQL table returns the rows of its children and
 partitions, and a foreign one among them can return the rows of a

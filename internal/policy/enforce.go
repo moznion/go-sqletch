@@ -621,7 +621,7 @@ func (rel *CatalogRelations) compute() {
 }
 
 // outside reports whether r can stand for a relation of which the
-// snapshot says nothing: another MySQL database's, a SQLite TEMP view, a
+// snapshot says nothing: another MySQL database's, a SQLite TEMP relation, a
 // PostgreSQL foreign table. Any of them can show a designated table's
 // rows. A schema the query writes must be that of a table the snapshot
 // holds, compared by the "must" key: a table of the same name elsewhere

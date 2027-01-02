@@ -367,9 +367,8 @@ is not followed: if it reads a designated table, nothing reports it.
 
 The snapshot holds the tables and views of the dev database: on MySQL
 of that one database, on SQLite of `main`, on PostgreSQL without foreign
-tables. A view of another MySQL database, a SQLite TEMP view and a
-foreign table can show a designated table's rows as well, and sqletch
-cannot look into them. A query that reads one is refused
+tables. A view of another MySQL database and a foreign table can show a
+designated table's rows as well, and sqletch cannot look into them. A query that reads one is refused
 (`SQLETCH134`), and so is a query that reads a view over a foreign
 table:
 
@@ -381,8 +380,12 @@ SELECT v.id FROM reporting.all_orders AS v;   -- SQLETCH134
 Designate the name in the policy's `tables:` without its schema
 (`all_orders`), which scopes it like a table, or opt out. The engine's
 own relations (`information_schema.tables`, `pg_class`,
-`sqlite_master`) are not refused. The snapshot does not show a SQLite
-TEMP view that has the name of a table in `main`: do not create one.
+`sqlite_master`) are not refused.
+
+On SQLite a TEMP table or view hides one of the same name in `main`. A
+schema file that creates one is refused (`SQLETCH322`). sqletch does not
+see what your application creates on its own connection: do not create a
+TEMP relation with the name of a schema table there.
 
 ### FTS5 tables over another table (SQLite)
 
