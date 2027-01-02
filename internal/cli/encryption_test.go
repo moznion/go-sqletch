@@ -512,6 +512,38 @@ func TestEncryption_NullableRecord(t *testing.T) {
 	}))
 }
 
+// MySQL stores the next value for an inserted 0 in an AUTO_INCREMENT column
+// only, so only there is 0 no record value.
+func TestEncryption_MySQLInsertedZero(t *testing.T) {
+	for column, want := range map[string]string{
+		"id BIGINT AUTO_INCREMENT PRIMARY KEY":     `runtime.RecordInsertedInt("id"`,
+		"id BIGINT NOT NULL DEFAULT 0 PRIMARY KEY": `runtime.RecordInt("id"`,
+		"id BIGINT PRIMARY KEY":                    `runtime.RecordInt("id"`,
+	} {
+		cfg := writeOfflineProject(t, map[string]string{
+			"sqletch.yaml":  mysqlNativeYAML + "encryption:\n  columns:\n    - {column: t.v, purpose: p, key_name: k, record: [id]}\n",
+			"db/schema.sql": "CREATE TABLE t (" + column + ", v VARBINARY(100));\n",
+			"queries/q.sql": "-- name: Add :exec\n-- @param id: bigint\n-- @param v: varbinary\nINSERT INTO t (id, v) VALUES (:id, :v);\n",
+		})
+		res, err := Run(context.Background(), cfg, ModeGenerate, RunOptions{})
+		if err != nil || len(res.Diags) != 0 {
+			t.Fatalf("%s: %v %+v", column, err, res.Diags)
+		}
+		var src []byte
+		files, _ := filepath.Glob(filepath.Join(cfg.Dir, "gen", "*.go"))
+		for _, f := range files {
+			b, err := os.ReadFile(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			src = append(src, b...)
+		}
+		if !bytes.Contains(src, []byte(want)) {
+			t.Errorf("%s: no %s in the generated code", column, want)
+		}
+	}
+}
+
 // A committed catalog that predates the record of shared rows cannot be
 // judged: check says so, generate takes the snapshot again.
 func TestEncryption_OldCatalog(t *testing.T) {

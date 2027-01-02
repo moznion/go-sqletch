@@ -31,9 +31,6 @@ var (
 // MergeTables implements dialect.MergeTables (ENGINE=MERGE).
 func (Profile) MergeTables() bool { return true }
 
-// ZeroTakesNextValue implements dialect.GeneratedZeros.
-func (Profile) ZeroTakesNextValue() bool { return true }
-
 // ReservedClauseKeyword leaves out OFFSET and RETURNING, which are
 // unreserved, and INTERSECT, which is so before 8.0.31.
 func (Profile) ReservedClauseKeyword(up string) bool {
@@ -118,8 +115,9 @@ func (Profile) NamedProvenance() bool { return true }
 
 // RelationsVersion is the version of the relations record
 // (dialect.RelationsRecord). A catalog without it can hold a MERGE table
-// whose members it does not name.
-func (Profile) RelationsVersion() int { return 1 }
+// whose members it does not name; version 1 does not say which columns are
+// AUTO_INCREMENT.
+func (Profile) RelationsVersion() int { return 2 }
 
 // ViewReadsVersion is the version of the rules of Oracle.viewReads
 // (dialect.ViewReadsRecord). 1 took a usage row hidden from the account

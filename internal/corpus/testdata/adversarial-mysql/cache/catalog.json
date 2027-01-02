@@ -1,7 +1,7 @@
 {
   "format": 2,
   "schema_fp": "44d17665cce4d5e44dd2b14be8d402361f288d230137214fecd7edfd2848536f",
-  "inheritance": 1,
+  "inheritance": 2,
   "tables": [
     {
       "schema": "sqletch",
@@ -14,7 +14,8 @@
           "type_oid": 8,
           "type_name": "bigint",
           "not_null": true,
-          "has_default": true
+          "has_default": true,
+          "auto_increment": true
         },
         {
           "name": "c_int",

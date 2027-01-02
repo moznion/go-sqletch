@@ -53,7 +53,7 @@ Its findings are SQLETCH139 at the config path:
   identifies no record;
 - tables that share rows by inheritance declare the column alike, and any
   other two columns have different purposes;
-- the snapshot records inheritance and view reads. `generate` takes an
+- the snapshot records inheritance, view reads and AUTO_INCREMENT columns. `generate` takes an
   older snapshot again (`catalogPredatesPolicyRecords`), `check` and the
   editor report it.
 
@@ -103,10 +103,9 @@ takes each integer NOT NULL record column, on SQLite one with a default (an
 INTEGER PRIMARY KEY is recorded with one). An INSERT that stores a record column
 twice in a row is refused: SQLite keeps only one of the values.
 
-On MySQL an inserted 0 in an AUTO_INCREMENT column becomes the next value
-(`dialect.ZeroTakesNextValue`), so the generated code refuses 0 there. The catalog
-does not tell AUTO_INCREMENT from another default, so it refuses an inserted
-0 in every integer record column with a default.
+On MySQL an inserted 0 in an AUTO_INCREMENT column becomes the next value, so
+the generated code refuses 0 there. The catalog records which columns those are
+(`cache.Column.AutoIncrement`).
 
 ## 5. Generated code
 

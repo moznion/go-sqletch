@@ -113,7 +113,7 @@ func runEncryptionSuite(t *testing.T, dir string, d encryptionDialect) {
 	defer cancel()
 
 	writeFile(t, dir, "db/schema.sql", strings.NewReplacer("INT_T", d.integer, "BIN_T", d.binary, "STR_T", d.str, "TOK_T", d.token).Replace(
-		`CREATE TABLE users (tenant_id INT_T NOT NULL, id INT_T NOT NULL, email BIN_T, note BIN_T, nick STR_T, PRIMARY KEY (tenant_id, id));
+		`CREATE TABLE users (tenant_id INT_T NOT NULL DEFAULT 0, id INT_T NOT NULL, email BIN_T, note BIN_T, nick STR_T, PRIMARY KEY (tenant_id, id));
 CREATE TABLE posts (id INT_T PRIMARY KEY, user_id INT_T NOT NULL);
 CREATE TABLE tokens (id TOK_T NOT NULL PRIMARY KEY, secret BIN_T NOT NULL);
 `))
@@ -320,6 +320,10 @@ func main() {
 	expect(m.Unwrap().Email.Unwrap() == mail, "GetEmail: %+v", m)
 	m, err = q.GetEmail(ctx, gen.GetEmailParams{TenantID: 9, ID: 1})
 	expect(err == nil && m.IsNone(), "GetEmail without a row: %+v %v", m, err)
+	add(0, 1, optional.Some(mail), optional.None[[]byte]()) // 0 is stored as it is in a column with a default
+	m, err = q.GetEmail(ctx, gen.GetEmailParams{TenantID: 0, ID: 1})
+	die(err)
+	expect(m.Unwrap().Email.Unwrap() == mail, "GetEmail of tenant 0: %+v", m)
 	list, err := q.ListUsers(ctx, gen.ListUsersParams{TenantID: 7})
 	die(err)
 	expect(reflect.DeepEqual(list, []gen.ListUsersRow{

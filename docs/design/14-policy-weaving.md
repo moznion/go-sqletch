@@ -2633,6 +2633,7 @@ without an edge too:
 | PostgreSQL | 1 | the edges of `pg_inherits` |
 | | 2 | also the relations without columns |
 | MySQL | 1 | the members of every MERGE table |
+| | 2 | also which columns are AUTO_INCREMENT (design 28 §4) |
 | SQLite | 1 | every table and view but those named `sqlite_…` |
 | | 2 | also what a virtual table reads (§11.28) |
 | | 3 | also which tables delete a colliding row (§11.29) |
@@ -2646,7 +2647,8 @@ for (the query can read a relation of that name in another schema, which
 the catalog lacks) and a name the catalog's tables do not hold: a foreign
 table, and the name of a CTE, whose body can read the table that carries
 the same name. The version of a dialect rises with every
-change that lets its snapshot list a relation or an edge it left out.
+change that lets its snapshot list a relation or an edge it left out, or a
+fact that the encryption check reads.
 The nullability analysis needs the edges of version 1 only, so an older
 version alone does not make it distrust a catalog.
 

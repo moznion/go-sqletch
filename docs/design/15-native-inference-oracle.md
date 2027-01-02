@@ -189,7 +189,7 @@ v1 subset:
 - `CREATE TABLE`: column names, types (spelled as
   information_schema's `column_type` would spell them, since that is
   what `TypeByName` and the differential gate compare), `NOT NULL`,
-  `DEFAULT`, `AUTO_INCREMENT` (→ `HasDefault`, matching the
+  `DEFAULT`, `AUTO_INCREMENT` (→ `HasDefault` and `AutoIncrement`, matching the
   `snapshotQuery` predicate), `PRIMARY KEY` (columns become
   `NotNull`, as MySQL does implicitly).
 - `DROP TABLE IF EXISTS`, `SET`, and other statements with no catalog

@@ -160,7 +160,7 @@ error names the query and the column and never holds the value:
 | `reseal.ErrAuthenticationFailed` | the stored bytes were changed, belong to another row or column, or `purpose`, `key_name` or `record` changed |
 | `runtime.ErrNoCipher` | `New` got a `Ciphers` value with no cipher for the column |
 | `runtime.ErrStoredNull` | the database returned NULL for a column that the schema calls NOT NULL |
-| `runtime.ErrRecordValue` | a record column's value identifies no row: NULL, not a UUID, the wrong length for `binary(n)`, or an inserted 0 for a MySQL `AUTO_INCREMENT` column or another one with a default, which sqletch cannot tell apart |
+| `runtime.ErrRecordValue` | a record column's value identifies no row: NULL, not a UUID, the wrong length for `binary(n)`, or an inserted 0 for a MySQL `AUTO_INCREMENT` column, for which the server stores the next value |
 
 The other errors of go-reseal are wrapped in the same way. Values are
 encrypted before the query is sent and decrypted after all rows are read,

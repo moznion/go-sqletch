@@ -1,7 +1,7 @@
 {
   "format": 2,
   "schema_fp": "00bee77d27865758e214d6e882463851e47b530e6dd382de757c8ed01bdc0ccc",
-  "inheritance": 1,
+  "inheritance": 2,
   "tables": [
     {
       "schema": "sqletch",
@@ -14,7 +14,8 @@
           "type_oid": 8,
           "type_name": "bigint",
           "not_null": true,
-          "has_default": true
+          "has_default": true,
+          "auto_increment": true
         },
         {
           "name": "email",

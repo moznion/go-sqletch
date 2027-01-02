@@ -37,9 +37,7 @@ type RecordColumn struct {
 	Name string // the identifier's name, as sqletch.yaml writes it
 	Kind dialect.StorageKind
 	Size int // the length of a StorageFixedBinary column
-	// Generated: the engine may replace a stored 0 (MySQL AUTO_INCREMENT).
-	// The catalog does not tell AUTO_INCREMENT from another default, so a
-	// column with any default counts.
+	// Generated: the engine replaces an inserted 0 (MySQL AUTO_INCREMENT).
 	Generated bool
 
 	col *cache.Column
@@ -100,7 +98,7 @@ func Compile(cfg config.Encryption, profile dialect.LexerProfile, fe dialect.Fro
 		return &diags[len(diags)-1]
 	}
 	if recordsMissing(profile, cat) {
-		d := bad("the committed catalog does not say which relations return the rows of an encrypted table, so a write that stores plaintext through one of them would go unnoticed")
+		d := bad("the committed catalog was written by an older sqletch and lacks facts of the schema that this check needs, such as which relations return the rows of an encrypted table")
 		d.Hint = "run `sqletch generate`, which takes the snapshot again"
 		return nil, diags
 	}
@@ -130,7 +128,8 @@ func Compile(cfg config.Encryption, profile dialect.LexerProfile, fe dialect.Fro
 }
 
 // recordsMissing reports a snapshot taken before sqletch recorded which
-// relations share rows, or what the views read.
+// relations share rows, which columns are AUTO_INCREMENT, or what the views
+// read.
 func recordsMissing(profile dialect.LexerProfile, cat *cache.Catalog) bool {
 	if cat.Inheritance < dialect.RelationsVersion(profile) {
 		return true
@@ -193,7 +192,7 @@ func (s *Set) resolve(e config.EncryptedColumn, bad func(string, ...any) *diagno
 				bad("encryption.columns: %s: record column %s: cannot read the length of its type %s", e.Column, r, rc.TypeName)
 			}
 		case dialect.StorageInt:
-			rec.Generated = rc.HasDefault && dialect.ZeroTakesNextValue(s.profile)
+			rec.Generated = rc.AutoIncrement
 		}
 		c.Record = append(c.Record, rec)
 	}

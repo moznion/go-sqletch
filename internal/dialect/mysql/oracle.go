@@ -127,7 +127,8 @@ SELECT c.table_name,
         OR c.extra LIKE '%auto_increment%'
         OR c.extra LIKE '%DEFAULT_GENERATED%') AS has_default,
        (t.table_type = 'VIEW') AS is_view,
-       COALESCE(c.collation_name, '') AS collation
+       COALESCE(c.collation_name, '') AS collation,
+       (c.extra LIKE '%auto_increment%') AS auto_increment
 FROM information_schema.columns AS c
 JOIN information_schema.tables AS t
   ON t.table_schema = c.table_schema AND t.table_name = c.table_name
@@ -175,7 +176,8 @@ func (o *Oracle) Snapshot(ctx context.Context) (*cache.Catalog, error) {
 		hasDef, err6 := res.GetInt(i, 5)
 		isView, err7 := res.GetInt(i, 6)
 		coll, err8 := res.GetString(i, 7)
-		if err := errors.Join(err1, err2, err3, err4, err5, err6, err7, err8); err != nil {
+		autoInc, err9 := res.GetInt(i, 8)
+		if err := errors.Join(err1, err2, err3, err4, err5, err6, err7, err8, err9); err != nil {
 			return nil, fmt.Errorf("snapshot row %d: %w", i, err)
 		}
 		// go-mysql's GetString is zero-copy over pooled row buffers;
@@ -201,6 +203,7 @@ func (o *Oracle) Snapshot(ctx context.Context) (*cache.Catalog, error) {
 		cur.Cols = append(cur.Cols, cache.Column{
 			Name: col, Att: att, TypeOID: typOID, TypeName: typ,
 			NotNull: notNull != 0, HasDefault: hasDef != 0, Collation: coll,
+			AutoIncrement: autoInc != 0,
 		})
 	}
 	if err := o.viewReads(cat); err != nil {

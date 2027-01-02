@@ -314,9 +314,9 @@ type SystemRelations interface {
 // and which of them return rows of another (cache.Catalog.Inheritance).
 // RelationsVersion is the version of the current rules; raise it with every
 // change that lets the snapshot list a relation or an edge it left out
-// before. The policy check does not trust a catalog of a lower version, and
-// generate takes the snapshot again when policies are declared (design 14
-// §17.3).
+// before, or a fact that the encryption check reads. The policy and
+// encryption checks do not trust a catalog of a lower version, and generate
+// takes the snapshot again when one of them is configured (design 14 §17.3).
 type RelationsRecord interface {
 	RelationsVersion() int
 }
@@ -555,16 +555,3 @@ type LexError struct {
 }
 
 func (e *LexError) Error() string { return fmt.Sprintf("lex error at %d: %s", e.Pos, e.Msg) }
-
-// GeneratedZeros is implemented by lexer profiles whose engine stores the
-// next generated value when a statement inserts 0 into a generated column
-// (MySQL AUTO_INCREMENT without NO_AUTO_VALUE_ON_ZERO).
-type GeneratedZeros interface {
-	ZeroTakesNextValue() bool
-}
-
-// ZeroTakesNextValue reports GeneratedZeros of profile.
-func ZeroTakesNextValue(profile LexerProfile) bool {
-	p, ok := profile.(GeneratedZeros)
-	return ok && p.ZeroTakesNextValue()
-}

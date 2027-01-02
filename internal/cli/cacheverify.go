@@ -200,6 +200,9 @@ func describeColumn(c *cache.Column) string {
 	if c.HasDefault {
 		def = "has a default"
 	}
+	if c.AutoIncrement {
+		def = "auto_increment"
+	}
 	coll := ""
 	if c.Collation != "" {
 		coll = " COLLATE " + c.Collation

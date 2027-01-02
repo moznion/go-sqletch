@@ -189,6 +189,10 @@ type Column struct {
 	Collation  string `json:"collation,omitempty"`
 	NotNull    bool   `json:"not_null"`
 	HasDefault bool   `json:"has_default"`
+	// AutoIncrement marks a MySQL AUTO_INCREMENT column: the server stores
+	// the next value when a statement inserts 0 (without
+	// NO_AUTO_VALUE_ON_ZERO). HasDefault is set too.
+	AutoIncrement bool `json:"auto_increment,omitempty"`
 }
 
 // Lookup finds a table by unqualified name, preferring the "public"
