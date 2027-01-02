@@ -469,6 +469,31 @@ func TestLoad_VerificationMaxShapes(t *testing.T) {
 	}
 }
 
+// static_expansion.max_shapes bounds the files and the table that one
+// listed query expands to; a negative one is no bound and is refused.
+func TestLoad_StaticExpansionMaxShapes(t *testing.T) {
+	for value, tc := range map[string]struct {
+		want    int
+		invalid bool
+	}{
+		"":   {want: 256},
+		"0":  {want: 256},
+		"1":  {want: 1},
+		"-1": {invalid: true},
+	} {
+		t.Run("max_shapes="+value, func(t *testing.T) {
+			cfg, diags := Load(write(t, t.TempDir(), "sqletch.yaml",
+				validYAML+"static_expansion:\n  queries: [Q]\n  max_shapes: "+value+"\n"))
+			if got := hasConfigCode(diags, diagnostics.CodeConfigInvalid); got != tc.invalid {
+				t.Fatalf("SQLETCH301 = %v, want %v: %+v", got, tc.invalid, diags)
+			}
+			if !tc.invalid && cfg.Expansion.MaxShapes != tc.want {
+				t.Errorf("max_shapes = %d, want %d", cfg.Expansion.MaxShapes, tc.want)
+			}
+		})
+	}
+}
+
 func hasConfigCode(diags []diagnostics.Diagnostic, code diagnostics.Code) bool {
 	for _, d := range diags {
 		if d.Code == code {
