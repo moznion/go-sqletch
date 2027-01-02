@@ -32,8 +32,9 @@ import (
 var maxWalkEntries = 200_000
 
 // prunedDirs are directory names the `**` expansion never descends
-// into. They hold no templates and dominate the walk cost of a real
-// repository. Pruning applies ONLY to `**` expansion: a pattern that
+// into, like every directory whose name starts with a dot. They hold no
+// templates and dominate the walk cost of a real repository. Pruning
+// applies ONLY to `**` expansion: a pattern that
 // names such a directory in a literal segment still matches it, so
 // the rule cannot make a deliberately-targeted file unreachable.
 var prunedDirs = map[string]bool{
@@ -152,8 +153,9 @@ func (p *Pattern) NumCaptures() int { return len(p.caps) }
 func (p *Pattern) String() string { return p.raw }
 
 // Walk expands the pattern against root, returning matches sorted by
-// path. Directory symlinks are followed at most once each (a resolved
-// path visited set), so a symlink cycle terminates; whether a matched
+// path. A directory is not entered again below itself (the resolved paths
+// of the current descent are remembered), so a symlink cycle terminates;
+// two symlinks to one directory are both followed. Whether a matched
 // path is ACCEPTABLE — inside the project, not reached through an
 // escaping symlink — is the caller's SQLETCH306 check, not this
 // package's.
@@ -206,7 +208,7 @@ type walker struct {
 
 	dirs    []string        // directories consulted (project-relative)
 	seenDir map[string]bool // dedupes dirs
-	visited map[string]bool // resolved directory paths already descended
+	visited map[string]bool // resolved paths of the directories being descended
 	budget  int
 }
 
@@ -259,9 +261,9 @@ func (w *walker) readDir(rel string) ([]os.DirEntry, error) {
 }
 
 // enterDir reports whether rel names a directory the walk may descend
-// into, and returns the key under which it is marked visited. A
-// symlinked directory is keyed on its RESOLVED path so a cycle
-// terminates after one visit; an ordinary directory is keyed on its
+// into, and returns the key under which it is marked visited until
+// leaveDir. A symlinked directory is keyed on its RESOLVED path so a
+// cycle terminates after one visit; an ordinary directory is keyed on its
 // own path, which costs no EvalSymlinks call on the common path.
 func (w *walker) enterDir(rel string) (string, bool) {
 	abs := w.abs(rel)

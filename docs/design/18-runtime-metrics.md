@@ -246,10 +246,10 @@ Per query method, around the existing call:
 sqlText, argIdx := q.cache.Get("SearchUsers", searchUsersFrags, key)
 // ... existing arg build + OnQuery hook, unchanged ...
 start := time.Time{}
-if q.obs != nil { start = time.Now() }
+if q.obs.Load() != nil { start = time.Now() }
 rows, err := q.db.Query(ctx, sqlText, args...)
 // ... existing scan loop counts n ...
-if q.obs != nil { q.obs.ObserveExec(ctx, "SearchUsers", key.String(), time.Since(start), n, err) }
+q.observeExec(ctx, "SearchUsers", key, start, n, err) // encodes the key only with an observer
 ```
 
 and every early-return validation branch (`ChooseOrdinal`,
@@ -292,8 +292,8 @@ used-vs-reachable coverage without parsing anything.
 
 ## 6. The adapter module: `contrib/otel`
 
-A separate Go module (working name
-`github.com/moznion/go-sqletch/contrib/otel`, package `otelsqletch`),
+A separate Go module (`github.com/moznion/go-sqletch/contrib/otel`,
+package `otelsqletch`),
 so the OTel dependency graph never touches `runtime/` or consumers
 who skip it. Inside the repository it builds against the root module
 through a `replace` directive; a consumer's build ignores that
@@ -333,21 +333,22 @@ share one `Queries`. Options: `WithTopShapes(n)` (clamped to 20),
 `WithUsedShapeBound(n)` (default 4096).
 
 Instruments (OTel names; the Prometheus exporter renders the usual
-`sqletch_*_total` forms). `query` is the only per-event label — it is
-bounded by the generated package. `error` labels use the sentinel
-name resolved via `errors.Is`, else the driver error's coarse class.
+`sqletch_*_total` forms). The per-event labels are
+`instance`, `query` (bounded by the generated package) and small closed
+sets. `error` labels use the sentinel name resolved via `errors.Is`,
+else `other`.
 
 | Instrument | Kind | Labels | Source |
 | --- | --- | --- | --- |
-| `sqletch.compose.calls` | counter | query, hit | ObserveCompose |
-| `sqletch.exec.duration` | histogram | query, status | ObserveExec |
-| `sqletch.exec.rows` | histogram | query | ObserveExec |
-| `sqletch.reject.count` | counter | query, error | ObserveReject |
+| `sqletch.compose.calls` | counter | instance, query, hit | ObserveCompose |
+| `sqletch.exec.duration` | histogram | instance, query, status | ObserveExec |
+| `sqletch.exec.rows` | histogram | instance, query | ObserveExec |
+| `sqletch.reject.count` | counter | instance, query, error | ObserveReject |
 | `sqletch.cache.hits` / `.misses` / `.inserts` / `.evictions` | counter (async) | instance | Stats() |
 | `sqletch.cache.entries` / `.capacity` / `.sql_bytes` | gauge (async) | instance | Stats() |
-| `sqletch.shapes.used` | gauge (async) | query, saturated | adapter set (D5) |
-| `sqletch.shapes.reachable` | gauge (async) | query, exact, unbounded | ShapeSpace |
-| `sqletch.shapes.top` | gauge (async) | query, key, rank | TopShapes(N) |
+| `sqletch.shapes.used` | gauge (async) | instance, query, saturated | adapter set (D5) |
+| `sqletch.shapes.reachable` | gauge (async) | instance, query, exact, unbounded | ShapeSpace |
+| `sqletch.shapes.top` | gauge (async) | instance, query, key, rank | TopShapes(N) |
 
 - **Used-shape distinct tracking lives in the adapter** (D5): it sees
   `(query, key)` on every `ObserveCompose` and maintains a bounded
@@ -361,9 +362,10 @@ name resolved via `errors.Is`, else the driver error's coarse class.
   precisely to expose the dominant keys without opening the
   cardinality door on the per-event series.
 - The adapter also ships a `TraceObserver` decorator that attaches
-  `sqletch.shape_key` / `sqletch.cache_hit` as span attributes on the
-  ambient trace span — the correct home for full-cardinality shape
-  data (§7).
+  `sqletch.query`, `sqletch.shape_key` and `sqletch.rows` as span
+  attributes on the ambient trace span, and a rejection as a
+  `sqletch.reject` span event — the correct home for full-cardinality
+  shape data (§7).
 
 ## 7. Cardinality policy
 
@@ -374,8 +376,8 @@ Pinned as a rule, because it is the mistake this design most invites:
   and unbounded; a label would let any request mint a time series
   (a memory DoS on the metrics pipeline — the same class of concern
   the tree caps address in the composer).
-- Bounded labels only: query name (generated set), sentinel error
-  name (closed set), hit/status bits, rank (≤ N).
+- Bounded labels only: instance, query name (generated set), sentinel
+  error name (closed set), hit/status bits, rank (≤ N).
 - Full-cardinality shape detail travels on **traces/logs** (span
   attributes via the decorator, or the user's own `ObserveCompose`),
   or in the **bounded top-N snapshot**.
@@ -528,9 +530,7 @@ Per the working conventions — test-first, every layer:
   of the used-shapes set, top-N bounded, no shape-key label on any
   per-event series (asserted negatively, it is the §7 rule).
 - **E2E (devdb, all three dialects)**: the generated-module run
-  additionally binds the adapter and asserts hit-rate > 0 after the
-  warm pass and that `sqletch.shapes.used` ≤ resident+bound; the
-  existing OnQuery-based assertions stay.
+  installs a recording observer beside the OnQuery-based assertions.
 - **Docs**: manual chapter "Runtime metrics" (instrument table, the
   prepared-statement join recipe with pgxpool/server counters, the
   cardinality policy); `docs/manual` diagnostics chapter untouched

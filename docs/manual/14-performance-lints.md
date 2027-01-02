@@ -31,11 +31,11 @@ LIMIT :limit;
 ```
 
 ```console
-queries/users.sql:3:26: warning[SQLETCHL001]: the column is wrapped in a function or cast in this comparison: …
+queries/users.sql:4:26: warning[SQLETCHL001]: the column is wrapped in a function or cast in this comparison: …
 ```
 
 The guarded predicate is reported (at its place in the template) even
-though the `email = None` shape never contains it. SQLETCHL005 also
+though the shape without `email` never contains it. SQLETCHL005 also
 uses what only sqletch knows at compile time: each column's catalog
 type and each parameter's resolved type.
 
@@ -46,7 +46,7 @@ type and each parameter's resolved type.
 | `lint: true` in [sqletch.yaml](05-config.md) | lints run on every `generate` and `check`, and in the editor |
 | `sqletch check --lint` / `sqletch generate --lint` | lints run for this invocation, whatever the config says |
 | `sqletch check --lint=false` | lints are off for this invocation, whatever the config says |
-| editor ([`sqletch lsp`](09-editors.md)) | follows `lint:` in sqletch.yaml (the LSP takes no flags) |
+| editor ([`sqletch lsp`](09-editors.md)) | follows `lint:` in sqletch.yaml (`sqletch lsp` has no `--lint` flag) |
 
 ```yaml
 # sqletch.yaml

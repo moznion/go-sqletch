@@ -49,13 +49,20 @@ statement and the executed statement differ.
   On MySQL and SQLite identifiers must match the bound name's case
   exactly (MySQL aliases are case-sensitive, so `A.tenant_id` is not
   `a.tenant_id`); a case variant is woven again, which is harmless.
-  A copy inside `@if-present` deliberately does **not** count — it
-  vanishes in guard-off shapes.
+  A copy inside a conditional block (`@when(…) AND o.tenant_id =
+  :tenant_id @end`) deliberately does **not** count — it vanishes in the
+  shapes without the block.
 - The R6 anchor rule is checked before weaving, so a template's
   validity never depends on your configuration.
 - `INSERT … VALUES` filters no rows and is not a policy target; an
   `INSERT … SELECT` that reads a designated table is rejected
   (`SQLETCH125`) — opt out or restructure.
+- A statement whose conflict handling changes or deletes a colliding row
+  is rejected too (`SQLETCH125`), because no conjunct reaches that row:
+  `ON CONFLICT … DO UPDATE` and `ON DUPLICATE KEY UPDATE` under a policy
+  that covers `update`; `REPLACE`, SQLite's `INSERT OR REPLACE` and
+  `UPDATE OR REPLACE` under one that covers `update` or `delete`.
+  `DO NOTHING` and `INSERT IGNORE` are accepted.
 
 - A designated table on the null-extended side of an outer join
   (e.g. the right side of a `LEFT JOIN`) is woven into **that join's
@@ -64,6 +71,11 @@ statement and the executed statement differ.
   the outer row set and scopes only the joined rows. With stacked
   qualifications (`a JOIN b LEFT JOIN orders o ON p ON q`) it goes
   after `p`, the `LEFT JOIN`'s own condition.
+
+  This needs a predicate with a `{}` placeholder. One without it
+  (`"tenant_id = :tenant_id"`) is woven into the `WHERE` clause instead,
+  where it drops the null-extended rows if its column belongs to the
+  joined table.
 
   When sqletch cannot be certain which `ON` belongs to that join, it
   rejects the query (`SQLETCH125`), because a conjunct in the wrong
@@ -204,7 +216,9 @@ SQLite — any CTE body or subquery; read by a `TABLE t`/`VALUES` operand, which
 `WHERE` to extend; joined with `USING`/`NATURAL` on a
 null-extended side (no `ON` expression to extend — rewrite as an
 explicit `ON`), or there with an `ON` that is not certainly its own
-(above); introduced by a guarded `@if-present` join; inside a join group
+(above); in a statement where text that is not a clause follows a
+`@choose` or `@order-by` that can emit nothing (`@order-by(sort) … @end
+OR …`); introduced by a guarded `@if-present` join; inside a join group
 that has its own alias (`(orders o JOIN users u ON …) AS j` — the
 alias hides `o`, so drop it); a SQLite virtual table read in function
 form (`FROM docs(:q)`, `x IN docs(:q)` — write `FROM docs WHERE docs
@@ -236,9 +250,9 @@ SELECT ...
 ```
 
 The reason is mandatory — it documents the exemption in review and in
-the `explain` report. An opt-out naming an unknown policy, or one that
-does not apply to the query, is `SQLETCH126`: renaming a policy can
-never silently disarm its opt-outs.
+the `explain` report. An opt-out (or a `-- @policy-apply`, below)
+naming an unknown policy, or one that does not apply to the query, is
+`SQLETCH126`: renaming a policy can never silently disarm its opt-outs.
 
 ## Requiring an explicit answer
 
@@ -298,14 +312,17 @@ proves the invariant from the compiled result itself: for every
 relation whose table a policy designates, a matching conjunct must be
 present in the query's WHERE clause — for a set operation, the WHERE
 clause of the relation's own operand; for a CTE body, FROM subquery or
-WHERE/HAVING subquery, its own WHERE clause — **in every reachable shape**
+WHERE/HAVING subquery, its own WHERE clause; on the null-extended side
+of an outer join, that join's `ON` clause (the WHERE clause when the
+predicate has no `{}`) — **in every reachable shape**
 (`SQLETCH124` otherwise). It runs in the same pass the LSP uses, so a
 violation appears live in your editor.
 
 ### Names the schema does not have
 
-Every name in a policy's `tables:` must be a table or a view of the
-schema, or a relation that a query names (a PostgreSQL foreign table
+Write each name in `tables:` as a bare lowercase identifier, without a
+schema or quotes (`SQLETCH303` otherwise). Every name must be a table or view of
+the schema, or a relation a query names (a PostgreSQL foreign table
 and a MySQL table of another database are not part of the schema
 snapshot, so add such a name together with the first query that reads
 it). A name that matches none (`order` for `orders`) is an error at
@@ -478,9 +495,10 @@ table (`SQLETCH125`; for a PostgreSQL catalog that older nullability rules wrote
 once against the dev database: it takes the snapshot again.
 
 `sqletch explain` reports per-query coverage — which policies apply,
-whether each is woven or opted out (with the reason) — and carries the
-same data as a `policies` array under `--format json`, so CI can
-assert on the opt-out set.
+whether each is woven or opted out (with the reason). It reads
+`.sqletch/explain/<target>/<query>.json`, which `generate` writes and
+which holds the same data as a `policies` array, so CI can assert on
+the opt-out set.
 
 ## Seeing the woven SQL
 
@@ -579,7 +597,9 @@ policy applies to is rejected (`SQLETCH125`), because it gives the
 name another Go type or makes the value optional: an `@in(:tenant_id)`
 list, an `@if-present` guard, a `@when` value, the control parameter
 of a `@choose`, `@order-by` or `@filter-tree`, or a `@predicate`
-argument. Rename the query's own parameter.
+argument. Rename the query's own parameter. A `-- @param` hint for the
+name must write the type like the policy's `param.type`, apart from
+letter case: `int8` does not match `bigint` (`SQLETCH125`).
 
 Adding a policy therefore breaks every call site of every query it
 touches, on purpose: a security control that could be adopted without

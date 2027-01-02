@@ -8,7 +8,7 @@ import (
 
 // The LSP type subset this server speaks. Field names and casing
 // follow the protocol spec; only the members sqletch uses are modeled
-// (unknown incoming members are ignored by encoding/json).
+// (unknown incoming members are ignored by encoding/json/v2).
 
 type Position struct {
 	Line      uint32 `json:"line"`

@@ -1723,8 +1723,8 @@ func (fs *fileScan) parseOrderBy(pos, nameEnd int) int {
 }
 
 // parseFilterTree parses `@filter-tree[!](param) @predicate(name)
-// expr … @end`. Restrictions: at most one block per query (v0.3), and
-// a WHERE/HAVING conjunct position written directly after an
+// expr … @end`. Restrictions: at most one block per query, and a
+// WHERE/HAVING conjunct position written directly after an
 // unconditional `AND` (the tail side is checked in finalize).
 func (fs *fileScan) parseFilterTree(pos, nameEnd int) int {
 	qb := fs.qb

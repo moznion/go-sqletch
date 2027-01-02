@@ -2,7 +2,7 @@
 
 ## The generated package
 
-Per query file, sqletch emits `<query_name>.sql.gen.go` plus shared
+Per query, sqletch emits `<query_name>.sql.gen.go` plus shared
 `db.gen.go` / `querier.gen.go` (and, when used, `policy.gen.go` for
 policy argument types and `enums.gen.go` for PostgreSQL enum types) —
 every generated file ends in
@@ -13,6 +13,7 @@ header:
 q := gen.New(conn)                 // pgx conn/pool/tx, or *sql.DB / *sql.Tx
 q = q.WithTx(tx)                   // share a transaction
 q.OnQuery(func(shapeKey, sql string) { ... })  // observability hook
+q.SetObserver(obs)                 // runtime.Observer, see Runtime metrics
 
 rows, err := q.SearchUsers(ctx, gen.SearchUsersParams{...})
 ```
@@ -295,11 +296,15 @@ nullable, and the rewrites that avoid an override are in
 doc, "API contract (v1)"):
 
 - **For you**: `TreeCaps`, the sentinel
-  errors above, and the EXPLAIN types (`ExplainOptions`,
-  `ExplainFormat`, `Plan`, `ErrExplainUnsupported`,
-  `ErrExplainNoTx`, `ErrExplainRollback`,
-  `ErrExplainRollbackAbandoned`), and the MySQL sql_mode check
-  (`ErrMySQLSQLMode`, `MySQLParseModes`). Filter trees are values — build them in HTTP
+  errors above, the sort directions of the `@order-by` key chain
+  (`OrderDirection`, `Asc`, `Desc`), the observability types
+  (`Observer`, `CacheStats`, `ShapeUse`, `ShapeSpaceInfo`; see
+  [Runtime metrics](13-runtime-metrics.md)), the EXPLAIN types
+  (`ExplainOptions`, `ExplainFormat`, `Plan`, `SQLitePlanRow`,
+  `ErrExplainUnsupported`, `ErrExplainNoTx`, `ErrExplainRollback`,
+  `ErrExplainRollbackAbandoned`, `ExplainRollbackTimeout`), and the
+  MySQL sql_mode check (`ErrMySQLSQLMode`, `MySQLParseModes`,
+  `MySQLParseModesIn`). Filter trees are values — build them in HTTP
   handlers or use-case layers and pass them down; the repository stays
   the only place that knows SQL.
 - **For generated code**: fragment tables, composers, caches. Public

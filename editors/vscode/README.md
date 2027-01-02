@@ -7,7 +7,7 @@ templates:
   over the built-in SQL highlighting: `@if-present` / `@when` /
   `@choose` / `@order-by` / `@filter-tree` / `@in` blocks, `:param`
   references, and the `-- name:` / `-- @param` / `-- @column` /
-  `-- @timeout` directives.
+  `-- @timeout` / `-- @nullable` directives.
 - **Language server**: starts `sqletch lsp` for `SQLETCHnnn`
   diagnostics as you type and go-to-definition on parameters. Point
   `sqletch.path` at the binary if it is not on PATH; disable with

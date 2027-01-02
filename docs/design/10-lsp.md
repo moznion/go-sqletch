@@ -48,14 +48,17 @@ Non-goals (deliberate, revisit with their own doc sections):
 - No completion, hover, rename, formatting-on-save (fmt exists as a
   CLI; wiring it to `textDocument/formatting` is a later mechanical
   addition).
-- No codegen-phase diagnostics (SQLETCH310/311 name collisions and
-  type-mapping gaps): those need resolved param/column types for every
-  query and are inherently generate-time; the CLI reports them.
+- No codegen-phase diagnostics (SQLETCH310 name collisions, and the
+  SQLETCH311 of a database type without a Go type): those need resolved
+  param/column types for every query and are inherently generate-time;
+  the CLI reports them. The SQLETCH311 of a missing or unknown type
+  annotation is part of phase 3 (§4).
 - No nullability analysis (it feeds codegen, produces no diagnostics).
-- No watching of schema/config files (`workspace/didChangeWatchedFiles`);
-  the config and schema fingerprint are loaded per check cycle from
-  disk, so an external `sqletch generate` run is picked up on the next
-  edit without a server restart.
+- No watching of schema/config files (`workspace/didChangeWatchedFiles`).
+  The schema files and the cache are looked at in every check cycle, so an
+  external `sqletch generate` run is picked up on the next edit without a
+  server restart. The config is loaded once at startup; a change to it
+  needs a restart.
 - The tree-sitter/TextMate grammars from 08 are a separate deliverable
   (no Go code); not part of this doc.
 
@@ -64,9 +67,8 @@ Non-goals (deliberate, revisit with their own doc sections):
 ```
 internal/lsp     protocol layer: JSON-RPC 2.0 framing (stdio), LSP
                  types subset, UTF-16 position mapping, server loop,
-                 definition provider. Imports diagnostics + template
-                 (+ config for workspace paths); stdlib only — no new
-                 module dependencies.
+                 definition provider. Imports diagnostics + template;
+                 otherwise stdlib only — no new module dependencies.
 internal/cli     the analysis seam: OfflineChecker (this doc §4) —
                  the offline prefix of pipeline.Run, factored for
                  per-file memoization. cli.LSP(...) glues config
@@ -94,7 +96,7 @@ out-of-memory abort, which takes the server down with nothing to
 report. The header block itself carries the same risk one step
 earlier — a peer that never sends the terminating newline would grow
 the read buffer without limit — so it is bounded too
-(`maxHeaderBytes`, 8 KiB, and `maxHeaderLines`); real LSP headers are
+(`maxHeaderBytes`, 8 KiB, and `maxHeaderLines`, 64); real LSP headers are
 two short lines, and over either bound is the same clean framing
 error.
 
@@ -141,6 +143,12 @@ method sent as a notification** (e.g. `textDocument/definition` with no
 `id`). Replying to a notification is illegal, and an error response
 whose `id` member is omitted (the field is `omitempty`) is not a valid
 JSON-RPC message — so both are ignored.
+
+Two more bounds: past `maxOpenDocuments` (4096) a newly opened document is
+not tracked and its content on disk is checked instead, and one publish
+carries at most `maxPublishedDiagnostics` (2000) diagnostics per file. A
+panic while a message is handled is logged with its stack; a request is
+then answered with `-32603`, and the server keeps running.
 
 Requests are answered in arrival order on a single goroutine: every
 operation is an in-memory recompute over a small workspace, so
@@ -200,8 +208,10 @@ retained only for the interface and is currently always nil.
 Phases, mirroring pipeline.Run's order:
 
 1. **Per file, memoized by SHA-256 of content**: `ScanFile`, then per
-   query `CheckLexical`, `ast.Renderings`, `CheckR1`. The memo also
-   keeps the renderings for phase 3. Scan errors that abort rendering
+   query `cli.scanChecks`, the sequence the pipeline runs too:
+   `CheckLexical`, policy weaving, `ast.Renderings`, `CheckR1` and, when
+   the config turns them on, the lints. The memo also keeps the woven
+   query and its renderings for phase 3. Scan errors that abort rendering
    for a query keep the scan diagnostics only (same short-circuit as
    the pipeline).
 2. **Workspace**: duplicate query names (`SQLETCH004`), first
@@ -210,16 +220,21 @@ Phases, mirroring pipeline.Run's order:
    duplicate. The scope is the TARGET, not the workspace (design 19
    §4): two generated packages may each define `GetUser`, and a buffer
    belonging to no target is its own scope. Overlay-only paths sort in
-   the same collation. Resolution diagnostics (SQLETCH301/306/314/315/
-   316) publish against the config file, like the policy ones.
+   the same collation. A column whose nullability both the template and
+   the config declare is `SQLETCH319` here. Resolution diagnostics
+   (SQLETCH301/306/314/315/316) publish against the config file, like
+   the policy ones (SQLETCH303).
 3. **Oracle-cached, per query, only if phases 1–2 left no errors for
    that file**: recompute the schema fingerprint from disk, load the
-   catalog; for a query whose every rendering hits the oracle cache,
-   run `CheckResolved` (parsing the maximal rendering through the
-   dialect frontend — in-process, offline), Tier 1 type
-   agreement/param resolution, `@param` hint validation, Tier 2
-   missing-annotation checks. Any cache miss ⇒ skip the query's
-   phase-3 checks entirely (partial oracle data could produce
+   catalog. Two findings concern the whole workspace: a policy's unknown
+   table (`SQLETCH136`, at the config file) and a catalog of an older
+   nullability record (`SQLETCH207`, at `catalog.json`). Then, for a query
+   whose every rendering hits the oracle cache, run `cli.resolvedChecks`,
+   shared with the pipeline: `CheckResolved` (parsing the maximal
+   rendering through the dialect frontend — in-process, offline), policy
+   enforcement, Tier 1 type agreement/param resolution, `@param` hint
+   validation, Tier 2 missing-annotation checks. Any cache miss ⇒ skip the
+   query's phase-3 checks entirely (partial oracle data could produce
    half-true agreement diagnostics).
 
 Determinism: `Diags` per file are `diagnostics.Sort`ed; map iteration
@@ -244,14 +259,14 @@ deferred until a feature actually needs sub-header navigation.
 
 ## 6. Startup and degraded mode
 
-`sqletch lsp` honors the global `--config`. Config load failures do
-not kill the server (clients auto-restart in a loop and the user gets
-no message): the server starts, answers `initialize`, reports the
-config diagnostics once via `window/showMessage` after `initialized`,
-and then answers every request with empty results until restarted.
-A panic while the config loads or its policies are compiled
-(`cli.openWorkspace`) ends in the same degraded mode, with the stack on
-stderr.
+`sqletch lsp` honors the global `--config`. Config load failures
+(any diagnostic of `config.Load`) do not kill the server (clients
+auto-restart in a loop and the user gets no message): the server starts,
+answers `initialize`, reports the config diagnostics once via
+`window/showMessage` after `initialized`, and then answers every request
+with empty results until restarted. A panic while the config loads or its
+policies are compiled (`cli.openWorkspace`) ends in the same degraded
+mode, with the stack on stderr.
 An unreadable glob-matched file mid-session no longer freezes the
 snapshot: it surfaces as a per-file `SQLETCH308` diagnostic (§4) while
 the rest of the workspace keeps checking. Genuine transport/framing

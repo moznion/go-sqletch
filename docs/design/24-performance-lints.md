@@ -221,7 +221,7 @@ it free of a dialect-implementation import; `TestPerfTypes_MySQLFlagsAgree` pins
 SELECT id FROM users WHERE lower(email) = :email;
 ```
 
-- Form: `-- @nolint SQLETCHnnn[, SQLETCHnnn…]` with an optional
+- Form: `-- @nolint SQLETCHLnnn[, SQLETCHLnnn…]` with an optional
   trailing `(reason)` (optional like `@policy-apply`'s: the directive is
   visible in review either way; a reason is encouraged). Any
   `@nolint`-shaped comment (`-- @nolint`, `-- @nolint:`, `-- @nolint(…`,

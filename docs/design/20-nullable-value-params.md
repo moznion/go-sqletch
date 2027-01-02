@@ -72,11 +72,11 @@ already consults it the same way.
 casts** and parentheses (owner decision 2026-09-15, Q4): a cast of
 `NULL` is `NULL` on every supported engine, so wrapping does not change
 what `None` writes. This matters because sqletch itself steers authors
-to casts — an unmappable type (e.g. a PostgreSQL enum column) is told
-to "add an explicit cast to a supported type" (`codegen/generate.go`),
-giving `:status::text::user_status`, and type disagreement is told to
-pin with `:x::type` (`rules/types.go`). Only the parser's cast node
-counts:
+to casts — an unmappable type (e.g. a PostgreSQL `interval` column) is
+told to "add an explicit cast to a supported type"
+(`codegen/generate.go`), giving `:wait::text::interval`, and type
+disagreement is told to pin with `:x::type` (`rules/types.go`). Only the
+parser's cast node counts:
 
 - PostgreSQL: `TypeCast` (both `::T` and `CAST(… AS T)`);
 - MySQL (TiDB, server and native): `FuncCastExpr` — `CAST(… AS T)`,
@@ -209,8 +209,9 @@ Nickname sqletch.Omittable[optional.Option[string]]
 // sqletch.Present(optional.Some("neo"))    → SET nickname = 'neo'
 ```
 
-Field comments distinguish the meanings: `// omitted: fragment(s)
-left out` for `Omittable`, `// None binds NULL` for a nullable value.
+Field comments distinguish the meanings: `// zero value omits the
+guarded fragment(s)` for `Omittable`, `// None binds NULL` for a
+nullable value.
 
 ### 4.1 `sqletch.Omittable[T]`
 

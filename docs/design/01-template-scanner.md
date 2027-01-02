@@ -1,6 +1,7 @@
 # sqletch Design — 01: Template Scanner (Phase P1)
 
-Deliverable: `internal/template` — turn a `.sql` template file into
+Deliverable: `internal/template` — turn template text (a `.sql` file,
+or the view of a `.go` file that `internal/gosrc` makes, 13) into
 `[]*QueryTemplate` (skeleton chunks + construct blocks with exact
 spans), with all lexical-level errors reported. No database, no SQL
 parser; this phase must be fully unit-testable in isolation.
@@ -18,16 +19,17 @@ dialect-specific about *lexing* is captured in:
 // internal/dialect
 type LexerProfile interface {
     // NextToken returns the next raw token starting at src[pos:].
-    // Kinds the scanner cares about: String, Comment, LineComment,
-    // Ident, QuotedIdent, Operator, ParamRef, Cast, LParen, RParen,
-    // Comma, Semicolon, Keyword, Other.
+    // Kinds: EOF, Whitespace, LineComment, BlockComment, String,
+    // QuotedIdent, Ident, Number, ParamRef, PositionalParam, Cast,
+    // Variable, Operator, LParen, RParen, Comma, Semicolon, Other.
+    // A keyword is an Ident; the scanner compares its text.
     NextToken(src []byte, pos int) (Token, error)
 }
 
 type Token struct {
     Kind  TokenKind
     Start, End int
-    Text  string // uppercased for Keyword; verbatim otherwise
+    Text  string // verbatim
 }
 ```
 
@@ -248,13 +250,15 @@ operator rule, by exact lowercase match against the fixed vocabulary:
 
 ```
 @if-present( ident ("," ident)* )   ... @endif
+@when( ident op literal )           ... @end
 @choose( ident )                    @case( ident ) ... [@default ...] @end
+@order-by( ident )                  @key( ident ) ... [@default ...] @end
+@filter-tree[!]( ident )            @predicate( ident ) ... @end
+@in( :ident )
 ```
 
-v0.1 vocabulary: `@if-present`, `@endif`, `@choose`, `@case`,
-`@default`, `@end`. Anything else starting with `@` falls through to
-the profile (PostgreSQL operators; later, MySQL variables — hyphenated
-construct names are invalid variable syntax there, per the spec).
+Anything else starting with `@` falls through to the profile
+(PostgreSQL operators, MySQL and SQLite variables).
 
 Matching rule: `@` followed immediately by a known keyword followed by
 `(` or a token boundary. `@if-presentx` is not a construct (falls
@@ -283,9 +287,9 @@ A file is split on `-- name: <Name> :<annotation>` header comments
 
 - Header must precede any non-comment token of its query. Statements
   without a header: `SQLETCH003`.
-- `<Name>` must be a valid exported Go identifier after PascalCase
-  mapping; duplicates per output package: `SQLETCH004` (checked in P6
-  across files, and per file here).
+- `<Name>` starts with a letter and holds letters, digits and `_`;
+  duplicates within one target: `SQLETCH004` (within a file here,
+  across files by the pipeline and the offline checker).
 - One statement per query (a single `;` terminator, optional for the
   last query in a file). Multiple statements under one header:
   `SQLETCH005`.
@@ -313,6 +317,8 @@ transitioning on keywords:
 | `LIMIT` / `OFFSET` / `FETCH` / `FOR` | `Tail` |
 | `UPDATE` | `UpdateTarget` → `Set` after `SET` |
 | `INSERT` | `InsertTarget` → `InsertColumns` after `(` … |
+| `VALUES` | `Values` → `InsertValueRow` after `(` |
+| `RETURNING` | `Returning` |
 
 A word is a name, not a keyword, whatever its spelling, when it stands
 
@@ -329,13 +335,22 @@ other conjuncts, a woven policy conjunct (design 14) included.
 
 Inside parens (subqueries, function calls) the context is `Nested`,
 and **any construct there is `SQLETCH006`** — constructs are top-level
-only (R1). This is precise at scanner level because paren depth is
-exact even without parsing.
+only (R1); the optional items of an `INSERT` column list and of a
+`VALUES` row are the exception. This is precise at scanner level because
+paren depth is exact even without parsing.
 
-v0.1 accepts constructs in: `From` (`@if-present` join item), `Where`
-(`@if-present` conjunct), `OrderBy` (`@choose`). Constructs in any
-other context: `SQLETCH007` with a message naming the allowed slots
-(this also cleanly rejects the projection example from
+Constructs are accepted in these contexts:
+
+| Context | Constructs |
+|---|---|
+| `From` | `@if-present`/`@when` join item |
+| `Where`, `Having` | `@if-present`/`@when` conjunct, `@filter-tree`, `@in` |
+| `Set`, `InsertColumns`, `InsertValueRow` | `@if-present`/`@when` item |
+| `Projection` | `@choose` over one expression |
+| where an `ORDER BY` or `GROUP BY` clause can start | `@choose` over the whole clause, `@order-by` (`ORDER BY` only) |
+
+Constructs in any other context: `SQLETCH007` with a message naming the
+allowed slots (this also cleanly rejects the projection example from
 the spec's Rejected Examples).
 
 ## 5. Separator lifting
@@ -345,8 +360,9 @@ not the fragment. In a `Where` block the scanner requires the body to
 start with `AND` (token, not substring) and strips it (`Sep = SepAnd`).
 Bodies not starting with `AND`: `SQLETCH008` ("write the conjunct as
 `AND <predicate>`; sqletch owns the separator"). Join items have
-`SepNone`; `checkJoinFront` anchors them instead, below. (Comma lifting arrives with SET/INSERT slots in v0.2 — the
-`Sep` enum already includes `SepComma`.)
+`SepNone`; `checkJoinFront` anchors them instead, below. `SET` and
+`INSERT` items start with a comma, which is stripped the same way
+(`SepComma`).
 
 A guarded join stands between two FROM items, so both sides of its
 start are checked (`checkJoinFront`, `SQLETCH008`):
@@ -433,7 +449,7 @@ The tail check judges only the token after the fragment. That the
 fragment itself is one complete node is R1's probe (02 §4).
 
 The stored `Body` is the verbatim bytes after the lifted separator,
-trimmed of leading/trailing blank lines but **not** re-indented
+trimmed of leading/trailing white space but **not** re-indented
 (fragment bytes are sacred; P2 premise).
 
 A body whose last token is a line comment keeps the newline that ends
@@ -455,13 +471,14 @@ Grammar checks done here (lexically):
 
 - At least one `@case`. `@default` at most once, last. `SQLETCH009`.
 - Case names unique per block, `snake_case`. `SQLETCH002`/`SQLETCH009`.
-- In `OrderBy` context, each case body must itself start with
-  `ORDER BY` (token check) or be empty (for `@default` only). Empty
-  non-default cases: `SQLETCH009`. The composer owns nothing inside a
-  case body in v0.1 — the whole `ORDER BY …` clause text is the case
-  body, and clause omission (R6) = emitting an empty default. (This
-  matches the spec: `ORDER BY` is omissible; the "clause keyword owned
-  by composer" mechanics start mattering with v0.2 slots.)
+- In a clause position, every case body must itself start with
+  `ORDER BY`, or every one with `GROUP BY` (token check); only
+  `@default` may be empty. Otherwise `SQLETCH009`. The composer owns
+  nothing inside a case body: the whole clause text is the case body,
+  and clause omission (R6) = emitting an empty default.
+- In the projection, every body is one expression, and none may be
+  empty, `@default` included (`SQLETCH009`): an empty one would change
+  the result shape (R2).
 
 ## 7. Parameter collection
 
@@ -563,11 +580,9 @@ and `internal/codegen` pins the two ends' constants against each other.
 - Table-driven token tests for the postgres lexer profile: strings
   (incl. dollar-quoted with tags), nested comments, `::` vs `:name`,
   `@>` vs `@if-present`.
-- Golden tests: `testdata/scanner/*.sql` → `*.golden.json` (the
-  serialized `QueryTemplate`). Corpus must include every example from
-  the spec (accepted ones parse; each Rejected Example
-  yields its documented diagnostic where the scanner is the detecting
-  layer).
+- Table-driven scanner tests (`scanner_*_test.go`): the accepted
+  templates scan into the expected items, and each rejected one yields
+  its documented diagnostic where the scanner is the detecting layer.
 - Fuzz test: `FuzzScan` must never panic and must uphold the §9
   invariants on arbitrary input — item-span contiguity on input that
   scans successfully, and in-bounds diagnostic spans (plus a panic-free
@@ -580,5 +595,4 @@ and `internal/codegen` pins the two ends' constants against each other.
   `testdata/fuzz/FuzzScan/` to pin the regression; CI uploads any it
   finds as an artifact, since the runner's copy is otherwise discarded.
 - Acceptance: all Use Case 1/3 templates scan into the expected
-  structure; diagnostics carry correct spans (verified by golden
-  `.diag` files rendering file excerpts).
+  structure; diagnostics carry correct spans.

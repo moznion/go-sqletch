@@ -16,7 +16,7 @@ database:
   # dsn: postgres://…          # optional, LITERAL (see below); empty = disposable
 
 schema:
-  files: [db/schema.sql]       # required: ordered globs of plain DDL
+  files: [db/schema.sql]       # required: globs of plain DDL, applied in path order
 
 targets:                       # required: one entry per output package
   - queries: [queries/*.sql]   # required: patterns of template files;
@@ -68,8 +68,8 @@ policies:                      # cross-query policies (see the policies chapter)
   database image, is validated against whatever DSN you point at
   (mismatch = SQLETCH200), and is part of the cache fingerprint — the
   oracle's answers are pinned to a version. The pin is a dotted
-  prefix of the server's version (`"16"` matches 16.x, `"3.50"`
-  matches 3.50.x). For a committed cache, pin the patch release
+  prefix of the server's version (`"16"` matches 16.x, `"3.55"`
+  matches 3.55.x). For a committed cache, pin the patch release
   (`"16.15"`, `"8.4.11"`): the dev image is `postgres:<pin>-alpine` /
   `mysql:<pin>`, so a major-only pin floats with the image tag and
   the next cache miss after an upstream patch release stops with
@@ -149,12 +149,12 @@ policies:                      # cross-query policies (see the policies chapter)
   `schema.files`, and records the tables it holds in the committed
   cache. Never point it at data you care about. Every run that needs
   the database at a `dsn` you set is refused (SQLETCH204) until you
-  pass `--allow-destructive`, which states that the database is a
-  disposable dev database; the refusal does not depend on what
-  `schema.files` contain. The schema files run with all rights of the
-  DSN's account, not only on the named database: as a PostgreSQL
-  superuser they can run programs and read or write files on the
-  server's machine, and as a MySQL account with global privileges they
+  pass `--allow-destructive` (a SQLite `:memory:` DSN is exempt), which
+  states that the database is a disposable dev database; the refusal does
+  not depend on what `schema.files` contain. The schema files run with all
+  rights of the DSN's account, not only on the named database: as a
+  PostgreSQL superuser they can run programs and read or write files on
+  the server's machine, and as a MySQL account with global privileges they
   can change other databases and accounts. sqletch warns about such an
   account before the reset (SQLETCH204 as a warning; the exit code stays
   the same). For a project you do not trust, use an account that owns
@@ -187,17 +187,20 @@ policies:                      # cross-query policies (see the policies chapter)
   happens when a `SET client_encoding = 'UTF8'` stands in the file that
   creates the column, as in a `pg_dump` file, and when it stands in an
   earlier file and a later `RESET` ends it. Use a UTF-8 database, or put
-  the `SET` into a schema file of its own before the others and do not
-  reset it. Without any `SET` the queries find the column, but the
-  database stores its name as `Ã©`.
+  the `SET` into a schema file of its own whose path sorts before the
+  others and do not reset it. Without any `SET` the queries find the
+  column, but the database stores its name as `Ã©`.
 - **`database.oracle`** selects the type-oracle backend: `server`
   (default) or `native` — sqletch's own corpus-validated inference,
   MySQL only, no server anywhere (setting a `dsn` alongside it is a
   config error). See [Dialects](04-dialects.md#the-native-oracle-backend-databaseoracle-native)
   for the discipline it demands and what `check --exhaustive` proves
   under it.
-- **`schema.files`** are plain SQL, applied in glob order. A pattern
-  outside the project directory is refused (SQLETCH306). The
+- **`schema.files`** are plain SQL. The files of all patterns form one
+  list that is sorted by path and applied in that order, whatever the
+  order of the patterns; a file matched twice is applied once. A pattern
+  that matches nothing stops the run (exit 2), and so does one outside
+  the project directory (SQLETCH306, exit 2). The
   concatenation (plus dialect and server_version) fingerprints the
   cache: any change re-verifies affected queries.
 - **`cache.path`** is the only part of `.sqletch/` you commit — it is
@@ -206,9 +209,9 @@ policies:                      # cross-query policies (see the policies chapter)
   `generate` rewrites from that cache (`.sqletch/explain/`, consumed by
   `sqletch explain`; `.sqletch/expanded/`, the static-expansion audit
   surface), so they belong in `.gitignore`. Alongside the catalog and
-  the oracle entries, the cache directory holds one `env-<fp>.json`
-  per fingerprint recording the server a run actually connected to —
-  see [environment drift](#server-environment-drift) below.
+  the oracle entries, the cache directory holds `env.json`, which
+  records the server a run actually connected to — see [environment
+  drift](#server-environment-drift) below.
 - **`targets`** is a list: each entry pairs query patterns with the Go
   package they generate into. See [Targets](#targets-one-config-many-packages)
   below. A target's `queries` patterns may list `.sql` template files,
@@ -224,19 +227,24 @@ policies:                      # cross-query policies (see the policies chapter)
   declared in both places is SQLETCH319, and two entries that
   force one column to opposite values are SQLETCH301.
 - **`static_expansion`**: listed queries are materialized
-  shape-by-shape into `.sqletch/expanded/<query>/*.sql` (an audit
-  surface) and dispatch via a precomposed table instead of composing
-  at runtime. Refused for unbounded shape spaces (`@filter-tree`
-  anywhere; `@in` on MySQL/SQLite) with SQLETCH302, and for a query that
-  reaches more than `static_expansion.max_shapes` shapes. Without the
-  key, or with `0`, the limit is 256; a negative number is SQLETCH301.
+  shape-by-shape into
+  `.sqletch/expanded/<target path>/<query>/*.sql` (an audit surface) and
+  dispatch via a precomposed table instead of composing at runtime.
+  Refused for unbounded shape spaces (`@filter-tree` anywhere; `@in` on
+  MySQL/SQLite) with SQLETCH302, and for a query that reaches more than
+  `static_expansion.max_shapes` shapes. Without the key, or with `0`, the
+  limit is 256; a negative number is SQLETCH301, and so is a name in
+  `queries` that no query has.
 - **`verification.max_shapes`** is how many shapes of one query
   `check --exhaustive` will prepare and plan. A query that reaches more
   fails the check (SQLETCH304, exit 1) rather than being verified
   partway — raise the key to give it the budget it needs. It lives in
   the config, not on the command line, because it decides whether a CI
   gate passes: every machine running the check must spend the same
-  budget.
+  budget. The same number bounds the renderings that `generate` and
+  `check` verify per query, such as one per `@choose` case; a query with
+  more is refused (SQLETCH302). `0` means the default, and a negative
+  number is SQLETCH301; both hold for `filter_tree_caps` too.
 - **`filter_tree_caps`** bound caller-built trees; exceeding them
   returns `runtime.ErrTreeTooLarge` before any SQL is composed.
 - **`query_timeout.default`** is a positive Go duration (`2s`,
@@ -284,10 +292,13 @@ targets:
 
 **Patterns.** `*`, `?` and `[…]` match within one path segment. A
 segment that is exactly `**` matches **zero or more** segments, so
-`queries/**/*.sql` finds templates at any depth. Patterns are
-project-relative; an absolute or `..`-climbing pattern is refused
-(SQLETCH306). A pattern that matches nothing is a **warning**
-(SQLETCH316), not an error — in a monorepo an app may not exist yet.
+`queries/**/*.sql` finds templates at any depth. `**` does not enter
+hidden directories, `vendor` or `node_modules`; a segment that names one
+does. Patterns are project-relative; an absolute or `..`-climbing
+pattern is refused (SQLETCH301), and so is a match that a symlink leads
+out of the project (SQLETCH306). A pattern that matches nothing is a
+**warning** (SQLETCH316), not an error — in a monorepo an app may not
+exist yet.
 
 **Captures.** `(` … `)` around whole path segments captures the text
 they matched; `$1`…`$9` (or `${1}`) substitute it into `output.path`
@@ -332,10 +343,10 @@ defines the name, each under its own heading.
 
 ## Server environment drift
 
-`server_version` pins a *major*, so 16.4 and 16.9 both satisfy
+`server_version` is a prefix, so 16.4 and 16.9 both satisfy
 `"16"` — and the committed cache cannot tell entries typed by one
 from entries typed by the other. Every run that contacts a server
-therefore records what it connected to in `env-<fp>.json`, beside the
+therefore records what it connected to in `env.json`, beside the
 cache it produced, and refuses to extend a cache that came from a
 different server:
 

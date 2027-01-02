@@ -1,6 +1,7 @@
-// Package template implements phase P1: scanning .sql template files
-// into a structured model (constant skeleton + guarded fragments) with
-// exact source spans. See docs/design/01-template-scanner.md.
+// Package template implements phase P1: scanning template text (a .sql
+// file, or the view of a .go file that internal/gosrc makes) into a
+// structured model (constant skeleton + guarded fragments) with exact
+// source spans. See docs/design/01-template-scanner.md.
 package template
 
 import (
@@ -45,7 +46,7 @@ type Sep int
 const (
 	SepNone Sep = iota
 	SepAnd
-	SepComma // reserved for v0.2 SET/INSERT slots
+	SepComma // SET and INSERT items
 )
 
 // Slot is the grammatical position a construct occupies. The scanner
@@ -58,12 +59,12 @@ const (
 	SlotWhereConjunct
 	SlotJoinItem
 	SlotOrderBy
-	SlotSetItem        // v0.2: an UPDATE SET assignment
-	SlotInsertColumn   // v0.2: an INSERT column-list item (paired, R7)
-	SlotInsertValue    // v0.2: an INSERT VALUES row item (paired, R7)
-	SlotGroupBy        // v0.2: @choose over whole GROUP BY clauses
-	SlotProjExpr       // v0.2: @choose over one projection expression
-	SlotHavingConjunct // v0.3: a HAVING conjunct
+	SlotSetItem        // an UPDATE SET assignment
+	SlotInsertColumn   // an INSERT column-list item (paired, R7)
+	SlotInsertValue    // an INSERT VALUES row item (paired, R7)
+	SlotGroupBy        // @choose over whole GROUP BY clauses
+	SlotProjExpr       // @choose over one projection expression
+	SlotHavingConjunct // a HAVING conjunct
 )
 
 // GuardedItem records one guarded INSERT column/value item for the R7
@@ -185,7 +186,7 @@ func (i *InExpr) Raw() diagnostics.Span { return i.Span }
 // Predicate parameters are constructor arguments, not struct fields.
 type FilterTree struct {
 	Param      string
-	Required   bool // @filter-tree!: nil tree is an error, Unscoped explicit
+	Required   bool // @filter-tree!: the zero tree is an error, Unscoped explicit
 	Predicates []Predicate
 	// Slot is SlotWhereConjunct or SlotHavingConjunct — the two
 	// positions where the empty tree's TRUE rendering is one whole
@@ -216,12 +217,13 @@ type Occurrence struct {
 type Param struct {
 	Name        string
 	Occurrences []Occurrence
-	// GuardBit is set iff the param is used as a presence-guard atom;
-	// -1 otherwise.
+	// GuardBit is the bit of a guard atom that names the param
+	// (@if-present or @when); -1 when no guard does.
 	GuardBit int
 	// Optional is filled by the R9 classification (rules.CheckLexical):
 	// true iff every bind appearance lies in fragments guarded by this
-	// parameter — a pointer field in the generated params struct.
+	// parameter — a sqletch.Omittable field in the generated params
+	// struct.
 	Optional bool
 	// Policy names the policy that wove this parameter in; empty for a
 	// parameter the query author wrote. Codegen uses it to tell a value
@@ -256,14 +258,15 @@ type QueryTemplate struct {
 	InsertColGuards []GuardedItem
 	InsertValGuards [][]GuardedItem
 	// TypeHints holds `-- @param name: sqltype` directives: explicit
-	// parameter types that override (Tier 1) or supply (Tier 2) the
-	// oracle's answer. Values are raw SQL type names resolved by the
+	// parameter types that supply the type (Tier 2) or are checked
+	// against the oracle's answer (Tier 1, SQLETCH213). Values are raw SQL type names resolved by the
 	// dialect.
 	TypeHints map[string]TypeHint
 	// ColumnHints holds `-- @column name: sqltype` directives: result
-	// column types for dialects whose oracle cannot type expression
-	// columns (SQLite decltype is NULL for any expression). Keyed by
-	// the result column's output name.
+	// column types for an oracle that cannot type expression columns
+	// (SQLite decltype is NULL for any expression), checked against the
+	// oracle's type where it reports one (SQLETCH216). Keyed by the
+	// result column's output name.
 	ColumnHints map[string]TypeHint
 	// WhereKwEnd, TailStart, and StmtEnd are template-source offsets
 	// recorded for the policy weaver (design 14 §4.2): WhereKwEnd is

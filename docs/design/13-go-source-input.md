@@ -107,8 +107,8 @@ Cost is kept linear in the file, not O(literals × file size):
 
 ## 4. Wiring
 
-`config.Queries` globs already carry paths; the input form is chosen by
-extension (`.go` → extractor, otherwise → read as-is). No new config
+The `queries:` patterns of a target already carry paths; the input form
+is chosen by extension (`.go` → extractor, otherwise → read as-is). No new config
 key.
 
 Both scan sites go through one shared helper so the CLI and the LSP can
@@ -129,7 +129,7 @@ New codes in the scanner band:
 | `SQLETCH020` | `.go` file does not parse |
 | `SQLETCH021` | `//sqletch:query` on something other than a `const` declaration |
 | `SQLETCH022` | marked const's value is not a raw string literal |
-| `SQLETCH023` | marked const declares no value / more values than names |
+| `SQLETCH023` | marked const declares no value / a different number of values than names |
 
 Every message names the rule and its rationale, and hints the
 compliant rewrite, per the project-wide diagnostic contract.

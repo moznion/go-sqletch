@@ -459,8 +459,8 @@ func positionalParam(profile dialect.LexerProfile, body string) string {
 
 // rewriteParams replaces :name refs with the dialect's placeholders so
 // probe inputs are valid dialect SQL (the same discipline as
-// rules.rewriteParams; duplicated because rules will grow a dependency
-// on this package for enforcement, not the reverse).
+// rules.rewriteParams; duplicated because neither package imports the
+// other).
 func rewriteParams(profile dialect.LexerProfile, body string) string {
 	question := dialect.StyleOf(profile) == dialect.PlaceholderQuestion
 	src := []byte(body)

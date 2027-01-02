@@ -37,7 +37,7 @@ func (sv Severity) String() string {
 
 // Code is a stable diagnostic identifier (e.g. "SQLETCH001").
 // Ranges: 0xx lexical/structural (scanner), 1xx rules, 2xx oracle,
-// 3xx codegen/config.
+// 3xx codegen/config. Performance lints are SQLETCHLnnn.
 type Code string
 
 // Scanner-phase codes (see docs/design/01-template-scanner.md).
@@ -70,7 +70,7 @@ const (
 	CodeGoParse        Code = "SQLETCH020" // the .go file does not parse
 	CodeGoMarkerTarget Code = "SQLETCH021" // //sqletch:query on a non-const declaration
 	CodeGoNotRawString Code = "SQLETCH022" // marked const's value is not a raw string literal
-	CodeGoBadConstSpec Code = "SQLETCH023" // marked const has no value, or names/values disagree
+	CodeGoBadConstSpec Code = "SQLETCH023" // marked const has no value, or a different number of names and values
 )
 
 // CodeLoneCR reports a carriage return not followed by a line feed, outside a
@@ -93,9 +93,9 @@ const (
 	CodeNodeIncomplete    Code = "SQLETCH102" // fragment is not one complete node (R1)
 	CodeNotSingleDML      Code = "SQLETCH103" // not exactly one SELECT/UPDATE/INSERT/DELETE
 
-	CodeVacuousGuard       Code = "SQLETCH110" // required param used as guard (R9)
+	CodeVacuousGuard       Code = "SQLETCH110" // @if-present param that is also required (R9)
 	CodeGuardNeverBinds    Code = "SQLETCH111" // guard param binds nowhere under itself (R9)
-	CodeChooseParamBinds   Code = "SQLETCH112" // @choose control param used as :name (R9)
+	CodeChooseParamBinds   Code = "SQLETCH112" // control or @predicate param with a second role (R9)
 	CodeUnanchoredClause   Code = "SQLETCH113" // all conjuncts optional, no anchor (R6)
 	CodeAmbiguousRef       Code = "SQLETCH114" // unqualified ref matches several relations
 	CodeScopeViolation     Code = "SQLETCH115" // reference into optional join w/o guard (R3)
@@ -108,7 +108,7 @@ const (
 	CodeOrderByNeedsDflt   Code = "SQLETCH123" // WITH TIES requires an @order-by @default
 	CodePolicyUnscoped     Code = "SQLETCH124" // designated table without the scoping conjunct in every shape
 	CodePolicyUnweavable   Code = "SQLETCH125" // a policy applies but cannot be woven into this query
-	CodePolicyBadOptOut    Code = "SQLETCH126" // @policy-optout names an unknown or inapplicable policy
+	CodePolicyBadOptOut    Code = "SQLETCH126" // @policy-optout/@policy-apply names an unknown or inapplicable policy, or both name one
 	CodePolicyUnannotated  Code = "SQLETCH127" // require_annotation: the query neither applies nor opts out
 	CodePolicyViewRead     Code = "SQLETCH134" // a view over a designated table is read, and the policy cannot scope it (128–133 are retired lint spellings)
 	CodeUntypedOutputRef   Code = "SQLETCH135" // an @order-by/@choose sort or grouping item reads a result column that is a parameter without a cast (premise P1)
@@ -175,7 +175,7 @@ const (
 const (
 	CodeConfigParse     Code = "SQLETCH300" // sqletch.yaml unreadable/unknown keys
 	CodeConfigInvalid   Code = "SQLETCH301" // sqletch.yaml field validation
-	CodeExpansionLarge  Code = "SQLETCH302" // static expansion exceeds max_shapes
+	CodeExpansionLarge  Code = "SQLETCH302" // a query exceeds max_shapes (renderings or static expansion)
 	CodePolicyInvalid   Code = "SQLETCH303" // a policy declaration is malformed
 	CodeShapeCapReached Code = "SQLETCH304" // shape enumeration stopped at its cap (explain --max-shapes, verification.max_shapes)
 	CodePathEscape      Code = "SQLETCH306" // cache.path/output.path escapes the project directory
@@ -289,8 +289,8 @@ func Sort(diags []Diagnostic) {
 }
 
 // Render produces the human-readable one-line form
-// "file:line:col: error[CODE]: message". The full excerpt renderer
-// arrives in P7; this form is enough for tests and early CLI output.
+// "file:line:col: error[CODE]: message". RenderExcerpt adds the
+// source excerpt.
 func (d Diagnostic) Render(src []byte) string {
 	return d.RenderWith(src, NewLineMap(src))
 }
@@ -474,10 +474,9 @@ func fwdRunes(src []byte, pos, hi, n int) int {
 }
 
 // LineCol converts a byte offset into 1-based line and column
-// (column counts bytes; rune-aware columns arrive with the P7
-// renderer). It builds a one-shot line index; callers rendering many
-// diagnostics for the same source should build a LineMap once and reuse
-// it (see PrintDiags) to avoid O(offset) per lookup.
+// (column counts bytes). It builds a one-shot line index; callers
+// rendering many diagnostics for the same source should build a LineMap
+// once and reuse it (see PrintDiags) to avoid O(offset) per lookup.
 func LineCol(src []byte, off int) (line, col int) {
 	return NewLineMap(src).LineCol(off)
 }

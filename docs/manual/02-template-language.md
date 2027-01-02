@@ -68,7 +68,7 @@ Terminology used throughout:
 
 Every statement in a template starts with an sqlc-style header naming
 the query and its result kind. Template files are listed in
-`sqletch.yaml` under `queries:`.
+`sqletch.yaml` under a target's `queries:`.
 
 **Template**
 
@@ -99,7 +99,8 @@ Rules:
 
 - One statement per header (`SQLETCH005` otherwise), and a header
   before every statement (`SQLETCH003`).
-- Query names are unique across all template files (`SQLETCH004`).
+- Query names are unique within one target of `sqletch.yaml`
+  (`SQLETCH004`). Two targets may use the same name.
 - The name maps to a Go identifier: `GetUserProfile` →
   `(*Queries).GetUserProfile`, `GetUserProfileParams`,
   `GetUserProfileRow`.
@@ -233,7 +234,7 @@ allowed. Generated code and cache entries are byte-identical to the
 `.sql` form, so a query can move between the two without a cold
 regenerate. Diagnostics point at the real `.go` line and column.
 
-Three restrictions, each with a diagnostic:
+Three restrictions:
 
 - the marker goes on a **`const`** declaration, not a `var`
   (`SQLETCH021`) — the SQL that was verified must be the SQL that runs,
@@ -254,7 +255,7 @@ diagnostics work today.
 
 ## 4. `@if-present` — optional fragments
 
-Emit a fragment iff **all** listed parameters are non-nil at runtime.
+Emit a fragment iff **all** listed parameters are present at runtime.
 This is the workhorse construct: optional filters, optional scoping
 joins, PATCH-style updates, cursor pagination.
 
@@ -431,10 +432,12 @@ unqualified columns are caught too:
 
 ```sql
 @if-present(organization_id)
-JOIN organization_users AS ou ON ou.user_id = u.id
+JOIN organization_users AS ou
+  ON ou.user_id = u.id
+ AND ou.organization_id = :organization_id
 @endif
 WHERE TRUE
-  AND organization_id = :organization_id   -- SQLETCH115: resolves to ou.organization_id
+  AND organization_id IS NOT NULL   -- SQLETCH115: resolves to ou.organization_id
 ```
 
 A reference to the relation itself counts as well: its row on
@@ -605,7 +608,8 @@ against a compile-time literal, evaluated in Go before any SQL is sent.
 @end
 ```
 
-Literals are strings (`'…'`, with `''` escapes), integers, or booleans.
+Literals are strings (`'…'`, with `''` escapes), decimal integers
+without a sign, or booleans.
 The parameter does not need to bind in SQL at all — this is the
 sanctioned *pure control parameter*. A parameter that neither binds in
 SQL nor has a `-- @param` annotation takes its Go type from the
@@ -845,7 +849,8 @@ The alias `bucket` is defined in the constant skeleton, which is why
 - Cases of different blocks must fit together in every combination,
   because the caller chooses them independently. A projection case that
   selects `u.email` next to a `GROUP BY` case that groups only by
-  `u.status` is SQLETCH202; the message names the two cases.
+  `u.status` is SQLETCH202. The message names the two cases, unless one
+  of them is the first case of its block.
 - The same `@choose` parameter may drive several slots at once; the
   selected case applies to all of them.
 - At most one dynamic construct per `ORDER BY` clause.
@@ -1219,13 +1224,18 @@ WHERE TRUE
 
 ```sql
 -- name: UsersInStatuses :many
+-- @param tenant_id: bigint
 -- @param statuses: varchar(16)
+-- @param limit: bigint
 SELECT u.id, u.email FROM users AS u
 WHERE u.tenant_id = :tenant_id
   AND u.status @in(:statuses)
 ORDER BY u.id
 LIMIT :limit;
 ```
+
+The `-- @param` lines are for MySQL and SQLite. Leave them out on
+PostgreSQL ([typing the parameter](#typing-the-parameter)).
 
 **Go**
 
@@ -1240,7 +1250,6 @@ rows, err := q.UsersInStatuses(ctx, gen.UsersInStatusesParams{
 **Composed SQL — PostgreSQL** (one static shape, no arity dimension)
 
 ```sql
--- @param statuses: varchar(16)
 SELECT u.id, u.email FROM users AS u
 WHERE u.tenant_id = $1
   AND u.status = ANY($2)
@@ -1251,7 +1260,9 @@ LIMIT $3;
 **Composed SQL — MySQL** (arity-expanded; arity is part of the shape key)
 
 ```sql
+-- @param tenant_id: bigint
 -- @param statuses: varchar(16)
+-- @param limit: bigint
 SELECT u.id, u.email FROM users AS u
 WHERE u.tenant_id = ?
   AND u.status IN (?, ?)
@@ -1300,8 +1311,9 @@ dropped at arity 0.
 ### Constraints
 
 - Depth-0 `WHERE`/`HAVING` positions only.
-- **Not allowed inside guarded fragment bodies** (`SQLETCH007`). On
-  PostgreSQL, write `= ANY(:param)` directly there instead.
+- **Not allowed inside the body of another construct** (`SQLETCH007`):
+  a guarded fragment, a `@case`, a `@predicate`. On PostgreSQL, write
+  `= ANY(:param)` directly there instead.
 - On expanding dialects, queries using `@in` cannot use strict static
   expansion.
 
@@ -1359,12 +1371,14 @@ no constructs inside it.
 
 Anchoring (rule R6):
 
-- Clauses that are optional as a whole (`WHERE`, `HAVING`, `ORDER BY`)
-  simply vanish when every item is inactive — sqletch owns the clause
-  keyword. Convention when every conjunct is optional: write
-  `WHERE TRUE`.
-- Clauses that must be non-empty (`SET`, the `INSERT` column list) need
-  at least one unconditional item.
+- An `ORDER BY` or `GROUP BY` clause written as an `@choose` or
+  `@order-by` block vanishes when the block selects nothing: the clause
+  keyword belongs to the block.
+- `WHERE` and `HAVING` must start with an unconditional conjunct. When
+  every conjunct of a clause is optional, write `WHERE TRUE` or
+  `HAVING TRUE` in that clause (`SQLETCH113` otherwise).
+- `SET` and the `INSERT` column list must start with an unconditional
+  item (`SQLETCH118` otherwise).
 
 ---
 

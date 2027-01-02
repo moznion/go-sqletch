@@ -7,7 +7,7 @@ import (
 )
 
 // unknownRelation stands for a user-range relation OID the catalog does
-// not list (a foreign table, a materialized view): no snapshot can name
+// not list (a foreign table): no snapshot can name
 // it, so one epoch's value cannot be told from another's.
 const unknownRelation = math.MaxUint32
 

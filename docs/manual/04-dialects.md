@@ -10,7 +10,7 @@ compiler for free, and the generated driver flavor.
 | --- | --- | --- | --- |
 | Tier | 1 (oracle infers everything) | 2 (annotation-assisted) | 2 (annotation-assisted) |
 | Dev database | container or DSN | container or DSN; **or none** (`database.oracle: native`) | **in-process; nothing external** |
-| `server_version` pin | dotted prefix (e.g. `"16"`, `"16.15"`) | dotted prefix (e.g. `"8.4"`, `"8.4.11"`) | dotted prefix (e.g. `"3"`, `"3.50"`) |
+| `server_version` pin | dotted prefix (e.g. `"16"`, `"16.15"`) | dotted prefix (e.g. `"8.4"`, `"8.4.11"`) | dotted prefix (e.g. `"3"`, `"3.55"`) |
 | Parameter types | inferred (Describe) | `-- @param` mandatory | `-- @param` mandatory |
 | Result types | wire protocol | wire protocol | declared types / affinity; `-- @column` for expressions |
 | Placeholders | `$n` (shared params reuse a number) | `?` per occurrence | `?` per occurrence |
@@ -138,6 +138,9 @@ EXPLAIN-grade exhaustive pass) against one committed cache.
 - **No Docker, no server**: the oracle runs the real SQLite (compiled
   to WASM, executed in-process). `database.dsn` is a database file
   path, resolved relative to sqletch.yaml; empty = a temp file.
+  `server_version` must be a prefix of the version of this bundled
+  engine (SQLETCH200 otherwise). `"3"` stays valid when a sqletch
+  upgrade brings a newer engine; a longer pin may not.
 - The dev database file is disposable: sqletch drops every table and
   view before applying the schema.
 - Because the engine runs in-process with filesystem access, schema

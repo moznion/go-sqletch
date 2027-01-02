@@ -36,7 +36,7 @@ jobs:
 
   e2e:
     name: real-database E2E (-tags devdb)
-    runs-on: ubuntu-latest # Docker preinstalled; testcontainers starts PostgreSQL 16
+    runs-on: ubuntu-latest # Docker preinstalled; testcontainers starts PostgreSQL and MySQL
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-go@v7.1.0
@@ -54,8 +54,8 @@ jobs:
       # would pass CI silently.
       - name: Oracle ground-truth corpus (server re-derivation, -tags devdb)
         run: go test -tags devdb -v ./internal/corpus/
-      # The server-dialect fuzz harnesses (policy-weave leak on
-      # PostgreSQL/MySQL, nullability verdicts and shape soundness on PostgreSQL,
+      # The server-dialect fuzz harnesses (policy-weave leak and nullability
+      # verdicts on PostgreSQL/MySQL, shape soundness on PostgreSQL,
       # plus the comparison of SQLETCH135's reading with the server's): their
       # liveness guards, historic counterexamples and committed seed
       # inputs (fuzzing itself is nightly). Together they take 13 to more

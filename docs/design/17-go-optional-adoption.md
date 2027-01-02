@@ -89,10 +89,8 @@ pgx-native codec module (`go-optional` side) could enable direct
 ## 5. Not done, deliberately
 
 - `internal/config`'s tri-state `Override.Nullable *bool` stays a
-  pointer: yaml.v3 consults only `yaml.Unmarshaler` on decode, so
-  `Option[bool]` would need go-optional to take a hard dependency on
-  the (archived) yaml.v3 — not worth one field. Revisit only if
-  go-optional grows `UnmarshalYAML` upstream.
+  pointer: `Option[T]` has no `UnmarshalYAML` method for the YAML
+  decoder to call.
 - Internal comma-ok APIs (`cache.Load*`, `TypeMap.GoType`, …) and
   nil-pointer defaults (`template.Choose.Default`,
   `runtime.Frag.Default`) keep Go idioms; converting them adds a

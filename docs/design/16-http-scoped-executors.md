@@ -378,8 +378,9 @@ path and is untouched.
 
 ## 8. Diagnostics and `explain`
 
-New codes in the `3xx` config/codegen band (300–302, 310, 311 in use;
-303 reserved by doc 14). Every code added to
+New codes in the `3xx` config/codegen band (300–304, 306–308 and
+310–323 are in use; `SQLETCH304` now reports a capped shape
+enumeration, so the first row needs another number). Every code added to
 `docs/manual/08-diagnostics.md` — `diagnostics.manual_test.go` fails
 otherwise.
 
@@ -396,9 +397,9 @@ committed cache), so both surface in the LSP like any config/codegen
 diagnostic.
 
 `sqletch explain` gains a per-scope section: member queries, the
-predicate and its Go type, and — once doc 14 lands — which members are
-additionally policy-woven. `--format json` includes it for CI
-assertions, mirroring doc 14 §6.3.
+predicate and its Go type, and which members are additionally
+policy-woven. The explain data file includes it for CI assertions,
+mirroring doc 14 §6.3.
 
 ## 9. Relationship to other mechanisms
 
@@ -415,8 +416,8 @@ assertions, mirroring doc 14 §6.3.
   alongside the tree. The ambient value
   then lives in the *scoped executor*, not in `Queries` — the hidden
   state that made D3(b) unattractive never enters the generated core
-  API. This is deferred until doc 14 (currently on its unmerged
-  branch) lands; the config shape reserves nothing and needs nothing.
+  API. This is deferred; the config shape reserves nothing and needs
+  nothing.
 - **Doc 14 enforcement vs. D2's residual** — a query that touches the
   tenant table but declares no `tenant` predicate is invisible to this
   feature (not a member) but is exactly what `SQLETCH124` catches
@@ -473,5 +474,5 @@ rejected inputs asserted to their code:
    the caps note from §4).
 3. Analyzer + `sqletch scopecheck` (§7) — completes the user-stated
    requirement that bypass be reliably excluded.
-4. Deferred: doc-14 woven-parameter binding (§9, after doc 14 lands);
-   multi-argument scopes and overlapping-set semantics (D7).
+4. Deferred: doc-14 woven-parameter binding (§9); multi-argument
+   scopes and overlapping-set semantics (D7).

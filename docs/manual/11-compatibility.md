@@ -128,7 +128,7 @@ The **layout** of the cache directory is not a stable interface: file
 names and directory structure may change between releases, and such a
 change arrives as a format bump — every old file is a miss, one cold
 run rewrites the tree, and that same `generate` removes what the old
-layout left behind. v0.6 did exactly this, replacing hash-derived names
+layout left behind. v0.0.3 did exactly this, replacing hash-derived names
 with `oracle/<target>/<query>/<shape>.json` so cache diffs are
 reviewable. What *is* stable is that no cache file is ever misread.
 
@@ -174,8 +174,8 @@ change; the release notes say which.
 
 Generated files used to be `<query>.sql.go`, `db.go`, `querier.go`;
 they are now `<query>.sql.gen.go`, `db.gen.go`, `querier.gen.go`.
-`generate` writes the new files but never deletes files it did not
-write, so the first regeneration after upgrading leaves the old ones in
+`generate` writes the new files and removes only `*.gen.go` files, so
+the first regeneration after upgrading leaves the old ones in
 place and the package fails to compile with duplicate declarations.
 Delete them once:
 

@@ -2,14 +2,16 @@
 
 **Status: IMPLEMENTED (2026-08-02) — decisions D1–D6 settled with the
 user, all per the recommendations recorded below; §10 phases 1–3
-shipped (step 4 remains deferred).** This document expands the two
+shipped, and of step 4 the `ON`-clause and the subquery/CTE weaving;
+D3(b) remains deferred.** This document expands the two
 recorded notes
 (spec §"Stability and Beyond v1.0"; `08-later-phases.md` §"Beyond
 1.0") into a design. The settled outcomes are reflected in
 `docs/spec.md` §"Cross-Query Policies". §11 records the mechanical
 resolutions made during pre-implementation reconnaissance. §13
 (2026-09-29) lifts D6's rejection for statement-level set-operation
-branches.
+branches, §14 and §15 lift it for PostgreSQL CTE bodies, FROM
+subqueries and WHERE/HAVING subqueries.
 
 A *policy* is a boolean predicate declared once in `sqletch.yaml` and
 woven, at compile time, into every query that touches a designated
@@ -147,11 +149,11 @@ existing style of `static_expansion` / `filter_tree_caps`:
 policies:
   - name: tenant_scope
     tables: [orders, order_items, invoices]
-    predicate: "{} .tenant_id = :tenant_id"     # see §4.3 for the alias form
+    predicate: "{}.tenant_id = :tenant_id"      # see §4.3 for the alias form
     param:
       name: tenant_id
       type: bigint                              # Tier 2 dialects require it
-    applies_to: [select, update, delete]        # default: all four
+    applies_to: [select, update, delete]        # default: all three
 ```
 
 Notes:
@@ -180,7 +182,7 @@ present:
    (`ast.Render`).
 2. Parse it with the dialect frontend and take `Tree.Relations()` —
    `[]dialect.RelRef{Table, Alias, Loc, Join}`. This is exactly what
-   `rules.newResolver` already does (`internal/rules/resolved.go:164`).
+   `rules.newResolver` already does (`internal/rules/resolved.go`).
 3. Decide targets and aliases from that relation set.
 4. Weave into `q.Items`, producing a new `*template.QueryTemplate`.
 5. Run the ordinary pipeline on the woven template from `ast.Render`
@@ -198,7 +200,7 @@ An unwoven maximal rendering that fails to parse yields the normal
 The conjunct is inserted into the WHERE clause (HAVING is not a policy
 slot — a policy is a row filter). Finding the position in the item
 stream needs the clause context the scanner already tracks
-(`clauseCtx` / `ctxWhere`, `internal/template/scanner.go:33`). The
+(`clauseCtx` / `ctxWhere`, `internal/template/scanner.go`). The
 scanner should record, per query, the offset of the WHERE-clause
 conjunct insertion point (immediately after `WHERE` and its anchor
 token), alongside the spans it already records.
@@ -288,7 +290,7 @@ correctness trap — a compiler silently changing which rows a query
 returns is exactly the class of surprise this project exists to avoid.
 Note that `rules.CheckResolved` already has `RelRef.Join` and detects
 an analogous planner-sensitive case for `FOR UPDATE`
-(`internal/rules/resolved.go:118`), so the detection is cheap.
+(`internal/rules/resolved.go`), so the detection is cheap.
 
 **Settled 2026-08-02: (b)** — reject with `SQLETCH125`; `ON`-clause
 weaving stays a deferred refinement (§10 step 4). Detection uses
@@ -543,8 +545,8 @@ produces no `FragRange`, so `rules.resolver.fragAt` finds no guards.)
 
 `Relations()` reports relations in subqueries and CTE bodies, but the
 weaver has no modeled insertion point inside them, and R3 already
-documents that unqualified refs inside subquery scopes are unmodeled
-(`internal/rules/resolved.go:18`).
+documents that an unqualified ref inside a subquery scope stays
+unreported where its source is not certain (`rules.CheckResolved`).
 
 **Recommendation:** v1 of the feature weaves at the top level only, and
 a designated table appearing *only* inside a subquery or CTE is a
@@ -706,9 +708,9 @@ enforcement pass is the second half.
 
 ### 6.1 The check
 
-A new `CheckResolved` pass (`internal/rules/resolved.go`), running on
-the parsed maximal rendering of the **woven** template with the
-catalog available:
+`policy.Enforce` (`internal/policy/enforce.go`; `EnforceWithRelations`
+with the catalog checks of §16, §17 and §20) runs on the parsed maximal
+rendering of the **woven** template:
 
 > For every relation in `Tree.Relations()` whose table is designated by
 > a policy, a conjunct matching that policy must be present in the
@@ -721,7 +723,7 @@ conjunct is unguarded by D5, the check reduces to "the conjunct is in
 the skeleton", and the interesting cases are hand-written scoping and
 opt-outs.
 
-The pass belongs in `cli.resolvedChecks` (`internal/cli/offline.go:230`),
+The pass belongs in `cli.resolvedChecks` (`internal/cli/offline.go`),
 which is the single shared catalog-dependent pass for `pipeline.Run`
 and the LSP's `OfflineChecker` — extend it, do not fork it. Consequence:
 **policy violations appear live in the editor.**
@@ -754,35 +756,35 @@ drifts onto the next query (it used to, leaving that query unscoped).
 ### 6.3 `explain` coverage report
 
 `sqletch explain` gains a per-query policy section: for each query, the
-policies that apply, whether each is woven or opted out (with the
-reason), and a summary count. In `--format json` this is an additional
-object, so CI can assert on it.
+policies that apply, and whether each is woven or opted out (with the
+reason). The file it reads,
+`.sqletch/explain/<target>/<query>.json`, holds the same data as a
+`policies` array, so CI can assert on it.
 
 ### 6.4 Proposed diagnostic codes
 
-The `1xx` rules band is free at 120–121 and from 124 up
-(`internal/diagnostics/diagnostics.go:72-88`); the `3xx` band covers
-config. Every new code must also be added to
-`docs/manual/08-diagnostics.md` — `diagnostics.manual_test.go` fails
-otherwise.
+The codes are in the `1xx` rules band; the `3xx` band covers config.
+Every new code must also be added to `docs/manual/08-diagnostics.md` —
+`internal/diagnostics/manual_test.go` fails otherwise.
 
 | Code | Meaning |
 | --- | --- |
 | `SQLETCH124` | A query touches a policy-designated table without the scoping conjunct in every shape, and has no opt-out. |
-| `SQLETCH125` | A policy applies to this query but cannot be woven: the designated table is in a position sqletch cannot scope (subquery/CTE per D6, nullable outer-join side whose own `ON` is missing or not certain per D2, guarded-join relation per D5, a set-operation operand with no WHERE slot or a branch split the parser and the weaver do not agree on per §13), its bound name is not a bare identifier (§11.3), its columns are renamed by a column alias list (§11.12), or the query already declares the policy's parameter name with a conflicting *type* (§11.4) or uses that name in a conflicting *role* — an `@in` list, an `@if-present` guard, a `@when` value, the control parameter of a `@choose`/`@order-by`/`@filter-tree`, or a `@filter-tree` `@predicate` argument (§11.4). Opt out explicitly or restructure. |
-| `SQLETCH126` | `-- @policy-optout` names an unknown policy, or one that does not apply to this query. |
+| `SQLETCH125` | A policy applies to this query but cannot be woven: the designated table is in a position sqletch cannot scope (subquery/CTE per D6, nullable outer-join side whose own `ON` is missing or not certain per D2, guarded-join relation per D5, a set-operation operand with no WHERE slot or a branch split the parser and the weaver do not agree on per §13), it is the target of an upsert or of a `REPLACE` form that the policy governs (D6, §11.29), its bound name is not a bare identifier (§11.3), its columns are renamed by a column alias list (§11.12), or the query already declares the policy's parameter name with a conflicting *type* (§11.4) or uses that name in a conflicting *role* — an `@in` list, an `@if-present` guard, a `@when` value, the control parameter of a `@choose`/`@order-by`/`@filter-tree`, or a `@filter-tree` `@predicate` argument (§11.4). Opt out explicitly or restructure. |
+| `SQLETCH126` | `-- @policy-optout` or `-- @policy-apply` names an unknown policy, one that does not apply to this query, or both name the same policy. |
+| `SQLETCH127` | A policy with `require_annotation: true` applies to this query, and the query has neither annotation (§12). |
+| `SQLETCH134` | The query reads or writes a relation that can show rows of a designated table and that the policy does not designate (§11.28, §16, §17, §20). |
 | `SQLETCH136` | A policy designates a table that the schema snapshot does not have and no query names (§19). Reported at the config path. |
 | `SQLETCH303` | A policy declaration in `sqletch.yaml` is malformed, or its predicate does not parse as one complete boolean node. |
 
 ## 7. Cache impact — none
 
 Verified against the implementation rather than assumed:
-`cache.Store` keys oracle entries by `queryHash(fingerprint, renderedSQL)`
-(`internal/cache/store.go:75`), and `Fingerprint` is computed from
-dialect, server version, and schema files only
-(`internal/cache/store.go:35`). Weaving changes the rendered SQL, so
-woven queries re-key naturally and a policy edit invalidates exactly
-the affected entries. The catalog snapshot is schema-derived and
+`cache.Store.LoadOracle` accepts an entry only when its stored schema
+fingerprint and rendered SQL equal the requested ones, and
+`cache.Fingerprint` is computed from dialect, server version, and
+schema files only. Weaving changes the rendered SQL, so a policy edit
+invalidates exactly the affected entries. The catalog snapshot is schema-derived and
 unaffected.
 
 **No `FormatVersion` bump is required, and the policy config must not
@@ -873,11 +875,10 @@ Steps 1–2 are the security-relevant core; 3 is what makes it auditable.
 
 Step 4 status (2026-08-02): D2(a) `ON`-clause weaving is
 **implemented** (see the D2 refinement note); D3(b) is designed but
-unscheduled (see the D3 note); subquery/CTE weaving stays rejected —
-its scope-resolution model is the same unmodeled territory R3
-deliberately skips, and loud rejection remains the design.
-Statement-level set-operation branches are woven since 2026-09-29
-(§13): a branch core is a top-level statement, not a nested scope.
+unscheduled (see the D3 note). Statement-level set-operation branches
+are woven since 2026-09-29 (§13), and on PostgreSQL CTE bodies and FROM
+subqueries (§14) and WHERE/HAVING subqueries of a SELECT (§15). Every
+other nested position stays rejected.
 
 ## 11. Mechanical resolutions (pre-implementation reconnaissance)
 
@@ -890,8 +891,7 @@ between this doc's assumptions and the code as it exists.
 §D6 assumed `Tree.Relations()` reports relations inside subqueries and
 CTE bodies. It does not: the PostgreSQL frontend walks only the
 statement's own FROM/USING/target relations and emits a placeholder
-`RelRef` with empty `Table` for a `RangeSubselect`
-(`postgres/frontend.go:292`). A designated table hidden in a subquery
+`RelRef` with empty `Table` for a `RangeSubselect`. A designated table hidden in a subquery
 would be *invisible*, so D6's loud rejection needs a new capability:
 
 `dialect.Tree` gains `DeepTables() []TableRef` with
@@ -972,8 +972,8 @@ identifiers case-insensitively and are out of this rule's scope.
 ### 11.4 The policy parameter's type hint
 
 The woven `:param` flows through the ordinary machinery (it lands in
-`ParamsSeq` via `emitVerbatim`, and into the generated `Params` struct
-via D3(a)). Its `param.type` from the config is injected into the
+`ParamsSeq` via `emitVerbatim`, and becomes an argument of the generated
+method, see D3). Its `param.type` from the config is injected into the
 woven template's `TypeHints` — exactly as if the author had written
 `-- @param` — but only when the query does not already hint that name.
 An existing hint with the *same* type is fine (idempotent); a
@@ -1885,9 +1885,9 @@ the fingerprint, consistent with the rest of `policies:`.
 **Status: IMPLEMENTED (2026-09-29, owner decision "A" of the D6
 follow-up).** D6 rejected every designated read outside the statement's
 own FROM, set-operation branches included. This section lifts that
-rejection for **statement-level set operations only**; subqueries,
-CTE bodies, and `INSERT … SELECT` stay `SQLETCH125` exactly as D6
-settled.
+rejection for **statement-level set operations only**; `INSERT …
+SELECT` stays `SQLETCH125` as D6 settled, and so do subqueries and CTE
+bodies except where §14 and §15 lift it.
 
 ### 13.1 Semantics — every branch is a top-level statement
 
@@ -1906,7 +1906,8 @@ and `EXCEPT` therefore need no special case.
 
 Set-level clauses (`WITH`, `ORDER BY`, `LIMIT` of the whole operation)
 belong to no branch. A designated read there is a subquery or CTE read
-(D6, still rejected); the Relations/DeepTables count comparison already
+(rejected, except in a CTE body that §14 covers);
+the Relations/DeepTables count comparison already
 catches it because the branch sub-facades exclude those clauses. An
 operand without a WHERE slot (`TABLE t`, `VALUES`) that reads a
 designated table is rejected.
@@ -2013,9 +2014,9 @@ itself eligible, and a set operation inside one is split into its
 leaf cores exactly as §13 does. Everything else D6 rejected stays
 `SQLETCH125`:
 
-- subqueries in the WHERE/HAVING/SELECT/ORDER BY/… of any core
-  (`IN (SELECT …)`, `EXISTS (…)`, scalar subqueries) — a sublink is
-  not walked, so a designated table there is still a hidden read;
+- subqueries in the SELECT list, `ORDER BY`, … of any core — such a
+  sublink is not walked, so a designated table there is still a hidden
+  read (§15 covers the ones in `WHERE` and `HAVING`);
 - every body of a `WITH RECURSIVE` list (the flag covers the whole
   list in PostgreSQL; a recursive term reads its own output, and
   scoping it is left to a later decision);
@@ -2067,7 +2068,7 @@ FROM items in order). The statement's own cores (the statement, or its
 `SetOpBranches`) are NOT listed. The PostgreSQL facade walks
 `SelectStmt.WithClause` (skipped entirely when `Recursive`) and
 `RangeSubselect` FROM items (through `JoinExpr`/`RangeTableSample`);
-it never enters a `SubLink`. MySQL and SQLite return nil.
+it enters a `SubLink` only as §15.3 describes. MySQL and SQLite return nil.
 
 `topRelations` appends every nested core's own relations after the
 top-level cores', tagging each with its core index. The
@@ -2119,8 +2120,8 @@ by the location match), so their woven output is byte-identical.
 Golden woven renderings (CTE body, set operation inside a CTE body,
 FROM subquery, LATERAL subquery, nested-in-nested, ON-weave inside a
 derived table, idempotence inside a CTE, untouched queries); the
-refusals (sublink, recursive CTE, `{}`-less predicate in a nested
-core, guarded join inside a CTE, MySQL/SQLite CTE); Enforce per core
+refusals (sublink outside §15, recursive CTE, `{}`-less predicate in a
+nested core, guarded join inside a CTE, MySQL/SQLite CTE); Enforce per core
 (a conjunct in the outer WHERE never vouches for a CTE body, and vice
 versa); facade conformance for `NestedCores`; the row-level devdb
 proof on real PostgreSQL and the Postgres leak fuzzer's nested seeds.

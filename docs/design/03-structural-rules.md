@@ -12,13 +12,14 @@ Prerequisites: P1, P2. Catalog-dependent pass additionally consumes
 
 ```go
 // internal/rules
-func CheckLexical(t *template.QueryTemplate,
-    rs []ast.Rendering) []diagnostics.Diagnostic
-    // R5, R6, R7(v0.2 stub), R9; plus R1 helpers from 02.
+func CheckLexical(profile dialect.LexerProfile,
+    q *template.QueryTemplate) []diagnostics.Diagnostic
+    // R6, R7, R9. R5 is the scanner's (01 §5).
 
-func CheckResolved(t *template.QueryTemplate,
-    rs []ast.Rendering, cat *cache.Catalog) []diagnostics.Diagnostic
-    // R2 (star expansion), R3 (resolution-based scope), R8,
+func CheckResolved(profile dialect.LexerProfile,
+    q *template.QueryTemplate, maxR ast.Rendering, maxTree dialect.Tree,
+    cat *cache.Catalog) []diagnostics.Diagnostic
+    // R2 (star expansion), R3 (resolution-based scope),
     // planner-sensitive combination checks.
 ```
 
@@ -26,40 +27,41 @@ Both return *all* findings (no fail-fast) so users fix batches.
 
 ## 2. Guard model
 
-```go
-type GuardSet map[template.GuardAtom]struct{}
-func (g GuardSet) Superset(of GuardSet) bool
-```
-
-Each fragment carries its `GuardSet` (from P1). `@choose` cases,
-future `@order-by` keys and `@filter-tree` predicates have the empty
-set by definition — represented as `GuardSet(nil)`, and
-`nil.Superset(nonEmpty) == false` makes the "cases may not reference
+Each fragment carries its guard set, a `[]template.GuardAtom` (from
+P1); `supersetAtoms(super, sub)` compares two. `@choose` cases,
+`@order-by` keys and `@filter-tree` predicates have the empty
+set by definition — represented as `nil`, and
+`supersetAtoms(nil, nonEmpty) == false` makes the "cases may not reference
 optional joins" rule fall out of the same code path as R3 proper.
 
 ## 3. R9 — parameter discipline (catalog-free)
 
-Input: `t.Params` occurrence data from P1. Algorithm per param `p`:
+Input: `q.Params` occurrence data from P1. Algorithm per param `p`:
 
 1. Partition occurrences: unguarded (skeleton / case bodies) vs
-   guarded (with each occurrence's `GuardSet`).
+   guarded (with each occurrence's guard set).
 2. `p` **optional** ⟺ occurrences ≥1 and every occurrence's guard set
-   contains atom `p`. Set `Optional=true`, allocate pointer field.
-3. If `p` has an unguarded occurrence **and** is used as a guard atom
-   anywhere → `SQLETCH110` (vacuous guard; cites both spans).
+   contains atom `p`. Set `Optional=true`: the params field is a
+   `sqletch.Omittable`.
+3. If `p` binds under its own guard **and** outside it →
+   `SQLETCH110` (vacuous guard; at the first bind outside). A `p` that is
+   both an `@if-present` guard and compared in a `@when` is `SQLETCH110`
+   too: the first makes it optional, the second required.
 4. If `p` is a guard atom but binds in **no** fragment guarded by it →
-   `SQLETCH111` ("guard parameter never binds; its Go type is
-   uninferable — pure control parameters are @when's role (v0.3)").
+   `SQLETCH111` (its Go type is uninferable; pure control parameters
+   are `@when`'s role).
 5. Occurrences only inside fragments guarded by *other* atoms, or only
-   inside `@choose` cases → required, non-pointer; mark
-   `UnusedWhenInactive` for doc-comment generation in P6.
-6. `@choose` params are control params: required unless `@default`
-   exists; they must **not** also appear as `:name` bind refs
-   (`SQLETCH112` — the enum is not a SQL value).
+   inside `@choose` cases → required.
+6. `@choose`, `@order-by` and `@filter-tree` params are control params;
+   they must **not** also appear as `:name` bind refs or as a guard
+   (`SQLETCH112` — the value is not a SQL value). A `@choose` param is
+   required unless `@default` exists.
 7. A parameter whose occurrences are all inside `@predicate` bodies is
    an argument of the predicate's constructor, not a params-struct
    field: a guard atom on it (`@when` or `@if-present`) is `SQLETCH112`
-   at the guard.
+   at the guard, and so is a further bind outside the predicates.
+8. A parameter of an `@in` that also binds as a plain value is
+   `SQLETCH120`.
 
 Ordering note: R9 is purely lexical (occurrence × guard bookkeeping),
 which is why it runs pre-oracle; type agreement across renderings is
@@ -67,26 +69,27 @@ the oracle's job (04).
 
 ## 4. R6 — anchored clauses (catalog-free)
 
-v0.1 has two omissible-clause situations to check:
+`checkAnchors` reads the last skeleton token in front of each optional
+item, comments skipped:
 
-- WHERE: if **every** conjunct is guarded and there is no
-  unconditional conjunct, require the literal anchor `TRUE` as first
-  conjunct — detected on the maximal tree (first conjunct is a `TRUE`
-  Const) — else `SQLETCH113` with the `WHERE TRUE` hint. (The spec
-  convention; `fmt` will auto-insert in v0.2.)
-- ORDER BY via `@choose` without `@default`: nothing to check (param
-  required ⇒ clause always present). With empty `@default`: the
+- WHERE and HAVING: an optional conjunct directly behind the clause
+  keyword is `SQLETCH113` with the `WHERE TRUE` / `HAVING TRUE` hint
+  (`fmt` inserts it). Any unconditional conjunct in front of it is an
+  anchor.
+- SET and the INSERT lists: an optional item directly behind `SET` or
+  the opening parenthesis is `SQLETCH118`.
+- ORDER BY / GROUP BY via `@choose` without `@default`: nothing to check
+  (param required ⇒ clause always present). With empty `@default`: the
   clause-omitted rendering was already parse-verified in P2.
 
-SET / INSERT-list anchoring is v0.2 (08); the check function's switch
-is written over `Slot` so the cases slot in without restructuring.
+## 5. R7 — paired guards (catalog-free)
 
-## 5. R7 — paired guards (stub)
-
-v0.1 has no INSERT slots; `CheckLexical` contains the rule ID and a
-guard that any `SlotInsertColumn`/`SlotInsertValue` fragment (cannot
-be produced by the v0.1 scanner) is an internal error. Full algorithm
-documented in 08.
+`checkInsertPairing` compares the guarded items of the INSERT column
+list with those of each `VALUES` row: same number, same guard sets, same
+order (`SQLETCH119`). Optional columns without a `VALUES` clause are
+`SQLETCH119` too. The scanner has already refused an unconditional item
+behind an optional one, so equal sequences stand at equal positions in
+every shape.
 
 ## 6. R3 — resolution-based guarded scope (catalog-dependent)
 
@@ -99,13 +102,13 @@ The heart of this phase. Needs a *reference resolver* over a rendering's
 tree:
 
 ```go
-type Resolver struct {
-    rels []RelInfo // from Tree.Relations(): alias, table, guard set
-                   // (join fragments know their GuardSet; skeleton
-                   // relations have empty guard set), nullable side
+type resolver struct {
+    rels []*relInfo // from Tree.Relations(): alias, table, guard set
+                    // (join fragments know their guard set; skeleton
+                    // relations have the empty one), nullable side
     cat  *cache.Catalog
+    // … name indexes over rels
 }
-// Resolve maps every ColRef to a RelInfo (or reports ambiguity).
 ```
 
 Resolution algorithm (mirrors PostgreSQL's, restricted to what
@@ -135,7 +138,7 @@ templates can contain):
   Describe never re-runs.
 
 R3 check: for every `ColRef` resolving to a relation introduced by a
-guarded join fragment `J`, the enclosing fragment's `GuardSet` must be
+guarded join fragment `J`, the enclosing fragment's guard set must be
 a superset of `J`'s. Enclosing fragment = the fragment whose rendered
 range contains the ColRef's location (source-map lookup); skeleton and
 `@choose` case bodies have empty guard sets ⇒ violation. Diagnostic
@@ -334,8 +337,8 @@ from the parentheses behind the function word.
 
 Also here: `FOR UPDATE`/`FOR SHARE` (Tree.HasLockingClause) combined
 with any guarded LEFT join → `SQLETCH116` (planner-sensitive
-combination, per spec's known-list; the list lives in one table in
-`plannerchecks.go`).
+combination, per spec's known-list; checked at the end of
+`CheckResolved`).
 
 ### Qualified-ref scope resolution (subquery alias shadowing)
 
@@ -459,26 +462,23 @@ either.
 - `SELECT *` / `qualifier.*` in the target list: expand against the
   resolver's relation list. If expansion includes any column from a
   guarded join's relation → `SQLETCH117` (R2: optional joins
-  contribute no result columns). Otherwise **codegen uses the
-  expanded, explicit column list** (deterministic output even if the
-  catalog gains columns later — the cache pins the catalog).
+  contribute no result columns). The star stays in the SQL text, and
+  the row struct has the columns that the oracle reports.
 - Join type restriction (INNER/LEFT) was enforced in P2 (`SQLETCH101`)
-  where join type is visible; re-asserted here as a defensive check.
+  where join type is visible.
 - Result-shape constancy across renderings (same column names, count)
   is verified in 04 against Describe outputs (`SQLETCH210`) — R2's
   *type-level* half lives with the oracle; the rule doc notes the
   split.
 
-## 8. R8 — case-local names (catalog-dependent)
+## 8. R8 — case-local names
 
-v0.1's only case bodies are whole `ORDER BY` clauses, which cannot
-define aliases in PostgreSQL — so R8 reduces to an assertion plus one
-real check: an ORDER BY case may reference **output aliases** defined
-in the skeleton target list (legal; resolver knows the target list) or
-skeleton/guard-appropriate columns (R3 path). Case bodies referencing
-an alias defined in *another* case is impossible in v0.1 (no
-alias-defining slots) — the full R8 machinery (name-definition
-tracking per case) is specified in 08 for the v0.2 projection slot.
+No case body can define a name, so R8 needs no pass of its own. An
+`ORDER BY` or `GROUP BY` case is a whole clause, which defines no alias.
+A projection case is probed as one expression (02 §4), so an alias
+inside it is `SQLETCH102`; the alias stands in the skeleton behind
+`@end`. An ORDER BY case may reference **output aliases** of the skeleton
+target list or skeleton columns (R3 path).
 
 R8 covers names only. Clauses also depend on each other through
 `GROUP BY` and `DISTINCT`; the pair renderings of 02 §1 cover that.
@@ -488,21 +488,22 @@ R8 covers names only. Clauses also depend on each other through
 Not a rule, but delivered in this phase for `explain`/`--exhaustive`:
 
 ```go
-func Enumerate(t *template.QueryTemplate, cap int) iter.Seq[ShapeKey]
-func Count(t *template.QueryTemplate) *big.Int // guards×cases product
+func Enumerate(q *template.QueryTemplate, cap int) (keys []Key, truncated bool)
+func Count(q *template.QueryTemplate) *big.Int
+    // guards × cases × @order-by selections
+// EnumerateExpand and CountExpand add the two @in arities (MySQL, SQLite)
 ```
 
-Enumeration composes via the same `ast.Render` path (a `ShapeKey`
+Enumeration composes via the same renderer, `ast.RenderShape` (a `Key`
 selects fragments instead of "all") — reusing the P2 renderer for
 arbitrary shapes is what makes `check --exhaustive` and the property
 test cheap to build.
 
 ## 10. Testing & acceptance criteria
 
-- The complete Rejected Examples corpus from the spec as
-  `.diag` golden tests (R3 unqualified-reference case, vacuous guard,
-  unanchored WHERE, nesting → these must produce exactly the
-  documented codes at the documented spans).
+- The Rejected Examples from the spec (R3 unqualified-reference case,
+  vacuous guard, unanchored WHERE, nesting) produce exactly the
+  documented codes.
 - Soundness-oriented unit tests: R3 with alias chains (guarded join B
   referencing guarded join A), `@choose` case referencing a guarded
   join (must fail — the empty-guard-set path), unqualified ref
@@ -534,5 +535,4 @@ test cheap to build.
 - Enumeration: Use Case 1 counts 64; iteration is duplicate-free and
   matches `Count`.
 - Acceptance: all Use Case templates pass `CheckLexical` +
-  `CheckResolved` cleanly against a fixture catalog; the corpus diag
-  set is byte-stable.
+  `CheckResolved` cleanly against a fixture catalog.
