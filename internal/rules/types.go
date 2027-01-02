@@ -32,7 +32,7 @@ func CheckTypeAgreement(q *template.QueryTemplate, rs []ast.Rendering,
 		return nil
 	}
 	n := substitutions(rs)
-	diags := CheckColumnAgreement(q, rs, descs)
+	diags := substitutionColumns(q, rs, descs)
 
 	_, paramDiags := ResolveParamTypes(q, rs, descs)
 	diags = append(diags, paramDiags...)
@@ -46,12 +46,29 @@ func CheckTypeAgreement(q *template.QueryTemplate, rs []ast.Rendering,
 	return diags
 }
 
-// CheckColumnAgreement verifies R2's constant result shape on every
-// dialect: each substitution rendering has the result columns of the
-// maximal one, in number, order, name and type. On SQLite the caller
-// fills the columns without a declared type from their annotations
-// first; a column that is still untyped is not compared.
+// CheckColumnAgreement is the result-column half of CheckTypeAgreement,
+// for the dialects whose parameter types come from annotations (R2). The
+// caller fills the columns without a declared type from their
+// annotations first; a column that is still untyped is not compared.
 func CheckColumnAgreement(q *template.QueryTemplate, rs []ast.Rendering,
+	descs []dialect.Desc) []diagnostics.Diagnostic {
+
+	if len(rs) == 0 || len(rs) != len(descs) {
+		return nil
+	}
+	diags := substitutionColumns(q, rs, descs)
+	shapes := NewShapeTypes(q, nil, descs, func(a, b dialect.TypeRef) bool {
+		return a.OID == b.OID || a.OID == 0 || b.OID == 0
+	})
+	for i := substitutions(rs); i < len(rs) && len(diags) == 0; i++ {
+		diags, _ = shapes.Check(rs[i].About, rs[i], descs[i])
+	}
+	return diags
+}
+
+// substitutionColumns verifies that each substitution rendering has the
+// result columns of the maximal one, in number, order, name and type.
+func substitutionColumns(q *template.QueryTemplate, rs []ast.Rendering,
 	descs []dialect.Desc) []diagnostics.Diagnostic {
 
 	var diags []diagnostics.Diagnostic
