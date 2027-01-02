@@ -309,9 +309,13 @@ could not be woven.
 
 In every mode, a name on the command line that no query has ends the
 command with exit 1 before anything is printed; the message lists the
-missing names (`cli.allNamesFound`). Policy and `cli.scanChecks` errors
-of the named queries that do exist are reported with it. `explain` without a flag looks for
-them in the data of the last `generate`.
+missing names (`cli.allNamesFound`). Under `--enumerate` and `--analyze`,
+the errors found in the named queries that do exist are reported with it:
+policies that cannot be woven, and for `--analyze` those of
+`cli.scanChecks`. A template that does not scan and a defective policy set
+(`SQLETCH303`) end the command earlier, with exit 1 as well, and the
+missing names are then not listed. `explain` without a flag looks for the
+names in the data of the last `generate`.
 
 Both enumerating modes are capped — `--enumerate` at 4096 shapes,
 `--analyze` at 64 (it plans each shape against the DB) — and
