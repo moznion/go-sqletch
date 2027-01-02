@@ -14,6 +14,7 @@ templates:
   `sqletch.lsp.enabled: false`. `sqletch.path` is read from your user
   (or remote) settings only: a value in a workspace's
   `.vscode/settings.json` is ignored, so a cloned repository cannot
-  choose the program that runs when you open a SQL file.
+  choose the program that runs when you open a SQL file. In Restricted
+  Mode the server starts as soon as you trust the workspace.
 
 Grammar tests: `npm run test` (vscode-tmgrammar-test).
