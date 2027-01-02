@@ -218,6 +218,10 @@ func TestReachableShapes_SQLite(t *testing.T) {
 
 var shapeCases = []shapeCase{
 	{
+		name: "an index named left behind an alias named only", dialects: []string{"sqlite"},
+		src: "SELECT only.id FROM sh_docs AS only INDEXED BY left\n@if-present(tag)\nJOIN sh_tags AS t ON t.doc_id = only.id AND t.label = :tag\n@endif\nWHERE only.org_id = 1",
+	},
+	{
 		name: "INDEXED BY behind an alias named only", dialects: []string{"sqlite"}, code: diagnostics.CodeConjunctNeedsAnd,
 		src: "SELECT only.id FROM sh_docs AS only INDEXED BY\n@if-present(tag)\nLEFT JOIN sh_tags AS t ON t.doc_id = only.id AND t.label = :tag\n@endif",
 	},

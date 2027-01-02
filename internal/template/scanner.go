@@ -2366,7 +2366,7 @@ func needsName(toks []dialect.Token, i int) bool {
 	case "BY":
 		// Behind ONLY it can be PostgreSQL's relation `indexed` with the
 		// alias `by`, where no name has to follow.
-		return indexedBy(toks, i) && wordOf(toks[i-2]) != "ONLY"
+		return indexedBy(toks, i) && !onlyKeyword(toks, i-2)
 	case "LIKE", "GLOB", "REGEXP", "MATCH", "ESCAPE":
 		return operatorAt(toks, i)
 	default:
@@ -2386,6 +2386,19 @@ func needsName(toks []dialect.Token, i int) bool {
 // PostgreSQL's relation of that name, with the alias `by`.
 func indexedBy(toks []dialect.Token, i int) bool {
 	return i > 1 && wordOf(toks[i]) == "BY" && wordOf(toks[i-1]) == "INDEXED" && !nameAt(toks, i-1)
+}
+
+// onlyKeyword reports whether toks[i] can be PostgreSQL's ONLY, which
+// starts a FROM item. Anywhere else `only` is a name (SQLite).
+func onlyKeyword(toks []dialect.Token, i int) bool {
+	if i == 0 || wordOf(toks[i]) != "ONLY" {
+		return false
+	}
+	if toks[i-1].Kind == dialect.KindComma {
+		return true
+	}
+	word := wordOf(toks[i-1])
+	return word == "FROM" || word == "JOIN"
 }
 
 // operatorAt reports whether toks[i], a word that SQLite takes as an
