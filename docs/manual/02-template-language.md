@@ -1375,8 +1375,8 @@ Anchoring (rule R6):
   `@order-by` block vanishes when the block selects nothing: the clause
   keyword belongs to the block.
 - `WHERE` and `HAVING` must start with an unconditional conjunct. When
-  every conjunct is optional, write `WHERE TRUE` (`SQLETCH113`
-  otherwise).
+  every conjunct of a clause is optional, write `WHERE TRUE` or
+  `HAVING TRUE` in that clause (`SQLETCH113` otherwise).
 - `SET` and the `INSERT` column list must start with an unconditional
   item (`SQLETCH118` otherwise).
 
