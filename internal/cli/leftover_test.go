@@ -484,6 +484,42 @@ func TestLeftover_ConfigAboveTheProject(t *testing.T) {
 		wantFiles(t, "errors", errs)
 		wantFiles(t, "warnings", warns, "../../sqletch.yaml")
 	})
+	// What is no sqletch config must not end the search.
+	t.Run("other files beside it", func(t *testing.T) {
+		repo, inner := project(t)
+		put(t, inner.Dir, "gone/x.gen.go", generatedHeader)
+		outside := put(t, t.TempDir(), "shared.yaml", "jobs: {}\n")
+		if err := os.Symlink(outside, filepath.Join(repo, "services/linked.yaml")); err != nil {
+			t.Skip(err)
+		}
+		if err := os.Symlink("nowhere", filepath.Join(repo, "services/dangling.yaml")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(put(t, repo, "services/secret.yml", "a: b\n"), 0); err != nil {
+			t.Fatal(err)
+		}
+		errs, warns, _ := findings(t, inner, ModeCheck)
+		wantFiles(t, "errors", errs, "gone/x.gen.go")
+		wantFiles(t, "warnings", warns)
+	})
+	t.Run("it is a link", func(t *testing.T) {
+		repo, inner := project(t)
+		// The link's own directory is the config's: same targets, same place.
+		raw, err := os.ReadFile(filepath.Join(repo, "sqletch.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		real := put(t, t.TempDir(), "real.yaml", string(raw))
+		if err := os.Remove(filepath.Join(repo, "sqletch.yaml")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(real, filepath.Join(repo, "sqletch.yaml")); err != nil {
+			t.Skip(err)
+		}
+		errs, warns, _ := findings(t, inner, ModeCheck)
+		wantFiles(t, "errors", errs)
+		wantFiles(t, "warnings", warns)
+	})
 	t.Run("it is outside the repository", func(t *testing.T) {
 		_, inner := project(t)
 		if err := os.Mkdir(filepath.Join(inner.Dir, ".git"), 0o755); err != nil {

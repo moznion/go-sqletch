@@ -116,7 +116,9 @@ func configsAbove(dir string) (dirs []os.FileInfo, file, why string, err error) 
 	}
 }
 
-// configsIn is configsAbove for the files of one directory.
+// configsIn is configsAbove for the files of one directory. A file that
+// cannot be read is passed over, unlike one inside the project: nothing says
+// that it has to do with sqletch, and it must not end the search.
 func configsIn(dir string) (dirs []os.FileInfo, file, why string, err error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -125,26 +127,32 @@ func configsIn(dir string) (dirs []os.FileInfo, file, why string, err error) {
 		}
 		return nil, "", "", err
 	}
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		if passOver(err) {
-			err = nil
-		}
-		return nil, "", "", err
-	}
-	defer func() { _ = root.Close() }()
 	for _, e := range entries {
-		if e.IsDir() || !isYAMLName(e.Name()) {
+		file := filepath.Join(dir, e.Name())
+		if !isYAMLName(e.Name()) || !isConfigFile(file) {
 			continue
 		}
-		file := filepath.Join(dir, e.Name())
-		found, why := otherConfigDirs(root, e.Name(), file)
+		found, why := configDirs(file)
 		if why != "" {
 			return nil, file, why, nil
 		}
 		dirs = append(dirs, found...)
 	}
 	return dirs, "", "", nil
+}
+
+// isConfigFile reports whether file can be read and is a sqletch config.
+func isConfigFile(file string) bool {
+	if info, err := os.Stat(file); err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	f, err := os.Open(file)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	isConfig, err := config.IsConfig(f)
+	return err == nil && isConfig
 }
 
 func isYAMLName(name string) bool {
@@ -296,6 +304,12 @@ func otherConfigDirs(root *os.Root, rel, file string) (dirs []os.FileInfo, why s
 	if !isConfig {
 		return nil, ""
 	}
+	return configDirs(file)
+}
+
+// configDirs returns the output directories of the sqletch config file. why
+// is not empty when the config cannot be used.
+func configDirs(file string) (dirs []os.FileInfo, why string) {
 	other, diags := config.Load(file)
 	if !diagnostics.HasErrors(diags) {
 		var res config.Resolution

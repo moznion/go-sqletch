@@ -322,7 +322,8 @@ header and whose directory no current target writes into.
 - **Configs above the project.** When a file is still in question, the
   `*.yaml` and `*.yml` files that lie directly in the directories above the
   project count the same way, up to the directory with `.git` (without
-  one, up to the root of the filesystem).
+  one, up to the root of the filesystem). One that cannot be read is
+  passed over: nothing says that it is a sqletch config.
 - **Not searched:** hidden directories, `vendor`, `node_modules`,
   `testdata`, the cache directory, directories with a `go.mod` or a
   `sqletch.yaml` of their own, directories whose name is not valid UTF-8,
@@ -330,9 +331,9 @@ header and whose directory no current target writes into.
 - **Bounds.** A YAML file larger than a config may be (256 KiB) is no
   config. Above 200,000 files and directories the search stops with a
   warning. A directory is listed whole before its entries are counted. All
-  reads go through an `os.Root` of the project directory, or of the
-  directory above it that is looked at, except that another config is
-  loaded like the run's own.
+  reads go through an `os.Root` of the project directory, except that
+  another config is loaded like the run's own, and that the YAML files
+  above the project are read where they lie.
 - **Not found:** leftovers in the places above, and files whose name or
   first line was changed.
 - **Found by mistake:**
