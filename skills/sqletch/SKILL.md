@@ -172,8 +172,11 @@ LIMIT :limit;
   used only in blocks with the same guard, never in the projection.
 - The guard parameter must be bound inside its own block and nowhere outside.
 - Without `@default`, a `@choose` value is required.
-- The caller picks the cases of different `@choose`/`@order-by` blocks
-  independently, so every combination must be valid SQL. A projection case
+- `@choose` blocks with the same parameter (for example a projection and its
+  `GROUP BY`) take the same case, set by one field. Give all of them the same
+  cases in the same order, and a `@default` to all or none.
+- The caller picks the cases of `@choose`/`@order-by` blocks with different
+  parameters independently, so every combination must be valid SQL. A projection case
   that selects `u.email` beside a `GROUP BY` case that groups only by
   `u.status` is SQLETCH202.
 - On PostgreSQL the type of a parameter is inferred from the fragments that

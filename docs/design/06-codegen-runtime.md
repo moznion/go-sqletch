@@ -146,7 +146,7 @@ func (q *Queries) SearchUsers(ctx context.Context,
     // …
     ord, err := runtime.ChooseOrdinal(int(arg.Sort), 4, true /*hasDefault*/)
     if err != nil { return nil, err } // zero-value-without-default error
-    key.Choices = []uint8{ord}
+    key.Choices = []uint8{ord} // one ordinal per block; blocks sharing a parameter repeat it
 
     sql, argIdx := q.cache.Compose(searchUsersFrags, key) // §4
     args := runtime.Bind(argIdx, /* flattened arg values */)

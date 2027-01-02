@@ -169,6 +169,33 @@ SELECT s.conv_id FROM subs AS s WHERE s.user_id = :user_id
 ORDER BY 1
 LIMIT :limit;
 `,
+	`-- name: Coupled :many
+SELECT
+@choose(grp)
+@case(org)
+t.organization_id
+@case(status)
+t.status || :suffix
+@default
+'all'
+@end
+ AS v, count(*) AS n
+FROM tickets AS t
+WHERE t.tenant_id = :tenant_id
+@choose(grp)
+@case(org)
+GROUP BY t.organization_id
+@case(status)
+GROUP BY t.status || :suffix
+@default
+@end
+@choose(sort)
+@case(n)
+ORDER BY n
+@default
+@end
+;
+`,
 }
 
 // Generation must be deterministic even on the internal-error path:

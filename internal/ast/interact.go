@@ -82,12 +82,13 @@ func interactions(profile dialect.LexerProfile, q *template.QueryTemplate, limit
 type blocks struct {
 	fragments []*template.IfPresent
 	chooses   []*template.Choose
+	leaders   []int // of chooses; only a leader has a choice of its own
 	orders    []*template.OrderBy
 	whens     []whenParam
 }
 
 func newBlocks(q *template.QueryTemplate) *blocks {
-	b := &blocks{whens: whenParams(q)}
+	b := &blocks{whens: whenParams(q), leaders: template.ChooseLeaders(q)}
 	for _, it := range q.Items {
 		switch v := it.(type) {
 		case *template.IfPresent:
@@ -108,7 +109,7 @@ func (b *blocks) key(s selection) string {
 	for _, f := range b.fragments {
 		fmt.Fprintf(&k, "%t,", s.active(f))
 	}
-	for i := range b.chooses {
+	for _, i := range b.leaders {
 		fmt.Fprintf(&k, "c%d,", s.cases[i])
 	}
 	for i := range b.orders {
@@ -126,7 +127,7 @@ func (b *blocks) key(s selection) string {
 func (b *blocks) single() []selection {
 	out := []selection{{allOn: true}}
 	for i, c := range b.chooses {
-		for ord := 1; ord < maxOrdinal(c); ord++ {
+		for ord := 1; ord < maxOrdinal(c) && b.leaders[i] == i; ord++ {
 			out = append(out, selection{allOn: true, cases: CaseSelection{i: ord}})
 		}
 	}
@@ -158,7 +159,7 @@ func (b *blocks) pairs(add func(selection) bool) bool {
 	var perBlock [][]alternative
 	for i, c := range b.chooses {
 		var alts []alternative
-		for ord := 1; ord < maxOrdinal(c); ord++ {
+		for ord := 1; ord < maxOrdinal(c) && b.leaders[i] == i; ord++ {
 			n := b.caseName(i, ord)
 			alts = append(alts, alternative{i, ord, "case-" + c.Param + "-" + n,
 				fmt.Sprintf("case %s of @choose(%s)", n, c.Param)})
@@ -238,6 +239,7 @@ func presenceUnits(profile dialect.LexerProfile, q *template.QueryTemplate) ([]u
 		return nil
 	}
 	chooseIdx, orderIdx := 0, 0
+	leaders := template.ChooseLeaders(q)
 	for _, it := range q.Items {
 		var err error
 		switch v := it.(type) {
@@ -250,7 +252,7 @@ func presenceUnits(profile dialect.LexerProfile, q *template.QueryTemplate) ([]u
 		case *template.Choose:
 			for ord := range maxOrdinal(v) {
 				body, _ := caseBody(v, ord)
-				if err = add(unit{kind: unitCase, block: chooseIdx, ord: ord}, body); err != nil {
+				if err = add(unit{kind: unitCase, block: leaders[chooseIdx], ord: ord}, body); err != nil {
 					break
 				}
 			}
@@ -352,6 +354,9 @@ func (b *blocks) shapesWith(u unit, binding []unit) []selection {
 		varied = append(varied, alts)
 	}
 	for i, c := range b.chooses {
+		if b.leaders[i] != i {
+			continue
+		}
 		var alts []func(*selection)
 		for ord := range maxOrdinal(c) {
 			pick := func(v *selection) { v.cases[i] = ord }
@@ -461,7 +466,7 @@ func (b *blocks) describe(s *selection, binding []unit) {
 		parts, about = []string{"guards-" + n}, []string{"the shape with only the fragments that " + n + " enables"}
 	}
 	for i, c := range b.chooses {
-		if involved(i, unitCase) {
+		if b.leaders[i] == i && involved(i, unitCase) {
 			n := b.caseName(i, s.cases[i])
 			parts, about = append(parts, "case-"+c.Param+"-"+n), append(about, fmt.Sprintf("case %s of @choose(%s)", n, c.Param))
 		}

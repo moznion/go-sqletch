@@ -194,6 +194,34 @@ WHERE u.created_at >= :since
 GROUP BY 1
 ORDER BY 1;
 `,
+	// One @choose parameter in two slots: no shape may project a column
+	// that its GROUP BY does not group by.
+	"coupled_choose": `-- name: UsersGrouped :many
+SELECT
+@choose(grouping)
+@case(tenant)
+u.tenant_id::text
+@case(status)
+u.status
+@default
+'all'
+@end
+ AS key, count(*) AS n
+FROM users AS u
+@choose(grouping)
+@case(tenant)
+GROUP BY u.tenant_id
+@case(status)
+GROUP BY u.status
+@default
+@end
+@choose(sort)
+@case(n)
+ORDER BY n DESC
+@default
+@end
+;
+`,
 	"when_and_having": `-- name: TenantActivity :many
 SELECT a.tenant_id, count(*) AS actions
 FROM audit_logs AS a

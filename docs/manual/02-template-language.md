@@ -842,12 +842,33 @@ The alias `bucket` is defined in the constant skeleton, which is why
 - Case bodies have an **empty guard set**: they may not reference
   relations introduced by optional joins (rule R3).
 - Names defined inside a case are local to it (rule R8).
-- Cases of different blocks must fit together in every combination,
+- Cases of blocks with different parameters must fit together in every combination,
   because the caller chooses them independently. A projection case that
   selects `u.email` next to a `GROUP BY` case that groups only by
   `u.status` is SQLETCH202; the message names the two cases.
 - The same `@choose` parameter may drive several slots at once; the
-  selected case applies to all of them.
+  selected case applies to all of them, and the caller sets one field.
+  The blocks must declare the same case names in the same order, and either
+  all or none of them declare a `@default` (`SQLETCH009` otherwise):
+
+  ```sql
+  SELECT
+  @choose(grouping)
+  @case(tenant)
+  u.tenant_id::text
+  @case(status)
+  u.status
+  @end
+   AS key, count(*) AS n
+  FROM users AS u
+  @choose(grouping)
+  @case(tenant)
+  GROUP BY u.tenant_id
+  @case(status)
+  GROUP BY u.status
+  @end
+  ;
+  ```
 - At most one dynamic construct per `ORDER BY` clause.
 - `@default` must be last.
 

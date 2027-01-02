@@ -211,7 +211,11 @@ func Count(q *template.QueryTemplate) *big.Int {
 // classes because IN-list growth is parse-invariant.
 func CountExpand(q *template.QueryTemplate, expandIn bool) *big.Int {
 	n := new(big.Int).Lsh(big.NewInt(1), uint(len(q.GuardAtoms)))
-	for _, c := range chooseBlocks(q) {
+	leaders := template.ChooseLeaders(q)
+	for i, c := range chooseBlocks(q) {
+		if leaders[i] != i {
+			continue // chosen with the first block of its parameter
+		}
 		n.Mul(n, big.NewInt(int64(ordinals(c))))
 	}
 	for _, o := range orderBlocks(q) {
@@ -253,6 +257,7 @@ func Enumerate(q *template.QueryTemplate, capN int) (keys []Key, truncated bool)
 // (1 = any non-empty list, 0 = the empty-list rendering).
 func EnumerateExpand(q *template.QueryTemplate, capN int, expandIn bool) (keys []Key, truncated bool) {
 	blocks := chooseBlocks(q)
+	leaders := template.ChooseLeaders(q)
 	oBlocks := orderBlocks(q)
 	ords := make([]int, len(blocks))
 	for i, c := range blocks {
@@ -310,6 +315,10 @@ func EnumerateExpand(q *template.QueryTemplate, capN int, expandIn bool) (keys [
 	walk = func(block int, guards uint64) bool {
 		if block == len(blocks) {
 			return walkOrders(0, guards)
+		}
+		if l := leaders[block]; l != block {
+			choices[block] = choices[l]
+			return walk(block+1, guards)
 		}
 		for o := 0; o < ords[block]; o++ {
 			choices[block] = uint8(o)

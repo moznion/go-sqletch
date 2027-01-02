@@ -363,6 +363,69 @@ ORDER BY t.b
 `,
 		},
 		{
+			name: "blocks of one parameter: a case is missing",
+			code: diagnostics.CodeChooseStructure,
+			src: `-- name: Bad :many
+SELECT count(*) AS n FROM t
+@choose(g)
+@case(a)
+GROUP BY t.a
+@case(b)
+GROUP BY t.b
+@default
+@end
+@choose(g)
+@case(a)
+ORDER BY t.a
+@default
+@end
+;
+`,
+		},
+		{
+			name: "blocks of one parameter: another order",
+			code: diagnostics.CodeChooseStructure,
+			src: `-- name: Bad :many
+SELECT count(*) AS n FROM t
+@choose(g)
+@case(a)
+GROUP BY t.a
+@case(b)
+GROUP BY t.b
+@default
+@end
+@choose(g)
+@case(b)
+ORDER BY t.b
+@case(a)
+ORDER BY t.a
+@default
+@end
+;
+`,
+		},
+		{
+			name: "blocks of one parameter: one has no default",
+			code: diagnostics.CodeChooseStructure,
+			src: `-- name: Bad :many
+SELECT count(*) AS n FROM t
+@choose(g)
+@case(a)
+GROUP BY t.a
+@case(b)
+GROUP BY t.b
+@default
+@end
+@choose(g)
+@case(a)
+ORDER BY t.a
+@case(b)
+ORDER BY t.b
+@end
+;
+`,
+		},
+		{
 			name: "default not last",
 			code: diagnostics.CodeChooseStructure,
 			src: `-- name: Bad :many

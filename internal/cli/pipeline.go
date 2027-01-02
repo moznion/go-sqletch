@@ -1053,8 +1053,14 @@ func writeExplainData(cfg config.Config, resolution config.Resolution, queries [
 		for i, g := range cq.q.GuardAtoms {
 			d.Guards = append(d.Guards, fmt.Sprintf("bit %d: %s", i, g.Param))
 		}
+		leaders, chooseIdx := template.ChooseLeaders(cq.q), 0
 		for _, it := range cq.q.Items {
 			if c, ok := it.(*template.Choose); ok {
+				block := chooseIdx
+				chooseIdx++
+				if leaders[block] != block {
+					continue // listed with the first block of its parameter
+				}
 				var cases strings.Builder
 				for i, cs := range c.Cases {
 					if i > 0 {

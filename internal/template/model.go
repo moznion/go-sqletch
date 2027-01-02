@@ -142,6 +142,28 @@ type Choose struct {
 	Span    diagnostics.Span // '@choose' through '@end'
 }
 
+// ChooseLeaders returns, for every @choose block of q in template order,
+// the index of the first block with the same parameter; a block that is
+// the first of its parameter has its own index. One parameter selects one
+// case, so the blocks of a leader always emit the same case: whatever
+// counts or enumerates choices does so for the leaders only. The scanner
+// has checked that such blocks declare the same cases in the same order.
+func ChooseLeaders(q *QueryTemplate) []int {
+	var leaders []int
+	first := map[string]int{}
+	for _, it := range q.Items {
+		c, ok := it.(*Choose)
+		if !ok {
+			continue
+		}
+		if _, known := first[c.Param]; !known {
+			first[c.Param] = len(leaders)
+		}
+		leaders = append(leaders, first[c.Param])
+	}
+	return leaders
+}
+
 func (c *Choose) Raw() diagnostics.Span { return c.Span }
 
 type ChooseCase struct {

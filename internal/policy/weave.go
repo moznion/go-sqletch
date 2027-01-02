@@ -706,6 +706,7 @@ func overreadDeep(profile dialect.LexerProfile, fe dialect.Frontend, q *template
 	}
 
 	chooseIdx, orderCount := 0, 0
+	leaders := template.ChooseLeaders(q)
 	for _, it := range q.Items {
 		switch c := it.(type) {
 		case *template.Choose:
@@ -713,7 +714,7 @@ func overreadDeep(profile dialect.LexerProfile, fe dialect.Frontend, q *template
 			if c.Default != nil {
 				n++
 			}
-			for ord := 1; ord < n; ord++ {
+			for ord := 1; ord < n && leaders[chooseIdx] == chooseIdx; ord++ {
 				r, err := ast.Render(profile, q, ast.CaseSelection{chooseIdx: ord})
 				note(r, err)
 			}

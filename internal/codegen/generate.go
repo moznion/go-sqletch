@@ -314,6 +314,9 @@ type queryGen struct {
 	caps       runtime.TreeCaps
 	defTimeout time.Duration
 	style      runtime.Style
+	// chooseOrds holds, for every @choose block in template order, the
+	// index of its parameter's chooseMeta.
+	chooseOrds []int
 	imports    map[string]bool
 	b          strings.Builder
 }
@@ -390,7 +393,8 @@ func (g *queryGen) emit(typeNames map[string]string, policyTypes map[string]*pol
 	claimType(g.tableVar())
 
 	// ---- choose / order-by / filter-tree / @in metadata ------------------
-	var chooses []chooseMeta
+	var chooses []chooseMeta // one per parameter: blocks of one are chosen together
+	chooseLeaders := template.ChooseLeaders(q)
 	var orders []orderMeta
 	var filter *template.FilterTree
 	var ins []*template.InExpr
@@ -399,6 +403,12 @@ func (g *queryGen) emit(typeNames map[string]string, policyTypes map[string]*pol
 		switch c := it.(type) {
 		case *template.Choose:
 			cm := chooseMeta{c: c, enumName: q.Name + GoName(c.Param), numNamed: len(c.Cases)}
+			block := len(g.chooseOrds)
+			if l := chooseLeaders[block]; l != block {
+				g.chooseOrds = append(g.chooseOrds, g.chooseOrds[l])
+				continue
+			}
+			g.chooseOrds = append(g.chooseOrds, len(chooses))
 			claimType(cm.enumName)
 			if c.Default != nil {
 				claimConst(cm.enumName + "Default")
@@ -1533,10 +1543,12 @@ func (g *queryGen) writePreamble(w *strings.Builder, chooses []chooseMeta, order
 		var ords []string
 		for i, cm := range chooses {
 			ord := fmt.Sprintf("ord%d", i)
-			ords = append(ords, ord)
 			fmt.Fprintf(w, "\t%s, err := runtime.ChooseOrdinal(int(arg.%s), %d, %v)\n",
 				ord, GoName(cm.c.Param), cm.numNamed, cm.c.Default != nil)
 			fmt.Fprintf(w, "\tif err != nil {\n%s\t}\n", fail("err", fmt.Sprintf("fmt.Errorf(%q, err)", q.Name+": %w")))
+		}
+		for _, i := range g.chooseOrds {
+			ords = append(ords, fmt.Sprintf("ord%d", i))
 		}
 		fmt.Fprintf(w, "\tkey.Choices = []uint8{%s}\n", strings.Join(ords, ", "))
 	}
