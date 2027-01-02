@@ -413,12 +413,9 @@ filtered, err := q.FilterUsers(ctx,
 `encryption.columns` in `sqletch.yaml` lists columns that hold ciphertext of
 go-reseal. Their parameters and row fields are the plaintext (`string` or
 `[]byte`); generated code encrypts and decrypts. In such a package the
-constructor takes the ciphers:
-
-```go
-ciphers, err := gen.NewCiphers(engine) // *reseal.Engine or *managed.Engine
-q := gen.New(db, ciphers)
-```
+constructor is `gen.New(db, ciphers)`. Get `ciphers` from
+`gen.NewCiphers(engine)`, where `engine` is a `*reseal.Engine` or a
+`*managed.Engine`.
 
 Every query that stores or returns the value also has to give the `record`
 columns (SQLETCH138), and no query can search or sort by it (SQLETCH137).
