@@ -783,9 +783,12 @@ func (v *refVisitor) Enter(n ast.Node) (ast.Node, bool) {
 		}
 		return n, v.err != nil
 	case *ast.AggregateFuncExpr:
-		if v.err = checkAggregate(x); v.err == nil {
+		if v.err = checkAggregate(x.F, x.OriginTextPosition(), v.d.sql); v.err == nil {
 			v.enterAggregate(x.OriginTextPosition())
 		}
+		return n, v.err != nil
+	case *ast.WindowFuncExpr:
+		v.err = checkWindowCall(x, v.d.sql)
 		return n, v.err != nil
 	}
 	return n, false

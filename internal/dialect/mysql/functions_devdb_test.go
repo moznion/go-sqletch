@@ -123,6 +123,24 @@ func TestMySQLFunctionTableMatchesServer(t *testing.T) {
 		if mask != 0 {
 			server[name] = mask
 		}
+		// A list that takes the last probed numbers is taken to go on.
+		for n := mysql.ProbedArity; mask>>(mysql.ProbedArity-2)&3 != 0 && n < 300; n = n*2 + 1 {
+			if limit, limited := mysql.MaxArguments[name]; limited && n > limit {
+				break
+			}
+			for _, n := range []int{n, n + 1} {
+				if mask&(1<<(mysql.ProbedArity-2+(n-mysql.ProbedArity)%2)) == 0 {
+					continue
+				}
+				args := strings.TrimSuffix(strings.Repeat("NULL, ", n), ", ")
+				stmt, err := conn.Prepare("SELECT " + name + "(" + args + ")")
+				if err == nil {
+					_ = stmt.Close()
+				} else if myErr, ok := errors.AsType[*gomysql.MyError](err); !ok || myErr.Code == gomysql.ER_WRONG_PARAMCOUNT_TO_NATIVE_FCT || myErr.Code == gomysql.ER_PARSE_ERROR {
+					t.Errorf("%s does not take %d arguments (%v); add its limit to maxArguments", name, n, err)
+				}
+			}
+		}
 	}
 	for _, line := range slices.Sorted(maps.Keys(other)) {
 		t.Log(line)

@@ -28,7 +28,10 @@ func NativeGaps() []NativeGap {
 
 // FunctionArity and ProbedArity are the committed table of built-in
 // functions and the number of argument counts its masks hold.
-var FunctionArity = functionArity
+var (
+	FunctionArity = functionArity
+	MaxArguments  = maxArguments
+)
 
 const (
 	ProbedArity = probedArity

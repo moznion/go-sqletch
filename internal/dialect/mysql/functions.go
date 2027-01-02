@@ -23,6 +23,10 @@ const (
 	spacedName                             // "name ("
 )
 
+// maxArguments holds the functions that take a list with a limit beyond
+// probedArity.
+var maxArguments = map[string]int{"grouping": 64}
+
 // specialForms are the functions in functionArity whose own syntax the
 // parser turns into another number of arguments than the text has
 // (`TRIM(BOTH 'x' FROM s)`, `ADDDATE(d, 1)`), so the number is not
@@ -51,7 +55,7 @@ func checkCall(call *ast.FuncCallExpr, sql string) error {
 	pos := call.OriginTextPosition()
 	mask, known := functionArity[name]
 	real, keyword := keywordCalls[name]
-	form := writtenForm(call, sql)
+	form := writtenForm(call.FnName.O, pos, sql)
 	stored := false
 	switch {
 	case known:
@@ -73,6 +77,7 @@ func checkCall(call *ast.FuncCallExpr, sql string) error {
 			Hint:      "write the name of a built-in function without quotes and directly in front of the parenthesis, or switch to database.oracle: \"server\" for a stored or loadable function"}
 	}
 	n := len(call.Args)
+	limit, limited := maxArguments[name]
 	if name == ast.InsertFunc {
 		known, name, mask = true, "insert", 1<<4 // the parser takes any number
 	}
@@ -82,7 +87,7 @@ func checkCall(call *ast.FuncCallExpr, sql string) error {
 	if n >= probedArity {
 		n = probedArity - 2 + (n-probedArity)%2
 	}
-	if mask&(1<<n) == 0 {
+	if mask&(1<<n) == 0 || limited && len(call.Args) > limit {
 		return &dialect.OracleError{Pos: pos,
 			Msg: fmt.Sprintf("incorrect parameter count in the call to function %q (%d)", name, len(call.Args))}
 	}
@@ -92,10 +97,9 @@ func checkCall(call *ast.FuncCallExpr, sql string) error {
 // plainCall is the form `name(`; see quotedName.
 const plainCall = 1
 
-// writtenForm tells how the statement sql spells the name of call: 0 when
-// the parser made the name up for another syntax.
-func writtenForm(call *ast.FuncCallExpr, sql string) int {
-	pos := call.OriginTextPosition()
+// writtenForm tells how the statement sql spells the name of the call at
+// pos: 0 when the parser made the name up for another syntax.
+func writtenForm(name string, pos int, sql string) int {
 	if pos < 0 || pos >= len(sql) {
 		return 0
 	}
@@ -106,9 +110,9 @@ func writtenForm(call *ast.FuncCallExpr, sql string) int {
 	}
 	form, nameEnd := plainCall, tok.End
 	switch {
-	case tok.Kind == dialect.KindQuotedIdent && tok.Text == "`"+call.FnName.O+"`":
+	case tok.Kind == dialect.KindQuotedIdent && tok.Text == "`"+name+"`":
 		form = quotedName
-	case tok.Text != call.FnName.O:
+	case tok.Text != name:
 		return 0
 	}
 	for {
@@ -127,14 +131,31 @@ func writtenForm(call *ast.FuncCallExpr, sql string) int {
 	}
 }
 
-// checkAggregate refuses the aggregates that only TiDB has. The grammar
-// fixes the arguments of the others.
-func checkAggregate(call *ast.AggregateFuncExpr) error {
-	name := dialect.ASCIILower(call.F)
-	if _, known := functionArity[name]; known {
+// windowFunctions are the functions that need an OVER clause.
+var windowFunctions = map[string]bool{
+	ast.WindowFuncCumeDist: true, ast.WindowFuncDenseRank: true, ast.WindowFuncFirstValue: true, ast.WindowFuncLag: true,
+	ast.WindowFuncLastValue: true, ast.WindowFuncLead: true, ast.WindowFuncNthValue: true, ast.WindowFuncNtile: true,
+	ast.WindowFuncPercentRank: true, ast.WindowFuncRank: true, ast.WindowFuncRowNumber: true,
+}
+
+// checkAggregate refuses the aggregates that only TiDB has, and a
+// spelling that names a stored function on the server. The grammar fixes
+// the arguments.
+func checkAggregate(written string, pos int, sql string) error {
+	name := dialect.ASCIILower(written)
+	mask, known := functionArity[name]
+	if known && writtenForm(written, pos, sql)&(quotedName|spacedName)&^int(mask) == 0 {
 		return nil
 	}
-	return &dialect.NativeUnsupportedError{Pos: call.OriginTextPosition(),
-		Construct: fmt.Sprintf("the aggregate %q (no aggregate of MySQL 8.4)", name),
-		Hint:      "use an aggregate of MySQL"}
+	return &dialect.NativeUnsupportedError{Pos: pos,
+		Construct: fmt.Sprintf("the aggregate %q (as written, no aggregate of MySQL 8.4)", written),
+		Hint:      "use an aggregate of MySQL, written directly in front of the parenthesis"}
+}
+
+// checkWindowCall is checkAggregate for a call with an OVER clause.
+func checkWindowCall(call *ast.WindowFuncExpr, sql string) error {
+	if windowFunctions[dialect.ASCIILower(call.Name)] {
+		return nil
+	}
+	return checkAggregate(call.Name, call.OriginTextPosition(), sql)
 }
