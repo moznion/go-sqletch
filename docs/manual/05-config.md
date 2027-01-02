@@ -163,7 +163,8 @@ policies:                      # cross-query policies (see the policies chapter)
   config error). See [Dialects](04-dialects.md#the-native-oracle-backend-databaseoracle-native)
   for the discipline it demands and what `check --exhaustive` proves
   under it.
-- **`schema.files`** are plain SQL, applied in glob order. The
+- **`schema.files`** are plain SQL, applied in glob order. A pattern
+  outside the project directory is refused (SQLETCH306). The
   concatenation (plus dialect and server_version) fingerprints the
   cache: any change re-verifies affected queries.
 - **`cache.path`** is the only part of `.sqletch/` you commit — it is

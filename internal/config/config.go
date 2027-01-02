@@ -996,10 +996,18 @@ func SQLiteFileURIString(absPath, rawQuery string) string {
 // catalog/scan and diagnostic excerpts. The check mirrors Load's
 // write-path policy (lexical `..` plus symlinked-component resolution)
 // against the project directory.
+//
+// A pattern whose fixed part names a place elsewhere is refused before it
+// is expanded (patternLeavesRoot): expanding it already looks that place
+// up.
 func (c Config) ExpandGlobs(patterns []string) ([]string, error) {
 	seen := map[string]bool{}
 	var out []string
 	for _, pat := range patterns {
+		if c.patternLeavesRoot(c.Abs(pat)) {
+			return nil, fmt.Errorf("%s: pattern %q names a place outside the project directory, so it is not looked up: a cloned repository could otherwise read arbitrary host files, or contact a host of its choice, through schema.files; keep patterns inside the project directory",
+				diagnostics.CodePathEscape, pat)
+		}
 		matches, err := filepath.Glob(c.Abs(pat))
 		if err != nil {
 			return nil, fmt.Errorf("glob %q: %w", pat, err)
@@ -1018,7 +1026,63 @@ func (c Config) ExpandGlobs(patterns []string) ([]string, error) {
 		}
 	}
 	sort.Strings(out)
+	// Hand out the path that was checked, not the spelling it was checked
+	// under: for `link/../x` with a symlink `link`, filepath.Clean names
+	// the project's own x and the system a file beside the link's target.
+	// Order and duplicates are settled above, on the patterns as written,
+	// because both decide how the schema is applied and fingerprinted.
+	for i, m := range out {
+		out[i] = filepath.Clean(m)
+	}
 	return out, nil
+}
+
+// patternLeavesRoot reports whether the fixed part of pattern (joined to
+// the config directory by Abs) is neither inside nor above the project
+// directory. It judges the text alone. filepath.Glob touches the
+// filesystem while it expands, and the pattern is repo-controlled: on
+// Windows a lookup of `//host/share/*.sql` opens a connection to that
+// host and offers it the user's credentials. So this boundary has to hold
+// before the expansion, not only for what comes out of it.
+//
+// Every match starts with the fixed part. Inside the project directory the
+// pattern is expanded and its matches are checked one by one (a symlink
+// can still lead out). Above it a wildcard may stand for the project
+// directory itself, so the pattern is expanded too, unless c.Dir is
+// relative and Rel cannot tell. In every case that is refused here,
+// checkMatchInRoot would refuse each match.
+//
+// Limit: the text is judged as filepath.Clean leaves it, and what a
+// symlink inside the project directory, or a `..` that Clean removes from
+// an absolute pattern, makes the system visit is still visited.
+func (c Config) patternLeavesRoot(pattern string) bool {
+	leaves := func(base, target string) bool {
+		rel, err := filepath.Rel(base, target)
+		return err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	}
+	fixed := fixedPrefix(pattern)
+	return leaves(c.Dir, fixed) && leaves(fixed, c.Dir)
+}
+
+// fixedPrefix returns the leading directories of a filepath.Match pattern
+// that hold no wildcard (the whole pattern when it has none). The volume
+// name is never a wildcard, whatever it contains (`\\?\C:\…`). The text is
+// cut once and not walked up with filepath.Dir, which on Windows never
+// gets past `C:\??\`.
+func fixedPrefix(pattern string) string {
+	wildcards := `*?[`
+	if filepath.Separator != '\\' {
+		wildcards += `\` // the escape character, where it is no separator
+	}
+	p := filepath.Clean(pattern)
+	volume := len(filepath.VolumeName(p))
+	wildcard := strings.IndexAny(p[volume:], wildcards)
+	if wildcard < 0 {
+		return p
+	}
+	// The separator stays: it may be the root.
+	last := strings.LastIndexByte(p[volume:volume+wildcard], filepath.Separator)
+	return p[:volume+last+1]
 }
 
 // checkMatchInRoot refuses a glob match that resolves outside the project
