@@ -755,3 +755,174 @@ func readThroughAliasOfAnotherMap(m map[string]string, other map[string][]string
 	}
 	return out
 }
+
+func sortedThroughStringSlice(m map[string]int) []string {
+	var keys []string
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Sort(sort.StringSlice(keys))
+	return keys
+}
+
+func sortedInReverse(m map[string]int) []string {
+	var keys []string
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(keys)))
+	return keys
+}
+
+func sortedByMethod(m map[string]int) []string {
+	var keys []string
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.StringSlice(keys).Sort()
+	return keys
+}
+
+func elementSortedByMethod(m map[string][]string) {
+	for _, v := range m {
+		sort.Sort(sort.Reverse(sort.StringSlice(v)))
+		sort.StringSlice(v).Sort()
+	}
+}
+
+func sharedSortedByMethod(m map[string]int, shared []string) {
+	for range m { // want `calls sort.StringSlice\(shared\).Sort for its effect`
+		sort.StringSlice(shared).Sort()
+	}
+}
+
+func sortedCopyOnly(m map[string]int) []string {
+	var keys []string
+	for k := range m { // want `appends to keys, which this function does not sort afterwards`
+		keys = append(keys, k)
+	}
+	sort.Strings(append([]string(nil), keys...))
+	return keys
+}
+
+func ownEntryOfAnotherMapSorted(m, out map[string][]string) {
+	for k, vs := range m {
+		s := out[k]
+		s = append(s, vs...)
+		sort.Strings(s)
+		out[k] = s
+	}
+}
+
+func ownEntryOfAnotherMapChanged(m map[string]int, recs map[string]*rec) {
+	for k, n := range m {
+		p := recs[k]
+		p.n = n
+	}
+}
+
+func entryAtChangedKeyChanged(m map[string]int, recs map[string]*rec) {
+	for k, n := range m { // want `assigns p.n`
+		k = strings.ToLower(k)
+		p := recs[k]
+		p.n = n
+	}
+}
+
+func entryAtValueChanged(m map[string]string, hs map[string]*holder) {
+	for k, v := range m { // want `appends to p.names, which this function does not sort afterwards`
+		p := hs[v]
+		p.names = append(p.names, k)
+	}
+}
+
+func twoVariablesOfOneName(m, a, b map[string]string) {
+	func() { cur := a; _ = cur }()
+	func() { cur := b; _ = cur }()
+	for _, v := range m {
+		b[v] = strings.TrimSpace(a[v])
+	}
+}
+
+func oneVariableForTwoMaps(m, a, b map[string]string) {
+	cur := a
+	_ = cur
+	cur = b
+	_ = cur
+	for _, v := range m {
+		b[v] = strings.TrimSpace(a[v])
+	}
+}
+
+func appendedThroughVariableForTwoMaps(m map[string]int, a, b map[string][]string) {
+	cur := a
+	cur = b
+	for k := range m { // want `appends to the map element b\["shared"\], which several elements can share`
+		b["shared"] = append(cur["shared"], k)
+	}
+}
+
+func appendedAtRepeatedValue(m map[string]string) map[string][]int {
+	out := map[string][]int{}
+	i := 0
+	for v := range maps.Values(m) { // want `appends to the map element out\[v\], which several elements can share`
+		out[v] = append(out[v], i)
+		i++
+	}
+	return out
+}
+
+func appendedAtKeyOfIterator(m map[string]string) map[string][]string {
+	out := map[string][]string{}
+	for k, v := range maps.All(m) {
+		out[k] = append(out[k], v)
+	}
+	return out
+}
+
+func appendedThroughCopiedIndex(m map[string]string) map[string][]string {
+	out := map[string][]string{}
+	for k, v := range m { // want `appends to the map element out\[x\], which several elements can share`
+		x := v
+		out[x] = append(out[v], k)
+	}
+	return out
+}
+
+func appendedThroughTwoCopiesOfTheIndex(m map[string]string) map[string][]string {
+	out := map[string][]string{}
+	for k, v := range m { // want `appends to the map element out\[x\], which several elements can share`
+		x := v
+		y := x
+		z := v
+		_ = y
+		out[x] = append(out[z], k)
+	}
+	return out
+}
+
+func appendedThroughCopiedLiteral(m map[string]int) map[string][]string {
+	out := map[string][]string{}
+	for k := range m { // want `appends to the map element out\["shared"\], which several elements can share`
+		x := "shared"
+		out["shared"] = append(out[x], k)
+	}
+	return out
+}
+
+func changedThroughVarWithOk(m map[string]int, hs map[string]*holder) {
+	for k := range m { // want `appends to p.names, which this function does not sort afterwards`
+		var p, ok = hs["shared"]
+		if ok {
+			p.names = append(p.names, k)
+		}
+	}
+}
+
+func appendedThroughMapTakenWithOk(m map[string]int, all map[string]map[string][]string) {
+	dst, ok := all["x"]
+	_ = ok
+	for k := range m { // want `appends to the map element all\["x"\]\["shared"\], which several elements can share`
+		all["x"]["shared"] = append(dst["shared"], k)
+	}
+}

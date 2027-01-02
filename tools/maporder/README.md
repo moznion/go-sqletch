@@ -36,38 +36,44 @@ callee: it is a check of these forms, not a proof (see Limits).
 | `continue`; `break` out of a nested statement | all elements are still visited |
 
 The forms that accumulate (`n += v`, `x = x || cond`, `max`) hold for an
-element of an output map too. `out[x] = append(out[x], …)` and
-`out[x] += s` on a string at a key other than the loop's are reported:
-several elements can share `x`, and the entry then keeps the map's
-order. A value reads the entry also through a variable of the loop that
-was given an entry of that map (`prev := out[x]`, `prev, ok := out[x]`,
-or a variable assigned from such a one): `out[x] = append(prev, k)` is
+element of an output map too. `out[x] = append(out[x], …)` and `out[x]
++= s` on a string at a key other than the loop's are reported: several
+elements can share `x`, and the entry then keeps the map's order. A
+value reads the entry also through a variable of the loop that was given
+an entry of that map (`prev := out[x]`, `prev, ok := out[x]`, or a
+variable assigned from such a one): `out[x] = append(prev, k)` is
 reported like the direct form. So is a read under another name of the
-map, given by `dst := out` anywhere in the function. Which key the variable was read at is
-not compared, and neither is what was done to it, so
-`out[b] = len(out[a])` through a variable and a read-modify-write of a
-struct entry (`e := out[x]; e.n++; out[x] = e`) are reported too; mark
-them.
+map or of the key, given by `dst := out` or `y := x` anywhere in the
+function. Which key the variable was read at is not compared, and
+neither is what was done to it, so `out[b] = len(out[a])` through a
+variable and a read-modify-write of a struct entry (`e := out[x]; e.n++;
+out[x] = e`) are reported too; mark them.
 
-The loop's key counts as changed when the body assigns to the variable
-or to a part of its value (`k = normalize(k)`, `k.ID = 0`,
+A range over `maps.Values` has no key: two elements can hold the same
+value. The loop's key counts as changed when the body assigns to the
+variable or to a part of its value (`k = normalize(k)`, `k.ID = 0`,
 `k.tags[0] = ""`), assigns it in a nested `range`, or takes its address
 (`&k`, `k.tags[:]` of an array).
 
 "A value of the iteration" is a variable declared inside the loop (the
 key and the element included), anything reached through one, and the
-element of the ranged map at the loop's key. A variable of the loop
-that is given a pointer, map, slice or interface living outside it
-(`p := h`, `var p = &x`, the element of a nested range over such a
-value) is not one: a write through it leaves the iteration.
+element of the ranged map at the loop's key. A variable given the entry
+of any map at the loop's key (`p := recs[k]`) is one too. A variable of
+the loop that is given a pointer, map, slice or interface living outside
+it (`p := h`, `var p = &x`, `p, ok := hs["shared"]`, the element of a
+nested range over such a value) is not one: a write through it leaves
+the iteration.
 
 "A call that sorts" is a call, later in the same function, with the
 slice as an argument, of `sort.Strings`, `Ints`, `Float64s`, `Slice`,
 `SliceStable`, `Sort`, `Stable`, of `slices.Sort`, `SortFunc`,
 `SortStableFunc`, or of a function or method outside those two packages
 whose own name starts with `sort` or `Sort` (`sortNames`,
-`diagnostics.Sort`). `sort.SearchStrings`, `slices.IsSorted` and a name
-that merely contains the word do not count.
+`diagnostics.Sort`). A conversion to another slice type and
+`sort.Reverse` around the slice count as the slice
+(`sort.Sort(sort.StringSlice(s))`), and so does the receiver of a method
+without arguments (`sort.StringSlice(s).Sort()`). `sort.SearchStrings`,
+`slices.IsSorted` and a name that merely contains the word do not count.
 
 Reported, among others: an append that is not sorted in the same
 function, a call made as a statement (the analyzer does not read the

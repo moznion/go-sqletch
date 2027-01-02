@@ -20,6 +20,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"maps"
 	"slices"
 	"strings"
 
@@ -161,22 +162,29 @@ func overMap(info *types.Info, x ast.Expr) bool {
 		}
 	}
 	call, ok := ast.Unparen(x).(*ast.CallExpr)
-	if !ok {
+	return ok && isFunc(info, call.Fun, "maps", "Keys", "Values", "All")
+}
+
+// isFunc reports whether fun names one of the package's functions.
+func isFunc(info *types.Info, fun ast.Expr, pkg string, names ...string) bool {
+	fun = ast.Unparen(fun)
+	switch f := fun.(type) { // explicit instantiation
+	case *ast.IndexExpr:
+		fun = ast.Unparen(f.X)
+	case *ast.IndexListExpr:
+		fun = ast.Unparen(f.X)
+	}
+	var id *ast.Ident
+	switch f := fun.(type) {
+	case *ast.Ident: // import . "maps"
+		id = f
+	case *ast.SelectorExpr:
+		id = f.Sel
+	default:
 		return false
 	}
-	sel, ok := call.Fun.(*ast.SelectorExpr)
-	if !ok {
-		return false
-	}
-	fn, ok := info.Uses[sel.Sel].(*types.Func)
-	if !ok || fn.Pkg() == nil || fn.Pkg().Path() != "maps" {
-		return false
-	}
-	switch fn.Name() {
-	case "Keys", "Values", "All":
-		return true
-	}
-	return false
+	fn, ok := info.Uses[id].(*types.Func)
+	return ok && fn.Pkg() != nil && fn.Pkg().Path() == pkg && slices.Contains(names, fn.Name())
 }
 
 // loop checks one range over a map.
@@ -193,14 +201,14 @@ type loop struct {
 	// the function. A write through one leaves the iteration.
 	aliases map[types.Object]bool
 	// entryCopies are the variables of the loop that hold what an entry
-	// of a map held, by the printed map expression: `prev := out[x]`,
-	// and every variable assigned from an expression that reads one.
-	// A value built from one accumulates into the entry like a value
-	// that reads the entry itself.
-	entryCopies map[string]map[types.Object]bool
-	// mapAlias joins the printed expressions that name one map, by
-	// `dst := out` anywhere in the function (mapName follows it).
-	mapAlias map[string]string
+	// of a map held, with the names of that map: `prev := out[x]`, and every
+	// variable assigned from an expression that reads one. A value built
+	// from one accumulates into the entry like a value that reads the
+	// entry itself.
+	entryCopies map[types.Object]map[string]bool
+	// given holds, per variable of the function, the paths it is given
+	// anywhere (`dst := out`, `x := v`), by pathName. names follows it.
+	given map[string][]string
 	// keyState caches keyUnchanged: 0 unknown, 1 unchanged, 2 changed.
 	keyState int
 }
@@ -208,7 +216,7 @@ type loop struct {
 // check returns why the loop's result can depend on the order, or "".
 func (l *loop) check() string {
 	l.findAliases()
-	l.findMapAliases()
+	l.findGiven()
 	l.findEntryCopies()
 	l.stmts(l.rs.Body.List, 0)
 	l.writers()
@@ -415,7 +423,7 @@ func (l *loop) effect(x ast.Expr) {
 	// Every other call is taken to write somewhere: the check does not
 	// read the callee.
 	callee := ast.Unparen(call.Fun)
-	if l.sorts(callee) && len(call.Args) > 0 && l.perIteration(call.Args[0]) {
+	if sorted := l.sorted(call); len(sorted) > 0 && l.perIteration(sorted[0]) {
 		return
 	}
 	l.fail("calls %s for its effect", types.ExprString(callee))
@@ -500,9 +508,52 @@ func (l *loop) sorts(fun ast.Expr) bool {
 	return strings.HasPrefix(id.Name, "sort") || strings.HasPrefix(id.Name, "Sort")
 }
 
+// sorted returns what a call that sorts (see sorts) is handed: its
+// arguments, or the receiver of a method without any (keys.Sort()).
+// sort.StringSlice(keys) and sort.Reverse(…) stand for the slice in them.
+func (l *loop) sorted(call *ast.CallExpr) []ast.Expr {
+	if !l.sorts(call.Fun) {
+		return nil
+	}
+	operands := slices.Clone(call.Args)
+	if len(operands) == 0 {
+		if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
+			if m := l.info.Selections[sel]; m != nil && m.Kind() == types.MethodVal {
+				operands = append(operands, sel.X)
+			}
+		}
+	}
+	for i := range operands {
+		operands[i] = l.sliceBehind(operands[i])
+	}
+	return operands
+}
+
+// sliceBehind looks through sort.Reverse and through conversions that
+// keep the elements where they are: from one slice type to another.
+func (l *loop) sliceBehind(x ast.Expr) ast.Expr {
+	for {
+		x = ast.Unparen(x)
+		call, ok := x.(*ast.CallExpr)
+		if !ok || len(call.Args) != 1 {
+			return x
+		}
+		converts := l.info.Types[call.Fun].IsType() &&
+			isValue[*types.Slice](l.info.TypeOf(call)) && isValue[*types.Slice](l.info.TypeOf(call.Args[0]))
+		if !converts && !isFunc(l.info, call.Fun, "sort", "Reverse") {
+			return x
+		}
+		x = call.Args[0]
+	}
+}
+
 // isLoopKey reports whether x is the key variable of the loop and
-// still holds the map's key (keyUnchanged).
+// still holds the map's key (keyUnchanged). A range over maps.Values has
+// none: two elements can have one value.
 func (l *loop) isLoopKey(x ast.Expr) bool {
+	if call, ok := ast.Unparen(l.rs.X).(*ast.CallExpr); ok && isFunc(l.info, call.Fun, "maps", "Values") {
+		return false
+	}
 	key, ok := l.rs.Key.(*ast.Ident)
 	id, ok2 := ast.Unparen(x).(*ast.Ident)
 	if !ok || !ok2 {
@@ -560,28 +611,27 @@ func (l *loop) keyUnchanged(key types.Object) bool {
 	return !changed
 }
 
-// findMapAliases joins the names of one map: `dst := out`, `var dst =
-// s.out`, `dst = out` anywhere in the function. A value a call returns
-// is taken as another map.
-func (l *loop) findMapAliases() {
-	l.mapAlias = map[string]string{}
+// findGiven collects the paths that each variable of the function is
+// given: `dst := out`, `var dst = s.out`, `x = v`, `dst, ok := all[k]`. A
+// value a call returns is taken as another one.
+func (l *loop) findGiven() {
+	l.given = map[string][]string{}
 	bind := func(lhs, rhs ast.Expr) {
 		id, ok := ast.Unparen(lhs).(*ast.Ident)
-		if !ok || rhs == nil || !isMap(l.info.TypeOf(id)) || !isMap(l.info.TypeOf(rhs)) {
+		if !ok || id.Name == "_" {
 			return
 		}
 		switch p := ast.Unparen(rhs).(type) {
 		case *ast.Ident:
-			if _, ok := l.info.ObjectOf(p).(*types.Var); !ok {
-				return // nil
+			if _, ok := l.info.ObjectOf(p).(*types.Nil); ok {
+				return
 			}
-		case *ast.SelectorExpr, *ast.IndexExpr:
+		case *ast.SelectorExpr, *ast.IndexExpr, *ast.BasicLit:
 		default:
 			return
 		}
-		if a, b := l.mapName(id), l.mapName(rhs); a != b {
-			l.mapAlias[a] = b
-		}
+		name := l.pathName(id)
+		l.given[name] = append(l.given[name], l.pathName(rhs))
 	}
 	root := ast.Node(l.rs.Body)
 	if l.fn != nil {
@@ -590,43 +640,91 @@ func (l *loop) findMapAliases() {
 	ast.Inspect(root, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.AssignStmt:
-			if len(n.Lhs) == len(n.Rhs) {
+			switch {
+			case n.Tok != token.ASSIGN && n.Tok != token.DEFINE:
+			case len(n.Lhs) == len(n.Rhs):
 				for i := range n.Lhs {
 					bind(n.Lhs[i], n.Rhs[i])
 				}
+			case len(n.Lhs) == 2 && len(n.Rhs) == 1:
+				bind(n.Lhs[0], n.Rhs[0])
 			}
 		case *ast.ValueSpec:
-			if len(n.Names) == len(n.Values) {
+			switch {
+			case len(n.Names) == len(n.Values):
 				for i := range n.Names {
 					bind(n.Names[i], n.Values[i])
 				}
+			case len(n.Names) == 2 && len(n.Values) == 1:
+				bind(n.Names[0], n.Values[0])
 			}
 		}
 		return true
 	})
 }
 
-// mapName is the name the check compares maps by: the printed
-// expression, or the one its aliases share.
-func (l *loop) mapName(x ast.Expr) string {
-	s := types.ExprString(ast.Unparen(x))
-	for {
-		next, ok := l.mapAlias[s]
-		if !ok {
-			return s
+// pathName is the printed path with each variable told apart from
+// another one of the same name.
+func (l *loop) pathName(x ast.Expr) string {
+	switch p := ast.Unparen(x).(type) {
+	case *ast.Ident:
+		if obj := l.info.ObjectOf(p); obj != nil {
+			return fmt.Sprintf("%s@%d", p.Name, obj.Pos())
 		}
-		s = next
+		return p.Name
+	case *ast.SelectorExpr:
+		return l.pathName(p.X) + "." + p.Sel.Name
+	case *ast.IndexExpr:
+		return l.pathName(p.X) + "[" + l.pathName(p.Index) + "]"
+	default:
+		return types.ExprString(p)
 	}
 }
 
-// findEntryCopies collects, per map, the variables of the loop whose
-// value comes from an entry of that map: assigned from an expression
-// that reads `m[…]` or another such variable.
+// names returns every path whose value x can hold: its own, and those
+// its variable was given. Two paths can name one value when they share
+// a name. A variable that is given two maps in turn shares one with each
+// of them, and the two maps share none.
+func (l *loop) names(x ast.Expr) map[string]bool {
+	all := map[string]bool{}
+	for todo := []string{l.pathName(x)}; len(todo) > 0; {
+		name := todo[len(todo)-1]
+		todo = todo[:len(todo)-1]
+		if !all[name] {
+			all[name] = true
+			todo = append(todo, l.given[name]...)
+		}
+	}
+	return all
+}
+
+func shareName(a, b map[string]bool) bool {
+	for name := range a {
+		if b[name] {
+			return true
+		}
+	}
+	return false
+}
+
+// findEntryCopies collects the variables of the loop whose value comes
+// from an entry of a map: assigned from an expression that reads `m[…]`
+// or another such variable.
 func (l *loop) findEntryCopies() {
-	l.entryCopies = map[string]map[types.Object]bool{}
+	l.entryCopies = map[types.Object]map[string]bool{}
+	add := func(obj types.Object, names map[string]bool) bool {
+		set := l.entryCopies[obj]
+		if set == nil {
+			set = map[string]bool{}
+			l.entryCopies[obj] = set
+		}
+		before := len(set)
+		maps.Copy(set, names)
+		return len(set) > before
+	}
 	bind := func(lhs, rhs ast.Expr) bool {
 		id, ok := ast.Unparen(lhs).(*ast.Ident)
-		if !ok || rhs == nil {
+		if !ok {
 			return false
 		}
 		obj := l.info.ObjectOf(id)
@@ -638,15 +736,11 @@ func (l *loop) findEntryCopies() {
 			switch e := n.(type) {
 			case *ast.IndexExpr:
 				if isMap(l.info.TypeOf(e.X)) {
-					changed = l.addEntryCopy(l.mapName(e.X), obj) || changed
+					changed = add(obj, l.names(e.X)) || changed
 				}
 			case *ast.Ident:
-				src := l.info.ObjectOf(e)
-				// Sets only grow, so the fixpoint is the same in any order.
-				for m, set := range l.entryCopies {
-					if set[src] {
-						changed = l.addEntryCopy(m, obj) || changed
-					}
+				if src := l.entryCopies[l.info.ObjectOf(e)]; len(src) > 0 {
+					changed = add(obj, src) || changed
 				}
 			}
 			return true
@@ -685,32 +779,21 @@ func (l *loop) findEntryCopies() {
 	}
 }
 
-func (l *loop) addEntryCopy(m string, obj types.Object) bool {
-	if l.entryCopies[m][obj] {
-		return false
-	}
-	if l.entryCopies[m] == nil {
-		l.entryCopies[m] = map[types.Object]bool{}
-	}
-	l.entryCopies[m][obj] = true
-	return true
-}
-
 // readsEntry reports whether the value x is built from what the map of
 // target holds: it reads the entry itself, also under another name of
-// the map, or a variable of the loop that was given an entry of that
-// map.
+// the map or of the index, or a variable of the loop that was given an
+// entry of that map.
 func (l *loop) readsEntry(x ast.Expr, target *ast.IndexExpr) bool {
-	name := l.mapName(target.X)
-	copies := l.entryCopies[name]
+	names, index := l.names(target.X), l.names(target.Index)
 	found := false
 	ast.Inspect(x, func(n ast.Node) bool {
 		switch e := n.(type) {
 		case *ast.Ident:
-			found = found || copies[l.info.ObjectOf(e)]
+			found = found || shareName(l.entryCopies[l.info.ObjectOf(e)], names)
 		case *ast.IndexExpr:
 			found = found || same(e, target) ||
-				isMap(l.info.TypeOf(e.X)) && l.mapName(e.X) == name && same(e.Index, target.Index)
+				isMap(l.info.TypeOf(e.X)) && shareName(l.names(e.X), names) &&
+					(same(e.Index, target.Index) || shareName(l.names(e.Index), index))
 		case ast.Expr:
 			found = found || same(e, target)
 		}
@@ -753,10 +836,13 @@ func (l *loop) findAliases() {
 					changed = bind(n.Lhs[0], n.Rhs[0]) || changed
 				}
 			case *ast.ValueSpec:
-				if len(n.Names) == len(n.Values) {
+				switch {
+				case len(n.Names) == len(n.Values):
 					for i := range n.Names {
 						changed = bind(n.Names[i], n.Values[i]) || changed
 					}
+				case len(n.Names) == 2 && len(n.Values) == 1:
+					changed = bind(n.Names[0], n.Values[0]) || changed
 				}
 			case *ast.RangeStmt:
 				if n.Key != nil {
@@ -772,7 +858,8 @@ func (l *loop) findAliases() {
 }
 
 // outside reports whether x is a path (a name, a field, an element, an
-// address) to a value that does not belong to one iteration.
+// address) to a value that does not belong to one iteration. The entry
+// of any map at the loop's own key does.
 func (l *loop) outside(x ast.Expr) bool {
 	for e := ast.Unparen(x); ; {
 		switch p := e.(type) {
@@ -793,6 +880,9 @@ func (l *loop) outside(x ast.Expr) bool {
 		case *ast.SliceExpr:
 			e = ast.Unparen(p.X)
 		case *ast.IndexExpr:
+			if isMap(l.info.TypeOf(p.X)) && l.isLoopKey(p.Index) {
+				return false
+			}
 			e = ast.Unparen(p.X)
 		case *ast.TypeAssertExpr:
 			e = ast.Unparen(p.X)
@@ -839,10 +929,7 @@ func (l *loop) sortedAfter(s ast.Expr) bool {
 		if !ok || found || call.Pos() < l.rs.End() {
 			return !found
 		}
-		if !l.sorts(call.Fun) {
-			return true
-		}
-		for _, a := range call.Args {
+		for _, a := range l.sorted(call) {
 			if same(a, s) {
 				found = true
 			}
