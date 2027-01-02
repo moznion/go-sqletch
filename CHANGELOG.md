@@ -1,5 +1,9 @@
 # Changelog
 
+## [v0.0.16](https://github.com/moznion/go-sqletch/compare/v0.0.15...v0.0.16) - 2027-01-02
+
+- docs: bring CLAUDE.md up to date with v0.0.15 by @moznion in https://github.com/moznion/go-sqletch/pull/364
+
 ## [v0.0.15](https://github.com/moznion/go-sqletch/compare/v0.0.14...v0.0.15) - 2027-01-02
 
 - fix(check): keep the column's name in the SQLETCH135 hint by @moznion in https://github.com/moznion/go-sqletch/pull/313
