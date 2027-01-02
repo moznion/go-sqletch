@@ -4,7 +4,9 @@ Status: **spike complete (2026-08)** — this document records the
 outcome mandated by 08-later-phases.md ("Explicit spike before
 committing: WASM PG maturity, extension availability, cold-start time
 budget (< 2s target)"). The runnable harness lives in
-`spike/wasm-oracle/` and reproduces every number below.
+`spike/wasm-oracle/` and reproduces every number below. It downloads the
+engine bundle and runs it, so it is no part of a normal build: run it
+with `go run -tags spike ./spike/wasm-oracle`.
 
 ## Verdict
 
