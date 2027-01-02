@@ -175,6 +175,9 @@ internal/cache      P4  committed fingerprint-keyed store (offline)
 internal/devdb      P4  DSN or testcontainers; DISPOSABLE by contract
                         (resets public schema when applying schema)
 internal/nullability P5 skeleton-only narrowing discipline
+internal/encryption —   encrypted columns (doc 28): Compile (block vs
+                        catalog, SQLETCH139) and Set.Check (137/138) in
+                        cli.resolvedChecks; its Plan drives codegen
 internal/codegen    P6  BuildFrags + Go emission
 runtime/            P6  PUBLIC package: Compose mirrors ast.Render
 internal/pathpat    —   query-file patterns: recursive `**` globs with
@@ -1307,6 +1310,28 @@ never mark one to silence a finding you have not read.
   included), not by reading the emitted text. Chain names are claimed with `claimType`; a name that is
   both a `@choose`/`@order-by` constant and a generated type/function
   is SQLETCH310 (cross-check in `codegen.Generate`).
+
+## Known decisions: column encryption (doc 28)
+
+- `encryption.columns` in sqletch.yaml, per table column, never per query:
+  a forgotten annotation must not store plaintext. `internal/encryption`
+  judges EVERY rendering (`Set.Check` in `cli.resolvedChecks`) and fails
+  closed: a reference to an encrypted column that is not placed is
+  SQLETCH137. `raw_queries` is the one way around; never add a second.
+- A new SQL form is added to `dialect.ColumnFlows` and to the shared case
+  tables (`dialecttest.ColumnFlowCases`, `cli.encryptionCases`) first. A
+  facade reports only what the text proves; `WriteOther` is the safe answer.
+- Inside a set operation never resolve a name with `Relations()`:
+  `checker.read` counts every name that spells an encrypted column.
+- **The `runtime.Record*` forms are stored data** (`TestRecordValueForms`):
+  a changed form makes every stored value unreadable. The same holds for
+  the order of `record`, the purpose and the key name.
+- `runtime` must not import go-reseal (only `encryption.gen.go` and tests
+  do), and a package without an encrypted value in its queries must
+  regenerate byte-identically.
+- Sealing lives in `writePreamble` (Explain binds the same values);
+  opening runs after the last `Next`, because a key provider may need a
+  connection of the same pool (`TestEncryptionRoundTrip*` use a pool of one).
 
 ## Known decisions: identifier comparison keys (design 01)
 

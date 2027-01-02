@@ -155,6 +155,10 @@ type Config struct {
 	TreeCaps          TreeCaps     `yaml:"filter_tree_caps"`
 	QueryTimeout      QueryTimeout `yaml:"query_timeout"`
 	Policies          []Policy     `yaml:"policies"`
+	// Encryption declares the columns that generated code encrypts and
+	// decrypts (design 28). Like the policies it never enters the cache
+	// fingerprint.
+	Encryption Encryption `yaml:"encryption"`
 	// Lint opts the run into the SQLETCHLnnn performance lints (design
 	// 24). Off by default; `--lint` / `--lint=false` on generate and
 	// check override it per invocation. It changes only which warnings
@@ -306,6 +310,32 @@ type PolicyParam struct {
 	Name string `yaml:"name"`
 	Type string `yaml:"type"`
 }
+
+// Encryption is the `encryption` block.
+type Encryption struct {
+	Columns []EncryptedColumn `yaml:"columns"`
+	// RawQueries names the queries whose statements exchange the stored
+	// bytes of the encrypted columns: a key rotation, a backfill.
+	RawQueries []string `yaml:"raw_queries"`
+}
+
+// EncryptedColumn declares one encrypted column.
+type EncryptedColumn struct {
+	Column  string `yaml:"column"`   // [schema.]table.column
+	Purpose string `yaml:"purpose"`  // go-reseal Scope.ID
+	KeyName string `yaml:"key_name"` // go-reseal Scope.KeyName
+	// Record lists the columns of the same table that identify the row. The
+	// stored value is bound to their values, in this order.
+	Record []string `yaml:"record"`
+	// Type is the Go type of the plaintext: "string" (default) or "bytes".
+	Type string `yaml:"type"`
+}
+
+// The values of EncryptedColumn.Type.
+const (
+	PlainString = "string"
+	PlainBytes  = "bytes"
+)
 
 func (c Config) Expanded(query string) bool {
 	return slices.Contains(c.Expansion.Queries, query)
@@ -534,6 +564,8 @@ func Load(path string) (Config, []diagnostics.Diagnostic) {
 			badPolicy("%s: param.type without param.name", id)
 		}
 	}
+
+	diags = append(diags, cfg.validateEncryption(span)...)
 
 	// The write-path escape policy (SQLETCH306); see pathEscapeDiags.
 	checkPath := func(field, p string, absolute absolutePath) {

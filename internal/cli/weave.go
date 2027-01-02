@@ -4,9 +4,11 @@ import (
 	"slices"
 
 	"github.com/moznion/go-sqletch/internal/ast"
+	"github.com/moznion/go-sqletch/internal/cache"
 	"github.com/moznion/go-sqletch/internal/config"
 	"github.com/moznion/go-sqletch/internal/diagnostics"
 	"github.com/moznion/go-sqletch/internal/dialect"
+	"github.com/moznion/go-sqletch/internal/encryption"
 	"github.com/moznion/go-sqletch/internal/lint"
 	"github.com/moznion/go-sqletch/internal/policy"
 	"github.com/moznion/go-sqletch/internal/rules"
@@ -46,6 +48,13 @@ func compilePolicies(drv driver, cfg config.Config) ([]policy.Policy, []diagnost
 		return nil, diags
 	}
 	return pols, diags
+}
+
+// compileEncryption resolves the `encryption` block against a snapshot,
+// once per snapshot (design 28). Its findings disable the whole block: they
+// are errors, so no code is generated from a query checked without it.
+func compileEncryption(drv driver, cfg config.Config, cat *cache.Catalog) (*encryption.Set, []diagnostics.Diagnostic) {
+	return encryption.Compile(cfg.Encryption, drv.profile, drv.frontend, drv.typemap, cat, cfg.Path)
 }
 
 // scanChecks is the per-query catalog-free sequence shared by

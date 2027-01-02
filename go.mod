@@ -10,6 +10,7 @@ require (
 	github.com/moby/moby/api v1.57.1
 	github.com/moby/moby/client v0.6.4
 	github.com/moznion/go-optional v0.13.0
+	github.com/moznion/go-reseal v0.0.1
 	github.com/ncruces/go-sqlite3 v0.39.1
 	github.com/pganalyze/pg_query_go/v6 v6.2.5
 	github.com/pingcap/tidb/pkg/parser v0.0.0-20261230161811-bdac64e7c04e

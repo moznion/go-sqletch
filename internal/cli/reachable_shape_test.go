@@ -146,7 +146,7 @@ func (l *shapeLab) check(t *testing.T, src string) (*template.QueryTemplate, []d
 		}
 	}
 	if !diagnostics.HasErrors(diags) {
-		if _, d, err = resolvedChecks(l.drv, l.name, nil, wres.Query, rs, descs, policy.NewCatalogRelations(l.drv.profile, l.cat), false); err != nil {
+		if _, d, err = resolvedChecks(l.drv, l.name, nil, wres.Query, rs, descs, policy.NewCatalogRelations(l.drv.profile, l.cat), nil, false); err != nil {
 			t.Fatal(err)
 		}
 		diags = append(diags, d...)

@@ -349,6 +349,10 @@ func rejectName(err error) string {
 		return "shape_key_limit"
 	case errors.Is(err, runtime.ErrShapeNotExpanded):
 		return "shape_not_expanded"
+	case errors.Is(err, runtime.ErrNoCipher):
+		return "no_cipher"
+	case errors.Is(err, runtime.ErrRecordValue):
+		return "record_value"
 	default:
 		return "other"
 	}

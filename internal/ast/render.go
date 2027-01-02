@@ -7,6 +7,7 @@ package ast
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/moznion/go-sqletch/internal/dialect"
@@ -69,8 +70,40 @@ type Rendering struct {
 	About     string
 	SQL       string
 	ParamsSeq []string // template param name per placeholder ($1 = [0])
-	Frags     []FragRange
-	Map       SourceMap
+	// Binds lists every placeholder token of SQL in order, those of woven
+	// text included, which SourceMap does not tell apart.
+	Binds []Bind
+	Frags []FragRange
+	Map   SourceMap
+}
+
+// Bind is one placeholder token of a rendering.
+type Bind struct {
+	Loc   int // byte offset in Rendering.SQL
+	Param string
+}
+
+// ParamAt returns the parameter whose placeholder starts at loc.
+func (r Rendering) ParamAt(loc int) (string, bool) {
+	i, ok := slices.BinarySearchFunc(r.Binds, loc, func(b Bind, loc int) int { return b.Loc - loc })
+	if !ok {
+		return "", false
+	}
+	return r.Binds[i].Param, true
+}
+
+// InSkeleton reports whether the rendered offset loc lies in text that
+// every shape has: outside every fragment.
+func (r Rendering) InSkeleton(loc int) bool {
+	if loc < 0 {
+		return false
+	}
+	for _, fr := range r.Frags {
+		if loc >= fr.Start && loc < fr.End {
+			return false
+		}
+	}
+	return true
 }
 
 // Seg maps a rendered byte range back to the template.
@@ -469,6 +502,7 @@ func renderCore(profile dialect.LexerProfile, q *template.QueryTemplate,
 		Kind:      RenderMaximal,
 		SQL:       r.sb.String(),
 		ParamsSeq: r.paramSeq,
+		Binds:     r.binds,
 		Frags:     r.frags,
 		Map:       SourceMap{segs: r.segs},
 	}, nil
@@ -480,6 +514,7 @@ type renderer struct {
 	segs     []Seg
 	frags    []FragRange
 	paramSeq []string
+	binds    []Bind
 	paramNum map[string]int
 	question bool // '?' per occurrence (Tier 2) vs numbered $n with reuse
 }
@@ -490,6 +525,7 @@ func (r *renderer) len() int { return r.sb.Len() }
 // it in ParamsSeq. Dollar style dedups by name; question style appends
 // one entry per occurrence.
 func (r *renderer) placeholder(name string) string {
+	r.binds = append(r.binds, Bind{Loc: r.len(), Param: name})
 	if r.question {
 		r.paramSeq = append(r.paramSeq, name)
 		return "?"

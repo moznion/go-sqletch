@@ -549,3 +549,16 @@ type LexError struct {
 }
 
 func (e *LexError) Error() string { return fmt.Sprintf("lex error at %d: %s", e.Pos, e.Msg) }
+
+// GeneratedZeros is implemented by lexer profiles whose engine stores the
+// next generated value when a statement inserts 0 into a generated column
+// (MySQL AUTO_INCREMENT without NO_AUTO_VALUE_ON_ZERO).
+type GeneratedZeros interface {
+	ZeroTakesNextValue() bool
+}
+
+// ZeroTakesNextValue reports GeneratedZeros of profile.
+func ZeroTakesNextValue(profile LexerProfile) bool {
+	p, ok := profile.(GeneratedZeros)
+	return ok && p.ZeroTakesNextValue()
+}

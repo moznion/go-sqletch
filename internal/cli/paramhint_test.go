@@ -49,11 +49,11 @@ func runResolvedChecksLint(t *testing.T, lint bool, dialectName, src string, par
 			Columns: []dialect.ColumnDesc{{Name: "id", Type: dialect.TypeRef{OID: 20, Name: "int8"}, SrcRel: 101, SrcAtt: 1}},
 		}
 	}
-	types, d, err := resolvedChecks(drv, dialectName, nil, file.Queries[0], rs, descs, policy.NewCatalogRelations(drv.profile, hintCatalog()), lint)
+	types, d, err := resolvedChecks(drv, dialectName, nil, file.Queries[0], rs, descs, policy.NewCatalogRelations(drv.profile, hintCatalog()), nil, lint)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return types, d
+	return types.paramTypes, d
 }
 
 func findCode(diags []diagnostics.Diagnostic, code diagnostics.Code) *diagnostics.Diagnostic {

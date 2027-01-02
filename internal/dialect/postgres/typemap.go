@@ -134,3 +134,19 @@ func (TypeMap) TypeByName(name string) (dialect.TypeRef, bool) {
 	t, ok := typesByName[n]
 	return t, ok
 }
+
+// StorageKind implements dialect.StorageKinds. bpchar is not StorageText: its
+// trailing blanks are not significant, so one value has several spellings.
+func (TypeMap) StorageKind(oid uint32) dialect.StorageKind {
+	switch oid {
+	case 17:
+		return dialect.StorageBinary
+	case 20, 21, 23:
+		return dialect.StorageInt
+	case 25, 1043:
+		return dialect.StorageText
+	case 2950:
+		return dialect.StorageUUID
+	}
+	return dialect.StorageOther
+}

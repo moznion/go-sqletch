@@ -26,12 +26,14 @@ var rejectSentinels = map[string]error{
 	"ErrTreeEmptyOr":      ErrTreeEmptyOr,
 	"ErrShapeKeyLimit":    ErrShapeKeyLimit,
 	"ErrShapeNotExpanded": ErrShapeNotExpanded,
+	"ErrNoCipher":         ErrNoCipher,
+	"ErrRecordValue":      ErrRecordValue,
 }
 
 // notRejections are the exported sentinels no composition returns: the
 // Explain methods and CheckSQLMode return them and report nothing to the
-// observer.
-var notRejections = []string{"ErrExplainNoTx", "ErrExplainRollback", "ErrExplainRollbackAbandoned", "ErrExplainUnsupported", "ErrMySQLSQLMode"}
+// observer, and a failed decryption is reported as a failed execution.
+var notRejections = []string{"ErrExplainNoTx", "ErrExplainRollback", "ErrExplainRollbackAbandoned", "ErrExplainUnsupported", "ErrMySQLSQLMode", "ErrStoredNull"}
 
 // exportedErrSentinels lists the exported package-level Err variables
 // declared in the package's non-test sources.

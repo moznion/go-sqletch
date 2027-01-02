@@ -14,6 +14,7 @@ import (
 	"github.com/moznion/go-sqletch/internal/config"
 	"github.com/moznion/go-sqletch/internal/diagnostics"
 	"github.com/moznion/go-sqletch/internal/dialect"
+	"github.com/moznion/go-sqletch/internal/encryption"
 	"github.com/moznion/go-sqletch/internal/lint"
 	"github.com/moznion/go-sqletch/internal/policy"
 	"github.com/moznion/go-sqletch/internal/rules"
@@ -156,10 +157,14 @@ type catalogMemo struct {
 	// rel is what the policy check reads of cat. It lives exactly as
 	// long as cat does, so a Check of an unchanged snapshot computes
 	// nothing again and a replaced snapshot never meets the old value.
-	rel   *policy.CatalogRelations
-	store *cache.Store
-	fp    string
-	ok    bool
+	rel *policy.CatalogRelations
+	// enc is the `encryption` block resolved against cat, and encDiags
+	// what is wrong with it.
+	enc      *encryption.Set
+	encDiags []diagnostics.Diagnostic
+	store    *cache.Store
+	fp       string
+	ok       bool
 }
 
 func statSchema(paths []string) []schemaStat {
@@ -385,6 +390,7 @@ func (c *OfflineChecker) Check(overlay map[string][]byte) (WorkspaceCheck, error
 		}
 		d := policy.UnknownDesignations(c.pols, rel, queried, c.cfg.Path)
 		d = append(d, policy.ShadowedTableFunctions(c.drv.profile, c.drv.frontend, c.pols, rel, c.cfg.Path)...)
+		d = append(d, c.catMemo.encDiags...)
 		if len(d) > 0 {
 			cfgKey := absClean(c.cfg.Path)
 			res.Diags[cfgKey] = append(res.Diags[cfgKey], d...)
@@ -415,7 +421,7 @@ func (c *OfflineChecker) Check(overlay map[string][]byte) (WorkspaceCheck, error
 				if !hit {
 					continue
 				}
-				_, d, err := resolvedChecks(c.drv, c.cfg.Dialect, c.pols, wq, rs, descs, rel, c.cfg.Lint)
+				_, d, err := resolvedChecks(c.drv, c.cfg.Dialect, c.pols, wq, rs, descs, rel, c.catMemo.enc, c.cfg.Lint)
 				if err != nil {
 					continue // internal re-parse failure; the CLI will surface it
 				}
@@ -566,6 +572,7 @@ func (c *OfflineChecker) loadCatalog() (*policy.CatalogRelations, *cache.Store, 
 	if !ok {
 		return nil, nil, "", false
 	}
+	c.catMemo.enc, c.catMemo.encDiags = compileEncryption(c.drv, c.cfg, cat)
 	return c.catMemo.rel, store, fp, true
 }
 
@@ -609,6 +616,12 @@ func appendOtherBodies(diags []diagnostics.Diagnostic, drv driver, q *template.Q
 	return diags, nil
 }
 
+// resolved is what resolvedChecks finds out for code generation.
+type resolved struct {
+	paramTypes map[string]dialect.TypeRef
+	encryption *encryption.Plan // nil when the query has no encrypted value
+}
+
 // resolvedChecks is the catalog-dependent pass shared by pipeline.Run
 // and the OfflineChecker: R3/R2/planner-sensitivity (CheckResolved),
 // policy enforcement (SQLETCH124/126 — so violations appear live in
@@ -619,17 +632,17 @@ func appendOtherBodies(diags []diagnostics.Diagnostic, drv driver, q *template.Q
 // snapshot (policy.NewCatalogRelations) and passes it for every query,
 // so no query is judged with another snapshot's relations.
 func resolvedChecks(drv driver, dialectName string, pols []policy.Policy, q *template.QueryTemplate, rs []ast.Rendering,
-	descs []dialect.Desc, rel *policy.CatalogRelations, lintOn bool) (map[string]dialect.TypeRef, []diagnostics.Diagnostic, error) {
+	descs []dialect.Desc, rel *policy.CatalogRelations, enc *encryption.Set, lintOn bool) (resolved, []diagnostics.Diagnostic, error) {
 
 	cat := rel.Catalog()
 	tree, err := drv.frontend.Parse(rs[0].SQL)
 	if err != nil {
-		return nil, nil, fmt.Errorf("internal: maximal rendering re-parse: %w", err)
+		return resolved{}, nil, fmt.Errorf("internal: maximal rendering re-parse: %w", err)
 	}
 	var diags []diagnostics.Diagnostic
 	diags = append(diags, rules.CheckResolved(drv.profile, q, rs[0], tree, cat)...)
 	if diags, err = appendOtherBodies(diags, drv, q, rs, cat); err != nil {
-		return nil, nil, err
+		return resolved{}, nil, err
 	}
 	diags = append(diags, policy.EnforceWithRelations(drv.profile, drv.frontend, pols, q, tree, rs[0], rel)...)
 	diags = append(diags, directiveHygieneDiags(q, descs[0])...)
@@ -778,10 +791,17 @@ func resolvedChecks(drv driver, dialectName string, pols []policy.Policy, q *tem
 			break
 		}
 	}
+	// Column encryption (design 28) judges the statement as it runs, so it
+	// reads the woven renderings and the final parameter types.
+	plan, encDiags, err := enc.Check(q, rs, descs, paramTypes)
+	if err != nil {
+		return resolved{}, nil, err
+	}
+	diags = append(diags, encDiags...)
 	// SQLETCHL005 (design 24): needs column types and the final
 	// parameter types, so it runs last, in this shared pass.
 	if lintOn {
 		diags = append(diags, lint.CheckTypes(drv.profile, dialectName, q, rs, tree, cat, paramTypes, drv.typeByName)...)
 	}
-	return paramTypes, diags, nil
+	return resolved{paramTypes: paramTypes, encryption: plan}, diags, nil
 }

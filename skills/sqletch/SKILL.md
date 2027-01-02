@@ -408,6 +408,24 @@ filtered, err := q.FilterUsers(ctx,
   means sqletch's own rollback is still running on its connection; there is
   nothing to roll back.
 
+### Encrypted columns
+
+`encryption.columns` in `sqletch.yaml` lists columns that hold ciphertext of
+go-reseal. Their parameters and row fields are the plaintext (`string` or
+`[]byte`); generated code encrypts and decrypts. In such a package the
+constructor takes the ciphers:
+
+```go
+ciphers, err := gen.NewCiphers(engine) // *reseal.Engine or *managed.Engine
+q := gen.New(db, ciphers)
+```
+
+Every query that stores or returns the value also has to give the `record`
+columns (SQLETCH138), and no query can search or sort by it (SQLETCH137).
+On MySQL and SQLite, annotate the parameter with the column's type
+(`-- @param email: blob`). For an id that the database generates, insert the
+row first and set the value with an `UPDATE`.
+
 ## Common diagnostics
 
 | Code | Fix |
@@ -430,6 +448,9 @@ filtered, err := q.FilterUsers(ctx,
 | SQLETCH134 | The query reads a view over a table that a policy scopes. Read the table directly. If the message says the snapshot does not know what the view reads, or was taken by an older sqletch, run `sqletch generate` against the dev database. Where the hint says so, delete `.sqletch/cache/catalog.json` first (MySQL: the account also needs `SHOW VIEW` on the view and a right on the tables behind it). For a child table or partition (PostgreSQL) or a MERGE table (MySQL), read the table the policy names. If the message says that a MERGE table maps its columns by position, its column list (order, names, types, collations) differs from a member's, or the account may not see all of it: read the members, and report the difference or the missing right. If the message says the snapshot does not hold the relation (another MySQL database, a foreign table), sqletch cannot see what it reads: read a table of the schema instead, or ask. Do not add the view or table to the policy or opt out without asking. |
 | SQLETCH135 | A sort key or an `ORDER BY`/`GROUP BY` case reads a result column that is a bare parameter. Cast it in the select list: `:param::text AS name`, and give an occurrence that needs another type its own cast (`LIMIT :param::bigint`). If the item is `"?column?"`, write `:param::text AS "?column?"`. |
 | SQLETCH136 | A policy's `tables:` in `sqletch.yaml` names a table or view that the schema does not have and no query reads or writes (a foreign table or a table of another database counts once a query names it; a CTE of that name does not). Correct the name (the hint lists similar ones). Do not remove the entry or the policy without asking: the name is probably a misspelling of a table that must be scoped. |
+| SQLETCH137 | The column is encrypted (`encryption` in `sqletch.yaml`, `16-column-encryption.md`). A query can only store one parameter or `NULL` in it, return it from its own select list, and test it with `IS [NOT] NULL`. Search, sort and format in Go, or ask for a hash column. Do not add the query to `raw_queries` without asking: such a query can store plaintext. |
+| SQLETCH138 | The query does not identify the record of an encrypted value. `INSERT`: store every `record` column from a parameter. `UPDATE`: add `AND col = :col` for every `record` column, outside of optional blocks. `SELECT`/`RETURNING`: return the `record` columns too. Never update a `record` column. |
+| SQLETCH139 | The `encryption` block does not fit the schema. Correct the name, or give the column a binary type without a default. Do not change `purpose`, `key_name` or `record` of a column that has data: the stored values would be unreadable. |
 | SQLETCH201 | PostgreSQL cannot infer the type. Add a cast: `:param::text`. |
 | SQLETCH202 | The database rejected the SQL. Check names and types against the schema files. If the message names two cases, those cases of different `@choose`/`@order-by` blocks do not fit together. |
 | SQLETCH203 | The cache came from another server version. Ask whether to regenerate the whole cache or to match the version. |
@@ -495,3 +516,4 @@ If the module is not in `go.mod`, read
 | `12-policies.md` | tenant scoping and other policies |
 | `14-performance-lints.md` | `SQLETCHLnnn` rewrites |
 | `15-nullability.md` | why a column is `Option[T]` |
+| `16-column-encryption.md` | columns encrypted with go-reseal |

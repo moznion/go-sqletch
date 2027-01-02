@@ -31,6 +31,9 @@ var (
 // MergeTables implements dialect.MergeTables (ENGINE=MERGE).
 func (Profile) MergeTables() bool { return true }
 
+// ZeroTakesNextValue implements dialect.GeneratedZeros.
+func (Profile) ZeroTakesNextValue() bool { return true }
+
 // ReservedClauseKeyword leaves out OFFSET and RETURNING, which are
 // unreserved, and INTERSECT, which is so before 8.0.31.
 func (Profile) ReservedClauseKeyword(up string) bool {

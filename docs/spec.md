@@ -1763,6 +1763,22 @@ codegen input and never enters the cache fingerprint. Malformed
 directives (SQLETCH017) and config values (SQLETCH318) are errors,
 never a silent "no deadline". Design: docs/design/23-query-timeout.md.
 
+## Column encryption
+
+`encryption.columns` in sqletch.yaml declares columns whose stored values
+are ciphertext. Generated code encrypts the parameter it binds to such a
+column and decrypts the result column it scans from it. Each value is
+bound to the record columns of its row. For every reachable shape the
+compiler proves that a statement stores only one parameter or NULL in the
+column (or leaves it alone), that it uses the stored bytes only as a result
+column or in a null test (`SQLETCH137`), and that it states the record of
+each value (`SQLETCH138`). A statement it cannot judge is refused;
+`encryption.raw_queries` names the statements that exchange the stored
+bytes. The block must fit the schema (`SQLETCH139`).
+
+Encryption happens in the client. It changes no rendering, no shape and no
+cache entry. Design: docs/design/28-column-encryption.md.
+
 ## Strict static expansion (optional mode)
 
 For teams that require every possible SQL text to exist on disk for

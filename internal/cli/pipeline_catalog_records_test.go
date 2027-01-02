@@ -58,7 +58,7 @@ func TestCatalogPredatesPolicyRecords(t *testing.T) {
 		{"an older version and no view", secondViewReads{postgres.Profile{}}, pols, cache.Catalog{Inheritance: cache.InheritanceVersion, Tables: plain}, false},
 		{"sqlite, views without their reads, no policies", sqlite.Profile{}, nil, cache.Catalog{Tables: withView}, false},
 	} {
-		if got := catalogPredatesPolicyRecords(tc.prof, tc.pols, &tc.cat); got != tc.want {
+		if got := catalogPredatesPolicyRecords(tc.prof, len(tc.pols) > 0, &tc.cat); got != tc.want {
 			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
 		}
 	}
