@@ -2131,10 +2131,12 @@ func (fs *fileScan) finalize(file *QueryFile, upTo int) {
 	fs.checkJoinFront(qb.q)
 	fs.checkGuardTail(qb.q)
 	fs.checkParamBoundaries(qb.q)
-	fs.checkConstructBoundaries(qb.q)
 	fs.checkSortTail(qb.q)
 	fs.checkEncodingLimits(qb.q)
-	fs.assignGuardBits(qb.q)
+	if fs.assignGuardBits(qb.q) {
+		// Its time grows with the cube of the number of guards.
+		fs.checkConstructBoundaries(qb.q)
+	}
 	file.Queries = append(file.Queries, qb.q)
 	fs.qb = nil
 }
@@ -2657,7 +2659,9 @@ func (fs *fileScan) checkEncodingLimits(q *QueryTemplate) {
 	}
 }
 
-func (fs *fileScan) assignGuardBits(q *QueryTemplate) {
+// assignGuardBits numbers the guard atoms of q. It reports false when
+// there are more than MaxGuards.
+func (fs *fileScan) assignGuardBits(q *QueryTemplate) bool {
 	seen := map[GuardAtom]int{}
 	for _, it := range q.Items {
 		ip, ok := it.(*IfPresent)
@@ -2672,7 +2676,7 @@ func (fs *fileScan) assignGuardBits(q *QueryTemplate) {
 			if bit >= MaxGuards {
 				fs.errorf(diagnostics.CodeTooManyGuards, ip.Span,
 					"a query may have at most %d guard conditions", MaxGuards)
-				return
+				return false
 			}
 			seen[g] = bit
 			q.GuardAtoms = append(q.GuardAtoms, g)
@@ -2685,4 +2689,5 @@ func (fs *fileScan) assignGuardBits(q *QueryTemplate) {
 			p.GuardBit = bit
 		}
 	}
+	return true
 }
