@@ -25,6 +25,7 @@ const (
 	typeLong       = 0x03
 	typeFloat      = 0x04
 	typeDouble     = 0x05
+	typeNull       = 0x06
 	typeTimestamp  = 0x07
 	typeLonglong   = 0x08
 	typeInt24      = 0x09
@@ -44,6 +45,12 @@ const (
 	typeVarString  = 0xfd
 	typeString     = 0xfe
 )
+
+// IsNullType reports whether oid is the type of a NULL literal. The
+// server gives it to an expression that is NULL whatever the row holds.
+func IsNullType(oid uint32) bool {
+	return oid&^(FlagUnsigned|FlagBinary) == typeNull
+}
 
 // TypeMap maps encoded MySQL type refs to Go types for generated
 // code. Deliberately conservative: unmapped types are a compile error

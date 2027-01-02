@@ -67,13 +67,17 @@ func verifyShapes(ctx context.Context, drv driver, o dialect.Oracle, q *template
 // shapes. Tier 1 pins exact types. Tier 2 takes parameter types from annotations and reports no
 // type (OID 0) for what it cannot type, and its column types carry wire
 // details (CHAR or VARCHAR) that generated code does not depend on, so
-// there only a different Go type is a disagreement.
+// there only a different Go type is a disagreement. A NULL literal
+// (`@default NULL`) agrees with every type.
 func sameShapeType(drv driver) func(a, b dialect.TypeRef) bool {
 	if !drv.annotationsRequired {
 		return nil
 	}
 	return func(a, b dialect.TypeRef) bool {
 		if a.OID == b.OID || a.OID == 0 || b.OID == 0 {
+			return true
+		}
+		if drv.nullType != nil && (drv.nullType(a.OID) || drv.nullType(b.OID)) {
 			return true
 		}
 		ga, okA := drv.typemap.GoType(a.OID)

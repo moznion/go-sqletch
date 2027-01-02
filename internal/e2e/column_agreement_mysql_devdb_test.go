@@ -36,6 +36,9 @@ func TestMySQLColumnAgreement(t *testing.T) {
 			"@choose(a) @case(d) i.d @case(n) i.n @end + @choose(b) @case(d) i.d @case(n) i.n @end", false},
 		{"one block", "@choose(a) @case(d) i.d @case(n) i.n @end", false},
 		// The server tells them apart, generated code does not.
+		// NULL scans into every nullable field.
+		{"a NULL string case", "@choose(a) @case(v) i.v @default NULL @end", true},
+		{"a NULL number case", "@choose(a) @case(n) i.n @default NULL @end", true},
 		{"types of one Go type", "@choose(a) @case(c) i.c @case(v) i.v @case(t) i.t @case(l) lower(i.v) @end", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -49,7 +52,14 @@ func TestMySQLColumnAgreement(t *testing.T) {
 			t.Log(errW.String())
 			if tc.accepted {
 				if code != cli.ExitOK {
-					t.Errorf("generate: exit %d, want it accepted", code)
+					t.Fatalf("generate: exit %d, want it accepted", code)
+				}
+				gen, err := os.ReadFile(filepath.Join(dir, "gen", "q.sql.gen.go"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(tc.item, "NULL") && !strings.Contains(string(gen), "optional.Option[") {
+					t.Errorf("a NULL case needs a nullable field:\n%s", gen)
 				}
 				return
 			}
