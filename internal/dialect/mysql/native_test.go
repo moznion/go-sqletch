@@ -690,3 +690,62 @@ func TestNativeDescribeIdentifierCase(t *testing.T) {
 		}
 	}
 }
+
+// nativeCalls are statements whose function calls the server judges at
+// prepare. accepted says with what answer; TestNativeCallsMatchServer
+// asks the server for the same one.
+var nativeCalls = []struct {
+	sql      string
+	accepted bool
+	want     string // in the refusal
+}{
+	{"SELECT id FROM users WHERE nosuchfn() = 1", false, `"nosuchfn"`},
+	{"SELECT id FROM users WHERE `nosuchfn`(id) = 1", false, `"nosuchfn"`},
+	{"SELECT id FROM users WHERE LİNESTRING(id) = 1", false, "LİNESTRING"},
+	{"SELECT id FROM users WHERE otherdb.lower(email) = 'x'", false, `"otherdb.lower"`},
+	{"SELECT id FROM users WHERE lower() = 'x'", false, "parameter count"},
+	{"SELECT id FROM users WHERE LOWER(email, email) = 'x'", false, "parameter count"},
+	{"SELECT id FROM users WHERE left(email) = 'x'", false, "parameter count"},
+	{"SELECT id FROM users WHERE json_object('a') IS NULL", false, "parameter count"},
+	{"SELECT id FROM users WHERE json_object(" + strings.Repeat("'a', ", 18) + "'a') IS NULL", false, "parameter count"},
+	{"SELECT id FROM users GROUP BY id HAVING sum(count(*)) > 1", false, "group function"},
+	{"SELECT id FROM users GROUP BY id HAVING sum(1 + lower(max(id))) > 1", false, "group function"},
+	{"SELECT id FROM users GROUP BY id HAVING approx_count_distinct(id) > 1", false, `"approx_count_distinct"`},
+	{"UPDATE users SET otherdb.users.email = 'x'", false, "schema-qualified"},
+	{"INSERT INTO users (otherdb.users.email) VALUES ('x')", false, "schema-qualified"},
+	{"INSERT INTO users (email) VALUES ('x') ON DUPLICATE KEY UPDATE otherdb.users.email = 'x'", false, "schema-qualified"},
+
+	{"SELECT id FROM users WHERE json_object(" + strings.Repeat("'a', ", 19) + "'a') IS NULL", true, ""},
+	{"SELECT id FROM users WHERE concat(" + strings.Repeat("'a', ", 30) + "'a') = email", true, ""},
+	{"SELECT id FROM users WHERE trim(BOTH 'x' FROM email) = 'x' OR trim(LEADING FROM email) = 'x' OR trim('x' FROM email) = 'x'", true, ""},
+	{"SELECT id FROM users WHERE adddate('2020-01-01', 1) < now() OR adddate('2020-01-01', INTERVAL 1 DAY) < now(6)", true, ""},
+	{"SELECT id FROM users WHERE subdate('2020-01-01', 1) < CURRENT_TIMESTAMP OR '2020-01-01' + INTERVAL 1 DAY < CURRENT_TIMESTAMP(3)", true, ""},
+	{"SELECT id FROM users WHERE date_add('2020-01-01', INTERVAL 1 DAY) < sysdate(6) OR date_sub('2020-01-01', INTERVAL 1 DAY) < utc_timestamp(6)", true, ""},
+	{"SELECT id FROM users WHERE timestampdiff(DAY, '2020-01-01', now()) > 1 OR timestampadd(DAY, 1, '2020-01-01') < CURRENT_DATE", true, ""},
+	{"SELECT id FROM users WHERE extract(YEAR FROM now()) > 1 OR curtime(3) > '00:00' OR CURRENT_TIME > '00:00' OR utc_time > '00:00' OR utc_date > '2020-01-01'", true, ""},
+	{"SELECT id FROM users WHERE substring(email FROM 1 FOR 2) = 'x' OR substring(email, 1) = 'x' OR substr(email, 1, 2) = 'x' OR mid(email, 1, 2) = 'x'", true, ""},
+	{"SELECT id FROM users WHERE position('x' IN email) = 1 OR convert(email USING utf8mb4) = 'x' OR convert(email, CHAR) = 'x' OR char(65, 66 USING utf8mb4) = 'x' OR char(65) = 'x'", true, ""},
+	{"SELECT id FROM users WHERE weight_string(email) = 'x' OR weight_string(email AS CHAR(3)) = 'x' OR get_format(DATE, 'USA') = 'x'", true, ""},
+	{"SELECT id FROM users WHERE DATE '2020-01-01' < now() OR TIME '10:00:00' < now() OR TIMESTAMP '2020-01-01 00:00:00' < now() OR {d '2020-01-01'} < now()", true, ""},
+	{"SELECT id FROM users WHERE INTERVAL(id, 1, 2, 3) = 1 OR mod(id, 2) = 1 OR if(id, 1, 2) = 1 OR replace(email, 'a', 'b') = 'x' OR insert(email, 1, 2, 'x') = 'x'", true, ""},
+	{"SELECT id FROM users WHERE id MEMBER OF ('[1]') OR json_extract('{}', '$.a') = 1 OR json_value('{}', '$.a') = 1 OR user() = 'x' OR CURRENT_USER = 'x' OR database() = 'x'", true, ""},
+	{"SELECT id FROM users GROUP BY id HAVING count(DISTINCT id) > 1 AND group_concat(email ORDER BY id SEPARATOR ',') = 'x' AND std(id) > 0 AND var_pop(id) > 0 AND bit_or(id) > 0 AND json_arrayagg(id) IS NULL", true, ""},
+	{"SELECT id FROM users GROUP BY id HAVING max(id) > 1 AND min(lower(email)) = 'x' AND lower(max(email)) = 'x'", true, ""},
+	{"SELECT id FROM users GROUP BY id ORDER BY sum(count(*)) OVER ()", true, ""},
+	{"INSERT INTO users (email) VALUES (uuid()) ON DUPLICATE KEY UPDATE email = values(email)", true, ""},
+}
+
+func TestNativeDescribeCalls(t *testing.T) {
+	for _, tc := range nativeCalls {
+		_, err := describe(t, tc.sql)
+		if tc.accepted {
+			if err != nil {
+				t.Errorf("%s: %v, want it accepted", tc.sql, err)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v, want a refusal with %s", tc.sql, err, tc.want)
+		}
+	}
+}

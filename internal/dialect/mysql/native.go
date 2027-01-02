@@ -522,10 +522,8 @@ func (d *describer) expandStar(f *ast.SelectField) ([]dialect.ColumnDesc, error)
 
 func (d *describer) describeField(f *ast.SelectField) (dialect.ColumnDesc, error) {
 	if ref, ok := f.Expr.(*ast.ColumnNameExpr); ok {
-		if ref.Name.Schema.O != "" {
-			return dialect.ColumnDesc{}, &dialect.NativeUnsupportedError{
-				Pos: ref.OriginTextPosition(), Construct: "a schema-qualified column reference",
-				Hint: "qualify with the table or alias only"}
+		if err := refuseColumnSchema(ref.Name, ref.OriginTextPosition()); err != nil {
+			return dialect.ColumnDesc{}, err
 		}
 		rel, colRef, err := d.resolve(ref.Name.Table.O, ref.Name.Name.O, ref.OriginTextPosition())
 		if err != nil {
@@ -585,7 +583,7 @@ func (d *describer) describeInsert(s *ast.InsertStmt) error {
 	if len(s.Columns) > 0 {
 		width = len(s.Columns)
 		for _, cn := range s.Columns {
-			if _, _, err := d.resolve(cn.Table.O, cn.Name.O, cn.OriginTextPosition()); err != nil {
+			if _, _, err := d.resolveName(cn); err != nil {
 				return err
 			}
 		}
@@ -604,7 +602,7 @@ func (d *describer) describeInsert(s *ast.InsertStmt) error {
 	// INSERT ... SET is normalized by the parser into Columns/Lists,
 	// so the checks above already cover it.
 	for _, a := range s.OnDuplicate {
-		if _, _, err := d.resolve(a.Column.Table.O, a.Column.Name.O, a.Column.OriginTextPosition()); err != nil {
+		if _, _, err := d.resolveName(a.Column); err != nil {
 			return err
 		}
 		if err := d.resolveExpr(a.Expr, false); err != nil {
@@ -612,6 +610,27 @@ func (d *describer) describeInsert(s *ast.InsertStmt) error {
 		}
 	}
 	return nil
+}
+
+// resolveName resolves a column name that stands outside an expression:
+// an INSERT column, an assignment target.
+func (d *describer) resolveName(c *ast.ColumnName) (*nativeRel, *cache.Column, error) {
+	if err := refuseColumnSchema(c, c.OriginTextPosition()); err != nil {
+		return nil, nil, err
+	}
+	return d.resolve(c.Table.O, c.Name.O, c.OriginTextPosition())
+}
+
+// refuseColumnSchema refuses `db.tbl.col`: the backend models one
+// database whose name it does not know, so it cannot tell whether the
+// qualifier names that one.
+func refuseColumnSchema(c *ast.ColumnName, pos int) error {
+	if c.Schema.O == "" {
+		return nil
+	}
+	return &dialect.NativeUnsupportedError{Pos: pos,
+		Construct: "a schema-qualified column reference",
+		Hint:      "qualify with the table or alias only"}
 }
 
 func (d *describer) describeUpdate(s *ast.UpdateStmt) error {
@@ -630,7 +649,7 @@ func (d *describer) describeUpdate(s *ast.UpdateStmt) error {
 		}
 	}
 	for _, a := range s.List {
-		if _, _, err := d.resolve(a.Column.Table.O, a.Column.Name.O, a.Column.OriginTextPosition()); err != nil {
+		if _, _, err := d.resolveName(a.Column); err != nil {
 			return err
 		}
 		if err := d.resolveExpr(a.Expr, false); err != nil {
@@ -713,7 +732,11 @@ func (d *describer) resolveExpr(expr ast.ExprNode, allowAliases bool) error {
 type refVisitor struct {
 	d            *describer
 	allowAliases bool
-	err          error
+	// aggregates counts the aggregate calls around the node: one inside
+	// another is ER_INVALID_GROUP_FUNC_USE. The argument of a window
+	// function is no such place (`sum(count(*)) OVER ()`).
+	aggregates int
+	err        error
 }
 
 func (v *refVisitor) Enter(n ast.Node) (ast.Node, bool) {
@@ -735,10 +758,7 @@ func (v *refVisitor) Enter(n ast.Node) (ast.Node, bool) {
 			Hint:      "flatten the query or switch to database.oracle: \"server\""}
 		return n, true
 	case *ast.ColumnNameExpr:
-		if x.Name.Schema.O != "" {
-			v.err = &dialect.NativeUnsupportedError{Pos: x.OriginTextPosition(),
-				Construct: "a schema-qualified column reference",
-				Hint:      "qualify with the table or alias only"}
+		if v.err = refuseColumnSchema(x.Name, x.OriginTextPosition()); v.err != nil {
 			return n, true
 		}
 		if v.allowAliases && x.Name.Table.O == "" && v.d.aliases[x.Name.Name.O] {
@@ -757,11 +777,25 @@ func (v *refVisitor) Enter(n ast.Node) (ast.Node, bool) {
 			v.err = err
 		}
 		return n, true
+	case *ast.FuncCallExpr:
+		v.err = checkCall(x)
+		return n, v.err != nil
+	case *ast.AggregateFuncExpr:
+		if v.err = checkAggregate(x); v.err == nil && v.aggregates > 0 {
+			v.err = &dialect.OracleError{Pos: x.OriginTextPosition(), Msg: "invalid use of group function: an aggregate inside an aggregate"}
+		}
+		v.aggregates++ // Leave runs for a skipped node too
+		return n, v.err != nil
 	}
 	return n, false
 }
 
-func (v *refVisitor) Leave(n ast.Node) (ast.Node, bool) { return n, v.err == nil }
+func (v *refVisitor) Leave(n ast.Node) (ast.Node, bool) {
+	if _, ok := n.(*ast.AggregateFuncExpr); ok {
+		v.aggregates--
+	}
+	return n, v.err == nil
+}
 
 // inertSubquery reports whether q is EXACTLY the dialect's own arity-0
 // @in emission — `SELECT NULL FROM DUAL WHERE FALSE` (dialect.InEmptySQL).
