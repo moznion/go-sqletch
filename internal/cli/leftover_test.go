@@ -438,3 +438,58 @@ func TestLeftover_EveryGeneratedFileHasTheHeader(t *testing.T) {
 		}
 	}
 }
+
+// A config above the project directory writes into it. Its packages are in
+// use, so the run of the inner project reports none of them. The search
+// ends at the root of the repository.
+func TestLeftover_ConfigAboveTheProject(t *testing.T) {
+	project := func(t *testing.T) (repo string, inner config.Config) {
+		t.Helper()
+		outer := writeFanOutProject(t, oneTarget("app/signin/queries/q.sql", "services/a/gen"))
+		raw, err := os.ReadFile(outer.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		schema, err := os.ReadFile(filepath.Join(outer.Dir, "db/schema.sql"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		query, err := os.ReadFile(filepath.Join(outer.Dir, "app/signin/queries/q.sql"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustGenerate(t, outer)
+		head, _, _ := strings.Cut(string(raw), "targets:")
+		put(t, outer.Dir, "services/a/db/schema.sql", string(schema))
+		put(t, outer.Dir, "services/a/q/q.sql", string(query))
+		inner, diags := config.Load(put(t, outer.Dir, "services/a/sqletch.yaml", head+oneTarget("q/q.sql", "own")))
+		if diagnostics.HasErrors(diags) {
+			t.Fatalf("inner config: %+v", diags)
+		}
+		mustGenerate(t, inner)
+		return outer.Dir, inner
+	}
+
+	t.Run("its output is not left over", func(t *testing.T) {
+		_, inner := project(t)
+		put(t, inner.Dir, "gone/x.gen.go", generatedHeader)
+		errs, warns, _ := findings(t, inner, ModeCheck)
+		wantFiles(t, "errors", errs, "gone/x.gen.go")
+		wantFiles(t, "warnings", warns)
+	})
+	t.Run("it cannot be used", func(t *testing.T) {
+		repo, inner := project(t)
+		put(t, repo, "sqletch.yaml", "version: 1\ndialect: nosuch\ntargets: []\n")
+		errs, warns, _ := findings(t, inner, ModeCheck)
+		wantFiles(t, "errors", errs)
+		wantFiles(t, "warnings", warns, "../../sqletch.yaml")
+	})
+	t.Run("it is outside the repository", func(t *testing.T) {
+		_, inner := project(t)
+		if err := os.Mkdir(filepath.Join(inner.Dir, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		errs, _, _ := findings(t, inner, ModeCheck)
+		wantFiles(t, "errors", errs, inDir("gen")...)
+	})
+}

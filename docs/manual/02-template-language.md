@@ -282,10 +282,10 @@ follows it (`@endif AND`, `@default 1`). MySQL and SQLite read `@name`
 as one variable, so `@endifAND` or `@end_date` is not a construct there.
 
 Another construct may follow directly, except an inline `@in`. After
-an optional join that has no `ON`/`USING` (`CROSS JOIN v`), a keyword
-the dialect does not reserve (such as `OFFSET` on MySQL and SQLite)
-is refused too, because the engine would read it as an alias. The same
-holds for `@when` … `@end`.
+an optional join that has no `ON`/`USING` (`NATURAL JOIN v` on SQLite),
+a keyword the dialect does not reserve (such as `OFFSET`) is refused
+too, because the engine would read it as an alias. The same holds for
+`@when` … `@end`.
 
 An optional join starts at its join keyword, inside the block: write
 `@if-present(x) LEFT JOIN b …`, not `LEFT @if-present(x) JOIN b …`, and

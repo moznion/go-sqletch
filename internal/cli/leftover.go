@@ -27,7 +27,8 @@ var maxProjectEntries = 200_000
 // the command.
 //
 // A directory belongs to a target of this run or to one of another sqletch
-// config in the project. The other configs are read only when a file is in
+// config in the project, or in a directory above it (configsAbove). The
+// other configs are read only when a file is in
 // question. One that cannot be used ends the search with a warning, because
 // the files could be its output.
 func leftoverPackages(cfg config.Config, targets []config.ResolvedTarget, severity diagnostics.Severity) ([]diagnostics.Diagnostic, error) {
@@ -65,6 +66,17 @@ func leftoverPackages(cfg config.Config, targets []config.ResolvedTarget, severi
 		}
 		owned = append(owned, dirs...)
 	}
+	if files = unowned(root, files, owned); len(files) == 0 {
+		return nil, nil
+	}
+	dirs, file, why, err := configsAbove(cfg.Dir)
+	if err != nil {
+		return nil, err
+	}
+	if why != "" {
+		return skipped(file, fmt.Sprintf("some may be the output of %s, %s", file, why)), nil
+	}
+	owned = append(owned, dirs...)
 	var diags []diagnostics.Diagnostic
 	for _, rel := range unowned(root, files, owned) {
 		d := diagnostics.Errorf(diagnostics.CodeGeneratedStale,
@@ -75,6 +87,68 @@ func leftoverPackages(cfg config.Config, targets []config.ResolvedTarget, severi
 		diags = append(diags, d)
 	}
 	return diags, nil
+}
+
+// configsAbove returns the output directories of the sqletch configs in the
+// directories above dir, up to the root of the repository (the directory
+// with .git; without one, the root of the filesystem). Only these
+// directories themselves are looked at, not what else is below them. why is
+// not empty when nobody can tell for the config file.
+func configsAbove(dir string) (dirs []os.FileInfo, file, why string, err error) {
+	dir, err = filepath.Abs(dir)
+	if err != nil {
+		return nil, "", "", err
+	}
+	for {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			return dirs, "", "", nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return dirs, "", "", nil
+		}
+		dir = parent
+		found, file, why, err := configsIn(dir)
+		if err != nil || why != "" {
+			return nil, file, why, err
+		}
+		dirs = append(dirs, found...)
+	}
+}
+
+// configsIn is configsAbove for the files of one directory.
+func configsIn(dir string) (dirs []os.FileInfo, file, why string, err error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if passOver(err) {
+			err = nil
+		}
+		return nil, "", "", err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		if passOver(err) {
+			err = nil
+		}
+		return nil, "", "", err
+	}
+	defer func() { _ = root.Close() }()
+	for _, e := range entries {
+		if e.IsDir() || !isYAMLName(e.Name()) {
+			continue
+		}
+		file := filepath.Join(dir, e.Name())
+		found, why := otherConfigDirs(root, e.Name(), file)
+		if why != "" {
+			return nil, file, why, nil
+		}
+		dirs = append(dirs, found...)
+	}
+	return dirs, "", "", nil
+}
+
+func isYAMLName(name string) bool {
+	return strings.HasSuffix(name, ".yaml") || strings.HasSuffix(name, ".yml")
 }
 
 var errProjectTooLarge = errors.New("the project has too many files")
@@ -130,7 +204,7 @@ func searchProject(root *os.Root, cfg config.Config) (projectFiles, error) {
 			if generated {
 				found.generated = append(found.generated, rel)
 			}
-		case strings.HasSuffix(name, ".yaml") || strings.HasSuffix(name, ".yml"):
+		case isYAMLName(name):
 			found.yaml = append(found.yaml, rel)
 		}
 		return nil
