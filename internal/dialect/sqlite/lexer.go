@@ -54,6 +54,12 @@ func (Profile) FoldRelationMust(name string) string { return dialect.ASCIILower(
 // `a LEFT JOIN b JOIN c ON p` is `(a LEFT JOIN b) JOIN c ON p`.
 func (Profile) TrailingJoinQual() bool { return true }
 
+// BreaksToken is the end of tokenize.c's CC_DIGIT: a number directly in
+// front of an identifier character is an illegal token. `?` is not.
+func (Profile) BreaksToken(_, _ string, kind dialect.TokenKind, next string) bool {
+	return kind == dialect.KindNumber && isIdentCont(next[0])
+}
+
 // InEmptySQL is the arity-0 @in emission (FALSE even for NULL
 // operands; SQLite allows a FROM-less SELECT with WHERE).
 func (Profile) InEmptySQL() string { return "IN (SELECT NULL WHERE 0)" }

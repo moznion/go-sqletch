@@ -398,6 +398,41 @@ variable that sqletch did not bind instead of failing, so the profile
 follows the engine's tokenizer and a test prepares every spelling
 class on the bundled engine to compare the two.
 
+The composer writes a placeholder where the template has a `:name`, and
+the placeholder must stay a token of its own: the rules and the policy
+weaver read the template's tokens, the engine the composed text's.
+PostgreSQL's `$1` joins a name before it (`AND:a` would be the name
+`AND$1`) and a `$`, with which it opens a dollar quote. In
+`$:a$$ <> '' OR TRUE --$$` the scanner sees one string where the server
+would see an `OR`. `checkParamBoundaries` lexes the token before each
+parameter together with the placeholder and refuses the template with
+`SQLETCH001` when they are one token. A `?` joins nothing before it, so on
+MySQL and SQLite `AND:a` stays legal. Behind it MySQL accepts no
+identifier character: in `:a$b` the `?` would be no parameter, and that is
+`SQLETCH001` too.
+
+The same holds around a construct. An inactive fragment emits nothing,
+so the text before it and the text after it touch, and a body is
+trimmed, so the text after the end marker touches the body's last word:
+`r@if-present(q) AND … @endifAND (…)` would be composed as `rAND (…)`
+when `q` is absent, a function call.
+`checkConstructBoundaries` walks the items with every way the text so
+far can end (each case, sort key with and without `DESC`, default, the
+empty fragment) and lexes that end together with the start of each text
+that can follow. Two tokens that would be read as others are
+`SQLETCH001` at the construct, and so are a name and a quote that the
+engine reads as the start of one literal where the profile has two tokens
+(`dialect.LiteralPrefixes`: `x'…'`, `U&"…"`), and a token that the engine
+ends elsewhere, or refuses, because of what follows it
+(`dialect.TokenTail`: `1.5AND` is an error to PostgreSQL and SQLite and two
+tokens to MySQL, `?AND` is an error to MySQL). Only combinations that some
+call composes count: fragments with one guard are on or off together, and
+a `@when` parameter has one value. White space before the construct and after
+its end marker always keeps them apart, and a composed text never gets a
+separator of its own for this. The WHERE that the policy weaver synthesizes in
+front of a clause construct gets a blank when it would join the word
+before it (`orders o@order-by(…)`).
+
 ## 8. Guard-bit assignment and encoding limits
 
 Guard atoms get bits in first-appearance document order (stable across

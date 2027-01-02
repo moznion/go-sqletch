@@ -7,6 +7,7 @@ package mysql
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/moznion/go-sqletch/internal/dialect"
 )
@@ -41,6 +42,37 @@ func (Profile) PlaceholderStyle() dialect.PlaceholderStyle { return dialect.Plac
 // CaseInsensitiveIdents reports that MySQL resolves aliases and column
 // references case-insensitively, so R3/R2 name matching must fold.
 func (Profile) CaseInsensitiveIdents() bool { return true }
+
+// LiteralPrefixes are the hex, bit and national string prefixes. A
+// character set introducer (`_utf8mb4'…'`) is none: the server reads it
+// as one token with and without white space before the quote. Behind a
+// dot (`t.x'…'`) the server reads a name, but the TiDB parser a literal.
+func (Profile) LiteralPrefixes() []string { return []string{"x'", "b'", "n'"} }
+
+// BreaksToken follows the server's lexer:
+//
+//   - `?` is a parameter only where no identifier character follows;
+//   - a number ends before a letter (`1.5AND`, `1e5AND`; NextToken
+//     already reads `1AND` as the name it is), but an `e` behind a decimal
+//     (`1.5END`) opens an exponent, and without digits that is an error;
+//   - behind a name and its dot, digits are a name too, so `d.1AND` is the
+//     column 1AND, and a name in front of `.5` is followed by the name 5;
+//   - a `.` continues the name of a user variable (`@v.x`).
+func (Profile) BreaksToken(before, tok string, kind dialect.TokenKind, next string) bool {
+	dotDigit := next[0] == '.' && len(next) > 1 && isDigit(next[1])
+	switch kind {
+	case dialect.KindPositionalParam:
+		return isIdentCont(next[0])
+	case dialect.KindNumber:
+		if tok[0] == '.' && before != "" && (isIdentCont(before[len(before)-1]) || before[0] == '`') {
+			return isIdentCont(next[0]) || dotDigit
+		}
+		return (next[0] == 'e' || next[0] == 'E') && !strings.ContainsAny(tok, "eE")
+	case dialect.KindIdent, dialect.KindQuotedIdent:
+		return dotDigit || next[0] == '.' && strings.HasSuffix(before, "@")
+	}
+	return false
+}
 
 // PipesOr reports that MySQL parses `||` as logical OR under the default
 // sql_mode (TiDB grammar: `pipes`/`or` < `xor` < `and`), so it binds
