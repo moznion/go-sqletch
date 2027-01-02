@@ -20,8 +20,16 @@ type Frontend struct{}
 
 var _ dialect.Frontend = Frontend{}
 
+// parse is the one call of the parser.
+func parse(sql string) (*pgquery.ParseResult, error) {
+	if err := checkParseDepth(sql); err != nil {
+		return nil, err
+	}
+	return pgquery.Parse(sql) //nolint:forbidigo // behind checkParseDepth
+}
+
 func (Frontend) Parse(sql string) (dialect.Tree, error) {
-	res, err := pgquery.Parse(sql)
+	res, err := parse(sql)
 	if err != nil {
 		return nil, toParseError(err)
 	}
@@ -35,6 +43,9 @@ func (Frontend) Parse(sql string) (dialect.Tree, error) {
 func subTree(node *pgquery.Node) *tree { return &tree{node: node} }
 
 func toParseError(err error) error {
+	if pe, ok := errors.AsType[*dialect.ParseError](err); ok {
+		return pe
+	}
 	pos := 0
 	msg := err.Error()
 	if pe, ok := errors.AsType[*pgparser.Error](err); ok {
@@ -52,7 +63,7 @@ func toParseError(err error) error {
 // Balance of parentheses is the caller's (rules') concern via the
 // lexer; parse failure here means the body is not one expression.
 func (f Frontend) ProbeExpr(expr string) error {
-	res, err := pgquery.Parse("SELECT 1 WHERE (" + expr + "\n)")
+	res, err := parse("SELECT 1 WHERE (" + expr + "\n)")
 	if err != nil {
 		return toParseError(err)
 	}
@@ -69,7 +80,7 @@ func (f Frontend) ProbeExpr(expr string) error {
 // preceding FROM entry: `SELECT 1 FROM sqletch_probe_t <item>` must
 // parse into exactly one FROM tree and contribute nothing else.
 func (f Frontend) ProbeJoinItem(item string) error {
-	res, err := pgquery.Parse("SELECT 1 FROM " + dialect.JoinProbeTable + " " + item)
+	res, err := parse("SELECT 1 FROM " + dialect.JoinProbeTable + " " + item)
 	if err != nil {
 		return toParseError(err)
 	}
@@ -107,7 +118,7 @@ func (f Frontend) ProbeJoinItem(item string) error {
 // ProbeOrderBy checks that clause is exactly one statement-level
 // ORDER BY clause and nothing more.
 func (f Frontend) ProbeOrderBy(clause string) error {
-	res, err := pgquery.Parse("SELECT 1 " + clause)
+	res, err := parse("SELECT 1 " + clause)
 	if err != nil {
 		return toParseError(err)
 	}
@@ -124,7 +135,7 @@ func (f Frontend) ProbeOrderBy(clause string) error {
 
 // ProbeOrderByKey checks that expr is exactly one sort key.
 func (f Frontend) ProbeOrderByKey(expr string) error {
-	res, err := pgquery.Parse("SELECT 1 ORDER BY " + expr + "\n")
+	res, err := parse("SELECT 1 ORDER BY " + expr + "\n")
 	if err != nil {
 		return toParseError(err)
 	}
@@ -143,7 +154,7 @@ func (f Frontend) ProbeOrderByKey(expr string) error {
 // ProbeGroupBy checks that clause is exactly one statement-level
 // GROUP BY clause and nothing more.
 func (f Frontend) ProbeGroupBy(clause string) error {
-	res, err := pgquery.Parse("SELECT 1 " + clause)
+	res, err := parse("SELECT 1 " + clause)
 	if err != nil {
 		return toParseError(err)
 	}
@@ -160,7 +171,7 @@ func (f Frontend) ProbeGroupBy(clause string) error {
 
 // ProbeSetItem checks that item is exactly one UPDATE SET assignment.
 func (f Frontend) ProbeSetItem(item string) error {
-	res, err := pgquery.Parse("UPDATE sqletch_probe_t SET " + item)
+	res, err := parse("UPDATE sqletch_probe_t SET " + item)
 	if err != nil {
 		return toParseError(err)
 	}
@@ -178,7 +189,7 @@ func (f Frontend) ProbeSetItem(item string) error {
 // ProbeInsertValue checks that expr is exactly one VALUES row item
 // (including the DEFAULT keyword, which is only legal there).
 func (f Frontend) ProbeInsertValue(expr string) error {
-	res, err := pgquery.Parse("INSERT INTO sqletch_probe_t (c) VALUES (" + expr + "\n)")
+	res, err := parse("INSERT INTO sqletch_probe_t (c) VALUES (" + expr + "\n)")
 	if err != nil {
 		return toParseError(err)
 	}

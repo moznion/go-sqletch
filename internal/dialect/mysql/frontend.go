@@ -159,6 +159,9 @@ func hasParenthesizedLeftJoin(node ast.ResultSetNode) bool {
 // path, for one — and the parser's lexer folds such literals during
 // scanning, so the panic is reachable from ANY parse of adversarial
 // input. It must surface as an ordinary parse error, never a crash.
+//
+// It is the one call of the parser, which refuses deep nesting itself
+// (about 10,000 levels), so nothing here bounds the stack.
 func parseSQL(sql string) (stmts []ast.StmtNode, err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -166,7 +169,7 @@ func parseSQL(sql string) (stmts []ast.StmtNode, err error) {
 			err = fmt.Errorf("parser panic: %v", r)
 		}
 	}()
-	stmts, _, err = parser.New().ParseSQL(sql)
+	stmts, _, err = parser.New().ParseSQL(sql) //nolint:forbidigo // the one call
 	return stmts, err
 }
 
