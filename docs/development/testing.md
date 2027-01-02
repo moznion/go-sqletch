@@ -562,7 +562,10 @@ enumerates the expression.
 - **The engine judges** each shape: the answer for tenant 1 is the same
   whatever rows tenant 2 has, and it is the unwoven answer where no other
   tenant has a row. A statement that fails only as woven is a failure
-  too. No scanner of `internal/policy` takes part.
+  too, whether the engine refuses it or `ast.RenderShape` does. An
+  optional parameter takes the caller's tenant number and another one,
+  so a mixed-up bind changes the answer. No scanner of `internal/policy`
+  takes part.
 - **Statements run in batches**, each one a derived table of a UNION ALL.
   Every context returns the same columns and all of them are compared;
   `TestConjunctBatches_*` checks that an answer does not depend on the

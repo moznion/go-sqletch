@@ -423,6 +423,7 @@ type conjStats struct {
 	refused       int // SQLETCH125 or SQLETCH124
 	unscoped      int // … SQLETCH124: the enforcement does not find what was woven
 	needless      int // … SQLETCH125 although a correct placement exists
+	unrendered    int // shapes the unwoven template does not render
 	engineRefused int // shapes the engine refuses as written
 	loud          int // … refuses only as woven
 	judged        int
@@ -447,10 +448,12 @@ var (
 )
 
 // literal spells r with its parameters as constants: the caller is
-// tenant 1, f = 1, and ks picks the @in list (lists).
-func (r *conjRun) literal(rd ast.Rendering, ks int) string {
+// tenant 1, f is the value of :f, and ks picks the @in list (lists).
+func (r *conjRun) literal(rd ast.Rendering, f, ks int) string {
 	val := func(n int) string {
 		switch {
+		case rd.ParamsSeq[n] == "f":
+			return strconv.Itoa(f)
 		case rd.ParamsSeq[n] != "ks":
 			return "1"
 		case r.d.name == "postgres" && ks > 1: // for a boolean operand
@@ -474,6 +477,11 @@ func (r *conjRun) literal(rd ast.Rendering, ks int) string {
 	return strings.Join(parts, "")
 }
 
+// conjFs are the values of :f. One is the caller's tenant and one is
+// not (it is the other tenant's), so a statement that binds :f where
+// :tid belongs, or the reverse, has another answer.
+var conjFs = []int{1, 2}
+
 // lists is the number of @in lists literal knows: one that holds 0 and
 // one that holds 1, on PostgreSQL also as booleans.
 func (r *conjRun) lists() int {
@@ -494,7 +502,8 @@ func (r *conjRun) scan(stmt string) (*template.QueryTemplate, []diagnostics.Diag
 
 // weave runs one template through the pipeline's scan sequence and the
 // enforcement, like judgeCaseShapes. It returns the template's shapes,
-// or for a refused one its plain text beside that of ref.
+// or for a refused one its plain text beside that of ref. A shape that
+// only the unwoven template renders is a finding.
 func (r *conjRun) weave(ctx string, e conjExpr, stmt, ref string) (arms []conjArm, refused *conjArm, finding string) {
 	st := r.stats[ctx]
 	st.templates++
@@ -536,7 +545,7 @@ func (r *conjRun) weave(ctx string, e conjExpr, stmt, ref string) (arms []conjAr
 		if err1 != nil || err2 != nil {
 			return nil, nil, ""
 		}
-		return nil, &conjArm{ctx: ctx, special: e.special, size: e.size, src: stmt, plain: r.literal(pr, 1), woven: r.literal(rr, 1)}, ""
+		return nil, &conjArm{ctx: ctx, special: e.special, size: e.size, src: stmt, plain: r.literal(pr, 1, 1), woven: r.literal(rr, 1, 1)}, ""
 	}
 	tree, err := r.drv.frontend.Parse(rs[0].SQL)
 	if err != nil {
@@ -551,19 +560,31 @@ func (r *conjRun) weave(ctx string, e conjExpr, stmt, ref string) (arms []conjAr
 	for _, k := range keys {
 		plain, err1 := ast.RenderShape(r.drv.profile, q, k.Guards, k.Selection(), k.OrderSelection(), k.InSelection())
 		woven, err2 := ast.RenderShape(r.drv.profile, wres.Query, k.Guards, k.Selection(), k.OrderSelection(), k.InSelection())
-		if err1 != nil || err2 != nil {
+		if err1 != nil {
+			st.unrendered++
 			continue
 		}
-		for ks := range r.lists() {
-			if ks > 0 && !slices.Contains(plain.ParamsSeq, "ks") {
+		if err2 != nil {
+			if finding == "" {
+				finding = fmt.Sprintf("ONLY THE WOVEN SHAPE FAILS TO RENDER: %v\ntemplate: %s\nunwoven: %s", err2, stmt, r.literal(plain, 1, 1))
+			}
+			continue
+		}
+		for _, f := range conjFs {
+			if f != conjFs[0] && !slices.Contains(plain.ParamsSeq, "f") && !slices.Contains(woven.ParamsSeq, "f") {
 				break
 			}
-			a := conjArm{ctx: ctx, special: e.special, size: e.size, uses: e.uses, src: stmt, plain: r.literal(plain, ks), woven: r.literal(woven, ks)}
-			a.credited = a.plain == a.woven
-			arms = append(arms, a)
+			for ks := range r.lists() {
+				if ks > 0 && !slices.Contains(plain.ParamsSeq, "ks") {
+					break
+				}
+				a := conjArm{ctx: ctx, special: e.special, size: e.size, uses: e.uses, src: stmt, plain: r.literal(plain, f, ks), woven: r.literal(woven, f, ks)}
+				a.credited = a.plain == a.woven
+				arms = append(arms, a)
+			}
 		}
 	}
-	return arms, nil, ""
+	return arms, nil, finding
 }
 
 // conjAnswer is one statement's rows as a multiset, or its error.
