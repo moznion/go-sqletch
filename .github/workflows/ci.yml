@@ -58,10 +58,10 @@ jobs:
       # PostgreSQL/MySQL, nullability verdicts and shape soundness on PostgreSQL,
       # plus the comparison of SQLETCH135's reading with the server's): their
       # liveness guards, historic counterexamples and committed seed
-      # inputs (fuzzing itself is nightly). Together they need more than
-      # go test's default timeout of 10 minutes.
+      # inputs (fuzzing itself is nightly). Together they take 13 to more
+      # than 20 minutes, depending on the runner.
       - name: Policy-weave leak, nullability and shape harnesses on the server dialects (-tags devdb)
-        run: go test -tags devdb -timeout 20m -run 'PolicyWeaveNoLeak|NullabilitySound|ShapesSound|UntypedOutputRef' -v ./internal/cli/
+        run: go test -tags devdb -timeout 40m -run 'PolicyWeaveNoLeak|NullabilitySound|ShapesSound|UntypedOutputRef' -v ./internal/cli/
       # The schema model of the policy rules for views and inheritance,
       # judged by PostgreSQL: rows, snapshot and refusals (testing.md §7.5).
       - name: Policy relation coverage against PostgreSQL (-tags devdb)
