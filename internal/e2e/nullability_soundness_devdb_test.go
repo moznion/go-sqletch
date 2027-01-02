@@ -2080,6 +2080,9 @@ type chooseNullCase struct {
 	name, src string
 	null      string // returns NULL, but in no rendering before the interactions
 	notNull   string // must be judged non-null
+	// coupled: the blocks share a parameter, so their cases are chosen
+	// together. No interaction exists, and a case rendering returns the NULL.
+	coupled bool
 }
 
 // chooseRollupCases are run with each engine's spelling of ROLLUP.
@@ -2091,12 +2094,12 @@ func chooseRollupCases(rollup string) []chooseNullCase {
 	roll := func(expr string) string { return fmt.Sprintf(rollup, expr) }
 	column := query("m.id", "", "m.id", roll("m.id"))
 	return []chooseNullCase{
-		{"column", column, "k", "c"},
-		{"column_with_one_parameter", strings.NewReplacer("@choose(v)", "@choose(g)", "@case(n)", "@case(plain)", "@case(item)", "@case(sets)").Replace(column), "k", "c"},
-		{"filtered_column", query("m.org_id", "WHERE m.org_id IS NOT NULL", "m.org_id", roll("m.org_id")), "k", "c"},
-		{"total_expression", query("coalesce(m.org_id, 0)", "", "m.org_id", roll("coalesce(m.org_id, 0)")), "k", "c"},
-		{"count_in_every_case", query("count(m.org_id)", "", "m.id", roll("m.id")), "", "k"},
-		{"no_grouping_sets", query("m.id", "", "m.id", "m.id, m.email"), "", "k"},
+		{"column", column, "k", "c", false},
+		{"column_with_one_parameter", strings.NewReplacer("@choose(v)", "@choose(g)", "@case(n)", "@case(plain)", "@case(item)", "@case(sets)").Replace(column), "k", "c", true},
+		{"filtered_column", query("m.org_id", "WHERE m.org_id IS NOT NULL", "m.org_id", roll("m.org_id")), "k", "c", false},
+		{"total_expression", query("coalesce(m.org_id, 0)", "", "m.org_id", roll("coalesce(m.org_id, 0)")), "k", "c", false},
+		{"count_in_every_case", query("count(m.org_id)", "", "m.id", roll("m.id")), "", "k", false},
+		{"no_grouping_sets", query("m.id", "", "m.id", "m.id, m.email"), "", "k", false},
 	}
 }
 
@@ -2121,8 +2124,11 @@ func runChooseNullCases(t *testing.T, p dialect.LexerProfile, fe dialect.Fronten
 				t.Fatal(err)
 			}
 			base := slices.IndexFunc(rs, func(r ast.Rendering) bool { return r.Kind == ast.RenderInteraction })
+			if tc.coupled != (base < 0) {
+				t.Fatalf("interaction renderings: %v, want %v; the case proves nothing", base >= 0, !tc.coupled)
+			}
 			if base < 0 {
-				t.Fatal("no interaction rendering; the case proves nothing")
+				base = len(rs)
 			}
 			single := map[string]bool{}
 			descs := make([]dialect.Desc, len(rs))
@@ -2156,7 +2162,7 @@ func runChooseNullCases(t *testing.T, p dialect.LexerProfile, fe dialect.Fronten
 							continue
 						}
 						sawNull[i] = true
-						if single[r.SQL] && descs[0].Columns[i].Name == tc.null {
+						if !tc.coupled && single[r.SQL] && descs[0].Columns[i].Name == tc.null {
 							t.Errorf("a rendering before the interactions returns NULL, too: %s", r.SQL)
 						}
 						for name, verdict := range verdicts {
@@ -2194,13 +2200,13 @@ func TestNullabilitySoundness_ChooseBlocksCombine(t *testing.T) {
 	listed := func(src string) string { return strings.ReplaceAll(src, "members AS m", "members AS m(k)") }
 	strictListed := listed(strings.NewReplacer("count(*)", "'x'", "max(m.id)", "max(m.email)", "m.id", "m.k").Replace(strict))
 	cases = append(cases,
-		chooseNullCase{"filter_beyond_a_column_list", listed(cases[2].src), "k", "c"},
-		chooseNullCase{"strict_aggregate_beyond_a_column_list", strictListed, "k", "c"},
-		chooseNullCase{"strict_aggregate_beyond_a_column_list_without_grouping_sets", strings.ReplaceAll(strictListed, "ROLLUP (m.k)", "m.k, m.email"), "", "k"},
-		chooseNullCase{"cube", with(cases[0].src, "CUBE (m.id)"), "k", "c"},
-		chooseNullCase{"grouping_sets", with(cases[0].src, "GROUPING SETS ((m.id), ())"), "k", "c"},
-		chooseNullCase{"strict_aggregate", strict, "k", "c"},
-		chooseNullCase{"strict_aggregate_empty_grouping_set", with(strict, "()"), "k", "c"})
+		chooseNullCase{"filter_beyond_a_column_list", listed(cases[2].src), "k", "c", false},
+		chooseNullCase{"strict_aggregate_beyond_a_column_list", strictListed, "k", "c", false},
+		chooseNullCase{"strict_aggregate_beyond_a_column_list_without_grouping_sets", strings.ReplaceAll(strictListed, "ROLLUP (m.k)", "m.k, m.email"), "", "k", false},
+		chooseNullCase{"cube", with(cases[0].src, "CUBE (m.id)"), "k", "c", false},
+		chooseNullCase{"grouping_sets", with(cases[0].src, "GROUPING SETS ((m.id), ())"), "k", "c", false},
+		chooseNullCase{"strict_aggregate", strict, "k", "c", false},
+		chooseNullCase{"strict_aggregate_empty_grouping_set", with(strict, "()"), "k", "c", false})
 	runChooseNullCases(t, postgres.Profile{}, postgres.Frontend{}, postgres.NewOracle(conn), cases, compile, func(t *testing.T, sql string) [][]bool {
 		rows, err := conn.Query(ctx, sql)
 		if err != nil {
