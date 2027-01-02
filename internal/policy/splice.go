@@ -409,6 +409,8 @@ func whereClause(profile dialect.LexerProfile, q *template.QueryTemplate) clause
 	// prevDot handles the keyword-column hazard (see exprScan) for the
 	// WHERE keyword itself (`t.where`) before the expression is entered.
 	prevDot := false
+	// A label (`SELECT o.id AS where`) does not open the clause either.
+	var label dialect.NameAfterAS
 	notFound := clauseScan{lexOK: true, start: -1, end: -1}
 	result := func() clauseScan {
 		if ex == nil {
@@ -420,6 +422,7 @@ func whereClause(profile dialect.LexerProfile, q *template.QueryTemplate) clause
 		s, isSkel := it.(*template.Skeleton)
 		if !isSkel {
 			prevDot = false
+			label.Reset()
 			if ex != nil && ex.construct(it) {
 				return ex.result()
 			}
@@ -453,6 +456,7 @@ func whereClause(profile dialect.LexerProfile, q *template.QueryTemplate) clause
 			}
 			dotted := prevDot
 			prevDot = tok.Kind == dialect.KindOther && tok.Text == "."
+			isLabel := label.Next(tok)
 			var up string
 			if tok.Kind == dialect.KindIdent {
 				up = dialect.ASCIIUpper(tok.Text)
@@ -461,7 +465,7 @@ func whereClause(profile dialect.LexerProfile, q *template.QueryTemplate) clause
 				return result()
 			}
 			if ex == nil {
-				if depth == 0 && tok.Kind == dialect.KindIdent && up == "WHERE" && !dotted {
+				if depth == 0 && tok.Kind == dialect.KindIdent && up == "WHERE" && !dotted && !isLabel {
 					ex = newExprScan(profile)
 				}
 				continue
