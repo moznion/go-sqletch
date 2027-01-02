@@ -119,7 +119,8 @@ stored data**: a change makes existing values unreadable.
 The guarantees of §1 hold for statements that sqletch generates, under the
 committed schema. They do not cover triggers and functions, other programs,
 a nondeterministic or case-insensitive collation on a text record column,
-or a view that computes from the encrypted column. Manual chapter 16 states
+a view that computes from the encrypted column,
+or a relation outside the snapshot that reaches the encrypted table. Manual chapter 16 states
 them for users.
 
 ## 7. Tests

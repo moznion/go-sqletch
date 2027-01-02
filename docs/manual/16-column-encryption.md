@@ -217,6 +217,9 @@ tables that share rows with an encrypted table. It refuses to write through
 them unless you declare their column too. An expression over a view's
 column is not followed: declare no view that computes from the encrypted
 column.
+A relation that the snapshot does not hold, such as a view in another MySQL
+database or a PostgreSQL foreign table, is not recognized: do not reach the
+encrypted table through one.
 
 On MySQL in a non-strict `sql_mode`, a `varbinary(n)` that is too short
 truncates the value with a warning, and the value is lost. Keep strict mode,
