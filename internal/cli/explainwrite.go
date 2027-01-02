@@ -32,10 +32,9 @@ import (
 //   - the write itself goes through an os.Root at the anchor, so a link
 //     swapped in after the check still cannot carry it outside.
 //
-// The anchor is the project directory when the cache (hence explain/)
-// lives inside it — so a linked `.sqletch` is caught too — and the
-// cache's parent directory for a deliberately absolute, out-of-project
-// cache.path (an operator choice, design 07 §1).
+// The anchor is openDerivedRoot's: the project directory, so a linked
+// `.sqletch` is caught too, or the cache's parent directory for an
+// absolute cache.path.
 type explainWriter struct {
 	cfg     config.Config
 	root    *os.Root
@@ -45,23 +44,11 @@ type explainWriter struct {
 }
 
 func openExplainWriter(cfg config.Config) (*explainWriter, error) {
-	explainAbs := filepath.Join(filepath.Dir(cfg.Abs(cfg.Cache.Path)), "explain")
-	anchor := filepath.Dir(explainAbs)
-	if !outsideProject(cfg, cfg.Cache.Path) {
-		anchor = cfg.Dir
-	}
-	rel, err := filepath.Rel(anchor, explainAbs)
+	root, base, err := openDerivedRoot(cfg, true)
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(anchor, 0o755); err != nil {
-		return nil, err
-	}
-	root, err := os.OpenRoot(anchor)
-	if err != nil {
-		return nil, err
-	}
-	return &explainWriter{cfg: cfg, root: root, base: filepath.ToSlash(rel), refused: map[string]bool{}}, nil
+	return &explainWriter{cfg: cfg, root: root, base: path.Join(filepath.ToSlash(base), "explain"), refused: map[string]bool{}}, nil
 }
 
 func (w *explainWriter) close() { _ = w.root.Close() }

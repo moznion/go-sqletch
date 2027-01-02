@@ -599,6 +599,21 @@ func ReadFileCapped(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return readCapped(f, path)
+}
+
+// ReadFileCappedIn is ReadFileCapped for a file below root, which no link
+// can lead out of.
+func ReadFileCappedIn(root *os.Root, name string) ([]byte, error) {
+	f, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	return readCapped(f, name)
+}
+
+// readCapped reads and closes f.
+func readCapped(f *os.File, path string) ([]byte, error) {
 	defer func() { _ = f.Close() }()
 	data, err := io.ReadAll(io.LimitReader(f, MaxFileBytes+1))
 	if err != nil {

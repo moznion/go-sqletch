@@ -3,9 +3,12 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -111,45 +114,19 @@ func Explain(ctx context.Context, configPath string, queryNames []string, opts E
 	if opts.Enumerate {
 		return explainEnumerate(cfg, queryNames, shapeCap(opts.MaxShapes, enumerateCap), out, errW)
 	}
-	root := cfg.Abs(filepath.Join(filepath.Dir(cfg.Cache.Path), "explain"))
 	want := map[string]bool{}
 	for _, n := range queryNames {
 		want[n] = true
 	}
-	// Explain data is namespaced by target (design 19 §5), so a name
-	// can legitimately exist in several packages: print every match,
-	// each under its target, rather than picking one arbitrarily.
-	var targets []string
-	byTarget := map[string][]explainData{}
-	err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() || filepath.Ext(p) != ".json" {
-			return nil
-		}
-		name := strings.TrimSuffix(filepath.Base(p), ".json")
-		if len(want) > 0 && !want[name] {
-			return nil
-		}
-		data, err := cache.ReadFileCapped(p)
-		if err != nil {
-			return err
-		}
-		var ed explainData
-		if err := json.Unmarshal(data, &ed); err != nil {
-			return err
-		}
-		target := filepath.ToSlash(filepath.Dir(p))
-		if rel, err := filepath.Rel(root, filepath.Dir(p)); err == nil {
-			target = filepath.ToSlash(rel)
-		}
-		if _, seen := byTarget[target]; !seen {
-			targets = append(targets, target)
-		}
-		byTarget[target] = append(byTarget[target], ed)
-		return nil
-	})
+	targets, byTarget, err := readExplainData(cfg, want)
+	if sl, ok := errors.AsType[*errDerivedSymlink](err); ok {
+		printBare(errW, []diagnostics.Diagnostic{diagnostics.Errorf(diagnostics.CodePathEscape,
+			diagnostics.Span{File: cfg.Path},
+			"explain data is not read through %s, a symlink: generate writes no links there, and a committed one could name any file on this machine",
+			filepath.ToSlash(sl.rel)).
+			WithHint("delete the symlink and run `sqletch generate`")}, false)
+		return ExitDiagnostics
+	}
 	if err != nil {
 		fmt.Fprintf(errW, "sqletch: no explain data (run `sqletch generate` first): %v\n", err)
 		return ExitEnvironment
@@ -170,6 +147,63 @@ func Explain(ctx context.Context, configPath string, queryNames []string, opts E
 		return ExitDiagnostics
 	}
 	return ExitOK
+}
+
+// readExplainData reads the explain data of the wanted queries (all of
+// them when want is empty), by target path. Explain data is namespaced by
+// target (design 19 §5), so a name can legitimately exist in several
+// packages: every match is returned, each under its target.
+//
+// The tree sits next to the committed cache, so a repository can carry a
+// link in it. A link on the way to the tree, or in place of a file that
+// would be read, is an *errDerivedSymlink; the reads go through
+// openDerivedRoot's anchor, so a link that takes their place later cannot
+// lead out of it.
+func readExplainData(cfg config.Config, want map[string]bool) ([]string, map[string][]explainData, error) {
+	root, base, err := openDerivedRoot(cfg, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = root.Close() }()
+	dir := filepath.Join(base, "explain")
+	if err := refuseSymlinks(root, dir); err != nil {
+		return nil, nil, err
+	}
+	dir = filepath.ToSlash(dir)
+	var targets []string
+	byTarget := map[string][]explainData{}
+	err = fs.WalkDir(root.FS(), dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || path.Ext(p) != ".json" {
+			return nil
+		}
+		if len(want) > 0 && !want[strings.TrimSuffix(path.Base(p), ".json")] {
+			return nil
+		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			return &errDerivedSymlink{rel: p}
+		}
+		data, err := cache.ReadFileCappedIn(root, filepath.FromSlash(p))
+		if err != nil {
+			return err
+		}
+		var ed explainData
+		if err := json.Unmarshal(data, &ed); err != nil {
+			return err
+		}
+		target := strings.TrimPrefix(strings.TrimPrefix(path.Dir(p), dir), "/")
+		if target == "" {
+			target = "."
+		}
+		if _, seen := byTarget[target]; !seen {
+			targets = append(targets, target)
+		}
+		byTarget[target] = append(byTarget[target], ed)
+		return nil
+	})
+	return targets, byTarget, err
 }
 
 func printExplain(w io.Writer, d explainData) {
