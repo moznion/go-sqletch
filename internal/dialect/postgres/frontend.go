@@ -21,10 +21,10 @@ var _ dialect.Frontend = Frontend{}
 
 // parse is the one call of the parser.
 func parse(sql string) (*pgquery.ParseResult, error) {
-	if err := dialect.CheckParseDepth(Profile{}, sql); err != nil {
+	if err := checkParseDepth(sql); err != nil {
 		return nil, err
 	}
-	return pgquery.Parse(sql) //nolint:forbidigo // behind CheckParseDepth
+	return pgquery.Parse(sql) //nolint:forbidigo // behind checkParseDepth
 }
 
 func (Frontend) Parse(sql string) (dialect.Tree, error) {

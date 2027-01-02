@@ -351,11 +351,19 @@ func warmCache(t *testing.T, cfg config.Config, relPath, entries string) {
 // The language server reads what the editor holds, so text that no parser
 // has the stack for must be a diagnostic like any other.
 func TestOfflineChecker_DeepSQL(t *testing.T) {
-	for _, dialectName := range []string{"postgres", "mysql", "sqlite"} {
+	for _, tc := range []struct {
+		dialect, message string
+		terms            int
+		start            int // of the span: only PostgreSQL's refusal has a place
+	}{
+		{"postgres", "nests too deeply", 20_000, 9_000},
+		{"mysql", "nesting depth exceeds maximum", 20_000, 0},
+		{"sqlite", "longer than 500000 bytes", 250_000, 0},
+	} {
 		const head = "-- name: Q :many\nSELECT id FROM t WHERE id = 1"
 		cfg := writeOfflineProject(t, map[string]string{
-			"sqletch.yaml":  strings.Replace(offlineYAML, "dialect: postgres", "dialect: "+dialectName, 1),
-			"queries/q.sql": head + strings.Repeat("+1", 20_000) + "\n",
+			"sqletch.yaml":  strings.Replace(offlineYAML, "dialect: postgres", "dialect: "+tc.dialect, 1),
+			"queries/q.sql": head + strings.Repeat("+1", tc.terms) + "\n",
 			"queries/p.sql": "-- name: P :many\nSELECT id FROM t;\n",
 		})
 		res, err := NewOfflineChecker(cfg).Check(nil)
@@ -364,8 +372,8 @@ func TestOfflineChecker_DeepSQL(t *testing.T) {
 		}
 		got := res.Diags[filepath.Join(cfg.Dir, "queries", "q.sql")]
 		if len(got) != 1 || got[0].Code != diagnostics.CodeRenderingParse ||
-			!strings.Contains(got[0].Message, "nests too deeply") || got[0].Span.Start < len(head) {
-			t.Errorf("%s: want one %s behind the text that is not too deep, got %.600v", dialectName, diagnostics.CodeRenderingParse, res.Diags)
+			!strings.Contains(got[0].Message, tc.message) || got[0].Span.Start < tc.start {
+			t.Errorf("%s: want one %s, got %.600v", tc.dialect, diagnostics.CodeRenderingParse, res.Diags)
 		}
 	}
 }

@@ -132,22 +132,22 @@ Deliberately narrow: P3 consumes exactly this; extending the facade is
 a compile-visible act, keeping the "nothing outside dialect/postgres
 imports pg_query" rule honest.
 
-Each driver calls its parser in one function, and only after
-`dialect.CheckParseDepth`. The parsers, and the code that walks their
-trees, recurse per nested node, and a stack overflow ends the process:
-neither libpg_query's C stack nor a Go stack can be recovered, so the
-language server would die with the text still in the editor. The check
-bounds the height of the tree from the tokens alone: an item of a
-comma-separated list is at most as high as its tokens plus the highest
-bracket in it. Set operations nest across items, and so does the comma of
-a list of tables (`FROM a, b`, `UPDATE IGNORE (a, b)`), which the SQLite and
-MySQL parsers read as a join; the lists of the clauses behind it (`SET`,
-`GROUP BY`, `ORDER BY`) are lists of siblings again. A run of
-operator characters counts its length, since it can be many operators
-(`+++1`). More than 10,000 is an ordinary parse error (`SQLETCH100`).
-libpg_query overflows an 8 MB stack from about 20,000 nested operators on,
-the walks over SQLite's tree from about 600,000 joins on. Lists of values
-of any length stay legal.
+Each driver calls its parser in one function. The parsers, and the code
+that walks their trees, recurse per nested node, and a stack overflow ends
+the process: neither libpg_query's C stack nor a Go stack can be recovered,
+so the language server would die with the text still in the editor. Each
+dialect therefore bounds the depth in front of that call, and SQL beyond the
+bound is an ordinary parse error (`SQLETCH100`):
+
+| Dialect | Bound | Why it holds |
+| --- | --- | --- |
+| PostgreSQL | 10,000 tokens that no comma separates, those of nested brackets included (`postgres.checkParseDepth`) | A node needs a token of its own, and every comma stands between siblings. A set operation nests across commas, so each one counts as well. libpg_query overflows an 8 MB stack from about 20,000 nested operators on. |
+| MySQL | The parser's own, about 10,000 levels | The TiDB parser refuses deeper brackets and trees with an error. |
+| SQLite | 500,000 bytes per statement text (`sqlite.maxSQLBytes`) | A level needs at least one byte. rqlite/sql limits brackets, but not chains (`a AND b AND …`, `FROM a, b, …`); the walks over its tree overflow from about 800,000 comma joins (1.6 MB) on. |
+
+On PostgreSQL a run of operator characters counts its length, since it can
+be many operators (`+++1`). Lists of values of any length stay legal on
+PostgreSQL and MySQL, and up to the byte limit on SQLite.
 
 pg_query gives start locations only. We do **not** compute node end
 offsets; every check that would need extents is instead formulated as

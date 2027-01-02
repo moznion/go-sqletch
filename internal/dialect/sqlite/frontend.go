@@ -3,6 +3,7 @@ package sqlite
 import (
 	"cmp"
 	"errors"
+	"fmt"
 	"strings"
 
 	rsql "github.com/rqlite/sql"
@@ -19,9 +20,17 @@ type Frontend struct{}
 
 var _ dialect.Frontend = Frontend{}
 
+// maxSQLBytes is the length of the longest SQL that reaches rqlite/sql. It
+// limits brackets but not chains (`a AND b AND …`, `FROM a, b, …`), and the
+// walks over its tree recurse per link: 800,000 comma joins (1.6 MB)
+// overflow the Go stack, which ends the process. A level of the tree needs
+// at least one byte, so the length bounds the depth whatever the SQL says.
+const maxSQLBytes = 500_000
+
 func (Frontend) Parse(sqlText string) (dialect.Tree, error) {
-	if err := dialect.CheckParseDepth(Profile{}, sqlText); err != nil {
-		return nil, err
+	if len(sqlText) > maxSQLBytes {
+		return nil, &dialect.ParseError{Msg: fmt.Sprintf(
+			"the statement is longer than %d bytes: the code that reads a SQLite statement runs out of stack on very long ones", maxSQLBytes)}
 	}
 	// This facade does not model RIGHT/FULL JOIN: joinType would report
 	// INNER and the analyzer would miss the null-extension of the left
@@ -41,7 +50,7 @@ func (Frontend) Parse(sqlText string) (dialect.Tree, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := rsql.NewParser(strings.NewReader(parseText)) //nolint:forbidigo // behind CheckParseDepth
+	p := rsql.NewParser(strings.NewReader(parseText)) //nolint:forbidigo // behind maxSQLBytes
 	stmts, err := p.ParseStatements()
 	if err != nil {
 		return nil, toParseError(err, r2b)
