@@ -252,7 +252,13 @@ snapshot and the descriptions carry names beyond ASCII unchanged. The
 check itself reads in `utf8mb4` too, because `character_set_results` in
 `utf16` would hide the values it compares. On PostgreSQL the
 check uses no prepared statement of the session, which a `DISCARD ALL` or
-`DEALLOCATE ALL` in a schema file removes. `search_path` is not
+`DEALLOCATE ALL` in a schema file removes. The check leaves
+`client_encoding` as the schema files left it: a session that stays in
+the encoding of a database that is not UTF-8 creates and finds a name
+beyond ASCII with the same bytes, and a `SET` after the files would
+separate the two. A schema file is sent as one query string, which the
+server converts before it runs the first statement, so a `SET` takes
+effect from the next file on. `search_path` is not
 checked, because it resolves names and does not change the parse, and a
 `pg_dump` file sets it; `backslash_quote` is not, because it only turns a
 statement into an error. `TestSchemaFileSession_*` (e2e, devdb) execute a
