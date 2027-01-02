@@ -22,7 +22,8 @@ SQL is written only with the constructs below.
 - Ask the user before you do any of these. Each one removes a protection:
   - pass `--allow-destructive` (it states that the database at
     `database.dsn` is a disposable dev database: sqletch **drops its
-    schema** and records its tables in the cache) or `--allow-server-drift`
+    schema**, records its tables in the cache, and runs the schema files
+    with all rights of the DSN's account) or `--allow-server-drift`
   - add `-- @policy-optout` (the query then reads across tenants, or whatever
     the policy scopes)
   - add `-- @nullable col: false` (an unchecked claim; a NULL then fails at
@@ -75,6 +76,8 @@ default mode. `q.CheckSQLMode(ctx)` (MySQL packages only) returns an error
 wrapping `runtime.ErrMySQLSQLMode` when the session it runs on has one. It
 tests one connection: set `sql_mode` in the DSN and call it once at startup.
 Do not name a query `CheckSQLMode` (SQLETCH307).
+
+On MySQL, do not write `/*! ... */` or `/*T! ... */` in a template (SQLETCH001).
 
 Annotations go directly after the `-- name:` line. Parameters that only
 select a shape (`@when`, `@choose`, `@order-by`, `@filter-tree`) take none.
@@ -155,11 +158,16 @@ LIMIT :limit;
 
 - Each fragment is exactly one conjunct, join, or list item, and a conjunct
   starts with its own `AND`. Two conjuncts need two blocks.
+- Put white space behind `@endif` and `@end`. On MySQL and SQLite `@endifAND`
+  is one variable name, not the end of the fragment.
 - A fragment ends at `@endif`/`@end`. Continue there with `AND`, a comma, the
   next join or the next clause. Text that extends the fragment, such as
   `@endif IS NOT TRUE` or `@endif + 10`, is SQLETCH008.
 - If every conjunct is optional, write `WHERE TRUE`.
 - Blocks do not nest. Use `@if-present(a, b)` to require both.
+- An optional join starts with its whole join keyword inside the block
+  (`@if-present(x) LEFT JOIN …`, never `LEFT @if-present(x) JOIN …`); the
+  alias of the table before it stays before the block.
 - An optional join is `INNER` or `LEFT` and only filters. Its columns may be
   used only in blocks with the same guard, never in the projection.
 - The guard parameter must be bound inside its own block and nowhere outside.
@@ -354,6 +362,11 @@ filtered, err := q.FilterUsers(ctx,
     `NATURAL` join merges: give each table its own alias and qualify columns
   - a plain column beside an aggregate without `GROUP BY` (MySQL, SQLite):
     add the `GROUP BY`
+  - `max(x)` and other aggregates over a table whose name exists in two
+    schemas, unless `x` is `NOT NULL` in both (PostgreSQL): write
+    `public.users`
+  - `sum(x)` or `avg(x)` (SQLite): NULL when a group holds both `+Inf` and
+    `-Inf`. Use `coalesce(sum(x), 0)`
   - a column renamed inside a derived table or CTE (MySQL), or by an alias
     list such as `members AS m(k, org)` (PostgreSQL): rename it in the
     outermost select list instead
@@ -371,12 +384,17 @@ filtered, err := q.FilterUsers(ctx,
   own type, such as `gen.TenantID(id)`. The compiler adds the predicate, so do
   not add it to the template. A policy for `select` also scopes a table that
   an `UPDATE` or `DELETE` only reads (`DELETE … USING orders`).
+  An `UPDATE` or `DELETE` inside `WITH` that reads the table is `SQLETCH125`
+  under a policy for its own kind, too: make it a statement of its own.
 - A view over a table that a policy scopes cannot be read (`SQLETCH134`): the
   predicate cannot be added inside the view. Read the table itself. Adding the
   view to the policy's `tables:` or opting out changes what is scoped, so ask
   first. On PostgreSQL the same holds for a child table or partition of a
   scoped table, for its parent, and for a table that has a child in common
-  with it: read the table the policy names.
+  with it: read the table the policy names. On SQLite it holds for an FTS5
+  table with `content='<scoped table>'`: join the scoped table by rowid
+  (`FROM docs AS d JOIN notes AS n ON n.id = d.rowid WHERE d.body MATCH :q`),
+  in a `SELECT` without an outer join, CTE or `IN (SELECT …)`.
 - `q.WithTx(tx)` runs queries in a transaction.
 - Every query method has an `Explain<Query>` sibling that returns the plan.
   With `runtime.ExplainOptions{Analyze: true}` the statement really runs and
@@ -394,8 +412,9 @@ filtered, err := q.FilterUsers(ctx,
 
 | Code | Fix |
 |---|---|
+| SQLETCH001 | Fix the construct's syntax. If the message says "directly follows", put a space before the `:param`; if it says "directly in front of", put one after it; if it says "joins", put white space before the construct and after its end marker. |
 | SQLETCH006, SQLETCH007 | The construct is in a position that does not allow it. Move it to the top level of the statement. |
-| SQLETCH008 | Start the optional conjunct with `AND`, or the optional list item with a comma. If the message says "is followed by": after `@endif`/`@end` continue with `AND`, a comma, the next join or the next clause; move any other text into the item it belongs to. |
+| SQLETCH008 | Start the optional conjunct with `AND`, or the optional list item with a comma. If the message says "is followed by": after `@endif`/`@end` continue with `AND`, a comma, the next join or the next clause; move any other text into the item it belongs to. If it says "start at its join keyword" or "start with its join keyword": begin the block with `JOIN`/`LEFT JOIN` and move the rest before it. |
 | SQLETCH011 | Replace `$1` or `?` with `:name`. |
 | SQLETCH012 | Replace nested blocks with `@if-present(a, b)`. |
 | SQLETCH025 | Write every `@when` literal for the parameter in one kind (string, integer or boolean), or compare a separate parameter. |
@@ -404,25 +423,27 @@ filtered, err := q.FilterUsers(ctx,
 | SQLETCH111 | The guard parameter is not bound in its block. Bind it, or use `@when`. |
 | SQLETCH113 | Add `WHERE TRUE` (`sqletch fmt` does it). |
 | SQLETCH114 | Qualify the column with its table alias. |
-| SQLETCH115, SQLETCH117 | The column belongs to an optional join. Guard the reference identically, or make the join unconditional. SQLETCH115 also covers the relation itself: its row (`ou IS NOT NULL`, `count(ou)`, `to_jsonb(ou)`, `ou.*` in an expression) and `FOR UPDATE OF ou`. A bare `ou` inside a subquery, or beside an unconditional CTE, table function or `SELECT *` derived table, is not detected: run `check --exhaustive`. |
+| SQLETCH115, SQLETCH117 | The column belongs to an optional join. Guard the reference identically, or make the join unconditional. Replace `SELECT *` and PostgreSQL `RETURNING *` by the columns of the other tables. SQLETCH115 also covers the relation itself: its row (`ou IS NOT NULL`, `count(ou)`, `to_jsonb(ou)`, `ou.*` in an expression), `FOR UPDATE OF ou`, a MySQL `DELETE ou, u FROM …`, and a later `USING (k)`/`NATURAL` join that takes its column from it: write that join with `ON` (on SQLite also when the optional table only stands in front of the one that has the column). An unqualified name in a subquery counts too when only the optional join has it: qualify every column in a subquery, and on SQLite do not reuse the alias of an optional join there. An unqualified name beside a table function or a `SELECT *` CTE or derived table is not detected: run `check --exhaustive`. If a required table that has the column exists under the same name in another PostgreSQL schema without it, state the schema (`public.docs`). |
 | SQLETCH118 | Keep one unconditional `SET` or `INSERT` item. |
 | SQLETCH119 | Guard the `INSERT` column and value identically, in the same order, at the end. |
-| SQLETCH124, SQLETCH125 | A policy cannot scope this query. Usual causes: the scoped table is in a subquery or CTE, behind an optional join, on the nullable side of an outer join next to a `CROSS JOIN`, `NATURAL` or `USING` join (give every join its own `ON`), or has a column alias list (`orders AS o(x, y)`; rename in the select list). Another cause: the query uses the policy parameter's name for an `@in` list, a guard, a `@when` value or a control parameter (rename the query's own parameter). Restructure the query (`12-policies.md`); do not opt out without asking. |
-| SQLETCH134 | The query reads a view over a table that a policy scopes. Read the table directly. If the message says the snapshot does not know what the view reads, or does not record which tables inherit from which, run `sqletch generate` against the dev database. For a child table or partition (PostgreSQL), read the table the policy names. Do not add the view or table to the policy or opt out without asking. |
+| SQLETCH124, SQLETCH125 | A policy cannot scope this query. Usual causes: the scoped table is in a subquery or CTE, behind an optional join, on the nullable side of an outer join next to a `CROSS JOIN`, `NATURAL` or `USING` join (give every join its own `ON`), or has a column alias list (`orders AS o(x, y)`; rename in the select list), or is a SQLite virtual table read in function form (`FROM docs(:q)`; write `FROM docs WHERE docs MATCH :q`), or text that is not a clause of its own follows a `@choose`/`@order-by` that can emit nothing. Another cause: the query uses the policy parameter's name for an `@in` list, a guard, a `@when` value or a control parameter (rename the query's own parameter). On SQLite also a plain `INSERT` or `UPDATE` of a table with a constraint `ON CONFLICT REPLACE` (write `INSERT OR ABORT`, `UPDATE OR ABORT`). Restructure the query (`12-policies.md`); do not opt out without asking. |
+| SQLETCH134 | The query reads a view over a table that a policy scopes. Read the table directly. If the message says the snapshot does not know what the view reads, or was taken by an older sqletch, run `sqletch generate` against the dev database. Where the hint says so, delete `.sqletch/cache/catalog.json` first (MySQL: the account also needs `SHOW VIEW` on the view and a right on the tables behind it). For a child table or partition (PostgreSQL) or a MERGE table (MySQL), read the table the policy names. If the message says that a MERGE table maps its columns by position, its column list (order, names, types, collations) differs from a member's, or the account may not see all of it: read the members, and report the difference or the missing right. If the message says the snapshot does not hold the relation (another MySQL database, a foreign table), sqletch cannot see what it reads: read a table of the schema instead, or ask. Do not add the view or table to the policy or opt out without asking. |
 | SQLETCH135 | A sort key or an `ORDER BY`/`GROUP BY` case reads a result column that is a bare parameter. Cast it in the select list: `:param::text AS name`, and give an occurrence that needs another type its own cast (`LIMIT :param::bigint`). If the item is `"?column?"`, write `:param::text AS "?column?"`. |
 | SQLETCH136 | A policy's `tables:` in `sqletch.yaml` names a table or view that the schema does not have and no query reads or writes (a foreign table or a table of another database counts once a query names it). Correct the name (the hint lists similar ones). Do not remove the entry or the policy without asking: the name is probably a misspelling of a table that must be scoped. |
 | SQLETCH201 | PostgreSQL cannot infer the type. Add a cast: `:param::text`. |
 | SQLETCH202 | The database rejected the SQL. Check names and types against the schema files. If the message names two cases, those cases of different `@choose`/`@order-by` blocks do not fit together. |
 | SQLETCH203 | The cache came from another server version. Ask whether to regenerate the whole cache or to match the version. |
-| SQLETCH204 | sqletch refused to use the database at `database.dsn` (it drops the schema there and records the database's tables in the cache). Ask the user; an empty `dsn` uses a disposable database. |
+| SQLETCH204 | sqletch refused to use the database at `database.dsn` (it drops the schema there and records the database's tables in the cache). Ask the user; an empty `dsn` uses a disposable database. As a warning: the DSN's account has rights beyond that database and the schema files run with them; tell the user. |
 | SQLETCH205 | `check --exhaustive` found a committed cache file that differs from the database. Delete the file or files the hint names and run `sqletch generate`; never edit cache JSON by hand. |
 | SQLETCH206 | The MySQL dev database session has a `sql_mode` that changes how statements are parsed (the message names the modes). Remove a `SET sql_mode` from the schema files; when the server's global `sql_mode` has them, ask the user to remove them there. An empty `dsn` uses a disposable database. |
+| SQLETCH208 | A schema file left the dev database session in a state where statements are read differently (`standard_conforming_strings`, `transform_null_equals`, `client_encoding` on PostgreSQL; `character_set_client` on MySQL), or on another MySQL database. The message names the setting. Remove the `SET` or `USE` from the schema files; dump MySQL schemas without `--databases`. When no schema file has it, it is a default of the database, account or server: ask the user to remove it there. |
 | SQLETCH207 | The committed `catalog.json` comes from an older sqletch release (older nullability rules). Run `sqletch generate` (it needs the dev database once), then `sqletch check` again, and commit the cache and the generated files. |
 | SQLETCH210 | The result columns differ between shapes. Give every `@choose` projection case the same names and types, and cast a projected parameter (`:param::text`). |
 | SQLETCH211 | A parameter has different types in different shapes: write the same cast at every occurrence. Or a `@when` literal does not agree with the type of a parameter that also binds in SQL: write a literal of that type (string for text, integer for numbers, `true`/`false` for booleans; MySQL `BOOLEAN` is an integer), or compare a separate control parameter. |
 | SQLETCH213, SQLETCH216 | The annotation contradicts the database. Correct or remove it. |
 | SQLETCH311 | Add the missing `-- @param` or `-- @column`, or cast to a supported type. |
-| SQLETCH323 | A generated file is out of date, missing or left over. Run `sqletch generate`, then `sqletch check` again. Never edit a `*.gen.go` file. |
+| SQLETCH322 | A SQLite schema file names a database file (`ATTACH`, `VACUUM`) or creates something in the temp schema (`CREATE TEMP …`, `CREATE … temp.x`). Create the relation in the main database, or remove the statement. |
+| SQLETCH323 | A generated file is out of date, missing or left over. Run `sqletch generate`, then `sqletch check` again. Never edit a `*.gen.go` file. When the message says that no target writes into the directory any more (a target was removed or moved), `generate` does not remove the files: switch the callers to the current package and delete the reported generated files. |
 
 `SQLETCHLnnn` codes are performance warnings. Prefer the rewrite in `help:`; if
 the finding is intended, add `-- @nolint SQLETCHL003 (reason)` after the header.

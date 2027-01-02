@@ -1306,7 +1306,8 @@ Rules, settled deliberately (D1–D6 in the design record):
   without writing it (`FROM`, `USING`, a MySQL join, a subquery) decides
   which rows are written, so it is governed when `applies_to` covers the
   statement's kind or `select`; the statement's target is governed by the
-  statement's kind alone. Where a MySQL multi-table statement writes
+  statement's kind alone. A PostgreSQL data-modifying CTE is such a
+  statement with its own kind, whatever the outer one is. Where a MySQL multi-table statement writes
   several tables, or an unqualified `SET` column leaves the target open,
   each of its tables counts as read. The rules below apply to governed
   occurrences.
@@ -1417,7 +1418,10 @@ writes such a view, directly or through other views, is rejected
 (`SQLETCH134`) unless the policy designates the view as well, in which
 case the view is scoped like a table, or the query opts out. What a
 view reads comes from the schema snapshot; a view whose reads the
-snapshot does not state is rejected whatever it reads. The same
+snapshot does not state is rejected whatever it reads, and so is a
+relation the snapshot does not hold (a view of another database, a
+temporary view, a foreign table), unless it is one of the engine's own.
+The same
 rejection applies on PostgreSQL to every table that shares rows with a
 designated table through inheritance or partitioning: a child or
 partition of it, a parent of it, and a table that has a child in common

@@ -41,6 +41,46 @@ type Policy struct {
 	RequireAnnotation bool
 }
 
+// bind returns the predicate with the relation name in place of every
+// Placeholder, and whether it has one. In a string literal `{}` is text of
+// the predicate's own (PostgreSQL writes an empty array or jsonb object as
+// '{}'): substituting there would change what the predicate compares. A
+// double-quoted string of MySQL is such a literal. A comment is not: `{}`
+// there counts, so it keeps the conjunct in the ON clause of an outer join.
+func (p *Policy) bind(profile dialect.LexerProfile, name string) (string, bool) {
+	src := []byte(p.Predicate)
+	var b strings.Builder
+	found := false
+	from := 0 // start of the text not yet written
+	write := func(to int) {
+		seg := p.Predicate[from:to]
+		found = found || strings.Contains(seg, Placeholder)
+		b.WriteString(strings.ReplaceAll(seg, Placeholder, name))
+		from = to
+	}
+	for pos := 0; pos < len(src); {
+		tok, err := profile.NextToken(src, pos)
+		if err != nil || tok.Kind == dialect.KindEOF {
+			break // Validate refuses a predicate that does not lex
+		}
+		if tok.Kind == dialect.KindString {
+			write(tok.Start)
+			b.WriteString(p.Predicate[tok.Start:tok.End])
+			from = tok.End
+		}
+		pos = tok.End
+	}
+	write(len(src))
+	return b.String(), found
+}
+
+// hasPlaceholder reports whether the predicate has a Placeholder outside
+// its string literals.
+func (p *Policy) hasPlaceholder(profile dialect.LexerProfile) bool {
+	_, ok := p.bind(profile, "")
+	return ok
+}
+
 // appliesTo reports whether the policy covers the statement kind.
 func (p *Policy) appliesTo(k dialect.StmtKind) bool {
 	if len(p.Kinds) == 0 {
@@ -127,11 +167,11 @@ const foldChangeHint = "use a lower-case unquoted alias for the designated table
 // inside the group where the name is visible: one rule for both passes,
 // failing closed.
 func joinAliasWhy(table, name string) string {
-	return fmt.Sprintf("table %q sits inside a parenthesized join group with its own alias (`(… JOIN …) AS alias`), which hides the name %q bound to the predicate placeholder; outside the group the conjunct's reference resolves to a same-named relation of an enclosing query (a correlated subquery or LATERAL subquery) — leaving this table unscoped — or fails", table, name)
+	return fmt.Sprintf("table %q sits inside a parenthesized join group with its own alias (`(… JOIN …) AS alias`, on SQLite also `(table) AS alias`), which hides the name %q bound to the predicate placeholder; outside the group the conjunct's reference resolves to another relation of that name (one in the same FROM clause, or one of an enclosing query when this is a correlated subquery or LATERAL subquery) — leaving this table unscoped — or fails", table, name)
 }
 
 // joinAliasHint is the compliant rewrite for joinAliasWhy.
-const joinAliasHint = "drop the join group's alias and qualify columns with the inner relations' own aliases"
+const joinAliasHint = "drop the join group's alias and qualify columns with the inner relations' own aliases (SQLite: `FROM orders AS o` in place of `FROM (orders) AS o`)"
 
 // columnAliasWhy states why no conjunct can be proved to scope a
 // designated occurrence whose columns a column alias list renames
@@ -227,7 +267,14 @@ func validatePredicate(profile dialect.LexerProfile, fe dialect.Frontend, p *Pol
 
 	// Bind the placeholder to a probe name so the predicate lexes and
 	// parses as it will after substitution.
-	bound := strings.ReplaceAll(p.Predicate, Placeholder, "sqletch_probe_t")
+	bound, _ := p.bind(profile, "sqletch_probe_t")
+
+	// An engine placeholder is numbered together with the query's own
+	// binds and would take one of their values.
+	if text := positionalParam(profile, bound); text != "" {
+		bad("%s: positional parameter %q is not allowed in the predicate; declare the policy's `param` and write it as :name", id, text)
+		return diags
+	}
 
 	// Every :param in the predicate must be the declared parameter —
 	// the config declares exactly one — and a declared parameter must
@@ -266,23 +313,69 @@ func validatePredicate(profile dialect.LexerProfile, fe dialect.Frontend, p *Pol
 	// so that read would ship completely unscoped. Parse the wrapped
 	// predicate and reject if it introduces ANY relation (audit-12 M9). A
 	// FROM-less scalar subquery introduces no relation and stays valid.
-	if tree, perr := fe.Parse("SELECT 1 WHERE (" + rewritten + "\n)"); perr == nil {
-		if names := relationNames(tree); len(names) > 0 {
-			bad("%s: predicate may reference only the designated relation (via {}) and its own parameters, but it reads relation %q", id, names[0])
+	tree, err := parsePredicate(fe, rewritten)
+	if err != nil {
+		bad("%s: cannot tell which relations the predicate reads: %s", id, probeMsg(err))
+		return diags
+	}
+	if names := relationNames(profile, tree); len(names) > 0 {
+		bad("%s: predicate may reference only the designated relation (via {}) and its own parameters, but it reads relation %q", id, names[0])
+	}
+	return diags
+}
+
+// parsePredicate parses a predicate whose placeholder and parameters are
+// already rewritten, in a FROM-less SELECT.
+func parsePredicate(fe dialect.Frontend, rewritten string) (dialect.Tree, error) {
+	return fe.Parse("SELECT 1 WHERE (" + rewritten + "\n)")
+}
+
+// ShadowedTableFunctions reports the policies whose predicate calls a
+// table-valued function of the engine (dialect.TableFunctions) by a name
+// that a relation of the snapshot carries: the engine then reads that
+// relation, which Validate, without a catalog, took for the function. Like
+// UnknownDesignations it judges the policy set once per run, and a nil rel
+// reports nothing.
+func ShadowedTableFunctions(profile dialect.LexerProfile, fe dialect.Frontend, pols []Policy, rel *CatalogRelations, configPath string) []diagnostics.Diagnostic {
+	if rel == nil {
+		return nil
+	}
+	may, _ := dialect.RelationFolds(profile)
+	var diags []diagnostics.Diagnostic
+	for i := range pols {
+		p := &pols[i]
+		tree, err := parsePredicate(fe, rewriteParams(profile, strings.ReplaceAll(p.Predicate, Placeholder, "sqletch_probe_t")))
+		if err != nil {
+			continue // Validate reported it
+		}
+		for _, tr := range tree.DeepTables() {
+			if !tr.Call {
+				continue
+			}
+			rel.read()
+			if len(rel.named[may(tr.Name)]) > 0 {
+				diags = append(diags, diagnostics.Errorf(diagnostics.CodePolicyInvalid, diagnostics.Span{File: configPath},
+					"%s: predicate calls the table-valued function %q, but the schema has a relation of that name, and the engine reads the relation: a predicate may reference only the designated relation (via {}) and its own parameters", p.Name, tr.Name).
+					WithHint("rename the relation %q, or write the predicate without the function", tr.Name))
+				break
+			}
 		}
 	}
 	return diags
 }
 
 // relationNames returns the sorted, de-duplicated base-table names the
-// tree references anywhere (subqueries included). The predicate is
+// tree references anywhere (subqueries included). A name in function form
+// (dialect.TableRef.Call) is left out when it is one of the engine's own
+// table-valued functions (`IN (SELECT value FROM json_each(:ids))`); any
+// other can be a virtual table's. The predicate is
 // wrapped in a FROM-less SELECT, so any name here comes from a subquery
 // the predicate introduced.
-func relationNames(tree dialect.Tree) []string {
+func relationNames(profile dialect.LexerProfile, tree dialect.Tree) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, tr := range tree.DeepTables() {
-		if tr.Name == "" || seen[tr.Name] {
+		if tr.Name == "" || seen[tr.Name] || tr.Call && tr.Schema == "" && dialect.IsTableFunction(profile, tr.Name) {
 			continue
 		}
 		seen[tr.Name] = true
@@ -343,6 +436,22 @@ func paramRefs(profile dialect.LexerProfile, body string) []string {
 				seen[name] = true
 				out = append(out, name)
 			}
+		}
+		pos = tok.End
+	}
+}
+
+// positionalParam returns the first engine placeholder of the text ($1,
+// ?, and SQLite's ?1, $x, @x, :1), or "".
+func positionalParam(profile dialect.LexerProfile, body string) string {
+	src := []byte(body)
+	for pos := 0; ; {
+		tok, err := profile.NextToken(src, pos)
+		if err != nil || tok.Kind == dialect.KindEOF {
+			return ""
+		}
+		if tok.Kind == dialect.KindPositionalParam {
+			return tok.Text
 		}
 		pos = tok.End
 	}

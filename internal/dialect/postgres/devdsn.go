@@ -61,7 +61,9 @@ const remoteRequireAuth = "scram-sha-256"
 // DSN policy. The CLI maps it to SQLETCH321 against sqletch.yaml.
 type DSNPolicyError struct {
 	// Key is the refused connection-string key, when the refusal is
-	// about a key.
+	// about a key. It is empty when the key is no known one
+	// (knownDSNKeys): in `password=two words=x` the key `words` is a part
+	// of the password.
 	Key string
 	// MultiHost is set when the DSN names more than one host/port.
 	MultiHost bool
@@ -71,8 +73,12 @@ func (e *DSNPolicyError) Error() string {
 	if e.MultiHost {
 		return "database.dsn names more than one host: sqletch connects to exactly one development database, and pgx would offer the same credentials to every host in the list"
 	}
-	return fmt.Sprintf("database.dsn sets %q, which sqletch does not accept: the DSN comes from the committed sqletch.yaml, and keys beyond %s can make the driver read local files (password, service and TLS key files), redirect the connection, or relax authentication on the repository's say-so",
-		e.Key, strings.Join(devDSNAllowedKeys, ", "))
+	key := fmt.Sprintf("%q", e.Key)
+	if e.Key == "" {
+		key = "an unknown key (not shown: it can be a part of a password that needs quotes)"
+	}
+	return fmt.Sprintf("database.dsn sets %s, which sqletch does not accept: the DSN comes from the committed sqletch.yaml, and keys beyond %s can make the driver read local files (password, service and TLS key files), redirect the connection, or relax authentication on the repository's say-so",
+		key, strings.Join(devDSNAllowedKeys, ", "))
 }
 
 // Hint spells the compliant rewrite.
@@ -80,14 +86,81 @@ func (e *DSNPolicyError) Hint() string {
 	if e.MultiHost {
 		return "name a single host in database.dsn (e.g. `postgres://user@localhost:5432/dev`), or leave it empty to use a disposable container"
 	}
+	if e.Key == "" {
+		return "quote a value that holds a blank or a quote character (`password='two words'`, with \\' and \\\\ for ' and \\), and keep database.dsn to " + strings.Join(devDSNAllowedKeys, ", ")
+	}
 	return "keep database.dsn to " + strings.Join(devDSNAllowedKeys, ", ") +
 		"; settings like a service or password file belong in your own shell environment (PGSERVICE, PGPASSFILE), which applies to a loopback host"
+}
+
+// knownDSNKeys are the keys a refusal names: libpq's connection
+// parameters, pgx's spellings of them, and the server settings that a
+// DSN commonly carries. Any other key is reported without its text.
+var knownDSNKeys = map[string]bool{
+	"host": true, "hostaddr": true, "port": true, "dbname": true, "database": true, "user": true, "password": true,
+	"passfile": true, "require_auth": true, "channel_binding": true, "connect_timeout": true, "client_encoding": true,
+	"options": true, "application_name": true, "fallback_application_name": true, "keepalives": true,
+	"keepalives_idle": true, "keepalives_interval": true, "keepalives_count": true, "tcp_user_timeout": true,
+	"replication": true, "gssencmode": true, "ssl": true, "sslmode": true, "requiressl": true, "sslnegotiation": true,
+	"sslcompression": true, "sslcert": true, "sslkey": true, "sslkeylogfile": true, "sslpassword": true,
+	"sslcertmode": true, "sslrootcert": true, "sslcrl": true, "sslcrldir": true, "sslsni": true, "requirepeer": true,
+	"ssl_min_protocol_version": true, "ssl_max_protocol_version": true, "min_protocol_version": true,
+	"max_protocol_version": true, "krbsrvname": true, "gsslib": true, "gssdelegation": true, "scram_client_key": true,
+	"scram_server_key": true, "service": true, "servicefile": true, "target_session_attrs": true,
+	"load_balance_hosts": true, "oauth_issuer": true, "oauth_client_id": true, "oauth_client_secret": true,
+	"oauth_scope": true,
+
+	"search_path": true, "statement_timeout": true, "lock_timeout": true,
+	"idle_in_transaction_session_timeout": true, "timezone": true, "TimeZone": true, "datestyle": true,
+	"DateStyle": true, "role": true,
+}
+
+// DSNParseError reports a database.dsn that pgx cannot read. pgx's own
+// error quotes the DSN and masks only the passwords it recognizes, so
+// nothing of it is kept but the setting at fault.
+type DSNParseError struct {
+	Setting string // "" when the DSN as a whole does not parse
+}
+
+func (e *DSNParseError) Error() string {
+	const why = " (its text is not repeated here, because it can hold a password)"
+	if e.Setting != "" {
+		return "database.dsn, or a PG* environment variable or default file for what it omits, has an invalid " + e.Setting + why
+	}
+	return "database.dsn is not a PostgreSQL connection string that sqletch can read" + why +
+		": use postgres://user:password@host:port/dbname with special characters percent-encoded, or key=value pairs with values that hold blanks in single quotes"
+}
+
+// dsnParseError maps pgx's error by the fixed text that follows the
+// quoted DSN. A rewording upstream loses the setting, nothing else.
+func dsnParseError(err error) *DSNParseError {
+	msg := err.Error()
+	for _, r := range []struct{ text, setting string }{
+		{"`: invalid port", "port"},
+		{"`: failed to configure TLS (sslmode is invalid)", "sslmode"},
+		{"`: failed to configure TLS (", "TLS setting (sslmode, or a client certificate, key or CA file)"},
+		{"`: invalid connect_timeout (", "connect_timeout"},
+		// Settings that only the environment can state here.
+		{"`: failed to read service (", "service (PGSERVICE, PGSERVICEFILE)"},
+		{"`: invalid sslcertmode (", "sslcertmode"},
+		{"`: unknown target_session_attrs value", "target_session_attrs"},
+		{"`: invalid min_protocol_version", "min_protocol_version"},
+		{"`: invalid max_protocol_version", "max_protocol_version"},
+		{"`: min_protocol_version cannot be", "min_protocol_version"},
+		{"`: unknown channel_binding value", "channel_binding"},
+		{"`: invalid require_auth", "require_auth"},
+	} {
+		if strings.Contains(msg, r.text) {
+			return &DSNParseError{Setting: r.setting}
+		}
+	}
+	return &DSNParseError{}
 }
 
 // notAllowedKey matches pgconn's ConnStringAllowedKeys refusal; the key
 // is %q-quoted. Pinned by TestDevConnConfig_ForbiddenKeysRejected so a
 // pgx upgrade that rewords it is noticed (and still fails closed: the
-// error then surfaces as an ordinary connect failure).
+// error then surfaces as a DSN that does not parse).
 var notAllowedKey = regexp.MustCompile(`connection string key ("(?:[^"\\]|\\.)*") is not in ConnStringAllowedKeys`)
 
 // refusedKey extracts the key named by a ConnStringAllowedKeys refusal.
@@ -111,16 +184,20 @@ func refusedKey(err error) (string, bool) {
 // above. ambientDropped reports that an environment/passfile/service
 // password was discarded because the host is not loopback (callers use
 // it to explain an authentication failure). A refusal is a
-// *DSNPolicyError; any other error is the DSN failing to parse.
+// *DSNPolicyError, a DSN that does not parse a *DSNParseError; neither
+// repeats the DSN.
 func DevConnConfig(dsn string) (cfg *pgx.ConnConfig, ambientDropped bool, err error) {
 	cfg, err = pgx.ParseConfigWithOptions(dsn, pgx.ParseConfigOptions{
 		ParseConfigOptions: pgconn.ParseConfigOptions{ConnStringAllowedKeys: devDSNAllowedKeys},
 	})
 	if err != nil {
 		if k, ok := refusedKey(err); ok {
+			if !knownDSNKeys[k] {
+				k = ""
+			}
 			return nil, false, &DSNPolicyError{Key: k}
 		}
-		return nil, false, err
+		return nil, false, dsnParseError(err)
 	}
 
 	// Fallbacks also carry the plaintext retry of the SAME host that

@@ -124,7 +124,9 @@ Therefore:
   `explain --enumerate` and `explain --analyze` are the two commands
   that enumerate shapes outside `pipeline.Run`, so they reach the
   woven template through `cli.wovenTemplates` — the seam is theirs the
-  way `cli.scanChecks` is the pipeline's and the LSP's. A defective
+  way `cli.scanChecks` is the pipeline's and the LSP's. With
+  `--analyze`, which goes on to a database, it runs `cli.scanChecks`
+  itself. A defective
   policy set disables every policy (§D4), so they refuse rather than
   print what would then be unscoped SQL. (Fixed 2026-09-16; both had
   rendered the scanned template directly since P7, so `--enumerate`
@@ -344,7 +346,7 @@ When the owner of the located `ON` is not certain, the weaver refuses
 | the occurrence is the left operand of a `CROSS JOIN`: `a FULL JOIN o CROSS JOIN b ON p` | on PostgreSQL `CROSS JOIN` has no `ON`, so `p` belongs to the earlier join. MySQL and SQLite accept `CROSS JOIN … ON`; one rule covers every dialect |
 | the occurrence is the right operand of a `NATURAL` join: `a NATURAL LEFT JOIN o JOIN b ON p` | the `NATURAL` join is complete and is the left operand of the join that owns `p` |
 | SQLite: the occurrence is the right operand of an outer join without an `ON`: `a LEFT JOIN o JOIN b ON p` | SQLite's join chain is left-associative and every qualification is optional (`dialect.TrailingJoinQual`), so `p` belongs to the `JOIN` |
-| the text and the frontend report different outer joins for the occurrence | the location is not this occurrence's: TiDB rewrites `x JOIN (o RIGHT JOIN o2 ON p) JOIN …` to a `LEFT JOIN` with swapped operands |
+| the text and the frontend report different outer joins for the occurrence | the two do not describe the same join: TiDB rewrites `x JOIN (o RIGHT JOIN o2 ON p) JOIN …` to a `LEFT JOIN` with swapped operands |
 | the end of the `ON` text cannot be read: `ON o.x = match LEFT JOIN …` | a bare column spelled like an operator hides the next join keyword |
 | the `ON` text goes on after a construct: `ON p @if-present(f) JOIN … @endif OR q` | with the guard off, `q` belongs to the same `ON`, and the `OR` would escape the conjunct. The scanner refuses the layout as well (01 §5, `SQLETCH008`); the weaver does not rely on that |
 
@@ -467,7 +469,10 @@ decisions:
   query, and every policy, that binds that name, so the value is
   passable across call sites. Parameters that agree on the name but
   resolve to different Go types are `SQLETCH310`, never a silently
-  different second type; likewise a policy type name colliding with a
+  different second type. Policies woven into one query are compared by
+  the types they declare (`codegen.QueryInput.PolicyParamTypes`), since
+  the woven template carries one type per name; an unknown type name
+  agrees with none. Likewise a policy type name colliding with a
   query-generated type (the check runs after all queries have claimed
   their names, in sorted order for determinism).
 - **The driver never sees the named type**: the bind site converts
@@ -613,6 +618,13 @@ non-maximal-rendering scan contributes its renderings' nested DML too,
 so a wCTE confined to a non-first `@choose` alternative is refused
 likewise. Weave and Enforce share `analyzeApplicability`.
 
+A `MERGE … RETURNING` as a WITH body (PostgreSQL 17) is listed once for
+each kind of action its WHEN clauses have: `THEN UPDATE` is an update,
+`THEN DELETE` a delete, `THEN INSERT` a plain nested INSERT, and
+`DO NOTHING` nothing. A MERGE is therefore refused when the policy covers
+any action that changes the designated target's rows. (A top-level MERGE
+is no statement kind sqletch compiles: SQLETCH103.)
+
 **DML read refinement (owner decision 2026-12-27).** A designated table
 that an UPDATE/DELETE reads without writing it decides which rows are
 written, so `Policy.governsReads` puts the read under the policy when
@@ -627,6 +639,15 @@ statement's target stays under its own kind alone:
 
 The target of a data-modifying CTE counts as a CTE-body occurrence here,
 as it does under an outer SELECT.
+
+**Reads of a data-modifying CTE.** A nested UPDATE/DELETE is judged like a
+top-level one: what it reads answers to its own kind or `select`, whatever
+the outer kind. `NestedDML.Reads` lists those relations: everything in the
+statement's text but its target, and everything in the bodies of the CTEs
+it names, because their rows decide what it writes. A designated one makes
+the policy active, and the statement is refused (`SQLETCH125`, Enforce
+`SQLETCH124`). `viewReadFor` applies the same rule to views and to tables
+that share rows with a designated one.
 
 The non-maximal-rendering scan (`designatedOverread`) follows the same
 rule. The facades mark the target with `RelRef.DMLTarget`, and an
@@ -674,9 +695,8 @@ rows, never the deleted one. Each arm answers only to its own kind: a
 delete-only policy still leaves `DO UPDATE` alone (it never deletes),
 and a select-only policy governs neither. `OR IGNORE`/`ABORT`/`FAIL`/
 `ROLLBACK` touch no existing row: such INSERTs stay non-targets, such
-UPDATEs are woven normally. Not covered: a table-level
-`… ON CONFLICT REPLACE` constraint clause in the DDL makes a PLAIN
-INSERT/UPDATE replace; that is a schema property no statement shows.
+UPDATEs are woven normally. A constraint with `ON CONFLICT REPLACE` makes
+a plain INSERT or UPDATE replace too; §11.29 covers it.
 
 ## 6. Enforcement
 
@@ -903,6 +923,12 @@ normally. SQLite's `x IN t` operand is a table read as well, also when
 spelled `x IN t()`: the engine ignores the empty parentheses, so
 `DeepTables()` reports `t` for both and the weaver refuses both.
 
+A walk sees only what the tree holds. For `WITH a AS (…) (WITH b AS (…)
+SELECT …)` the TiDB parser puts the outer clause in the place of the
+inner one, whose bodies are then in no tree, while MySQL runs the
+statement. The MySQL facade refuses a statement whose text has more `WITH`
+clauses than its tree (`losesWithClause`), as a parse error.
+
 ### 11.2 D2 detection uses `RelRef.NullableSide`
 
 `RelRef.Join` describes only how the relation itself was introduced;
@@ -1054,14 +1080,23 @@ WHERE (or D2a `ON`) receives `(<predicate>) AND <clause>` unwrapped when
 the clause has no depth-0 OR, and is wrapped as `(<predicate>) AND
 (<clause>)` otherwise. "OR" there must mean every boolean operator that
 binds looser than AND, or the appended conjunct binds below it. MySQL
-has two besides `OR` (TiDB grammar: `pipes`/`or` < `xor` < `and`):
+has three besides `OR` (TiDB grammar: `:=` < `pipes`/`or` < `xor` <
+`and`):
 
 - `XOR` — `WHERE a XOR b` woven unwrapped is `((tenant) AND a) XOR b`,
   which returns every tenant's `b` rows (security finding F2/F3).
 - `||` — logical OR under the default `sql_mode` (without
   `PIPES_AS_CONCAT`).
+- `:=` — assignment to a user variable, whose right side takes every AND
+  and OR behind it. `WHERE NOT @v := 0 AND o.tenant_id = :t` is
+  `NOT (@v := (0 AND o.tenant_id = :t))`, true for every row, and a
+  conjunct appended to an ON that ends in `NOT @v := 0` is taken in the
+  same way. MySQL also reads `0 = @v := 0 AND p` so, although the TiDB
+  parser ends that assignment before the AND; any depth-0 `:=` counts.
+  Inside parentheses, a CASE or a guarded fragment (which is rendered in
+  parentheses) it takes nothing from outside.
 
-Both set the clause scanners' OR flag (`policy.looseOrOperator`, used by
+All of them set the clause scanners' OR flag (`policy.looseOrOperator`, used by
 the one WHERE reader `exprScan` and by `joinOn`), so they wrap, poison
 idempotence matching, and are not credited by enforcement — exactly
 like OR. `XOR` is recognized on every dialect, regardless of operand
@@ -1183,7 +1218,7 @@ in the policy path did not match any engine:
 
 Pinned by `designate_fold_test.go` and `bound_name_fold_test.go`.
 
-### 11.11 A join-group alias hides the bound name (PostgreSQL)
+### 11.11 A join-group alias hides the bound name (PostgreSQL, SQLite)
 
 Found 2026-11-27 reviewing the §15 implementation. PostgreSQL's alias on a parenthesized
 join group, `(orders o JOIN users u ON …) AS j`, hides the member names:
@@ -1208,8 +1243,18 @@ SQLETCH124 (never credited) in Enforce, through the shared
 take, even an ON inside the group where the name is visible: one rule
 for both passes, failing closed. The top-level case now gets a
 diagnostic instead of SQL that fails at run time. A predicate without
-`{}` is unaffected (top level only, §14.1). MySQL and SQLite cannot
-alias a join group. The compliant rewrite drops the group's alias.
+`{}` is unaffected (top level only, §14.1). MySQL cannot alias a join
+group. The compliant rewrite drops the group's alias.
+
+SQLite accepts an alias on parentheses. Around a join, `(orders o JOIN
+users u ON …) AS j`, the members' names stay visible: a conjunct on `o`
+reaches orders, and a second `o` in the FROM clause makes it ambiguous,
+which SQLite rejects. Such a group is woven. Around one table,
+`(orders AS o) AS j`, the alias replaces the table's own name, and `o`
+can be another FROM item. Of nested aliases the outermost counts:
+`((orders AS o) AS j) AS o` is `o` again. The SQLite facade sets
+`JoinAliasHidden` for that table, unless the outermost alias is the
+table's own name, so the rule above refuses it.
 
 Pinned by `weave_joinalias_test.go`, `TestFrontend_JoinAliasHidden`,
 and the devdb counterexample
@@ -1283,6 +1328,392 @@ to its lexer and is never a bracket here.
 Pinned by `bracket_nesting_test.go` and, on real servers,
 `TestPolicyWeaveNoLeak_Brackets_Postgres` and
 `TestPolicyWeaveNoLeak_Braces_MySQL`.
+
+### 11.14 `@in` is an operator, not a conjunct boundary
+
+A construct in a conjunct slot brings its own `AND`, so the WHERE reader
+(`exprScan`) ends the conjunct before it. `@in(:param)` is an infix
+operator: the text before it is its left operand, and the text after it
+(`IS NOT TRUE`, `= …`) continues the same expression. The reader keeps
+all of it in one segment, with a token for the construct that matches
+nothing. In `(o.tenant_id = :tenant_id) @in(:flags)` the policy text is
+therefore not credited: a list that holds `0` selects the rows of every
+other tenant. Weave weaves the query and Enforce reports SQLETCH124.
+A conjunct of its own beside an `@in` one stays credited.
+
+Pinned by `in_operand_conjunct_test.go` and, by execution on SQLite and
+MySQL, by the `@in` entries of `ineffectiveConjuncts`
+(`TestPolicyWeaveNoLeak_Statements_*`).
+
+### 11.15 A keyword that is part of a name ends no clause
+
+The clause scanners end a WHERE or ON at a reserved clause word. Such a
+word is not a keyword in three places, and a scan that stops there does
+not see an OR behind it:
+
+| Form | Dialect | Rule |
+|---|---|---|
+| `@limit`, `@a.order`, `@@session.x` | MySQL | The lexer returns the variable with its name as one token (`dialect.KindVariable`). |
+| `group.status` | MySQL | A word directly before a dot is a qualifier (`qualifies`). With white space before the dot the server reads a keyword. The dot of a number (`OR.5` on PostgreSQL and SQLite) does not count. |
+| `f(…) WITHIN GROUP (…)` | PostgreSQL | GROUP between WITHIN and `(` belongs to the aggregate (`withinGroup`). GROUP BY after a column named `within` ends the clause. PostgreSQL accepts one in the WHERE of a sublink in a HAVING, over the outer query's columns. |
+
+Pinned by `keyword_name_test.go` and, by execution, by the entries for
+these forms in `hiddenReadsMySQL` and `hiddenReadsPostgres`
+(`TestPolicyWeaveNoLeak_Statements_*`).
+
+### 11.16 A word after AS is a label, not a clause keyword
+
+PostgreSQL accepts every reserved word as an output label:
+`SELECT o.id AS where, …`. A reader that takes the label for the clause
+keyword reads the rest of the select or RETURNING list as the WHERE, and
+policy text between two ANDs there would be credited although it filters
+nothing. `dialect.NameAfterAS` is the one test of this. The template
+scanner's clause tracking, `whereClause` and the set-operation scan
+(statement cores, CTE bodies, FROM subqueries, sublinks) use it; the last
+one also for the labels `from`, `union` and `group`. `AS` itself is a
+name after a dot (`o.as`) and after another AS (`o.id AS as`), and the
+word behind it is a keyword again.
+
+Pinned by `label_keyword_test.go` and, by execution, by the label entries
+of `hiddenReadsPostgres` (`TestPolicyWeaveNoLeak_Statements_Postgres`).
+
+### 11.17 A join word ends an ON only where a join follows
+
+PostgreSQL accepts LEFT, RIGHT, FULL, INNER, CROSS and NATURAL as
+function names, and SET as a column name. The operand position does not
+always tell such a name from the keyword: the reader does not know every
+form that expects an operand (`x AT TIME ZONE left(…)`, `BETWEEN
+SYMMETRIC right(…)`, `x OPERATOR(s.=) left(…)`). A scan that ends the ON
+there does not see an OR behind it.
+
+- A join modifier ends the ON only if another word of a join
+  introduction follows it (`startsJoin`): `LEFT JOIN`, `FULL OUTER JOIN`,
+  `NATURAL LEFT JOIN`. Otherwise it is part of the expression. If a join
+  was missed that way, its JOIN makes the ON unreadable.
+- SET ends the ON only where the dialect reserves it. It follows an ON in
+  MySQL's multi-table UPDATE alone.
+
+Pinned by `join_word_call_test.go` and, by execution, by the entries for
+these forms in `hiddenReadsPostgres`.
+
+### 11.18 An AND inside an INTERVAL's quantity is no conjunct boundary
+
+MySQL takes a whole expression between INTERVAL and its unit:
+`t < NOW() - INTERVAL 1 AND o.tenant_id = :t AND 1 DAY` is one
+comparison, and the tenant comparison in it scopes nothing. The clause
+readers count the INTERVALs whose unit has not been read yet
+(`segCollector.intervals`; the units come from
+`dialect.IntervalQuantity`, which only the MySQL profile implements). An
+AND read while one is open sets the OR flag of §11.7: nothing in the
+clause is credited and it is wrapped when it is woven. An interval that is
+wrongly counted as open, such as MySQL's function `INTERVAL(a, b, c)`,
+costs a redundant conjunct. An ON that ends with an INTERVAL or BETWEEN
+open is wrapped too, because the conjunct woven behind it would read as a
+part of that form.
+
+A unit closes the interval only in operator position: in `INTERVAL day
+DAY` the first word is a column.
+
+Pinned by `interval_quantity_test.go` and, by execution, by the INTERVAL
+entries of `hiddenReadsMySQL`.
+
+### 11.19 Text behind a clause construct that can emit nothing
+
+A `@choose` over whole ORDER BY/GROUP BY clauses and an `@order-by` end
+the WHERE, like the keyword they emit. If one can emit nothing (an empty
+`@default`, an `@order-by` without one), the text behind it follows the
+WHERE expression in that shape: the `OR TRUE` in
+`WHERE o.paid @order-by(sort) … @end OR TRUE` belongs to the sort key in
+one shape and to the WHERE in the other. Parentheses cannot scope both.
+The WHERE reader therefore requires that the next token behind such a
+construct ends a WHERE (a clause keyword, LOCK, a further clause
+construct, `;`, or the end of the statement or branch). Otherwise the
+clause is unreadable: Weave refuses the query (SQLETCH125) and Enforce
+credits nothing (SQLETCH124). The same holds for a statement or branch
+without a WHERE, since the one that weaving adds stands in front of the
+construct. Behind a construct that always emits its
+clause, text such as `, o.k` stays legal. The ON reader applies the same
+rule to every construct (`onEndsBefore`). The template scanner refuses text
+behind an `@order-by` or an omissible `@choose` before (SQLETCH008); the
+readers do not rely on it.
+
+Pinned by `omissible_clause_test.go` and, by execution, by the last
+entries of `constructCases`.
+
+### 11.20 An `@in` in an ON makes the ON unreadable
+
+The template scanner accepts `@in` in a WHERE or HAVING only. It follows
+the clauses by keyword, so the ON reader does not rely on it: an `@in`
+that stands in an ON all the same is part of the expression (§11.14), not
+its end. A conjunct woven in front of it would become its left operand,
+`… AND o.v AND (o.tenant_id = ?) IN (…)`, and a list that holds `0`
+would select every other tenant's rows. The ON is unreadable then: Weave refuses
+the query (SQLETCH125) and Enforce credits nothing (SQLETCH124).
+
+Pinned by `TestInOperandConjunct_On`.
+
+### 11.21 A predicate may end in a line comment
+
+A predicate is spliced as `(predicate)` into a line of the query. When
+its last token is a line comment (`-- …`, `# …` on MySQL), the weaver
+writes a newline before the closing parenthesis
+(`dialect.CloseLineComment`, which construct bodies use too), so the
+comment ends with the predicate. Otherwise it would take in the
+parenthesis and the rest of the template's line, and the engine would run
+another statement than the one Enforce reads.
+
+Pinned by `TestPolicyWeaveNoLeak_PredicateComment_*`, by execution on
+every dialect.
+
+### 11.22 `{}` in a literal is text
+
+`Policy.bind` substitutes `{}` everywhere except in string literals.
+PostgreSQL writes an empty array or jsonb object as `'{}'`, and
+`{}.tags <> '{}'` must not compare with the relation's name. In a quoted
+identifier `{}` is the placeholder (`"{}".tenant_id`). A predicate whose
+only `{}` stands in a literal counts as one without a placeholder (§D2's
+carve-out, §14.1). A `{}` in a comment is substituted and counts: it keeps
+the conjunct in the `ON` clause of an outer join.
+Validate, Weave and Enforce all take the bound text from `bind`.
+
+### 11.23 No engine placeholder in a predicate
+
+Validate refuses an engine placeholder in a predicate (`$1`, `?`, and
+SQLite's `?1`, `$x`, `@x`, `:1`) with `SQLETCH303`. It would be numbered
+together with the query's own binds: in `h.tenant_id = $1 AND h.id > $1`
+the caller's `after` value selects the tenant. MySQL's `@x` is a session
+variable, no placeholder, and stays legal. The scanner refuses the same
+tokens in a template (`KindPositionalParam`).
+
+### 11.24 Relation locations on MySQL
+
+A null-extended occurrence is scoped in the `ON` that the weaver finds
+from the occurrence's place in the text. The TiDB parser gives relations
+no offsets, so the MySQL facade reads them from the token stream
+(`mysql/locate.go`). A location at another word spelled like the table
+would put the conjunct into an `ON` that does not scope the table, and
+Enforce, which starts from the same location, would credit it. So the
+facade assigns locations only when two readings agree:
+
+1. The text is read as MySQL's `table_references`: table names with
+   qualifier and alias, derived tables, groups, the ODBC join
+   `{ OJ … }`, and after a name its partitions and index hints. A word
+   that is part of a name (`m.from`, `group.id`, `@from`) or quoted is no
+   keyword. A derived table can start with further parentheses
+   (`((SELECT …) UNION …) AS d`) and is skipped whole. In a set
+   operation, the `FROM` of every operand is read, and the name in an
+   operand `TABLE t`.
+2. The result must hold the same table references as the tree: as many of
+   them, each with the same qualifier, name and alias. The order is the
+   same too, except below a parenthesized `RIGHT JOIN` that TiDB turned
+   into a `LEFT JOIN` with swapped operands; there each relation is
+   matched by its qualifier, name and alias, which must be unique.
+
+When they do not agree, no relation of the statement has a location. The
+weaver then refuses a null-extended occurrence (`SQLETCH125`), Enforce
+does not credit one (`SQLETCH124`), and R1 refuses a guarded join.
+
+Pinned by `locate_refs_test.go` (random table references whose writer
+records where each name stands), `mysql_relation_location_test.go` and,
+by execution, entries of `hiddenReadsMySQL`.
+
+### 11.25 Column names that start with a digit (MySQL)
+
+MySQL reads `o.1limit` as the column `1limit`. The lexer returns it as one
+name (design 01 §1), so the digits do not split off a clause word, a
+`CASE` or an `OR` that the clause scanners would act on, and a reserved
+word before the dot (`group.1`) is a qualifier (§11.15). Pinned by
+`keyword_name_test.go`, `TestMySQLLexer_DigitNameMatchesServer` and, by
+execution, by the entries for these names in `hiddenReadsMySQL`.
+
+### 11.26 A virtual table read in function form (SQLite)
+
+SQLite passes the arguments of `docs(…)` to the hidden columns of the
+virtual table `docs`: with FTS5, `FROM docs(:q)` is
+`FROM docs WHERE docs MATCH :q`, and `x IN docs(:q)` reads the same rows.
+The text does not tell such a name from a table-valued function
+(`json_each`), and the parser classifies both as a function.
+
+`DeepTables()` therefore reports every name in function form, marked
+`TableRef.Call`, and `Relations()` keeps it as an opaque source. A
+designated name is a hidden read and is refused with `SQLETCH125`; a
+function carries no designated name and stays accepted. The form that can
+be woven is `FROM docs WHERE docs MATCH :q`.
+
+The record of what a view reads (§16.2) holds such a name only where the
+catalog has a relation of that name. SQLite catalogs with views state
+version 2 of that record; version 1 has no name in function form.
+
+The policy predicate itself may call a table-valued function
+(`{}.tenant_id IN (SELECT j.value FROM json_each(:ids) AS j)`). Only the
+engine's own functions that read no relation are accepted
+(`dialect.TableFunctions`: `json_each`, `json_tree`, `jsonb_each`,
+`jsonb_tree`, `generate_series`, without a schema name). Any other name in
+function form can be a virtual table's and is `SQLETCH303`. SQLite reads
+a relation of the schema before a function of the same name, so the run
+compares the called names with the snapshot too
+(`policy.ShadowedTableFunctions`, `SQLETCH303`).
+
+Pinned by `policy_fts5_test.go` (executed on the bundled engine) and
+`tvf_source_test.go`.
+
+### 11.27 A MERGE table returns its members' rows (MySQL)
+
+A MySQL table with `ENGINE=MERGE` stores nothing: a read returns the rows
+of the MyISAM tables in its `UNION` list, and an UPDATE or DELETE changes
+them. With `orders_2025` designated, `SELECT … FROM all_orders` would
+return its rows with no conjunct.
+
+The MySQL snapshot records each member as inheriting from the MERGE table
+(`cache.Catalog.Inherits`), and the rule of §17.1 refuses the query with
+`SQLETCH134`: a MERGE table over a designated member, a member of a
+designated MERGE table, and two MERGE tables that share a member, each
+also through a view. The member list is read from `SHOW CREATE TABLE`; no
+`information_schema` table holds it. The text is read by tokens, since a
+name can hold a line break. A list that cannot be read fails the
+snapshot. A MERGE table the server itself cannot open (ER_WRONG_MRG_TABLE)
+is left out, because no statement can read it.
+
+A MySQL catalog without the current relations record (§17.2) can hold a
+MERGE table whose members it does not name, so every undesignated name is
+refused on it, and every designated one, which can be a MERGE table that
+gives a column another name.
+
+MySQL maps the columns of a MERGE table to a member's by position and
+compares only how they are stored. With a member `(tenant_id, account_id)`
+and a MERGE table `(account_id, tenant_id)`, `tenant_id = 1` on the MERGE
+table selects the rows of account 1, whatever their tenant, so a conjunct
+on a designated MERGE table scopes nothing. A query on a designated MERGE
+table, or on a designated view over one, is therefore refused with
+`SQLETCH134` unless the MERGE table and every member have the same number
+of columns with the same names, types and collations in the same order
+(`policy.mergeColumns`). Names are compared as the server does
+(`dialect.ColumnFold`).
+
+The type matters because the server opens a MERGE table over a member whose
+bytes mean something else. Where the member has `ENUM('a','b')` and the MERGE
+table `ENUM('b','a')`, `tenant_id = 'a'` on the MERGE table selects the
+member's rows of `'b'`. The order of `SET` labels, `BIGINT` against `BIGINT
+UNSIGNED` or `DOUBLE`, and `INT` against `BINARY(4)` act alike. With
+`utf8mb4_bin` in the member and a case-insensitive collation in the MERGE
+table, `'a'` also selects the rows of `'A'`. The declared types are compared
+as `information_schema` prints them, so a harmless difference is refused too.
+They do not state the character set or the collation: the snapshot records
+the collation, which names the character set too, for the columns of a MERGE
+table and its members (`cache.Column.Collation`). A schema without MERGE
+tables records none.
+
+The whole list counts, not the columns of the predicate alone: the
+predicate is SQL text, and a view can give a column another name. What the
+snapshot does not show is refused too: a member of another database, a
+column the account has no right on, and a designated view of unknown reads
+in a schema with such a MERGE table. A hidden column leaves a gap in the
+positions, or, at the end of the list, a visible list shorter than the one
+`SHOW CREATE TABLE` prints for the MERGE table
+(`cache.Table.ColumnsHidden`). The server opens no MERGE table whose member
+has another number of columns, so a complete list of the MERGE table and
+one of the same length for the member are both complete. A query on a
+member is not affected.
+
+Nullability does not read this record. MySQL opens no MERGE table with a
+member that allows NULL in a column the MERGE table declares `NOT NULL`,
+so a `NOT NULL` of the MERGE table holds for the members' rows too.
+
+The native catalog builder refuses such a table in the schema files
+(`SQLETCH215`): it accepts only the engines that store their own rows, and
+no `UNION` or `CONNECTION` option.
+
+Pinned by `merge_table_test.go`, `enforce_merge_test.go` and, on a real
+server, `TestMySQLPolicyMergeTableCLI`, `TestMySQLPolicyMergeTableColumns`,
+`TestMySQLPolicyMergeTableTypes` and `TestMySQLMergeTableHiddenColumns`.
+The relation model (testing.md §7.5) draws the order of the columns too.
+
+### 11.28 A virtual table over another table (SQLite)
+
+An FTS5 table with external content stores an index alone: with
+`CREATE VIRTUAL TABLE docs USING fts5(body, content='notes',
+content_rowid='id')`, a read of `docs` returns the rows of `notes`. An
+`fts5vocab` table returns the words of an FTS5 table, and the shadow tables
+in which a virtual table keeps its data (`docs_data`, `docs_content`) hold
+the text or its index.
+
+The SQLite snapshot records for each of these tables what it reads
+(`cache.Table.Reads`, as for a view, closed over views and over each other):
+for a virtual table the relations its stored `CREATE VIRTUAL TABLE`
+statement names, for a shadow table its virtual table. Only the modules
+`fts5` and `fts5vocab` are known. Another module, an option that is not
+written with its full name (FTS5 takes `c=notes` for `content=notes`), a
+comment or a U+FEFF among the arguments and a content table outside the
+snapshot make the table unknown (`ReadsUnknown`), and so does a kind of
+relation that `PRAGMA table_list` does not report as a table, view, virtual
+or shadow table. The snapshot uses PRAGMA statements alone: in a query, a
+table of the schema named `pragma_table_list` hides the table-valued form.
+
+A query that reads such a table over a designated one, or an unknown one,
+is refused with `SQLETCH134`, unless the policy designates the table it
+names. One form is accepted, because the policy scopes it:
+
+```sql
+SELECT n.id, d.body
+FROM docs AS d JOIN notes AS n ON n.id = d.rowid
+WHERE d.body MATCH :q
+```
+
+Each row of `docs` is the row of `notes` with the same rowid, and `notes`
+carries the conjunct. The snapshot records the content table and the
+columns that hold its rowid (`cache.Table.ContentRowid`): the `INTEGER
+PRIMARY KEY` column, and `rowid` unless a column has that name. It does so
+only when the content is an ordinary table and `content_rowid` names such a
+column. `policy.contentJoined` accepts the read when all of this holds:
+
+- The statement is a SELECT without a set operation, a CTE or an outer
+  join, and its FROM clause names every relation the statement reads, each
+  under a name of its own.
+- It reads the virtual table once, and that table is not named `rowid`: FTS5
+  adds a hidden column of the table's own name, which hides the rowid.
+- One whole conjunct of its WHERE clause or of an ON clause is the equality
+  of the two rowids (`dialect.ColumnEqualities`), in every shape that holds
+  the virtual table.
+
+Everything else is refused, `n.id IN (SELECT d.rowid FROM docs …)`
+included. What FTS5 computes over the whole index (`bm25`, the `rank`
+column) depends on the rows of every tenant, as it does for a designated
+FTS5 table.
+
+Pinned by `virtual_table_test.go` and `TestPolicy_SQLiteFTS5Content`, whose
+answers the engine judges (with and without the rows of another tenant), and
+`TestPolicy_SQLiteFTS5RowidNames`.
+
+### 11.29 A constraint that deletes the colliding row (SQLite)
+
+A SQLite table can say how a violated UNIQUE or PRIMARY KEY constraint is
+resolved. With `slug TEXT UNIQUE ON CONFLICT REPLACE`, a plain INSERT or
+UPDATE deletes the row it collides with, like `INSERT OR REPLACE` (§5), and
+no conjunct reaches that row.
+
+The snapshot records per table whether such a constraint exists
+(`cache.Table.ConflictReplace`), from the stored `CREATE TABLE` statement.
+Shadow tables are read too: the engine gives that type to a user's own table
+whose name fits, such as `f_content` beside a contentless FTS5 table `f`.
+A statement without the words `CONFLICT REPLACE` has none. Unknown
+(`ConflictUnknown`), and treated as having one, is a statement that has them
+and that the SQLite frontend cannot parse, one that the lexer cannot read,
+and one with a symbol after `CONFLICT` that the lexer does not know. `NOT NULL ON CONFLICT REPLACE` puts the
+default in place of a NULL and deletes nothing.
+
+`policy.constraintReplaces` refuses the statement with `SQLETCH125` when it
+writes such a table, the policy designates the table and covers `update` or
+`delete` (`conflictArm.governedBy`), and the statement leaves a collision to
+the constraint (`dialect.ConstraintConflicts`). It does not when it has an
+`OR` clause (`OR REPLACE` is refused by §5) or `ON CONFLICT DO NOTHING`
+without a target. `ON CONFLICT (id) DO NOTHING` covers that key alone. The
+weaver has no catalog, so the check runs in `EnforceWithCatalog`. A catalog
+of an older relations version (§17.2) did not look: every such statement on
+a designated table is refused until `generate` takes the snapshot again.
+
+Pinned by `conflict_constraint_test.go` and
+`TestPolicy_SQLiteConstraintReplace` (`_ShadowTable`), where the engine shows
+for every case whether the other tenant's row is deleted.
 
 ## 12. Mandatory acknowledgment (`require_annotation`)
 
@@ -1653,8 +2084,12 @@ after the flat pass, every parenthesized region that starts with
 or a sublink — as a query of its own, recursively. The flat pass is
 unchanged, so a core's WHERE still sees every token of its
 parenthesized subexpressions; the nested pass only re-attributes the
-inner tokens (`branchOf`) to the innermost core. A region that does
-not parse as a query keeps its tokens with the enclosing core.
+inner tokens (`branchOf`) to the innermost core. The tokens of a region
+that does not parse as a query belong to no core, so a designated read
+in it is `SQLETCH125` (Enforce: `SQLETCH124`). They do not stay with the
+enclosing core: when that core reads only derived tables, it has no
+relation of its own that could collide under rule 2 below, and its WHERE
+would be credited for the nested read.
 
 The lexical scan finds cores the AST does not list (sublinks), so the
 two lists cannot be matched by index as §13.2 does. They are matched
@@ -1667,8 +2102,8 @@ by **relation location** instead:
    when its AST core maps to a lexical `SELECT` core, and no OTHER AST
    core has a relation in that same lexical core.
 
-Rule 2 is what makes a mis-split loud: if the lexical scan failed to
-open a nested core, its relations land in the enclosing lexical core,
+Rule 2 is what makes a mis-split loud: if the lexical scan did not
+recognize a nested core, its relations land in the enclosing lexical core,
 two AST cores collide, and the occurrence is `SQLETCH125` (Enforce:
 `SQLETCH124`) — never a conjunct in the enclosing core's WHERE. The
 woven statement is re-parsed and must yield the same cores with the
@@ -2027,6 +2462,7 @@ view V:
 |---|---|
 | P designates V | V is a designated relation: woven and enforced like a table (§D1–§D6) |
 | V reads a table P designates, directly or through other views | `SQLETCH134` |
+| V reads a relation the snapshot does not hold, directly or through other views | `SQLETCH134` (§20) |
 | the snapshot does not say what V reads | `SQLETCH134` |
 | otherwise | nothing |
 
@@ -2037,7 +2473,7 @@ table: a read needs `governsReads`, a write target the statement's own
 kind, an INSERT target a row-modifying conflict arm
 (`conflictArm.governedBy`), the target of SQLite `UPDATE OR REPLACE`
 also delete coverage, and the target of a data-modifying CTE that CTE's
-own kind (`Policy.coversNested`).
+own kind (`Policy.coversNested`), as do the relations it reads.
 
 A query that carries `-- @policy-optout` for P is exempt, and a view
 read makes P apply to the query, so that opt-out is not `SQLETCH126`.
@@ -2056,19 +2492,57 @@ The catalog snapshot records, for every view, the relations it reads
 | Dialect | Source |
 |---|---|
 | PostgreSQL | `pg_depend` rows of the view's rewrite rule (materialized views included) |
-| MySQL | `information_schema.VIEW_TABLE_USAGE` |
+| MySQL | `information_schema.VIEW_TABLE_USAGE`, and the relations named in the stored body (`information_schema.VIEWS`) |
 | SQLite | the stored `CREATE VIEW` text, parsed by the SQLite frontend |
 
 `Catalog.ViewReads` states that the snapshot made this record. Two
 states mean "unknown" and are refused: a view marked `ReadsUnknown`
 (SQLite: the frontend cannot parse the body; MySQL: the view names a
-relation of another database, which the snapshot does not hold) and a
+relation that the snapshot does not hold, or its body is hidden) and a
 catalog that holds views without `ViewReads` (written before the record
 existed). The next run replaces such a catalog (§17.3).
+
+A dialect whose snapshot changed how it determines the reads states the
+version of its rules (`dialect.ViewReadsRecord`,
+`Catalog.ViewReadsVersion`). A record of an older version can leave out a
+relation, so it counts as no record: the view is refused until the
+snapshot is taken again. A dialect with its first rules states no version,
+and its catalogs keep their bytes.
+
+MySQL answers by the rights of the account. Without `SHOW VIEW` on a view
+it returns no usage row and an empty body, and without any right on a
+table it leaves out the row that names the table. A missing row is
+therefore no proof: the relations of the body complete the rows, and a
+view without a readable body is unknown. In the stored body every table
+and view carries its database, so a bare name is a CTE's. A body that
+the bundled parser refuses (`JSON_TABLE`) is read by its tokens. Every
+`FROM` and `JOIN` outside `EXTRACT(…)` and `TRIM(…)` must lead to a
+qualified name, a CTE of the body, a subquery or `JSON_TABLE`, and no
+other place may name a relation of the database; otherwise the view is
+unknown. That includes a body of this kind with an alias equal to the
+name of the database, which reads like the database: rename the alias. So is a view whose body has a bare name that is no CTE of it.
+For an account that sees everything, both sources name the same
+relations, and the usage rows also the members of a MERGE table (§11.27).
+A name of the body that
+differs from a relation of the snapshot in case alone is that relation
+only on a server that compares table names without case
+(`lower_case_table_names` 1 or 2); elsewhere the view is unknown. MySQL
+catalogs with views state version 2 of the record; version 1 takes a
+hidden row for none.
+
+A view that the current rules call unknown does not make `generate`
+connect, because every later run would connect too. The hint of the
+refusal says to delete `catalog.json`, which the next `generate` then
+takes again with the rights the account has by then.
 
 All three fields are `omitempty` and set only when the schema has a
 view, so the catalog of a view-free schema keeps its bytes. The native
 MySQL oracle refuses `CREATE VIEW`, so its catalogs hold no view.
+
+A PostgreSQL view can have no column (`CREATE VIEW v AS SELECT FROM
+audit_logs`), and `count(*)` still counts its rows. The snapshot holds
+such a view, and such a table, with an empty column list, so the rule
+applies to it.
 
 A function called in a view's body is not a dependency in any of the
 three sources. What it reads is not recorded.
@@ -2111,7 +2585,7 @@ relation T that P does not designate:
 | T and P | Result |
 |---|---|
 | T shares rows with a table P designates | `SQLETCH134` |
-| the catalog carries no inheritance record (§17.2) | `SQLETCH134` |
+| the catalog carries no relations record of the current version (§17.2) | `SQLETCH134` |
 | otherwise | nothing |
 
 T is any relation the inheritance record names, whether or not the
@@ -2145,20 +2619,36 @@ parents (`cache.Catalog.Inherits`, written by `Catalog.SetInherits`;
 `Catalog.InheritedFrom` gives the closure). The record covers every
 kind of table (ordinary, partitioned, foreign), also those the catalog's
 tables leave out; the edges `pg_inherits` holds between indexes are not
-recorded. It also
-records that it asked: `Catalog.Inheritance` holds the version of this
-record (`cache.InheritanceVersion`), in the catalog of a schema without
-inheritance too. MySQL partitions and SQLite have no separately named
-child relation; their profiles do not implement
-`dialect.TableInheritance`, and their catalogs carry neither field.
+recorded. The MySQL snapshot records the members of MERGE tables in the
+same fields (§11.27). MySQL partitions and SQLite have no separately named
+child relation.
 
-A PostgreSQL catalog without `Inheritance` was written before the
-record existed. Nothing in it tells whether two tables share rows (a
-partitioned parent carries no mark of its own), so the second row of
+Every snapshot also states the version of the rules under which it listed
+the relations and the edges (`Catalog.Inheritance`; the current version of
+a dialect is `dialect.RelationsVersion`), in the catalog of a schema
+without an edge too:
+
+| Dialect | Version | The snapshot holds |
+|---|---|---|
+| PostgreSQL | 1 | the edges of `pg_inherits` |
+| | 2 | also the relations without columns |
+| MySQL | 1 | the members of every MERGE table |
+| SQLite | 1 | every table and view but those named `sqlite_…` |
+| | 2 | also what a virtual table reads (§11.28) |
+| | 3 | also which tables delete a colliding row (§11.29) |
+
+A catalog without the field, or with an older version, was written under
+other rules. Nothing in it tells what it leaves out (a partitioned parent,
+a MERGE table and a missing view carry no mark), so the second row of
 §17.1 refuses every read of an undesignated relation by a query the
-policy governs. That includes a name the catalog's tables do not hold:
-a foreign table, and the name of a CTE, whose body can read the table
-that carries the same name.
+policy governs. That includes a name the catalog holds a harmless view
+for (the query can read a relation of that name in another schema, which
+the catalog lacks) and a name the catalog's tables do not hold: a foreign
+table, and the name of a CTE, whose body can read the table that carries
+the same name. The version of a dialect rises with every
+change that lets its snapshot list a relation or an edge it left out.
+The nullability analysis needs the edges of version 1 only, so an older
+version alone does not make it distrust a catalog.
 
 The closure and the relations behind each name depend on the snapshot
 alone. They are read once per snapshot (`policy.CatalogRelations`), at
@@ -2173,7 +2663,7 @@ again. A project without policies never computes them.
 The refusals for a missing record (§16.2, §17.2) tell the author to run
 `sqletch generate` against the dev database. A run whose cache is warm
 does not connect, so `generate` treats a committed catalog that lacks a
-record the declared policies read as missing
+record the declared policies read, or has it in an older version, as missing
 (`cli.catalogPredatesPolicyRecords`): it connects, takes the snapshot
 again and re-describes every rendering. Without policies the catalog is
 used as it is. `check` and the LSP report the refusal: an old committed
@@ -2188,8 +2678,8 @@ cache does not make them need a database.
   partition, view over a child, parent of a designated child, a child
   shared by two parents, a foreign-table child, designated hierarchy,
   opt-out, a catalog without the record (table, view, partitioned
-  parent, designated child, a name outside its tables), an unrelated
-  name outside the tables, a dialect without inheritance.
+  parent, designated child, a name outside its tables), a dialect
+  without inheritance.
 - `internal/policy` (`FuzzPolicyRelationCoverage`, testing.md §7.5):
   generated schemas, policies and queries against a model that hands
   rows to direct parents; `TestPolicyRelationCoverage_Postgres` (devdb)
@@ -2197,7 +2687,11 @@ cache does not make them need a database.
   `TestPolicyRelationCoverage_PostgresSnapshotLeavesIndexEdgesOut`
   (devdb): a partitioned table with an index, ordinary and multiple
   inheritance and a foreign child give table edges only.
-- `internal/cli`: which catalogs count as missing.
+- `internal/cli`: which catalogs count as missing;
+  `TestPolicy_OldRelationsRecord` (MySQL, PostgreSQL) and
+  `TestPolicy_SQLiteOldRelationsRecord`: `check` and the LSP refuse an
+  older version offline, `generate` connects, and without a policy the
+  cache stays warm.
 - `internal/e2e` (devdb): `TestPostgresPolicyViewCLI`, a child table, a
   view over it and a child of two parents through the CLI, and on a
   catalog stripped of a record `check` refuses and `generate` replaces
@@ -2288,3 +2782,100 @@ before the check.
   standalone PostgreSQL foreign table is woven, in `generate` and in
   the editor; a misspelled name beside it and a foreign table no query
   reads are refused.
+
+## 20. Relations the snapshot does not hold
+
+The snapshot holds the tables and views of one MySQL database, of
+SQLite's `main` database, and of a PostgreSQL database without its
+foreign tables. A query can name more: a view of another MySQL
+database, a foreign table. Each can return the rows of a designated
+table, and nothing in the snapshot says whether it does.
+
+### 20.1 The rule
+
+A governed occurrence (§16.1) of such a name is `SQLETCH134`, unless
+one of these holds:
+
+| The name | Why it passes |
+|---|---|
+| is designated by P | it is scoped like a table |
+| stands for something the statement defines (`TableRef.Local`) | a WITH entry in scope, whose body is judged itself; an item of the FROM clause that `FOR UPDATE OF` or the list of a multi-table `DELETE` names |
+| certainly is a relation of the engine (`dialect.SystemRelations`) | it holds no table of the schema |
+| is a table-valued function of the engine, in function form (`dialect.TableFunctions`, §11.26) | its rows are made from its arguments |
+
+The opt-out works as in §16.1. Every rendering is read, so a name that
+only one `@choose` case has counts.
+
+The snapshot holds a name when one of its tables or views shares the
+"may" key and, if the query writes a schema, has that schema under the
+"must" key: on MySQL `reporting.users` is not the local `users`. An
+unqualified PostgreSQL name that both a foreign table and another
+relation carry can be either, and is refused; a qualified one is not.
+
+Occurrences are told apart by schema and name: `INSERT INTO reporting.t
+SELECT … FROM app.t` only writes `reporting.t`, which no policy governs
+without a row-modifying conflict arm, and passes when `app.t` is held.
+The target of an `INSERT` in a PostgreSQL `WITH` entry is only written
+too (a `MERGE` there matches its target's rows, so it reads them), and a
+name the statement defines is no read of a target of that name (`WITH t
+AS (…) INSERT INTO t … SELECT … FROM t`). A target that the statement
+also reads, in any clause, is refused.
+
+A view of the snapshot that reads such a relation is refused for the
+same reason: a PostgreSQL view over a foreign table, or over a user's
+view in `information_schema`, which the snapshot leaves out. A
+sequence is no table of the snapshot either, so a view that calls
+`nextval` on one is refused. A MySQL view that reads another database is
+`ReadsUnknown` (§16.2), and a view in SQLite's `main` cannot read a
+TEMP relation.
+
+### 20.2 Names in scope
+
+The facades follow the WITH clauses by each engine's rule:
+
+| Dialect | An entry is visible to |
+|---|---|
+| PostgreSQL | the statement and the later entries; with `RECURSIVE`, every entry |
+| MySQL | the statement and the later entries; with `RECURSIVE`, itself too |
+| SQLite | the statement and every entry |
+
+The target of a PostgreSQL or SQLite `INSERT`, `UPDATE` or `DELETE` is
+never a WITH entry.
+
+### 20.3 System relations
+
+| Dialect | Names |
+|---|---|
+| PostgreSQL | every name in `pg_catalog`; the listed names of `information_schema`; unqualified, the listed names of `pg_catalog` |
+| MySQL | every name in `information_schema` and `performance_schema`; the listed names of `mysql` and `sys` |
+| SQLite | `sqlite_master`, `sqlite_schema`, their `temp` forms, `sqlite_sequence`, `sqlite_stat1` to `sqlite_stat4`; without a schema or in `main`, the engine's own `pragma_…` names except `pragma_foreign_key_check`, `pragma_integrity_check` and `pragma_quick_check`, which report on rows |
+
+A schema counts as a whole where the server lets no user create a
+relation in it. In the others a user's view can stand beside the
+engine's, so the names are listed.
+
+### 20.4 Limits
+
+A SQLite TEMP table or view hides one of the same name in `main`. A
+schema file cannot create one (`SQLETCH322`, design 04 §2.0), but an
+application can at run time, on its own connection. The snapshot does not
+show that, and a query that reads the name is accepted.
+
+A read of a PostgreSQL table returns the rows of its children and
+partitions, and a foreign one among them can return the rows of a
+designated table. An undesignated parent is accepted all the same: the
+rule looks at the names a query writes and at what views read. Listing
+the parent in `tables:` scopes the read, the foreign rows included.
+Listing only the foreign child makes the read of the parent
+`SQLETCH134` (§17.1).
+
+### 20.5 Tests
+
+- `internal/dialect/*/table_ref_local_test.go`: the names in scope.
+- `internal/policy/enforce_outside_test.go`: refused and accepted names
+  per dialect, and a name only another rendering has.
+- `internal/policy` (`FuzzPolicyRelationCoverage`): a name outside the
+  generated schema.
+- `internal/e2e` (devdb): `Test*PolicyOutsideSnapshotCLI`, the CLI on
+  each dialect; `Test*SystemRelations_MatchServer`, the lists against
+  the servers.

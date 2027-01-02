@@ -161,6 +161,7 @@ const (
 	CodeCacheMismatch         Code = "SQLETCH205" // check --exhaustive: the committed cache differs from what the database reports
 	CodeDevSQLMode            Code = "SQLETCH206" // MySQL dev database session has a sql_mode that changes how statements are parsed
 	CodeCatalogStale          Code = "SQLETCH207" // check/LSP: the committed catalog was written under older nullability rules (run generate)
+	CodeDevSession            Code = "SQLETCH208" // dev database session reads statements differently, or is on another database, after the schema files
 	CodeColumnAgreement       Code = "SQLETCH210" // renderings disagree on result columns
 	CodeParamAgreement        Code = "SQLETCH211" // renderings disagree on a param's type, or a @when literal with it
 	CodeOptionalInsertNotNull Code = "SQLETCH212" // optional NOT NULL column without default (warning)
@@ -229,12 +230,15 @@ const (
 	// file (ATTACH, VACUUM INTO, a directory-redirecting PRAGMA). The
 	// engine runs in-process over the host filesystem, so it would
 	// write outside the project, bypassing SQLETCH306 (security audit
-	// F15).
+	// F15). Also: it creates something in the temp schema, which the
+	// catalog snapshot does not show.
 	CodeSQLiteFileAccess Code = "SQLETCH322"
 
 	// CodeGeneratedStale: `check` found a generated file on disk that
 	// is not what `generate` writes for the current templates, schema
-	// and config — different bytes, missing, or a leftover *.gen.go
+	// and config — different bytes, missing, or a leftover *.gen.go,
+	// also in a directory that no target writes into any more (a warning
+	// from `generate`)
 	// (docs/design/07-cli-config.md "Generated-code currency").
 	CodeGeneratedStale Code = "SQLETCH323"
 )
@@ -298,9 +302,9 @@ func (d Diagnostic) Render(src []byte) string {
 func (d Diagnostic) RenderWith(src []byte, lm *LineMap) string {
 	line, col := lm.LineCol(d.Span.Start)
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s:%d:%d: %s[%s]: %s", d.Span.File, line, col, d.Severity, d.Code, d.Message)
+	fmt.Fprintf(&b, "%s:%d:%d: %s[%s]: %s", EscapeLine(d.Span.File), line, col, d.Severity, d.Code, EscapeMessage(d.Message))
 	if d.Hint != "" {
-		fmt.Fprintf(&b, "\nhelp: %s", d.Hint)
+		fmt.Fprintf(&b, "\nhelp: %s", EscapeMessage(d.Hint))
 	}
 	return b.String()
 }
@@ -362,12 +366,12 @@ func (d Diagnostic) RenderExcerptWith(src []byte, lm *LineMap) string {
 	pad := strings.Repeat(" ", len(gutter))
 	var b strings.Builder
 	lineNo, col := lm.LineCol(d.Span.Start)
-	fmt.Fprintf(&b, "%s:%d:%d: %s[%s]: %s\n", d.Span.File, lineNo, col, d.Severity, d.Code, d.Message)
+	fmt.Fprintf(&b, "%s:%d:%d: %s[%s]: %s\n", EscapeLine(d.Span.File), lineNo, col, d.Severity, d.Code, EscapeMessage(d.Message))
 	fmt.Fprintf(&b, "%s |\n", pad)
 	fmt.Fprintf(&b, "%s | %s\n", gutter, lineText)
 	fmt.Fprintf(&b, "%s | %s%s", pad, strings.Repeat(" ", prefixRunes), strings.Repeat("^", caretRunes))
 	if d.Hint != "" {
-		fmt.Fprintf(&b, "\nhelp: %s", d.Hint)
+		fmt.Fprintf(&b, "\nhelp: %s", EscapeMessage(d.Hint))
 	}
 	return b.String()
 }
@@ -388,36 +392,59 @@ const (
 
 // excerptLine returns the excerpt line text, the rune count before the
 // caret (left padding), and the caret length in runes. For lines up to
-// excerptFullMaxBytes it is byte-identical to the original full-line
-// rendering; longer lines are windowed around [start,capEnd] with
-// ellipses so both the work and the output stay bounded.
+// excerptFullMaxBytes it is the whole line; longer lines are windowed
+// around [start,capEnd] with ellipses so both the work and the output
+// stay bounded.
 func excerptLine(src []byte, lineStart, lineEnd, start, capEnd int) (text string, prefixRunes, caretRunes int) {
-	if lineEnd-lineStart <= excerptFullMaxBytes {
-		text = string(src[lineStart:lineEnd])
-		prefixRunes = utf8.RuneCount(src[lineStart:start])
-		caretRunes = max(utf8.RuneCount(src[start:capEnd]), 1)
-		return text, prefixRunes, caretRunes
+	if lineEnd > lineStart && lineEnd < len(src) && src[lineEnd-1] == '\r' {
+		// The CR of a CRLF line end is no part of the line.
+		lineEnd--
+		start, capEnd = min(start, lineEnd), min(capEnd, lineEnd)
+	}
+	// A span can begin or end inside a character. The caret covers whole
+	// ones.
+	if start < lineEnd {
+		_, last := runeAt(src, lineStart, lineEnd, max(start, capEnd-1))
+		start, _ = runeAt(src, lineStart, lineEnd, start)
+		capEnd = last
+	}
+	winStart, winEnd, caretEnd := lineStart, lineEnd, capEnd
+	if lineEnd-lineStart > excerptFullMaxBytes {
+		// Windowed: never rune-count or copy beyond the window, so cost is
+		// O(excerptCtxRunes + excerptMaxCaretRunes) regardless of line length.
+		caretEnd = fwdRunes(src, start, capEnd, excerptMaxCaretRunes)
+		winStart = backRunes(src, start, lineStart, excerptCtxRunes)
+		winEnd = fwdRunes(src, caretEnd, lineEnd, excerptCtxRunes)
 	}
 
-	// Windowed: never rune-count or copy beyond the window, so cost is
-	// O(excerptCtxRunes + excerptMaxCaretRunes) regardless of line length.
-	caretEnd := fwdRunes(src, start, capEnd, excerptMaxCaretRunes)
-	winStart := backRunes(src, start, lineStart, excerptCtxRunes)
-	winEnd := fwdRunes(src, caretEnd, lineEnd, excerptCtxRunes)
-
-	var b strings.Builder
+	// The line is foreign text (terminal.go), and the caret is placed
+	// under what is shown, so it is counted in the escaped text. A tab
+	// stays, as one column. The line number stands before the text.
+	from, to := start-winStart, caretEnd-winStart
+	text = escapeControls(string(src[winStart:winEnd]), behindText, &from, &to)
+	prefixRunes, caretRunes = utf8.RuneCountInString(text[:from]), max(utf8.RuneCountInString(text[from:to]), 1)
 	if winStart > lineStart {
-		b.WriteRune('…')
+		text = "…" + text
 		prefixRunes++
 	}
-	b.Write(src[winStart:winEnd])
 	if winEnd < lineEnd {
-		b.WriteRune('…')
+		text += "…"
 	}
-	text = b.String()
-	prefixRunes += utf8.RuneCount(src[winStart:start])
-	caretRunes = max(utf8.RuneCount(src[start:caretEnd]), 1)
 	return text, prefixRunes, caretRunes
+}
+
+// runeAt returns the bounds of the character that holds src[pos], within
+// [lo,hi). A byte that is no part of a valid one stands alone.
+func runeAt(src []byte, lo, hi, pos int) (start, end int) {
+	for start = pos; start >= lo && start > pos-utf8.UTFMax; start-- {
+		if utf8.RuneStart(src[start]) {
+			if _, size := utf8.DecodeRune(src[start:hi]); start+size > pos {
+				return start, start + size
+			}
+			break
+		}
+	}
+	return pos, pos + 1
 }
 
 // backRunes returns the byte offset n runes before pos, not crossing lo.

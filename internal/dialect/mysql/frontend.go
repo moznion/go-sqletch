@@ -1,6 +1,7 @@
 package mysql
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -38,7 +39,118 @@ func (Frontend) Parse(sql string) (dialect.Tree, error) {
 	if err != nil {
 		return nil, toParseError(sql, err)
 	}
-	return &tree{sql: sql, stmts: stmts}, nil
+	return &tree{sql: sql, stmts: stmts, writtenOrder: joinsInWrittenOrder(sql, stmts)}, nil
+}
+
+// joinsInWrittenOrder reports whether every join's operands certainly stand in
+// the order of the text. The parser turns a parenthesized `b RIGHT JOIN c` at
+// the start of a longer join, as in `a CROSS JOIN (b RIGHT JOIN c ON …) LEFT
+// JOIN d ON …`, into `c LEFT JOIN b` (ast.NewCrossJoin), and nothing in the
+// tree tells. The tree then has fewer right joins than the text has the word.
+func joinsInWrittenOrder(sql string, stmts []ast.StmtNode) bool {
+	words, ok := rightJoinWords(sql)
+	if !ok {
+		return false
+	}
+	v := rightJoins{}
+	if len(words) > 0 {
+		for _, s := range stmts {
+			s.Accept(v)
+		}
+	}
+	return len(v) >= len(words)
+}
+
+// rightJoinWords returns the offsets of the word RIGHT where JOIN or OUTER JOIN
+// follows it: RIGHT(s, n) is a function and @right a variable. ok is false when
+// the text does not lex.
+func rightJoinWords(sql string) (words []int, ok bool) {
+	prof, src := Profile{}, []byte(sql)
+	right := -1    // where the word RIGHT starts that JOIN would complete
+	outer := false // OUTER stands after it
+	dot := false   // the token before is a dot: a name follows
+	for pos := 0; ; {
+		tok, err := prof.NextToken(src, pos)
+		if err != nil {
+			return nil, false
+		}
+		pos = tok.End
+		word := ""
+		switch tok.Kind {
+		case dialect.KindWhitespace, dialect.KindLineComment, dialect.KindBlockComment:
+			continue
+		case dialect.KindEOF:
+			return words, true
+		case dialect.KindIdent:
+			if !dot {
+				word = dialect.ASCIIUpper(tok.Text)
+			}
+		}
+		switch {
+		case word == "RIGHT":
+			right, outer = tok.Start, false
+		case word == "OUTER" && right >= 0 && !outer:
+			outer = true
+		default:
+			if word == "JOIN" && right >= 0 {
+				words = append(words, right)
+			}
+			right = -1
+		}
+		dot = tok.Text == "."
+	}
+}
+
+// writtenJoins returns the FROM clause of the SELECT statement sql with its
+// relations in the order of the text. It parses the text with every right join
+// written as a left one, whose operands the parser leaves in place, so the
+// result tells the order and nothing about null extension.
+func writtenJoins(sql string) (*ast.TableRefsClause, bool) {
+	words, ok := rightJoinWords(sql)
+	if !ok {
+		return nil, false
+	}
+	text := []byte(sql)
+	for _, at := range words {
+		copy(text[at:], "LEFT ") // as long as RIGHT: every offset stays
+	}
+	stmts, err := parseSQL(string(text))
+	if err != nil || len(stmts) != 1 {
+		return nil, false
+	}
+	s, ok := stmts[0].(*ast.SelectStmt)
+	if !ok || s.From == nil {
+		return nil, false
+	}
+	return s.From, true
+}
+
+// rightJoins collects the right joins of a tree, each once however often a
+// visit reaches it.
+type rightJoins map[*ast.Join]bool
+
+func (v rightJoins) Enter(n ast.Node) (ast.Node, bool) {
+	if j, ok := n.(*ast.Join); ok && j.Tp == ast.RightJoin {
+		v[j] = true
+	}
+	return n, false
+}
+
+func (v rightJoins) Leave(n ast.Node) (ast.Node, bool) { return n, true }
+
+// hasParenthesizedLeftJoin reports whether a FROM clause has a join that the
+// parser may have made from a right join (joinsInWrittenOrder).
+func hasParenthesizedLeftJoin(node ast.ResultSetNode) bool {
+	switch v := node.(type) {
+	case *ast.Join:
+		return v.ExplicitParens && v.Tp == ast.LeftJoin ||
+			hasParenthesizedLeftJoin(v.Left) || hasParenthesizedLeftJoin(v.Right)
+	case *ast.TableSource:
+		if j, ok := v.Source.(*ast.Join); ok {
+			return hasParenthesizedLeftJoin(j)
+		}
+	}
+	return false
 }
 
 // parseSQL wraps parser.ParseSQL with a panic guard. The test_driver
@@ -48,6 +160,9 @@ func (Frontend) Parse(sql string) (dialect.Tree, error) {
 // path, for one — and the parser's lexer folds such literals during
 // scanning, so the panic is reachable from ANY parse of adversarial
 // input. It must surface as an ordinary parse error, never a crash.
+//
+// It is the one call of the parser, which refuses deep nesting itself
+// (about 10,000 levels), so nothing here bounds the stack.
 func parseSQL(sql string) (stmts []ast.StmtNode, err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -55,9 +170,91 @@ func parseSQL(sql string) (stmts []ast.StmtNode, err error) {
 			err = fmt.Errorf("parser panic: %v", r)
 		}
 	}()
-	stmts, _, err = parser.New().ParseSQL(sql)
+	stmts, _, err = parser.New().ParseSQL(sql) //nolint:forbidigo // the one call
+	if err == nil && losesWithClause(sql, stmts) {
+		return nil, errLostWith
+	}
 	return stmts, err
 }
+
+var errLostWith = errors.New("a parenthesized query with a WITH clause of its own stands directly behind another WITH clause: the parser loses the inner clause, so what it reads could not be checked; put its entries into the outer WITH list")
+
+// losesWithClause reports whether the text has more WITH clauses than the
+// tree. For `WITH a AS (…) (WITH b AS (…) SELECT …)` the parser puts the first
+// clause in the place of the second, whose bodies are then in no walk.
+func losesWithClause(sql string, stmts []ast.StmtNode) bool {
+	if strings.Count(dialect.ASCIIUpper(sql), "WITH") < 2 {
+		return false
+	}
+	written, ok := withClauseWords(sql)
+	if !ok {
+		return true
+	}
+	if written < 2 {
+		return false
+	}
+	v := withClauses{}
+	for _, s := range stmts {
+		s.Accept(v)
+	}
+	return len(v) < written
+}
+
+// withClauseWords counts the words WITH that open a list of CTEs: behind it
+// stands, after an optional RECURSIVE, a name and then AS or a column list.
+// GROUP BY … WITH ROLLUP, WITH CHECK OPTION and the like do not. ok is false
+// when the text does not lex.
+func withClauseWords(sql string) (n int, ok bool) {
+	prof, src := Profile{}, []byte(sql)
+	const (
+		outside = iota
+		behindWith
+		behindName
+	)
+	state, dot := outside, false
+	for pos := 0; ; {
+		tok, err := prof.NextToken(src, pos)
+		if err != nil {
+			return 0, false
+		}
+		pos = tok.End
+		word := ""
+		switch tok.Kind {
+		case dialect.KindWhitespace, dialect.KindLineComment, dialect.KindBlockComment:
+			continue
+		case dialect.KindEOF:
+			return n, true
+		case dialect.KindIdent:
+			word = dialect.ASCIIUpper(tok.Text)
+		}
+		switch {
+		case state == behindName && (word == "AS" || tok.Text == "("):
+			n++
+			state = outside
+		case word == "WITH" && !dot:
+			state = behindWith
+		case state == behindWith && word == "RECURSIVE":
+		case state == behindWith && (word != "" || tok.Kind == dialect.KindQuotedIdent):
+			state = behindName
+		default:
+			state = outside
+		}
+		dot = tok.Text == "."
+	}
+}
+
+// withClauses collects the WITH clauses of a tree, each once however often a
+// visit reaches it.
+type withClauses map[*ast.WithClause]bool
+
+func (v withClauses) Enter(n ast.Node) (ast.Node, bool) {
+	if w, ok := n.(*ast.WithClause); ok {
+		v[w] = true
+	}
+	return n, false
+}
+
+func (v withClauses) Leave(n ast.Node) (ast.Node, bool) { return n, true }
 
 var lineColRe = regexp.MustCompile(`line (\d+) column (\d+)`)
 
@@ -130,7 +327,7 @@ func (f Frontend) ProbeExpr(expr string) error {
 // ProbeJoinItem checks that item is a join item attachable to a
 // preceding FROM entry.
 func (f Frontend) ProbeJoinItem(item string) error {
-	sel, err := f.probeSelect("SELECT 1 FROM sqletch_probe_t " + item)
+	sel, err := f.probeSelect("SELECT 1 FROM " + dialect.JoinProbeTable + " " + item)
 	if err != nil {
 		return err
 	}
@@ -144,8 +341,17 @@ func (f Frontend) ProbeJoinItem(item string) error {
 	if len(rels) != 2 {
 		return bad
 	}
+	if !dialect.IsJoinProbeBase(rels[0]) {
+		return &dialect.ParseError{Pos: 0, Msg: dialect.JoinProbeBaseChanged}
+	}
 	if rels[1].Join == dialect.JoinBase {
 		return &dialect.ParseError{Pos: 0, Msg: "fragment does not join onto the preceding FROM entry"}
+	}
+	// MySQL takes an inner join without ON and gives it the second of two
+	// ONs that follow a later join (`JOIN z JOIN b ON … ON …`). Without
+	// the item, no join is left for that ON.
+	if rels[1].Join == dialect.JoinCross {
+		return &dialect.ParseError{Pos: 0, Msg: "an optional join needs its own ON or USING"}
 	}
 	return nil
 }
@@ -241,6 +447,9 @@ func hasLock(sel *ast.SelectStmt) bool {
 type tree struct {
 	sql   string
 	stmts []ast.StmtNode
+	// writtenOrder is joinsInWrittenOrder of the whole statement; false in a
+	// facade that does not know it.
+	writtenOrder bool
 }
 
 func (t *tree) StmtCount() int { return len(t.stmts) }
@@ -374,12 +583,14 @@ func (t *tree) sel() *ast.SelectStmt {
 
 func (t *tree) Relations() []dialect.RelRef {
 	var out []dialect.RelRef
+	start := refsAfterFrom
 	switch s := t.first().(type) {
 	case *ast.SelectStmt:
 		if s.From != nil {
 			collectJoin(s.From.TableRefs, dialect.JoinBase, false, &out)
 		}
 	case *ast.UpdateStmt:
+		start = refsAfterUpdate
 		if s.TableRefs != nil {
 			collectJoin(s.TableRefs.TableRefs, dialect.JoinBase, false, &out)
 		}
@@ -389,6 +600,9 @@ func (t *tree) Relations() []dialect.RelRef {
 		}
 		markDMLTarget(out, written)
 	case *ast.DeleteStmt:
+		if s.IsMultiTable && !s.BeforeFrom {
+			start = refsAfterUsing
+		}
 		if s.TableRefs != nil {
 			collectJoin(s.TableRefs.TableRefs, dialect.JoinBase, false, &out)
 		}
@@ -400,11 +614,12 @@ func (t *tree) Relations() []dialect.RelRef {
 		}
 		markDMLTarget(out, written)
 	case *ast.InsertStmt:
+		start = refsAfterInsert
 		if s.Table != nil {
 			collectJoin(s.Table.TableRefs, dialect.JoinBase, false, &out)
 		}
 	}
-	locateRelations(t.sql, out)
+	locateRelations(t.sql, start, out)
 	return out
 }
 
@@ -526,8 +741,8 @@ func (t *tree) HasSetOperation() bool {
 // SetOpBranches flattens a statement-level set operation into its leaf
 // query cores (SetOprSelectList nesting = parenthesized operands) in
 // document order. TiDB relation nodes carry no offsets, so every
-// branch's relations are located in ONE forward pass over the original
-// SQL in set-operation mode, which sees through parenthesized operands.
+// branch's relations are located together, over the original SQL, by a
+// reading that sees through parenthesized operands (refsOfSetOp).
 // Clauses owned by a SetOprStmt/SetOprSelectList (the set-level WITH,
 // ORDER BY, LIMIT) belong to no branch.
 // NestedCores is nil: nested-core weaving (design 14 §14) is enabled on
@@ -566,14 +781,16 @@ func (t *tree) SetOpBranches() []dialect.Tree {
 		}
 		flat = append(flat, per[i]...)
 	}
-	locateRelationsIn(t.sql, flat, true)
+	locateRelations(t.sql, refsOfSetOp, flat)
 	out := make([]dialect.Tree, len(leaves))
 	k := 0
 	for i, l := range leaves {
 		rels := make([]dialect.RelRef, len(per[i]))
 		copy(rels, flat[k:k+len(per[i])])
 		k += len(per[i])
-		out[i] = &branchTree{tree: subTree(l), rels: rels}
+		branch := subTree(l)
+		t.pass(branch)
+		out[i] = &branchTree{tree: branch, rels: rels}
 	}
 	return out
 }
@@ -619,7 +836,17 @@ func (t *tree) DerivedRels() []dialect.SubRel {
 			collectDerived(s.TableRefs.TableRefs, false, &out)
 		}
 	}
+	for _, d := range out {
+		t.pass(d.Tree)
+	}
 	return out
+}
+
+// pass gives a sub-facade of t what t knows of the statement's text.
+func (t *tree) pass(sub dialect.Tree) {
+	if s, ok := sub.(*tree); ok {
+		s.writtenOrder = t.writtenOrder
+	}
 }
 
 func collectDerived(node ast.ResultSetNode, nullable bool, out *[]dialect.SubRel) {
@@ -653,44 +880,67 @@ func collectDerived(node ast.ResultSetNode, nullable bool, out *[]dialect.SubRel
 }
 
 func (t *tree) MergedColumns() (using []string, natural bool) {
-	var walk func(ast.ResultSetNode)
-	walk = func(node ast.ResultSetNode) {
-		j, ok := node.(*ast.Join) // parenthesized or not
+	return dialect.MergedNames(t.MergingJoins())
+}
+
+func (t *tree) MergingJoins() []dialect.MergingJoin {
+	var out []dialect.MergingJoin
+	// walk returns how many relations node has; the first one's index is from.
+	var walk func(node ast.ResultSetNode, from int) int
+	walk = func(node ast.ResultSetNode, from int) int {
+		if ts, ok := node.(*ast.TableSource); ok {
+			if j, ok := ts.Source.(*ast.Join); ok { // parenthesized
+				node = j
+			}
+		}
+		j, ok := node.(*ast.Join)
 		if !ok {
-			return
+			var rels []dialect.RelRef
+			collectJoin(node, dialect.JoinBase, false, &rels)
+			return len(rels)
 		}
-		natural = natural || j.NaturalJoin
-		for _, c := range j.Using {
-			using = append(using, c.Name.O)
+		at, merges := len(out), j.NaturalJoin || len(j.Using) > 0
+		if merges {
+			mj := dialect.MergingJoin{Natural: j.NaturalJoin}
+			for _, c := range j.Using {
+				mj.Using = append(mj.Using, c.Name.O)
+			}
+			out = append(out, mj)
 		}
-		walk(j.Left)
-		walk(j.Right)
+		left := walk(j.Left, from)
+		right := walk(j.Right, from+left)
+		if merges {
+			out[at].Left = dialect.RelRange{From: from, To: from + left}
+			out[at].Right = dialect.RelRange{From: from + left, To: from + left + right}
+		}
+		return left + right
 	}
 	switch s := t.first().(type) {
 	case *ast.SelectStmt:
 		if s.From != nil {
-			walk(s.From.TableRefs)
+			walk(s.From.TableRefs, 0)
 		}
 	case *ast.UpdateStmt:
 		if s.TableRefs != nil {
-			walk(s.TableRefs.TableRefs)
+			walk(s.TableRefs.TableRefs, 0)
 		}
 	case *ast.DeleteStmt:
 		if s.TableRefs != nil {
-			walk(s.TableRefs.TableRefs)
+			walk(s.TableRefs.TableRefs, 0)
 		}
 	}
-	return using, natural
+	return out
 }
 
 // StarMerges reports how the FROM joins merge a star's columns. MySQL puts
 // the right side of a merging RIGHT JOIN first and moves the relations of
-// any RIGHT JOIN below a merging one, so ok is false when both are present.
+// any RIGHT JOIN below a merging one, so ok is false when both are present,
+// and when the parser may have exchanged the operands of a right join.
 // It is false for a NATURAL join too: which columns that merges depends on
 // INVISIBLE ones, which the catalog does not tell apart.
 func (t *tree) StarMerges() (using [][]string, ok bool) {
 	s := t.sel()
-	if s == nil || s.From == nil {
+	if s == nil || s.From == nil || !t.writtenOrder && hasParenthesizedLeftJoin(s.From.TableRefs) {
 		return nil, false
 	}
 	var merges, natural, reorders bool
@@ -753,6 +1003,7 @@ func (t *tree) CTEs() []dialect.CTEDef {
 		if c.Query != nil {
 			if body, ok := c.Query.Query.(ast.StmtNode); ok {
 				def.Tree = subTree(body)
+				t.pass(def.Tree)
 			}
 		}
 		out = append(out, def)
@@ -775,333 +1026,6 @@ func (t *tree) HasGroupingSets() bool {
 	return s != nil && s.GroupBy != nil && s.GroupBy.Rollup
 }
 
-// locateRelations assigns Loc to each named relation by scanning the
-// SQL token stream left to right, tracking FROM-clause context. A
-// relation name in FROM position is preceded by
-// FROM/JOIN/STRAIGHT_JOIN/INTO/UPDATE (keyword predecessors, always
-// valid), or by ','/'(' — but those two are structural ONLY inside a
-// FROM/JOIN region: a comma in the SELECT list or a function-argument
-// list, and parens introducing a SELECT-list/expression/function-call
-// value or an index hint, are NOT FROM openings. A '.' predecessor
-// introduces the table half of a db-qualified name whose qualifier was
-// itself in FROM position (`db.t`). Subqueries and (VALUES …) table
-// constructors (parens whose first token is SELECT/WITH/VALUES) are
-// skipped whole; so are opaque parens outside table-factor position.
-//
-// The scan is a single forward pass: scanFor resumes the shared position
-// and context, so the relations must be supplied in source order
-// (collectJoin produces them left to right).
-func locateRelations(sql string, rels []dialect.RelRef) {
-	locateRelationsIn(sql, rels, false)
-}
-
-// locateRelationsIn is locateRelations with an optional set-operation
-// mode (design 14 §13): with setOp, a '(' in set-operation OPERAND
-// position — the statement start, directly after UNION/INTERSECT/EXCEPT
-// (optionally followed by ALL/DISTINCT), or directly inside another such
-// paren — opens a parenthesized operand, which is transparent instead of
-// being skipped whole like a subquery, so the relations of every branch
-// of `(SELECT …) UNION (SELECT …)` are located. Every other paren keeps
-// its ordinary treatment; in particular a quantified `> ALL (SELECT …)`
-// subquery is not in operand position (its ALL does not follow a set
-// operator) and stays opaque.
-func locateRelationsIn(sql string, rels []dialect.RelRef, setOp bool) {
-	src := []byte(sql)
-	// opState tracks set-operation operand position: 0 = not an operand
-	// position; 1 = directly after a set operator; 2 = after its ALL /
-	// DISTINCT quantifier; 3 = the statement start or directly inside a
-	// transparent operand paren.
-	opState := 3
-	profile := Profile{}
-	pos := 0
-	prev := ""                  // previous significant token, uppercased for idents
-	inFrom := false             // are we inside a FROM/JOIN table-reference region
-	prevIdentInFrom := false    // was the previous ident in FROM position
-	dotQualifierInFrom := false // set when a '.' follows such an ident
-	aliasSlot := false          // an optional table-alias slot is open here
-
-	next := func() (dialect.Token, bool) {
-		for {
-			tok, err := profile.NextToken(src, pos)
-			if err != nil || tok.Kind == dialect.KindEOF {
-				return tok, false
-			}
-			pos = tok.End
-			switch tok.Kind {
-			case dialect.KindWhitespace, dialect.KindLineComment, dialect.KindBlockComment:
-				continue
-			}
-			return tok, true
-		}
-	}
-	// skipParen consumes tokens until the matching ')' (the '(' has
-	// already been consumed).
-	var skipParen func()
-	skipParen = func() {
-		for {
-			tok, ok := next()
-			if !ok {
-				return
-			}
-			switch tok.Kind {
-			case dialect.KindLParen:
-				skipParen()
-			case dialect.KindRParen:
-				return
-			}
-		}
-	}
-
-	// scanFor advances until an ident token equal to name in FROM
-	// position; returns its start offset or -1 when the stream ends.
-	scanFor := func(name string) int {
-		for {
-			tok, ok := next()
-			if !ok {
-				return -1
-			}
-			operandPos := setOp && opState != 0
-			nextState := 0
-			if tok.Kind == dialect.KindIdent {
-				switch u := dialect.ASCIIUpper(tok.Text); {
-				case u == "UNION" || u == "INTERSECT" || u == "EXCEPT":
-					nextState = 1
-				case (u == "ALL" || u == "DISTINCT") && opState == 1:
-					nextState = 2
-				}
-			}
-			opState = nextState
-			switch tok.Kind {
-			case dialect.KindLParen:
-				// Peek: subqueries and (VALUES …) table constructors are
-				// opaque and skipped whole. A parenthesized table-references
-				// group is transparent ONLY when the '(' sits at a
-				// table-factor start inside a FROM region; every other paren
-				// (function call, expression, index/partition hint, ON
-				// condition) is opaque so its contents never match.
-				aliasSlot = false
-				save := pos
-				peek, ok2 := next()
-				if operandPos && ok2 && (peek.Kind == dialect.KindLParen || peek.Kind == dialect.KindIdent) {
-					// A parenthesized set-operation operand (setOp mode
-					// only): transparent, so its relations are located.
-					pos = save
-					opState = 3
-					prev = setOpParenPrev
-					prevIdentInFrom = false
-					continue
-				}
-				if ok2 && peek.Kind == dialect.KindIdent {
-					if u := dialect.ASCIIUpper(peek.Text); u == "SELECT" || u == "WITH" || u == "VALUES" {
-						cteBody := prev == "AS"
-						skipParen()
-						if setOp && cteBody {
-							// `name AS (…)` closes a WITH-list body: what
-							// follows is another CTE (after a ',') or the
-							// set operation's first operand, which may be
-							// parenthesized.
-							opState = 3
-						}
-						prev = ")"
-						prevIdentInFrom = false
-						continue
-					}
-				}
-				pos = save
-				if inFrom && tableFactorStart(prev) {
-					// Transparent grouping paren: the '(' is a valid
-					// predecessor for the table factor that follows.
-					prev = "("
-					prevIdentInFrom = false
-				} else {
-					skipParen()
-					prev = ")"
-					prevIdentInFrom = false
-				}
-			case dialect.KindIdent, dialect.KindQuotedIdent:
-				tokName := tok.Text
-				if tok.Kind == dialect.KindQuotedIdent {
-					tokName = strings.ReplaceAll(tokName[1:len(tokName)-1], "``", "`")
-				}
-				inPos := keywordPred(prev) ||
-					(prev == "," && inFrom) ||
-					prev == "(" || // set only for a transparent grouping paren
-					(prev == "." && dotQualifierInFrom)
-				match := tokName == name && inPos
-				// aliasSlot: the previous token left an optional table-alias
-				// slot open — either a relation in FROM position, or a
-				// `relation AS` pair. A NON-RESERVED keyword landing here is
-				// that bare alias, not a clause, so it must not close the
-				// FROM region (`FROM t1 offset, t2` / `FROM t1 AS offset,
-				// t2`: `offset` aliases t1, and closing here would orphan t2
-				// at Loc=-1). A RESERVED closer (WHERE/GROUP/…) can never be
-				// a bare alias, so it still closes even in this slot.
-				curAlias := aliasSlot
-				aliasSlot = false
-				if tok.Kind == dialect.KindIdent {
-					u := dialect.ASCIIUpper(tok.Text)
-					// STRAIGHT_JOIN has TWO positions in MySQL: a join
-					// operator (`a STRAIGHT_JOIN b`, always inside an already
-					// open FROM region) and a SELECT modifier (`SELECT
-					// STRAIGHT_JOIN col …`, among the select options like
-					// SQL_CALC_FOUND_ROWS/DISTINCT). A modifier occurrence —
-					// reached with NO FROM region open and not itself in
-					// relation position — must NOT open the region or
-					// introduce the following identifier as a relation, or a
-					// bare select-list column equal to a table name would be
-					// pinned at its select-list offset. Neutralize prev so it
-					// is not a keyword predecessor for the next token; the
-					// join-operator form (inFrom already true) falls through
-					// and opens/continues the region as before.
-					if u == "STRAIGHT_JOIN" && !inFrom && !inPos {
-						prev = selectOptionPrev
-					} else {
-						prev = u
-						// FROM-region state: openers enter it, clause-enders
-						// leave it. This gates the structural ',' predecessor so
-						// a `GROUP BY a, b` comma is never a table separator.
-						// A keyword that ARRIVED in FROM position (inPos) is
-						// being used as a non-reserved UNQUOTED table name —
-						// MySQL allows `FROM offset o, t2`, where `offset` is a
-						// relation, not the OFFSET clause. It is consumed as a
-						// relation here, so it must NOT also close the region and
-						// orphan the following comma-joined relation (Loc=-1).
-						// Likewise an alias-capable keyword filling an alias slot.
-						// Only a closer NOT in relation position and NOT filling
-						// an alias slot ends the region.
-						if !inPos {
-							if isFromOpener(u) {
-								inFrom = true
-							} else if isFromCloser(u) && (!curAlias || !isAliasCapableCloser(u)) {
-								inFrom = false
-							}
-						}
-						// Reopen the alias slot for the NEXT token: after a
-						// relation in FROM position, or after an `AS` that itself
-						// sat in an alias slot (`relation AS <alias>`).
-						if inPos || (curAlias && u == "AS") {
-							aliasSlot = true
-						}
-					}
-				} else {
-					// A quoted identifier is never a keyword: keep its
-					// content out of `prev` so a relation named e.g.
-					// `FROM` cannot act as the FROM keyword for the next
-					// token, and it never opens/closes the FROM region. Its
-					// FROM-position status still flows through
-					// prevIdentInFrom for a following qualified name.
-					prev = quotedIdentPrev
-					// A quoted relation may still take an alias next.
-					if inPos {
-						aliasSlot = true
-					}
-				}
-				prevIdentInFrom = inPos
-				if match {
-					return tok.Start
-				}
-			default:
-				// Punctuation (',', '.', operators) never fills an alias
-				// slot; the next relation after a ',' opens a fresh one.
-				aliasSlot = false
-				if tok.Text == "." {
-					dotQualifierInFrom = prevIdentInFrom
-				}
-				prev = tok.Text
-				prevIdentInFrom = false
-			}
-		}
-	}
-
-	for i := range rels {
-		if rels[i].Table == "" {
-			continue
-		}
-		rels[i].Loc = scanFor(rels[i].Table)
-	}
-}
-
-// quotedIdentPrev is the `prev` sentinel recorded after a backquoted
-// identifier: a non-keyword, non-punctuation marker so quoted content can
-// never be read as a FROM-introducing token.
-const quotedIdentPrev = "\x00quoted"
-
-// setOpParenPrev is the neutral `prev` sentinel recorded for a
-// transparent set-operation operand paren (locateRelationsIn): like
-// selectOptionPrev it neither opens the FROM region nor introduces the
-// following token as a relation.
-const setOpParenPrev = "\x00setop("
-
-// selectOptionPrev is the neutral `prev` sentinel recorded for a
-// STRAIGHT_JOIN seen in SELECT-modifier position (like
-// SQL_CALC_FOUND_ROWS). It is a non-keyword, non-punctuation marker so
-// that occurrence neither opens the FROM region nor acts as a
-// relation-introducing predecessor for the following token.
-const selectOptionPrev = "\x00option"
-
-// keywordPred reports whether prev is a keyword that directly introduces
-// a relation name, valid anywhere (these keywords only appear as FROM
-// openers at statement depth; nested occurrences are skipped whole).
-// '.' is deliberately excluded: a qualified name's '.' is handled with a
-// qualifier-in-FROM check so a `x.y` column reference is not mistaken for
-// a relation. ','/'(' are excluded here — they are structural predecessors
-// gated on FROM context by the caller.
-func keywordPred(prev string) bool {
-	switch prev {
-	case "FROM", "JOIN", "STRAIGHT_JOIN", "INTO", "UPDATE":
-		return true
-	}
-	return false
-}
-
-// tableFactorStart reports whether prev marks the start of a table factor,
-// where a '(' opens a parenthesized table-references group (transparent)
-// rather than an expression or index hint (opaque).
-func tableFactorStart(prev string) bool {
-	switch prev {
-	case "FROM", "JOIN", "STRAIGHT_JOIN", "INTO", "UPDATE", ",", "(":
-		return true
-	}
-	return false
-}
-
-// isFromOpener reports whether the uppercased keyword opens a FROM/JOIN
-// table-reference region.
-func isFromOpener(u string) bool {
-	switch u {
-	case "FROM", "JOIN", "STRAIGHT_JOIN", "INTO", "UPDATE":
-		return true
-	}
-	return false
-}
-
-// isFromCloser reports whether the uppercased keyword ends the FROM/JOIN
-// region at statement depth (the following ','/'(' are no longer
-// structural). ON/USING are deliberately NOT closers: a comma after a
-// join condition resumes the table-reference list (a cross join), and ON
-// parens are already opaque because ON is not a table-factor start.
-func isFromCloser(u string) bool {
-	switch u {
-	case "WHERE", "GROUP", "HAVING", "ORDER", "LIMIT", "OFFSET",
-		"WINDOW", "UNION", "EXCEPT", "INTERSECT", "FOR", "LOCK",
-		"SET", "VALUES", "PROCEDURE":
-		return true
-	}
-	return false
-}
-
-// isAliasCapableCloser reports whether a FROM-region closer keyword is
-// ALSO a non-reserved MySQL keyword, hence a legal bare table alias. Only
-// such a keyword may fill an alias slot; when it does it is the alias, not
-// the clause, so it must NOT close the region (`FROM t1 offset, t2`).
-// Among the closer set only OFFSET is non-reserved — WHERE/GROUP/HAVING/
-// ORDER/LIMIT/WINDOW/UNION/EXCEPT/INTERSECT/FOR/LOCK/SET/VALUES/PROCEDURE
-// are all reserved and so can never stand as a bare alias (they still
-// close even directly after a relation, e.g. `FROM offset GROUP BY …`).
-func isAliasCapableCloser(u string) bool {
-	return u == "OFFSET"
-}
-
 // ColumnRefs walks the statement collecting every column reference,
 // marking those inside subquery scopes (derived tables, CTEs,
 // sub-selects) for the resolver's conservative treatment.
@@ -1110,9 +1034,54 @@ func (t *tree) ColumnRefs() []dialect.ColRef {
 	if n == nil {
 		return nil
 	}
-	v := &colRefVisitor{root: n}
+	ctes := cteNames{}
+	n.Accept(ctes)
+	v := &colRefVisitor{sql: t.sql, root: n, ctes: ctes, sees: map[ast.Node]dialect.RelRange{}}
+	if refs := tableRefs(n); refs != nil && refs.TableRefs != nil {
+		v.ownFrom(refs.TableRefs, 0, dialect.RelRange{})
+	}
 	n.Accept(v)
-	return append(v.out, t.lockedRelations()...)
+	return slices.Concat(v.out, t.lockedRelations(), t.deletedRelations())
+}
+
+// relationNames reports tables as relation references. locs are their
+// offsets in order; every Loc is -1 when their number differs.
+func relationNames(tables []*ast.TableName, locs []int) []dialect.ColRef {
+	out := make([]dialect.ColRef, len(tables))
+	for i, tn := range tables {
+		cr := dialect.ColRef{Relation: true, Loc: -1}
+		if len(locs) == len(tables) {
+			cr.Loc = locs[i]
+		}
+		if tn.Schema.O != "" {
+			cr.Fields = append(cr.Fields, tn.Schema.O)
+		}
+		cr.Fields = append(cr.Fields, tn.Name.O)
+		out[i] = cr
+	}
+	return out
+}
+
+// deletedRelations reports the table list of a multi-table DELETE
+// (`DELETE o, u FROM …`, `DELETE FROM o, u USING …`): each entry names a
+// relation of the FROM clause, by its alias when it has one.
+func (t *tree) deletedRelations() []dialect.ColRef {
+	del, ok := t.first().(*ast.DeleteStmt)
+	if !ok || !del.IsMultiTable || del.Tables == nil {
+		return nil
+	}
+	return relationNames(del.Tables.Tables, deletedNameLocs(t.sql))
+}
+
+// deletedNameLocs returns the byte offset of each table name (its last
+// part) in the table list of the multi-table DELETE sql.
+func deletedNameLocs(sql string) []int {
+	toks := topTokens(sql)
+	i := slices.IndexFunc(toks, func(t dialect.Token) bool { return isWord(t, "DELETE") }) + 1
+	for i < len(toks) && isWord(toks[i], "LOW_PRIORITY", "QUICK", "IGNORE", "FROM") {
+		i++
+	}
+	return nameListLocs(toks, i)
 }
 
 // lockedRelations reports the table list of the statement's own locking
@@ -1130,35 +1099,31 @@ func (t *tree) lockedRelations() []dialect.ColRef {
 	if !ok || !hasLock(sel) || len(sel.LockInfo.Tables) == 0 {
 		return nil
 	}
-	out := make([]dialect.ColRef, len(sel.LockInfo.Tables))
-	for i, tn := range sel.LockInfo.Tables {
-		cr := dialect.ColRef{Relation: true, Loc: -1}
-		if tn.Schema.O != "" {
-			cr.Fields = append(cr.Fields, tn.Schema.O)
-		}
-		cr.Fields = append(cr.Fields, tn.Name.O)
-		out[i] = cr
-	}
-	if locs := lockedNameLocs(t.sql); len(locs) == len(out) {
-		for i := range out {
-			out[i].Loc = locs[i]
-		}
-	}
-	return out
+	return relationNames(sel.LockInfo.Tables, lockedNameLocs(t.sql))
 }
 
 // lockedNameLocs returns the byte offset of each table name (its last
 // part) in the table list of the last depth-0 `FOR UPDATE OF` /
 // `FOR SHARE OF` of sql.
 func lockedNameLocs(sql string) []int {
+	toks := topTokens(sql)
+	for i := len(toks) - 1; i >= 2; i-- {
+		if isWord(toks[i], "OF") && isWord(toks[i-1], "UPDATE", "SHARE") && isWord(toks[i-2], "FOR") {
+			return nameListLocs(toks, i+1)
+		}
+	}
+	return nil
+}
+
+// topTokens returns the significant tokens of sql outside parentheses.
+func topTokens(sql string) []dialect.Token {
 	src := []byte(sql)
-	profile := Profile{}
 	var toks []dialect.Token
 	depth := 0
 	for pos := 0; ; {
-		tok, err := profile.NextToken(src, pos)
+		tok, err := Profile{}.NextToken(src, pos)
 		if err != nil || tok.Kind == dialect.KindEOF {
-			break
+			return toks
 		}
 		pos = tok.End
 		switch tok.Kind {
@@ -1175,94 +1140,204 @@ func lockedNameLocs(sql string) []int {
 			toks = append(toks, tok)
 		}
 	}
-	isWord := func(i int, words ...string) bool {
-		if i < 0 || i >= len(toks) || toks[i].Kind != dialect.KindIdent {
-			return false
-		}
-		return slices.Contains(words, dialect.ASCIIUpper(toks[i].Text))
-	}
+}
+
+func isWord(t dialect.Token, words ...string) bool {
+	return t.Kind == dialect.KindIdent && slices.Contains(words, dialect.ASCIIUpper(t.Text))
+}
+
+// nameListLocs reads the comma-separated table names that start at
+// toks[i]. A name can be qualified, and in a DELETE end in `.*`.
+func nameListLocs(toks []dialect.Token, i int) []int {
 	isName := func(i int) bool {
 		return i < len(toks) && (toks[i].Kind == dialect.KindIdent || toks[i].Kind == dialect.KindQuotedIdent)
 	}
-	for i := len(toks) - 1; i >= 2; i-- {
-		if !isWord(i, "OF") || !isWord(i-1, "UPDATE", "SHARE") || !isWord(i-2, "FOR") {
-			continue
+	isText := func(i int, text string) bool { return i < len(toks) && toks[i].Text == text }
+	var locs []int
+	for isName(i) {
+		for isText(i+1, ".") && isName(i+2) {
+			i += 2
 		}
-		var locs []int
-		for j := i + 1; isName(j); {
-			// schema.table: the name is the last part.
-			for j+2 < len(toks) && toks[j+1].Text == "." && isName(j+2) {
-				j += 2
-			}
-			locs = append(locs, toks[j].Start)
-			if j+1 >= len(toks) || toks[j+1].Kind != dialect.KindComma {
-				break
-			}
-			j += 2
+		locs = append(locs, toks[i].Start)
+		if isText(i+1, ".") && isText(i+2, "*") {
+			i += 2
 		}
-		return locs
+		if !isText(i+1, ",") {
+			break
+		}
+		i += 2
+	}
+	return locs
+}
+
+type colRefVisitor struct {
+	sql      string
+	root     ast.Node
+	ctes     map[string]bool // every CTE name of the statement, folded
+	subDepth int
+	// detached counts the enclosing WITH clauses and derived tables of the
+	// root statement, whose bodies do not see its FROM clause.
+	detached int
+	out      []dialect.ColRef
+	// scopes holds the FROM items of the enclosing subquery selects, flat,
+	// with marks recording each pushed frame's start so Leave can pop it. A
+	// column reference's Scope is a copy of the whole stack (the union
+	// across enclosing subquery levels). The top-level select's FROM is
+	// never pushed (n == root).
+	scopes []dialect.ScopeItem
+	marks  []int
+	// selects stacks the selects, and outputs the output aliases of the
+	// subqueries that the clause being walked reads, own those of the
+	// statement.
+	selects []*ast.SelectStmt
+	outputs []string
+	own     []string
+	// sees maps the parts of the statement's own FROM clause that do not see
+	// all of its relations to ColRef.Visible (ownFrom); seen stacks the
+	// current ones.
+	sees map[ast.Node]dialect.RelRange
+	seen []dialect.RelRange
+	// setOrder holds the ORDER BY of each set operation: it reads output
+	// columns, so it sees one more item that can have any name.
+	setOrder []*ast.OrderByClause
+	// visible says, for the parts of a subquery's FROM clause that do not
+	// see all of its items, which ones they see (fromScopes).
+	visible map[ast.Node][]dialect.ScopeItem
+	// hidden stacks the FROM frames set aside while a part of a select is
+	// walked that sees other items than the rest of it: a WITH clause
+	// (none of them) and the nodes in visible.
+	hidden [][]dialect.ScopeItem
+}
+
+// ownClause returns n's select when n is a clause of a select that
+// can read its output aliases (MySQL: GROUP BY, HAVING and ORDER BY).
+func (v *colRefVisitor) ownClause(n ast.Node) *ast.SelectStmt {
+	if len(v.selects) == 0 {
+		return nil
+	}
+	sel := v.selects[len(v.selects)-1]
+	switch x := n.(type) {
+	case *ast.GroupByClause:
+		if x == sel.GroupBy {
+			return sel
+		}
+	case *ast.HavingClause:
+		if x == sel.Having {
+			return sel
+		}
+	case *ast.OrderByClause:
+		if x == sel.OrderBy {
+			return sel
+		}
 	}
 	return nil
 }
 
-type colRefVisitor struct {
-	root     ast.Node
-	subDepth int
-	out      []dialect.ColRef
-	// scopes holds the effective FROM names of the enclosing subquery
-	// selects, flat, with marks recording each pushed frame's start so
-	// Leave can pop it. A column reference's ScopeAliases is a copy of
-	// the whole stack (the union across enclosing subquery levels). The
-	// top-level select's FROM is never pushed (n == root).
-	scopes []string
-	marks  []int
-	// hidden stacks the FROM frames temporarily removed while a WITH
-	// clause's CTE bodies are walked: a non-lateral CTE body cannot see
-	// the FROM items of the select that defines it, so its own select's
-	// frame (pushed on Enter) is set aside for the duration of the WITH
-	// clause and restored on Leave.
-	hidden [][]string
+func outputAliases(sel *ast.SelectStmt) []string {
+	var out []string
+	if sel.Fields != nil {
+		for _, f := range sel.Fields.Fields {
+			if f.AsName.O != "" {
+				out = append(out, f.AsName.O)
+			}
+		}
+	}
+	return out
+}
+
+// rootDerived reports whether n is a derived table of the root statement
+// that does not see the items before it.
+func (v *colRefVisitor) rootDerived(n ast.Node) bool {
+	ts, ok := n.(*ast.TableSource)
+	if !ok || v.subDepth > 0 || ts.Lateral {
+		return false
+	}
+	switch ts.Source.(type) {
+	case *ast.TableName, *ast.Join:
+		return false
+	}
+	return true
+}
+
+// narrow sets the current select's frame aside and shows items instead;
+// widen undoes it. The root select has no frame: nothing to hide.
+func (v *colRefVisitor) narrow(items []dialect.ScopeItem) {
+	if len(v.marks) == 0 {
+		v.hidden = append(v.hidden, nil)
+		return
+	}
+	m := v.marks[len(v.marks)-1]
+	v.hidden = append(v.hidden, slices.Clone(v.scopes[m:]))
+	v.scopes = append(v.scopes[:m], items...)
+}
+
+func (v *colRefVisitor) widen() {
+	last := len(v.hidden) - 1
+	if len(v.marks) > 0 {
+		v.scopes = append(v.scopes[:v.marks[len(v.marks)-1]], v.hidden[last]...)
+	}
+	v.hidden = v.hidden[:last]
 }
 
 func (v *colRefVisitor) Enter(n ast.Node) (ast.Node, bool) {
+	if items, ok := v.visible[n]; ok {
+		v.narrow(items)
+	}
+	if v.rootDerived(n) {
+		v.detached++
+	}
+	if sel := v.ownClause(n); sel == v.root && sel != nil {
+		v.own = outputAliases(sel)
+	} else if sel != nil {
+		v.outputs = append(v.outputs, outputAliases(sel)...)
+	}
+	if rels, ok := v.sees[n]; ok {
+		v.seen = append(v.seen, rels)
+	}
 	switch x := n.(type) {
+	case *ast.SetOprStmt:
+		if x.OrderBy != nil {
+			v.setOrder = append(v.setOrder, x.OrderBy)
+		}
+	case *ast.OrderByClause:
+		if slices.Contains(v.setOrder, x) {
+			v.scopes = append(v.scopes, dialect.ScopeItem{})
+		}
 	case *ast.SubqueryExpr:
 		v.subDepth++
 	case *ast.SelectStmt:
+		v.selects = append(v.selects, x)
 		if n != v.root {
 			v.subDepth++
 			v.marks = append(v.marks, len(v.scopes))
-			v.scopes = append(v.scopes, selectFromNames(x)...)
+			if x.From != nil {
+				v.scopes = append(v.scopes, v.fromScopes(x.From.TableRefs, nil)...)
+			}
 		}
 	case *ast.WithClause:
 		// CTE bodies see only the enclosing scope, never the FROM names
-		// of the select that defines the WITH. Set aside that select's
-		// own frame (the current top frame) while its CTE bodies are
-		// walked; Leave(*ast.WithClause) restores it. The root select
-		// pushes no frame, so a top-level WITH has nothing to hide.
-		if len(v.marks) > 0 {
-			m := v.marks[len(v.marks)-1]
-			v.hidden = append(v.hidden, append([]string(nil), v.scopes[m:]...))
-			v.scopes = v.scopes[:m]
-		} else {
-			v.hidden = append(v.hidden, nil)
+		// of the select that defines the WITH.
+		if v.subDepth == 0 {
+			v.detached++
 		}
+		v.narrow(nil)
 	case *ast.ColumnNameExpr:
-		cr := dialect.ColRef{Loc: x.OriginTextPosition(), InSubquery: v.subDepth > 0}
-		if len(v.scopes) > 0 {
-			cr.ScopeAliases = append([]string(nil), v.scopes...)
+		v.column(x.Name, x.OriginTextPosition())
+	case *ast.DefaultExpr: // DEFAULT(col); Accept does not visit the name
+		if x.Name != nil {
+			v.column(x.Name, v.argumentLocs(x.OriginTextPosition(), 1)[0])
 		}
-		if x.Name.Schema.O != "" {
-			cr.Fields = append(cr.Fields, x.Name.Schema.O)
+	case *ast.MatchAgainst:
+		locs := v.argumentLocs(x.OriginTextPosition(), len(x.ColumnNames))
+		for i, c := range x.ColumnNames {
+			v.column(c, locs[i])
 		}
-		if x.Name.Table.O != "" {
-			cr.Fields = append(cr.Fields, x.Name.Table.O)
-		}
-		cr.Fields = append(cr.Fields, x.Name.Name.O)
-		v.out = append(v.out, cr)
 	case *ast.SelectField:
 		if x.WildCard != nil && v.subDepth == 0 {
 			cr := dialect.ColRef{Star: true, Loc: x.Offset}
+			if x.WildCard.Schema.O != "" {
+				cr.Fields = append(cr.Fields, x.WildCard.Schema.O)
+			}
 			if x.WildCard.Table.O != "" {
 				cr.Fields = append(cr.Fields, x.WildCard.Table.O)
 			}
@@ -1272,8 +1347,61 @@ func (v *colRefVisitor) Enter(n ast.Node) (ast.Node, bool) {
 	return n, false
 }
 
+// argumentLocs returns the offsets of the n column names in the
+// parentheses behind the function word at loc, whose names the parser
+// gives no offset. All are loc when the text does not hold n of them.
+func (v *colRefVisitor) argumentLocs(loc, n int) []int {
+	src := []byte(v.sql)
+	var locs []int
+	for pos, inside, next := loc, false, true; loc >= 0; {
+		tok, err := Profile{}.NextToken(src, pos)
+		if err != nil || tok.Kind == dialect.KindEOF || inside && tok.Kind == dialect.KindRParen {
+			break
+		}
+		pos = tok.End
+		switch tok.Kind {
+		case dialect.KindWhitespace, dialect.KindLineComment, dialect.KindBlockComment:
+		case dialect.KindLParen:
+			inside = true
+		case dialect.KindComma:
+			next = true
+		default:
+			if inside && next {
+				locs, next = append(locs, tok.Start), false
+			}
+		}
+	}
+	if len(locs) != n {
+		return slices.Repeat([]int{loc}, n)
+	}
+	return locs
+}
+
+func (v *colRefVisitor) column(name *ast.ColumnName, loc int) {
+	cr := dialect.ColRef{
+		Loc: loc, InSubquery: v.subDepth > 0, Detached: v.detached > 0,
+		Scope: slices.Clone(v.scopes), ScopeAliases: dialect.ScopeNames(v.scopes), ScopeOutputs: slices.Clone(v.outputs),
+		Outputs: v.own,
+	}
+	if len(v.seen) > 0 {
+		cr.Visible = v.seen[len(v.seen)-1]
+	}
+	if name.Schema.O != "" {
+		cr.Fields = append(cr.Fields, name.Schema.O)
+	}
+	if name.Table.O != "" {
+		cr.Fields = append(cr.Fields, name.Table.O)
+	}
+	cr.Fields = append(cr.Fields, name.Name.O)
+	v.out = append(v.out, cr)
+}
+
 func (v *colRefVisitor) Leave(n ast.Node) (ast.Node, bool) {
-	switch n.(type) {
+	switch x := n.(type) {
+	case *ast.OrderByClause:
+		if slices.Contains(v.setOrder, x) {
+			v.scopes = v.scopes[:len(v.scopes)-1]
+		}
 	case *ast.SubqueryExpr:
 		v.subDepth--
 	case *ast.SelectStmt:
@@ -1283,34 +1411,135 @@ func (v *colRefVisitor) Leave(n ast.Node) (ast.Node, bool) {
 			v.scopes = v.scopes[:v.marks[last]]
 			v.marks = v.marks[:last]
 		}
+		v.selects = v.selects[:len(v.selects)-1]
 	case *ast.WithClause:
-		last := len(v.hidden) - 1
-		v.scopes = append(v.scopes, v.hidden[last]...)
-		v.hidden = v.hidden[:last]
+		v.widen()
+		if v.subDepth == 0 {
+			v.detached--
+		}
+	}
+	if _, ok := v.sees[n]; ok {
+		v.seen = v.seen[:len(v.seen)-1]
+	}
+	if sel := v.ownClause(n); sel == v.root && sel != nil {
+		v.own = nil
+	} else if sel != nil {
+		v.outputs = v.outputs[:len(v.outputs)-len(outputAliases(sel))]
+	}
+	if v.rootDerived(n) {
+		v.detached--
+	}
+	if _, ok := v.visible[n]; ok {
+		v.widen()
 	}
 	return n, true
 }
 
-// selectFromNames returns the effective FROM names (alias else table)
-// of a select's own FROM clause. Set-operation branches are not
-// descended (under-collection is sound; see dialect.ColRef.ScopeAliases).
-func selectFromNames(sel *ast.SelectStmt) []string {
-	if sel == nil || sel.From == nil {
-		return nil
+func (v *colRefVisitor) setVisible(n ast.Node, items []dialect.ScopeItem) {
+	if v.visible == nil {
+		v.visible = map[ast.Node][]dialect.ScopeItem{}
 	}
-	var rels []dialect.RelRef
-	collectJoin(sel.From.TableRefs, dialect.JoinBase, false, &rels)
-	names := make([]string, 0, len(rels))
-	for _, r := range rels {
-		switch {
-		case r.Alias != "":
-			names = append(names, r.Alias)
-		case r.Table != "":
-			names = append(names, r.Table)
+	v.visible[n] = items
+}
+
+// fromScopes returns the items under node, a part of a FROM clause, in text
+// order. It records in visible what a derived table and a join's ON see of
+// them: a derived table nothing, or the items before it (left) when it is
+// LATERAL, and an ON its own join's two sides. MySQL looks any other name
+// up in the enclosing query.
+func (v *colRefVisitor) fromScopes(node ast.ResultSetNode, left []dialect.ScopeItem) []dialect.ScopeItem {
+	switch x := node.(type) {
+	case *ast.Join:
+		if x == nil || x.Left == nil {
+			return nil
+		}
+		items := v.fromScopes(x.Left, left)
+		if x.Right != nil {
+			items = append(items, v.fromScopes(x.Right, slices.Concat(left, items))...)
+		}
+		if x.On != nil {
+			v.setVisible(x.On, slices.Clone(items))
+		}
+		return items
+	case *ast.TableSource:
+		it := dialect.ScopeItem{Name: x.AsName.O, Aliased: x.AsName.O != ""}
+		switch src := x.Source.(type) {
+		case *ast.Join:
+			return v.fromScopes(src, left)
+		case *ast.TableName:
+			if it.Name == "" {
+				it.Name = src.Name.O
+			}
+			if src.Schema.O != "" || !v.ctes[(Profile{}).FoldRelationMay(src.Name.O)] {
+				it.Table, it.Schema = src.Name.O, src.Schema.O
+			}
+		default:
+			v.setVisible(x, nil)
+			if x.Lateral {
+				v.setVisible(x, left)
+			}
+		}
+		return []dialect.ScopeItem{it}
+	}
+	return []dialect.ScopeItem{{}}
+}
+
+// tableRefs returns the FROM clause of a statement that reads one.
+func tableRefs(n ast.Node) *ast.TableRefsClause {
+	switch s := n.(type) {
+	case *ast.SelectStmt:
+		return s.From
+	case *ast.UpdateStmt:
+		return s.TableRefs
+	case *ast.DeleteStmt:
+		return s.TableRefs
+	}
+	return nil
+}
+
+// ownFrom is fromScopes for the FROM clause of the statement itself: it
+// fills sees with parts of Relations. node's first relation has the index
+// first, and left are those before it; it returns how many node has.
+func (v *colRefVisitor) ownFrom(node ast.ResultSetNode, first int, left dialect.RelRange) int {
+	switch x := node.(type) {
+	case *ast.Join:
+		if x == nil || x.Left == nil {
+			return 0
+		}
+		n := v.ownFrom(x.Left, first, left)
+		if x.Right != nil {
+			n += v.ownFrom(x.Right, first+n, left.Extend(first, first+n))
+		}
+		if x.On != nil {
+			v.sees[x.On] = dialect.RelRange{From: first, To: first + n}
+		}
+		return n
+	case *ast.TableSource:
+		if j, ok := x.Source.(*ast.Join); ok {
+			return v.ownFrom(j, first, left)
+		}
+		if x.Lateral {
+			v.sees[x] = left
 		}
 	}
-	return names
+	var rels []dialect.RelRef
+	collectJoin(node, dialect.JoinBase, false, &rels)
+	return len(rels)
 }
+
+// cteNames collects every CTE name, folded.
+type cteNames map[string]bool
+
+func (c cteNames) Enter(n ast.Node) (ast.Node, bool) {
+	if w, ok := n.(*ast.WithClause); ok {
+		for _, cte := range w.CTEs {
+			c[(Profile{}).FoldRelationMay(cte.Name.O)] = true
+		}
+	}
+	return n, false
+}
+
+func (c cteNames) Leave(n ast.Node) (ast.Node, bool) { return n, true }
 
 // DeepTables walks the whole statement and collects every TableName —
 // subqueries and CTE bodies included, and CTE-name references with
@@ -1326,18 +1555,72 @@ func (t *tree) DeepTables() []dialect.TableRef {
 	return v.out
 }
 
+// tableNameVisitor also tracks the WITH entries in scope (ctes), from
+// which it sets TableRef.Local. An entry is visible to the statement that
+// carries the WITH clause, which the parser visits first, to the entries
+// after it, and under RECURSIVE to itself. MySQL compares the names by
+// case under lower_case_table_names=0, so only the exact spelling counts.
 type tableNameVisitor struct {
-	out []dialect.TableRef
+	out   []dialect.TableRef
+	ctes  []string
+	outer []int // per open statement: len(ctes) before it
+	// items: the names of a locking clause or of a multi-table DELETE's
+	// list, which stand for items of the FROM clause.
+	items map[*ast.TableName]bool
 }
 
 func (v *tableNameVisitor) Enter(n ast.Node) (ast.Node, bool) {
-	if tn, ok := n.(*ast.TableName); ok {
-		v.out = append(v.out, dialect.TableRef{Name: tn.Name.O, Schema: tn.Schema.O, Loc: -1})
+	switch s := n.(type) {
+	case *ast.TableName:
+		v.out = append(v.out, dialect.TableRef{
+			Name: s.Name.O, Schema: s.Schema.O, Loc: -1,
+			Local: v.items[s] || s.Schema.O == "" && slices.Contains(v.ctes, s.Name.O),
+		})
+	case *ast.CommonTableExpression:
+		if s.IsRecursive {
+			v.ctes = append(v.ctes, s.Name.O)
+		}
+	case *ast.SelectStmt:
+		if s.LockInfo != nil {
+			v.addItems(s.LockInfo.Tables)
+		}
+	case *ast.DeleteTableList:
+		v.addItems(s.Tables)
+	}
+	if opensScope(n) {
+		v.outer = append(v.outer, len(v.ctes))
 	}
 	return n, false
 }
 
-func (v *tableNameVisitor) Leave(n ast.Node) (ast.Node, bool) { return n, true }
+func (v *tableNameVisitor) Leave(n ast.Node) (ast.Node, bool) {
+	if opensScope(n) {
+		v.ctes = v.ctes[:v.outer[len(v.outer)-1]]
+		v.outer = v.outer[:len(v.outer)-1]
+	}
+	if c, ok := n.(*ast.CommonTableExpression); ok && !c.IsRecursive {
+		v.ctes = append(v.ctes, c.Name.O)
+	}
+	return n, true
+}
+
+// opensScope reports the statements that can carry a WITH clause.
+func opensScope(n ast.Node) bool {
+	switch n.(type) {
+	case *ast.SelectStmt, *ast.SetOprStmt, *ast.SetOprSelectList, *ast.UpdateStmt, *ast.DeleteStmt:
+		return true
+	}
+	return false
+}
+
+func (v *tableNameVisitor) addItems(names []*ast.TableName) {
+	if v.items == nil {
+		v.items = map[*ast.TableName]bool{}
+	}
+	for _, n := range names {
+		v.items[n] = true
+	}
+}
 
 func (t *tree) TargetItems() []dialect.TargetItem {
 	sel := t.sel()
@@ -1353,17 +1636,7 @@ func (t *tree) TargetItems() []dialect.TargetItem {
 		}
 		switch e := f.Expr.(type) {
 		case *ast.FuncCallExpr:
-			// A schema-qualified call (`mydb.count(x)`) invokes a STORED
-			// function that merely shares a builtin's name — it is not the
-			// total builtin. Leaving FuncName blank keeps the nullability
-			// analyzer's funcWhitelist/strictAggs from matching it, so its
-			// column is not narrowed to non-nullable on a false pretense.
-			// MySQL matches builtin names ASCII-only (`İFNULL(…)` is a
-			// stored-function lookup on 8.4), so never TiDB's
-			// strings.ToLower-folded FnName.L.
-			if e.Schema.O == "" {
-				item.FuncName = dialect.ASCIILower(e.FnName.O)
-			}
+			item.FuncName = builtinCall(e, t.sql)
 		case *ast.AggregateFuncExpr:
 			item.FuncName = dialect.ASCIILower(e.F)
 			// MySQL has no FILTER clause, and window functions parse
@@ -1376,7 +1649,7 @@ func (t *tree) TargetItems() []dialect.TargetItem {
 			}
 		}
 		item.Column = bareColumn(f.Expr)
-		item.Total = totalExpr(f.Expr)
+		item.Total = totalExpr(f.Expr, t.sql)
 		out = append(out, item)
 	}
 	return out
@@ -1406,9 +1679,34 @@ func columnPath(n *ast.ColumnName) []string {
 	return out
 }
 
+// builtinCall returns the name of the built-in function that a call in the
+// statement sql certainly invokes, ASCII-lowered, or "" when it may invoke a
+// stored function of that name. MySQL looks up a stored function when the name
+// has a schema, when it is quoted, and, for the names it reads as functions
+// only directly before a parenthesis (count, now), when anything stands between
+// the two. coalesce is no such name. The parse tree tells only the schema. A
+// sub-tree carries no text (sql is empty), so none of its calls is certain.
+//
+// MySQL matches builtin names ASCII-only (`İFNULL(…)` is a stored-function
+// lookup on 8.4), so never use TiDB's strings.ToLower-folded FnName.L.
+func builtinCall(e *ast.FuncCallExpr, sql string) string {
+	pos, name := e.OriginTextPosition(), e.FnName.O
+	if e.Schema.O != "" || pos < 0 || pos > len(sql) {
+		return ""
+	}
+	rest, ok := strings.CutPrefix(sql[pos:], name) // a quoted one starts with the quote
+	if !ok {
+		return ""
+	}
+	if name = dialect.ASCIILower(name); name != "coalesce" && !strings.HasPrefix(rest, "(") {
+		return ""
+	}
+	return name
+}
+
 // totalExpr reports a data-independent never-NULL expression (see
-// dialect.TargetItem.Total).
-func totalExpr(e ast.ExprNode) bool {
+// dialect.TargetItem.Total) in the statement sql.
+func totalExpr(e ast.ExprNode, sql string) bool {
 	switch v := e.(type) {
 	case ast.ValueExpr:
 		return v.GetValue() != nil
@@ -1417,14 +1715,14 @@ func totalExpr(e ast.ExprNode) bool {
 	case *ast.IsNullExpr, *ast.IsTruthExpr:
 		return true
 	case *ast.ParenthesesExpr:
-		return totalExpr(v.Expr)
+		return totalExpr(v.Expr, sql)
 	case *ast.FuncCastExpr:
 		// MySQL CAST returns NULL on conversion failure — never total.
 		return false
 	case *ast.FuncCallExpr:
-		if dialect.ASCIILower(v.FnName.O) == "coalesce" {
+		if builtinCall(v, sql) == "coalesce" {
 			for _, arg := range v.Args {
-				if totalExpr(arg) {
+				if totalExpr(arg, sql) {
 					return true
 				}
 			}

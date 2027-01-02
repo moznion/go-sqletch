@@ -5,8 +5,10 @@ package config
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -465,6 +467,9 @@ func Load(path string) (Config, []diagnostics.Diagnostic) {
 	if cfg.Expansion.MaxShapes == 0 {
 		cfg.Expansion.MaxShapes = 256
 	}
+	if cfg.Expansion.MaxShapes < 1 {
+		invalid("static_expansion.max_shapes must be positive")
+	}
 	if cfg.Verification.MaxShapes == 0 {
 		cfg.Verification.MaxShapes = DefaultVerificationMaxShapes
 	}
@@ -493,10 +498,20 @@ func Load(path string) (Config, []diagnostics.Diagnostic) {
 			cfg.QueryTimeout.DefaultDuration = d
 		}
 	}
+	// Two entries that force one column both ways have no winner to pick:
+	// NullOverridesFor would keep the later one without a word.
+	forced := map[[2]string]bool{}
 	for i, o := range cfg.Overrides {
 		if o.Query == "" || o.Column == "" || o.Nullable == nil {
 			invalid("overrides[%d] needs query, column, and nullable", i)
+			continue
 		}
+		key := [2]string{o.Query, o.Column}
+		if prev, ok := forced[key]; ok && prev != *o.Nullable {
+			invalid("overrides[%d] forces column %q of query %q to nullable: %t, but an earlier entry forces it to nullable: %t; keep one of the two", i, o.Column, o.Query, *o.Nullable, prev)
+			continue
+		}
+		forced[key] = *o.Nullable
 	}
 	badPolicy := func(format string, args ...any) {
 		diags = append(diags, diagnostics.Errorf(diagnostics.CodePolicyInvalid, span, format, args...))
@@ -521,10 +536,10 @@ func Load(path string) (Config, []diagnostics.Diagnostic) {
 	}
 
 	// The write-path escape policy (SQLETCH306); see pathEscapeDiags.
-	checkPath := func(field, p string, warnAbsolute bool) {
-		diags = append(diags, cfg.pathEscapeDiags(field, p, warnAbsolute)...)
+	checkPath := func(field, p string, absolute absolutePath) {
+		diags = append(diags, cfg.pathEscapeDiags(field, p, absolute)...)
 	}
-	checkPath("cache.path", cfg.Cache.Path, true)
+	checkPath("cache.path", cfg.Cache.Path, absoluteWarns)
 	// For SQLite, database.dsn is a FILE PATH that generate/check creates
 	// and opens, so a committed in-tree-looking path that escapes the
 	// project is the same clone-and-run redirection risk as the output
@@ -555,10 +570,10 @@ func Load(path string) (Config, []diagnostics.Diagnostic) {
 					"database.dsn %q cannot be proven to stay inside the project directory (unsupported `file:` authority or percent-escape): a cloned repository could otherwise redirect the SQLite database to an arbitrary location", dsn).
 					WithHint("use a project-relative `file:` path with no authority, an absolute path, or `:memory:`"))
 			default:
-				checkPath("database.dsn", u.Path, false)
+				checkPath("database.dsn", u.Path, absoluteAllowed)
 			}
 		default:
-			checkPath("database.dsn", dsn, false)
+			checkPath("database.dsn", dsn, absoluteAllowed)
 		}
 	}
 
@@ -748,7 +763,10 @@ func boundYAMLExpansion(raw []byte) error {
 // alias it reaches is resolved, memoizing each anchor's size in anchors.
 // The result saturates near maxExpandedNodes: aggregate nodes stop
 // summing children once they pass the cap, so a bomb is detected without
-// ever materializing the expansion.
+// ever materializing the expansion. A node that wraps another one (a tag,
+// an explicit key) counts as what it wraps, and a node type this function
+// does not know counts as over the cap: what the decoder makes of it is
+// unknown too.
 func expandedNodeSize(n ast.Node, anchors map[string]int64) int64 {
 	if n == nil {
 		return 1
@@ -793,29 +811,44 @@ func expandedNodeSize(n ast.Node, anchors map[string]int64) int64 {
 		return expandedNodeSize(t.Key, anchors) + expandedNodeSize(t.Value, anchors)
 	case *ast.DocumentNode:
 		return expandedNodeSize(t.Body, anchors)
-	default:
+	case *ast.TagNode:
+		return expandedNodeSize(t.Value, anchors)
+	case *ast.MappingKeyNode:
+		return expandedNodeSize(t.Value, anchors)
+	case *ast.SequenceEntryNode:
+		return expandedNodeSize(t.Value, anchors)
+	case *ast.NullNode, *ast.BoolNode, *ast.IntegerNode, *ast.FloatNode, *ast.InfinityNode, *ast.NanNode,
+		*ast.StringNode, *ast.LiteralNode, *ast.MergeKeyNode,
+		*ast.DirectiveNode, *ast.CommentNode, *ast.CommentGroupNode:
 		return 1
+	default:
+		return maxExpandedNodes + 1
 	}
 }
 
 // resolvesOutsideRoot reports whether target — after following symlinks in
-// its existing ancestry — lands outside root, and returns the resolved real
-// path. root (the project directory) is itself symlink-resolved so a project
-// legitimately reached through a symlinked ancestor (macOS /tmp ->
-// /private/tmp, a repo under a symlinked home) is not a false positive.
-// Callers must already have ruled out a lexical `..` escape; this adds only
-// the symlinked-directory-component case.
+// its existing ancestry — lands outside root, and says how, worded to
+// follow the path in a message. root (the project directory) is itself
+// symlink-resolved so a project legitimately reached through a symlinked
+// ancestor (macOS /tmp -> /private/tmp, a repo under a symlinked home) is
+// not a false positive. Callers must already have ruled out a
+// lexical `..` escape; this adds only the symlinked-component case. A
+// target that cannot be resolved counts as outside: nothing is known about
+// where the system would take it.
 func resolvesOutsideRoot(root, target string) (string, bool) {
 	realRoot, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		realRoot = filepath.Clean(root)
 	}
-	real := resolveExistingPrefix(target)
+	real, err := resolveExistingPrefix(target)
+	if err != nil {
+		return fmt.Sprintf("cannot be shown to stay inside the project directory: %v", err), true
+	}
 	rel, err := filepath.Rel(realRoot, real)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return real, true
+		return fmt.Sprintf("escapes the project directory through a symlink (resolves to %q)", real), true
 	}
-	return real, false
+	return "", false
 }
 
 // resolveExistingPrefix resolves symlinks over the longest existing prefix
@@ -823,21 +856,29 @@ func resolvesOutsideRoot(root, target string) (string, bool) {
 // to create) and rejoins the not-yet-existing remainder lexically, so a
 // symlinked directory component anywhere in the existing ancestry is
 // followed while a missing leaf does not defeat resolution.
-func resolveExistingPrefix(path string) string {
+//
+// Only a component that does not exist is taken as part of the remainder.
+// One that exists and does not resolve is an error: a dangling link starts
+// to lead somewhere once the run creates a directory it passes through, and
+// the system can open a link whose resolved path is too long to be resolved
+// as one path. A name the system cannot even look up (a NUL byte in it) is
+// an error for the same reason.
+func resolveExistingPrefix(path string) (string, error) {
 	path = filepath.Clean(path)
 	remainder := ""
 	for {
-		if resolved, err := filepath.EvalSymlinks(path); err == nil {
-			if remainder == "" {
-				return resolved
-			}
-			return filepath.Join(resolved, remainder)
+		resolved, err := filepath.EvalSymlinks(path)
+		if err == nil {
+			return filepath.Join(resolved, remainder), nil
+		}
+		if _, lerr := os.Lstat(path); !errors.Is(lerr, fs.ErrNotExist) {
+			return "", fmt.Errorf("%q cannot be resolved (%w)", path, err)
 		}
 		parent := filepath.Dir(path)
 		if parent == path {
 			// Reached the filesystem root with nothing resolvable; fall
 			// back to the lexical join.
-			return filepath.Join(path, remainder)
+			return filepath.Join(path, remainder), nil
 		}
 		remainder = filepath.Join(filepath.Base(path), remainder)
 		path = parent
@@ -958,10 +999,18 @@ func SQLiteFileURIString(absPath, rawQuery string) string {
 // catalog/scan and diagnostic excerpts. The check mirrors Load's
 // write-path policy (lexical `..` plus symlinked-component resolution)
 // against the project directory.
+//
+// A pattern whose fixed part names a place elsewhere is refused before it
+// is expanded (patternLeavesRoot): expanding it already looks that place
+// up.
 func (c Config) ExpandGlobs(patterns []string) ([]string, error) {
 	seen := map[string]bool{}
 	var out []string
 	for _, pat := range patterns {
+		if c.patternLeavesRoot(c.Abs(pat)) {
+			return nil, fmt.Errorf("%s: pattern %q names a place outside the project directory, so it is not looked up: a cloned repository could otherwise read arbitrary host files, or contact a host of its choice, through schema.files; keep patterns inside the project directory",
+				diagnostics.CodePathEscape, pat)
+		}
 		matches, err := filepath.Glob(c.Abs(pat))
 		if err != nil {
 			return nil, fmt.Errorf("glob %q: %w", pat, err)
@@ -980,7 +1029,63 @@ func (c Config) ExpandGlobs(patterns []string) ([]string, error) {
 		}
 	}
 	sort.Strings(out)
+	// Hand out the path that was checked, not the spelling it was checked
+	// under: for `link/../x` with a symlink `link`, filepath.Clean names
+	// the project's own x and the system a file beside the link's target.
+	// Order and duplicates are settled above, on the patterns as written,
+	// because both decide how the schema is applied and fingerprinted.
+	for i, m := range out {
+		out[i] = filepath.Clean(m)
+	}
 	return out, nil
+}
+
+// patternLeavesRoot reports whether the fixed part of pattern (joined to
+// the config directory by Abs) is neither inside nor above the project
+// directory. It judges the text alone. filepath.Glob touches the
+// filesystem while it expands, and the pattern is repo-controlled: on
+// Windows a lookup of `//host/share/*.sql` opens a connection to that
+// host and offers it the user's credentials. So this boundary has to hold
+// before the expansion, not only for what comes out of it.
+//
+// Every match starts with the fixed part. Inside the project directory the
+// pattern is expanded and its matches are checked one by one (a symlink
+// can still lead out). Above it a wildcard may stand for the project
+// directory itself, so the pattern is expanded too, unless c.Dir is
+// relative and Rel cannot tell. In every case that is refused here,
+// checkMatchInRoot would refuse each match.
+//
+// Limit: the text is judged as filepath.Clean leaves it, and what a
+// symlink inside the project directory, or a `..` that Clean removes from
+// an absolute pattern, makes the system visit is still visited.
+func (c Config) patternLeavesRoot(pattern string) bool {
+	leaves := func(base, target string) bool {
+		rel, err := filepath.Rel(base, target)
+		return err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	}
+	fixed := fixedPrefix(pattern)
+	return leaves(c.Dir, fixed) && leaves(fixed, c.Dir)
+}
+
+// fixedPrefix returns the leading directories of a filepath.Match pattern
+// that hold no wildcard (the whole pattern when it has none). The volume
+// name is never a wildcard, whatever it contains (`\\?\C:\…`). The text is
+// cut once and not walked up with filepath.Dir, which on Windows never
+// gets past `C:\??\`.
+func fixedPrefix(pattern string) string {
+	wildcards := `*?[`
+	if filepath.Separator != '\\' {
+		wildcards += `\` // the escape character, where it is no separator
+	}
+	p := filepath.Clean(pattern)
+	volume := len(filepath.VolumeName(p))
+	wildcard := strings.IndexAny(p[volume:], wildcards)
+	if wildcard < 0 {
+		return p
+	}
+	// The separator stays: it may be the root.
+	last := strings.LastIndexByte(p[volume:volume+wildcard], filepath.Separator)
+	return p[:volume+last+1]
 }
 
 // checkMatchInRoot refuses a glob match that resolves outside the project
@@ -1009,11 +1114,35 @@ func (c Config) matchEscapes(pat, match string) (string, bool) {
 		return fmt.Sprintf("pattern %q matches %q, which escapes the project directory: a cloned repository could otherwise read arbitrary host files through queries/schema.files; keep patterns inside the project directory",
 			pat, resolved), true
 	}
-	if real, outside := resolvesOutsideRoot(c.Dir, resolved); outside {
-		return fmt.Sprintf("pattern %q matches %q, which escapes the project directory through a symlink (resolves to %q): a cloned repository could otherwise read arbitrary host files; keep patterns inside the project directory and remove any symlinked components",
-			pat, resolved, real), true
+	// A dangling link leads to no file, so there is nothing to disclose:
+	// reading it fails, and that failure is reported per file (SQLETCH308 in
+	// the editor). Unlike a directory to write, it is read before the run
+	// creates anything.
+	if _, err := os.Stat(resolved); errors.Is(err, fs.ErrNotExist) {
+		return "", false
+	}
+	if how, outside := resolvesOutsideRoot(c.Dir, resolved); outside {
+		return fmt.Sprintf("pattern %q matches %q, which %s: a cloned repository could otherwise read arbitrary host files; keep patterns inside the project directory and remove any symlinked components",
+			pat, resolved, how), true
 	}
 	return "", false
+}
+
+// absolutePath is what pathEscapeDiags makes of an absolute path.
+type absolutePath int
+
+const (
+	absoluteAllowed absolutePath = iota
+	absoluteWarns
+	absoluteRefused
+)
+
+// startsAtRoot reports whether p starts with a path separator of a system
+// whose native one is separator. To filepath.IsAbs, a path that only starts
+// with a separator is not absolute on Windows. It looks at the text alone,
+// so that the Windows answer can be tested on every system.
+func startsAtRoot(p string, separator rune) bool {
+	return strings.HasPrefix(p, "/") || strings.HasPrefix(p, string(separator))
 }
 
 // pathEscapeDiags is the write-path policy for a configured directory:
@@ -1025,21 +1154,27 @@ func (c Config) matchEscapes(pat, match string) (string, bool) {
 // escapes — the symlink-aware pass closes that (a cloned repo can
 // commit `link -> /outside` and point the field at `link/...`).
 //
-// warnAbsolute distinguishes the two kinds of path this policy covers.
-// For generated-output paths an absolute path is a deliberate operator
-// choice that only WARNS ("output belongs in the repo"). For a SQLite
+// absolute says what an absolute path is. A target's output.path is
+// refused: the committed config names it, not the person who runs sqletch,
+// and the run would write Go code into another project. cache.path only
+// WARNS. For a SQLite
 // database.dsn an absolute path is entirely normal — a dev database
 // legitimately lives outside the tree (often /tmp) and is not
 // generated output — so it must be accepted silently; only the sneaky
 // in-tree-LOOKING escapes (relative `..`, symlinked directory) are the
 // committed-repo attack vector worth refusing there.
-func (c Config) pathEscapeDiags(field, p string, warnAbsolute bool) []diagnostics.Diagnostic {
+func (c Config) pathEscapeDiags(field, p string, absolute absolutePath) []diagnostics.Diagnostic {
 	span := diagnostics.Span{File: c.Path}
 	if p == "" {
 		return nil
 	}
-	if filepath.IsAbs(p) {
-		if warnAbsolute {
+	if filepath.IsAbs(p) || absolute == absoluteRefused && startsAtRoot(p, filepath.Separator) {
+		switch absolute {
+		case absoluteRefused:
+			return []diagnostics.Diagnostic{diagnostics.Errorf(diagnostics.CodePathEscape, span,
+				"%s %q is an absolute path: generated code is written inside the project directory only, because a cloned repository could otherwise overwrite files anywhere on the machine", field, p).
+				WithHint("write the path relative to the directory of sqletch.yaml; a path that starts with a capture becomes absolute where the capture matches no directory")}
+		case absoluteWarns:
 			return []diagnostics.Diagnostic{diagnostics.Warnf(diagnostics.CodePathEscape, span,
 				"%s %q is an absolute path: sqletch will write outside the project directory", field, p).
 				WithHint("prefer a project-relative path so generated output stays inside the repository")}
@@ -1053,9 +1188,9 @@ func (c Config) pathEscapeDiags(field, p string, warnAbsolute bool) []diagnostic
 			"%s %q escapes the project directory (resolves to %q): a relative path climbing out with `..` is refused because a cloned repository could otherwise redirect writes to arbitrary locations", field, p, resolved).
 			WithHint("keep %s inside the project directory", field)}
 	}
-	if real, outside := resolvesOutsideRoot(c.Dir, resolved); outside {
+	if how, outside := resolvesOutsideRoot(c.Dir, resolved); outside {
 		return []diagnostics.Diagnostic{diagnostics.Errorf(diagnostics.CodePathEscape, span,
-			"%s %q escapes the project directory through a symlink (resolves to %q): a cloned repository could otherwise commit a directory symlink to redirect writes to arbitrary locations", field, p, real).
+			"%s %q %s: a cloned repository could otherwise commit a directory symlink to redirect writes to arbitrary locations", field, p, how).
 			WithHint("keep %s inside the project directory and remove any symlinked components", field)}
 	}
 	return nil

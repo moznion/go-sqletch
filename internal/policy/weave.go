@@ -93,7 +93,7 @@ func Weave(profile dialect.LexerProfile, fe dialect.Frontend, pols []Policy, q *
 		nBranches: nBranches,
 	}
 	var overNested []dialect.NestedDML
-	w.overread, overNested = overreadDeep(profile, fe, q, w.deep)
+	w.overread, overNested, _ = overreadDeep(profile, fe, q, w.deep)
 	w.nested = append(tree.NestedDML(), overNested...)
 	if nBranches > 0 {
 		so := scanSetOp(profile, q)
@@ -149,7 +149,7 @@ func Weave(profile dialect.LexerProfile, fe dialect.Frontend, pols []Policy, q *
 		seq++
 	}
 	for _, agg := range onAggs {
-		joined := joinParenthesized(agg.conjs)
+		joined := joinParenthesized(profile, agg.conjs)
 		if agg.res.cs.hasOR {
 			add(agg.res.cs.start, 0, "(")
 			add(agg.res.cs.end, 1, ") AND "+joined)
@@ -168,7 +168,7 @@ func Weave(profile dialect.LexerProfile, fe dialect.Frontend, pols []Policy, q *
 		byBranch[n.branch] = append(byBranch[n.branch], n.conj)
 	}
 	for _, b := range branchOrder {
-		joined := joinParenthesized(byBranch[b])
+		joined := joinParenthesized(profile, byBranch[b])
 		// The statement's own WHERE slot, or (inside a set operation) the
 		// branch core's — the same four cases either way.
 		whereKwEnd, tailStart, end, where := q.WhereKwEnd, q.TailStart, q.StmtEnd, w.where
@@ -184,7 +184,11 @@ func Weave(profile dialect.LexerProfile, fe dialect.Frontend, pols []Policy, q *
 		case whereKwEnd >= 0:
 			add(whereKwEnd, 2, " "+joined+" AND")
 		case tailStart >= 0:
-			add(tailStart, 2, "WHERE "+joined+" ")
+			lead := ""
+			if joinsTextBefore(profile, q, tailStart) {
+				lead = " "
+			}
+			add(tailStart, 2, lead+"WHERE "+joined+" ")
 		case end >= 0:
 			add(end, 2, " WHERE "+joined)
 		}
@@ -206,6 +210,19 @@ func Weave(profile dialect.LexerProfile, fe dialect.Frontend, pols []Policy, q *
 	}
 	res.Query = woven
 	return res
+}
+
+// joinsTextBefore reports whether a WHERE synthesized at off would join
+// the last token in front of it. Only a clause construct can stand
+// directly behind a name (`orders o@order-by(…)`): it composes a newline
+// of its own, which then comes after the WHERE.
+func joinsTextBefore(profile dialect.LexerProfile, q *template.QueryTemplate, off int) bool {
+	for _, it := range q.Items {
+		if s, ok := it.(*template.Skeleton); ok && !s.Synth && s.Span.End == off {
+			return template.WordWouldJoin(profile, s.Text)
+		}
+	}
+	return false
 }
 
 // whereNeed is one conjunct destined for a WHERE clause: the
@@ -409,11 +426,13 @@ func (w *weaver) verifySetOpWeave(fe dialect.Frontend, woven *template.QueryTemp
 
 // joinParenthesized joins conjunct texts into splice-ready SQL, each
 // occurrence wrapped in its own parentheses (see the assembly comment
-// in Weave).
-func joinParenthesized(conjs []string) string {
+// in Weave). A predicate that ends in a line comment gets a newline, or
+// the comment would take in the closing parenthesis and the query text
+// behind it.
+func joinParenthesized(profile dialect.LexerProfile, conjs []string) string {
 	wrapped := make([]string, len(conjs))
 	for i, c := range conjs {
-		wrapped[i] = "(" + c + ")"
+		wrapped[i] = "(" + dialect.CloseLineComment(profile, c) + ")"
 	}
 	return strings.Join(wrapped, " AND ")
 }
@@ -478,6 +497,12 @@ type applicability struct {
 	// the policy active regardless of the outer kind, and it is never
 	// weavable (SQLETCH125; Enforce: SQLETCH124).
 	nestedHit *dialect.NestedDML
+	// nestedRead is the first designated table that a nested UPDATE or
+	// DELETE reads under a policy that governs that statement's reads but
+	// not the outer one's (those are hidden); "" when there is none. It is
+	// never weavable, like nestedHit, and nestedReader is the statement.
+	nestedRead   string
+	nestedReader *dialect.NestedDML
 }
 
 // coversNested reports whether the policy covers a nested DML's kind:
@@ -559,6 +584,20 @@ func analyzeApplicability(p *Policy, may func(string) string, kind dialect.StmtK
 			break
 		}
 	}
+	// What it reads decides which rows it writes, so a read answers to
+	// its kind like one in a top-level UPDATE/DELETE (design 14 §D6).
+	if !p.governsReads(kind) {
+		for i := range nested {
+			if !p.governsReads(nested[i].Kind) {
+				continue
+			}
+			for _, r := range nested[i].Reads {
+				if a.nestedRead == "" && p.designates(may, r.Name) {
+					a.nestedRead, a.nestedReader = r.Name, &nested[i]
+				}
+			}
+		}
+	}
 	topCount := map[string]int{}
 	for _, r := range rels {
 		if r.Table != "" && p.designates(may, r.Table) {
@@ -598,10 +637,17 @@ func analyzeApplicability(p *Policy, may func(string) string, kind dialect.StmtK
 		_, conflictTarget := updateConflictTarget(p, may, kind, rels, conflict)
 		a.active = len(a.topOcc) > 0 || (a.hidden && p.governsReads(kind)) || conflictTarget
 	}
-	if a.nestedHit != nil {
+	if a.nestedHit != nil || a.nestedRead != "" {
 		a.active = true
 	}
 	return a
+}
+
+// namedRelations is what one rendering names: its relations
+// (Tree.DeepTables) and its data-modifying CTEs (Tree.NestedDML).
+type namedRelations struct {
+	deep   []dialect.TableRef
+	nested []dialect.NestedDML
 }
 
 // overreadDeep returns the set of base-table names, keyed by the
@@ -624,7 +670,10 @@ func analyzeApplicability(p *Policy, may func(string) string, kind dialect.StmtK
 // renderings carry (Tree.NestedDML, in rendering order): a wCTE living
 // only in a non-first @choose alternative must be refused like one in
 // the maximal rendering (finding F9).
-func overreadDeep(profile dialect.LexerProfile, fe dialect.Frontend, q *template.QueryTemplate, maxDeep []dialect.TableRef) (map[string]bool, []dialect.NestedDML) {
+//
+// The third is what each of those renderings names: one can name another
+// schema's relation under a name the maximal rendering also has.
+func overreadDeep(profile dialect.LexerProfile, fe dialect.Frontend, q *template.QueryTemplate, maxDeep []dialect.TableRef) (map[string]bool, []dialect.NestedDML, []namedRelations) {
 	may, _ := dialect.RelationFolds(profile)
 	base := map[string]int{}
 	for _, tr := range maxDeep {
@@ -632,6 +681,7 @@ func overreadDeep(profile dialect.LexerProfile, fe dialect.Frontend, q *template
 	}
 	over := map[string]bool{}
 	var nested []dialect.NestedDML
+	var refs []namedRelations
 	note := func(r ast.Rendering, err error) {
 		if err != nil {
 			return
@@ -640,9 +690,12 @@ func overreadDeep(profile dialect.LexerProfile, fe dialect.Frontend, q *template
 		if perr != nil || t.StmtCount() != 1 {
 			return
 		}
-		nested = append(nested, t.NestedDML()...)
+		dml := t.NestedDML()
+		nested = append(nested, dml...)
 		cur := map[string]int{}
-		for _, tr := range t.DeepTables() {
+		deep := t.DeepTables()
+		refs = append(refs, namedRelations{deep, dml})
+		for _, tr := range deep {
 			cur[may(tr.Name)]++
 		}
 		for name, cnt := range cur {
@@ -686,9 +739,9 @@ func overreadDeep(profile dialect.LexerProfile, fe dialect.Frontend, q *template
 		}
 	}
 	if len(over) == 0 {
-		return nil, nested
+		return nil, nested, refs
 	}
-	return over, nested
+	return over, nested, refs
 }
 
 // designatedOverread returns, in sorted order, the overread table names
@@ -834,6 +887,10 @@ func (w *weaver) applyActive(p *Policy, a applicability, over []string) (*WovenP
 		return fail(w.unweavable(p, w.q.HeaderSpan,
 			fmt.Sprintf("designated table %q is the target of a data-modifying CTE (%s inside WITH), which modifies rows sqletch cannot scope", d.Table, nestedDMLVerb(*d))))
 	}
+	if a.nestedRead != "" {
+		return fail(w.unweavable(p, w.q.HeaderSpan,
+			fmt.Sprintf("designated table %q is read by a data-modifying CTE (%s inside WITH); the rows it returns decide which rows are written, and sqletch cannot scope that read", a.nestedRead, nestedDMLVerb(*a.nestedReader))))
+	}
 	if w.kind == dialect.StmtInsert {
 		if len(a.topOcc) > 0 && w.conflict.governedBy(p) {
 			// An INSERT … ON CONFLICT DO UPDATE (MySQL: ON DUPLICATE KEY
@@ -861,7 +918,8 @@ func (w *weaver) applyActive(p *Policy, a applicability, over []string) (*WovenP
 		return fail(w.unweavable(p, w.q.HeaderSpan,
 			"a designated table appears inside a subquery or CTE body sqletch cannot scope (a subquery outside a WHERE/HAVING clause, an ARRAY subquery, a WITH RECURSIVE body, or a nested position this dialect or statement kind does not support)"))
 	}
-	if !strings.Contains(p.Predicate, Placeholder) {
+	hasPlaceholder := p.hasPlaceholder(w.profile)
+	if !hasPlaceholder {
 		for _, occ := range a.topOcc {
 			if occ.nested {
 				// §14.1: with no relation reference, an unqualified column
@@ -898,10 +956,10 @@ func (w *weaver) applyActive(p *Policy, a applicability, over []string) (*WovenP
 		case columnAliasWhy(r) != "":
 			return fail(w.unweavable(p, w.relSpan(r), columnAliasWhy(r)).
 				WithHint("%s, or opt out explicitly with `-- @policy-optout: %s (reason)`", columnAliasHint(r), p.Name))
-		case strings.Contains(p.Predicate, Placeholder) && r.JoinAliasHidden:
+		case hasPlaceholder && r.JoinAliasHidden:
 			return fail(w.unweavable(p, w.relSpan(r), joinAliasWhy(r.Table, boundName(r))).
 				WithHint("%s, or opt out explicitly with `-- @policy-optout: %s (reason)`", joinAliasHint, p.Name))
-		case strings.Contains(p.Predicate, Placeholder) && unquotedFoldChanges(w.profile, boundName(r)):
+		case hasPlaceholder && unquotedFoldChanges(w.profile, boundName(r)):
 			return fail(w.unweavable(p, w.relSpan(r), foldChangeWhy(boundName(r))).
 				WithHint("%s, or opt out explicitly with `-- @policy-optout: %s (reason)`", foldChangeHint, p.Name))
 		case r.NullableSide:
@@ -971,11 +1029,16 @@ func (w *weaver) applyActive(p *Policy, a applicability, over []string) (*WovenP
 	// CASE arm) leaves conjunct boundaries and the top-level OR unknown,
 	// so neither the idempotence match nor the wrap decision is sound.
 	whereTargets := whereOcc
-	if !strings.Contains(p.Predicate, Placeholder) {
+	if !hasPlaceholder {
 		whereTargets = a.topOcc
 	}
 	for _, r := range whereTargets {
-		if !w.whereScan(r.branch).lexOK {
+		where := w.whereScan(r.branch)
+		if where.unreadable != "" {
+			return fail(w.unweavable(p, w.relSpan(r.RelRef),
+				fmt.Sprintf("the end of the WHERE clause cannot be determined: %s, so the text there can undo the policy's conjunct", where.unreadable)))
+		}
+		if !where.lexOK {
 			return fail(w.unweavable(p, w.relSpan(r.RelRef),
 				"the WHERE clause's CASE … END nesting could not be read (an unbalanced CASE, a CASE arm keyword outside a CASE, or a construct inside a CASE arm), so its top-level conjuncts are unknown"))
 		}
@@ -984,16 +1047,16 @@ func (w *weaver) applyActive(p *Policy, a applicability, over []string) (*WovenP
 	wp := &WovenPolicy{Policy: p}
 	var whereConjs []whereNeed
 	var needs []onNeed
-	if strings.Contains(p.Predicate, Placeholder) {
+	if hasPlaceholder {
 		for _, r := range whereOcc {
-			c := strings.ReplaceAll(p.Predicate, Placeholder, boundName(r.RelRef))
+			c, _ := p.bind(w.profile, boundName(r.RelRef))
 			wp.Conjuncts = append(wp.Conjuncts, c)
 			if !w.wherePresent(r.branch, c) {
 				whereConjs = append(whereConjs, whereNeed{branch: r.branch, conj: c})
 			}
 		}
 		for _, o := range onOcc {
-			c := strings.ReplaceAll(p.Predicate, Placeholder, boundName(o.rel.RelRef))
+			c, _ := p.bind(w.profile, boundName(o.rel.RelRef))
 			wp.Conjuncts = append(wp.Conjuncts, c)
 			if !onPresent(w.profile, o.res, c) {
 				needs = append(needs, onNeed{res: o.res, conj: c})
@@ -1239,6 +1302,10 @@ func boundName(r dialect.RelRef) string {
 // nestedDMLVerb spells a nested DML for diagnostics.
 func nestedDMLVerb(d dialect.NestedDML) string {
 	switch {
+	case d.Merge && d.Kind == dialect.StmtUpdate:
+		return "MERGE … THEN UPDATE"
+	case d.Merge && d.Kind == dialect.StmtDelete:
+		return "MERGE … THEN DELETE"
 	case d.Kind == dialect.StmtUpdate:
 		return "UPDATE"
 	case d.Kind == dialect.StmtDelete:

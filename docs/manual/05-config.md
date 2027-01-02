@@ -111,8 +111,16 @@ policies:                      # cross-query policies (see the policies chapter)
   interfaces of the daemon's host, because a loopback port there could
   not be reached; the random password still applies. The cleanup
   container that testcontainers starts beside it (Ryuk) publishes its
-  own port on all interfaces; it holds no project data, and
-  `TESTCONTAINERS_RYUK_DISABLED=true` turns it off.
+  own port on all interfaces while sqletch runs. It holds no project
+  data, but it asks for no password, and whoever reaches the port can
+  make it remove containers, networks and volumes of your Docker daemon.
+  `TESTCONTAINERS_RYUK_DISABLED=true` turns it off; a run that is killed
+  then leaves its container behind.
+  In the PostgreSQL container the schema files run as a superuser: they
+  can run programs inside the container, and those can open outbound
+  connections, to the internet for example. Any command that needs the
+  database runs them, so read the schema files of a project you do not
+  trust first.
   Because the DSN is committed with the repository while the driver
   would complete it from *your* environment, a PostgreSQL DSN is held
   to a policy (SQLETCH321): only the keys `host`, `port`, `dbname`,
@@ -122,6 +130,15 @@ policies:                      # cross-query policies (see the policies chapter)
   only when that host is loopback (`localhost`, `127.0.0.0/8`, `::1`, a
   unix socket); any other host gets only the DSN's own password, and
   only over SCRAM-SHA-256 (cleartext and MD5 requests are refused).
+  A MySQL DSN is encrypted only when it says so: `tls=true` (the
+  server's certificate is verified), `tls=skip-verify` (it is not) or
+  `tls=preferred` (TLS when the server offers it). With the first two, a
+  server without TLS is refused, unless the DSN also has
+  `allowFallbackToPlaintext=true`: the login is then not encrypted there,
+  as with `preferred`. A server that asks for the password in
+  clear text gets it only inside TLS, over a unix socket, or when the
+  DSN has `allowCleartextPasswords=true`. Other parameters, such as
+  `parseTime`, have no effect on this connection.
   A SQLite `file:` DSN may carry `_pragma=` parameters. They run under
   the same rule as the reset: on a database you supplied, only with
   `--allow-destructive` (SQLETCH204 otherwise, and nothing is written),
@@ -134,19 +151,53 @@ policies:                      # cross-query policies (see the policies chapter)
   the database at a `dsn` you set is refused (SQLETCH204) until you
   pass `--allow-destructive`, which states that the database is a
   disposable dev database; the refusal does not depend on what
-  `schema.files` contain. On
+  `schema.files` contain. The schema files run with all rights of the
+  DSN's account, not only on the named database: as a PostgreSQL
+  superuser they can run programs and read or write files on the
+  server's machine, and as a MySQL account with global privileges they
+  can change other databases and accounts. sqletch warns about such an
+  account before the reset (SQLETCH204 as a warning; the exit code stays
+  the same). For a project you do not trust, use an account that owns
+  nothing but the dev database, or a server that holds nothing else. On
   PostgreSQL that reset hands out new object identities (OIDs), which
   the committed cache records; so with a configured DSN, any run that
   has to reach the database re-describes every query and rewrites the
   cache's OIDs, not only the entries it was missing. The empty
   (container) default reproduces identical OIDs and keeps its hits.
+- The schema files run on the session that sqletch then describes the
+  queries on. A file that leaves the session with a setting that changes
+  how statements are read, or on another MySQL database, is refused
+  ([SQLETCH208](08-diagnostics.md)). Of the statements that dump tools
+  write, two are: the `USE` of `mysqldump --databases` (dump without
+  `--databases`, or remove the line), and a `SET client_encoding` of
+  `pg_dump` to another encoding than `UTF8` and the database's own (dump
+  with `--encoding=UTF8`). `SET NAMES utf8mb4` and `SET NAMES binary` are
+  accepted. So are single-byte character sets such as `latin1`, but the
+  file must really be in that encoding: sqletch describes the queries in
+  `utf8mb4`, so a UTF-8 file that declares `latin1` creates a column `é`
+  that the queries cannot find. Executable comments (`/*!40101 … */`),
+  which `mysqldump` and `mydumper` write around such statements, are not
+  supported in a MySQL schema file: remove them, or their `/*!` and `*/`.
+- A PostgreSQL database in another encoding than UTF-8, such as `LATIN1`,
+  needs care when the schema has names beyond ASCII. The server converts a
+  whole schema file with the `client_encoding` in effect when the file
+  starts, and a query with the one the last file left. If the two differ,
+  a column `é` is stored under a name that the queries cannot find
+  ("column … does not exist", [SQLETCH202](08-diagnostics.md)). This
+  happens when a `SET client_encoding = 'UTF8'` stands in the file that
+  creates the column, as in a `pg_dump` file, and when it stands in an
+  earlier file and a later `RESET` ends it. Use a UTF-8 database, or put
+  the `SET` into a schema file of its own before the others and do not
+  reset it. Without any `SET` the queries find the column, but the
+  database stores its name as `Ã©`.
 - **`database.oracle`** selects the type-oracle backend: `server`
   (default) or `native` — sqletch's own corpus-validated inference,
   MySQL only, no server anywhere (setting a `dsn` alongside it is a
   config error). See [Dialects](04-dialects.md#the-native-oracle-backend-databaseoracle-native)
   for the discipline it demands and what `check --exhaustive` proves
   under it.
-- **`schema.files`** are plain SQL, applied in glob order. The
+- **`schema.files`** are plain SQL, applied in glob order. A pattern
+  outside the project directory is refused (SQLETCH306). The
   concatenation (plus dialect and server_version) fingerprints the
   cache: any change re-verifies affected queries.
 - **`cache.path`** is the only part of `.sqletch/` you commit — it is
@@ -170,12 +221,15 @@ policies:                      # cross-query policies (see the policies chapter)
   fragments by design — see [Nullability](15-nullability.md#overriding-a-verdict)).
   The same declaration can live in the template instead, as
   [`-- @nullable column: true|false`](03-annotations.md); a column
-  declared in both places is SQLETCH319.
+  declared in both places is SQLETCH319, and two entries that
+  force one column to opposite values are SQLETCH301.
 - **`static_expansion`**: listed queries are materialized
   shape-by-shape into `.sqletch/expanded/<query>/*.sql` (an audit
   surface) and dispatch via a precomposed table instead of composing
   at runtime. Refused for unbounded shape spaces (`@filter-tree`
-  anywhere; `@in` on MySQL/SQLite) with SQLETCH302.
+  anywhere; `@in` on MySQL/SQLite) with SQLETCH302, and for a query that
+  reaches more than `static_expansion.max_shapes` shapes. Without the
+  key, or with `0`, the limit is 256; a negative number is SQLETCH301.
 - **`verification.max_shapes`** is how many shapes of one query
   `check --exhaustive` will prepare and plan. A query that reaches more
   fails the check (SQLETCH304, exit 1) rather than being verified
@@ -238,7 +292,10 @@ project-relative; an absolute or `..`-climbing pattern is refused
 **Captures.** `(` … `)` around whole path segments captures the text
 they matched; `$1`…`$9` (or `${1}`) substitute it into `output.path`
 and `output.package`, and `$$` is a literal `$`. Every `$n` the output
-uses must exist in *every* pattern of that entry.
+uses must exist in *every* pattern of that entry. `output.path` is
+relative to the directory of `sqletch.yaml` and stays inside it: an
+absolute path, a `..` climb, or a symlink leading out is an error
+(SQLETCH306).
 
 **Grouping.** The key is the *substituted output*, not the config
 entry: patterns that land on the same `(package, path)` merge into one
@@ -262,9 +319,11 @@ applies to all of them and says so (SQLETCH317).
 **Stale output.** `generate` removes the `*.gen.go` files in a
 target's directory that the run did not write, so a deleted or renamed
 query leaves nothing behind. Only `*.gen.go` is removed — hand-written
-neighbours and subdirectories are untouched — and a target whose
-output is outside the project directory is skipped with a warning
-rather than swept. `check` never deletes anything.
+neighbours and subdirectories are untouched. `check` never deletes
+anything. When you remove or move a target, delete its generated
+files yourself: `generate` warns about each of them and `check` fails
+(SQLETCH323, see
+[generated code must be current](06-cli.md#generated-code-must-be-current)).
 
 **Derived output** (`.sqletch/explain/`, `.sqletch/expanded/`) is
 namespaced by target path, so two packages' same-named queries cannot

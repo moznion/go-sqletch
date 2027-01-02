@@ -21,6 +21,7 @@ const (
 	KindParamRef        // :name (Text includes the colon)
 	KindPositionalParam // $1, $2, …
 	KindCast            // ::
+	KindVariable        // an engine variable: MySQL @name, @@name
 	KindOperator
 	KindLParen
 	KindRParen
@@ -180,6 +181,58 @@ func ASCIILower(s string) string {
 	return s
 }
 
+// LiteralPrefixes is implemented by lexer profiles whose engine reads
+// letters and the quote directly behind them as the start of one literal
+// (`x'41'`) where NextToken returns the letters and the quoted part as
+// tokens of their own. The prefixes are in ASCII lower case, quote
+// included. White space in between is no prefix to the engine: `x '41'`
+// is the name x and a string.
+type LiteralPrefixes interface {
+	LiteralPrefixes() []string
+}
+
+// LiteralPrefixesOf returns profile's literal prefixes, if any.
+func LiteralPrefixesOf(profile LexerProfile) []string {
+	if p, ok := profile.(LiteralPrefixes); ok {
+		return p.LiteralPrefixes()
+	}
+	return nil
+}
+
+// TokenTail is implemented by lexer profiles whose engine refuses, or
+// reads otherwise, some tokens when a certain byte follows directly
+// although NextToken ends the token before that byte (PostgreSQL's
+// trailing junk, MySQL's `?` in front of a letter).
+type TokenTail interface {
+	// BreaksToken reports whether next, the text directly behind tok,
+	// does that. before is the token that touches tok in front, if any.
+	BreaksToken(before, tok string, kind TokenKind, next string) bool
+}
+
+// TokenBrokenBy asks profile; without the interface nothing breaks a
+// token.
+func TokenBrokenBy(profile LexerProfile, before, tok string, kind TokenKind, next string) bool {
+	p, ok := profile.(TokenTail)
+	return ok && next != "" && p.BreaksToken(before, tok, kind, next)
+}
+
+// TableFunctions is implemented by lexer profiles whose dialect writes a
+// read of a table and a call of a table-valued function alike
+// (dialect.TableRef.Call). TableFunction reports whether name, as written,
+// is one of the engine's own functions that return rows made from their
+// arguments alone. A relation of the schema can still carry the name, and
+// the engine then reads the relation.
+type TableFunctions interface {
+	TableFunction(name string) bool
+}
+
+// IsTableFunction reports whether name is such a function of profile's
+// dialect; false for a dialect that implements no TableFunctions.
+func IsTableFunction(profile LexerProfile, name string) bool {
+	p, ok := profile.(TableFunctions)
+	return ok && p.TableFunction(name)
+}
+
 // PipesOr is implemented by lexer profiles whose dialect parses the `||`
 // operator as logical OR — binding LOOSER than AND — under its default
 // configuration (MySQL: unless sql_mode has PIPES_AS_CONCAT). Clause
@@ -198,13 +251,42 @@ func PipesAreOr(profile LexerProfile) bool {
 	return ok && p.PipesOr()
 }
 
+// IntervalQuantity is implemented by lexer profiles whose dialect takes a
+// whole expression, AND and OR included, between INTERVAL and a unit
+// keyword (MySQL: `INTERVAL a AND b DAY`). A clause reader must not take
+// such an AND for one between two conjuncts. PostgreSQL accepts only a
+// string constant there and SQLite has no intervals, so they leave it
+// unimplemented.
+type IntervalQuantity interface {
+	// IntervalUnit reports whether up (ASCII upper case) is a unit.
+	IntervalUnit(up string) bool
+}
+
+// AtVariables is implemented by lexer profiles whose engine reads @name as
+// one variable token (MySQL, SQLite). AtVariableByte reports whether c can
+// go on such a name. The template scanner asks it where more text follows a
+// construct's word directly: `@end_date` is a variable on both, `@end.x`
+// on MySQL only, and `@default.5` elsewhere is the construct with the body
+// `.5`. PostgreSQL has no such variables and leaves it unimplemented.
+type AtVariables interface {
+	AtVariableByte(c byte) bool
+}
+
+// ContinuesAtVariable reports whether c can go on an @name variable of
+// profile's dialect.
+func ContinuesAtVariable(profile LexerProfile, c byte) bool {
+	p, ok := profile.(AtVariables)
+	return ok && p.AtVariableByte(c)
+}
+
 // TableInheritance is implemented by lexer profiles whose engine lets a
 // table return the rows of other tables (PostgreSQL: inheritance
 // children and partitions). A catalog of such a dialect says which
 // relations inherit from which (cache.Catalog.Inherits) and that it was asked
 // (cache.Catalog.Inheritance); without that mark, nothing rules out that
-// two of its tables share rows. MySQL and SQLite have no such tables and
-// leave it unimplemented.
+// two of its tables share rows. The nullability analyzer asks it. MySQL
+// leaves it unimplemented although its MERGE tables return the rows of
+// their members, which Inherits lists too: a MERGE table drops no NOT NULL.
 type TableInheritance interface {
 	TableInheritance() bool
 }
@@ -213,6 +295,54 @@ type TableInheritance interface {
 func TablesInherit(profile LexerProfile) bool {
 	p, ok := profile.(TableInheritance)
 	return ok && p.TableInheritance()
+}
+
+// SystemRelations is implemented by lexer profiles whose engine has
+// relations of its own (pg_catalog.pg_class, information_schema.tables,
+// sqlite_master), which the catalog snapshot leaves out.
+type SystemRelations interface {
+	// SystemRelation reports whether the name, as a query writes it
+	// (schema "" when unqualified), certainly is a relation of the engine
+	// whenever the snapshot holds no relation it can stand for. It must
+	// under-report: a user's view mistaken for a system relation is read
+	// outside every policy (design 14 §20).
+	SystemRelation(schema, name string) bool
+}
+
+// RelationsRecord is implemented by lexer profiles whose snapshot states
+// the version of the rules under which it lists the relations of a schema
+// and which of them return rows of another (cache.Catalog.Inheritance).
+// RelationsVersion is the version of the current rules; raise it with every
+// change that lets the snapshot list a relation or an edge it left out
+// before. The policy check does not trust a catalog of a lower version, and
+// generate takes the snapshot again when policies are declared (design 14
+// §17.3).
+type RelationsRecord interface {
+	RelationsVersion() int
+}
+
+// RelationsVersion returns the version of the relations record a catalog
+// of profile's dialect must state to be trusted by the policy check; 0 for
+// a dialect without the record.
+func RelationsVersion(profile LexerProfile) int {
+	if p, ok := profile.(RelationsRecord); ok {
+		return p.RelationsVersion()
+	}
+	return 0
+}
+
+// MergeTables is implemented by lexer profiles whose engine has MERGE
+// tables (MySQL): the snapshot records a member as inheriting from the
+// MERGE table (cache.Catalog.Inherits), whose columns the engine maps to
+// the member's by position, not by name.
+type MergeTables interface {
+	MergeTables() bool
+}
+
+// HasMergeTables reports whether profile's engine has MERGE tables.
+func HasMergeTables(profile LexerProfile) bool {
+	p, ok := profile.(MergeTables)
+	return ok && p.MergeTables()
 }
 
 // NullabilityRecord is implemented by lexer profiles whose catalog
@@ -233,6 +363,27 @@ func RecordsNullability(profile LexerProfile) bool {
 	return ok && p.NullabilityRecord()
 }
 
+// ViewReadsRecord is implemented by lexer profiles whose snapshot changed
+// how it determines what a view reads (cache.Table.Reads) after catalogs
+// with that record were released. ViewReadsVersion is the version of the
+// current rules, 2 or higher; raise it with every change that lets the
+// record name a relation it left out before, or call a view unknown it
+// did not. A catalog of a lower version is not trusted by the policy
+// check, and generate takes the snapshot again (design 14 §17.3). A
+// dialect with its first rules leaves it unimplemented.
+type ViewReadsRecord interface {
+	ViewReadsVersion() int
+}
+
+// ViewReadsVersion returns the version of the rules under which profile's
+// snapshot records what a view reads.
+func ViewReadsVersion(profile LexerProfile) int {
+	if p, ok := profile.(ViewReadsRecord); ok {
+		return p.ViewReadsVersion()
+	}
+	return 1
+}
+
 // TrailingJoinQual is implemented by lexer profiles whose dialect allows
 // a join qualification (ON/USING) only directly after the join's right
 // operand, and allows EVERY join to have none — an outer join included
@@ -250,6 +401,22 @@ type TrailingJoinQual interface {
 func JoinQualIsTrailing(profile LexerProfile) bool {
 	p, ok := profile.(TrailingJoinQual)
 	return ok && p.TrailingJoinQual()
+}
+
+// FirstColumnMerges is implemented by lexer profiles whose engine takes
+// the left column of a USING or NATURAL join from the first relation that
+// has the name (SQLite). PostgreSQL and MySQL refuse the statement when
+// two relations have it that no earlier join merged, so they leave it
+// unimplemented.
+type FirstColumnMerges interface {
+	FirstColumnMerges() bool
+}
+
+// MergesFirstColumn reports whether profile's engine has the
+// FirstColumnMerges property.
+func MergesFirstColumn(profile LexerProfile) bool {
+	p, ok := profile.(FirstColumnMerges)
+	return ok && p.FirstColumnMerges()
 }
 
 // ReservedClauseKeywords is implemented by lexer profiles to say which
@@ -300,6 +467,34 @@ func ProvenanceIsNamed(profile LexerProfile) bool {
 	return ok && p.NamedProvenance()
 }
 
+// PartialColumnLists is implemented by lexer profiles whose engine lets
+// the column list of a CTE name only its first columns; the others keep
+// their names (PostgreSQL). MySQL and SQLite require a name for each.
+type PartialColumnLists interface {
+	PartialColumnLists() bool
+}
+
+// ColumnListIsPartial reports whether profile's engine has the
+// PartialColumnLists property.
+func ColumnListIsPartial(profile LexerProfile) bool {
+	p, ok := profile.(PartialColumnLists)
+	return ok && p.PartialColumnLists()
+}
+
+// NullSums is implemented by lexer profiles whose engine can return NULL for
+// sum and avg over values that are all non-NULL. SQLite does: the sum of +Inf
+// and -Inf is NaN, which it returns as NULL. PostgreSQL returns NaN and MySQL
+// stores no infinity, so they leave it unimplemented.
+type NullSums interface {
+	NullSums() bool
+}
+
+// SumsCanBeNull reports whether profile's engine has such sums.
+func SumsCanBeNull(profile LexerProfile) bool {
+	p, ok := profile.(NullSums)
+	return ok && p.NullSums()
+}
+
 // RowReferences is implemented by lexer profiles whose engine reads an
 // unqualified name that is no column as the row of the FROM item of that
 // name (PostgreSQL: `WHERE o IS NOT NULL`, `count(o)`, `to_jsonb(o)`,
@@ -318,6 +513,32 @@ type RowReferences interface {
 func NameReadsRow(profile LexerProfile, name string) bool {
 	p, ok := profile.(RowReferences)
 	return ok && p.RowReference(name)
+}
+
+// NameResolution is implemented by lexer profiles to say how the engine
+// finds what a column reference reads.
+type NameResolution interface {
+	NameResolution() Resolution
+}
+
+// Resolution is what NameResolution reports.
+type Resolution struct {
+	// QualifierFallsThrough: when the relation that a qualifier names in a
+	// subquery has no such column, the engine looks for a relation of that
+	// name in the enclosing query (MySQL, SQLite). PostgreSQL stops at the
+	// nearest relation of the name.
+	QualifierFallsThrough bool
+	// ImplicitColumns are the columns that a table has without declaring
+	// them, in folded form.
+	ImplicitColumns []string
+}
+
+// ResolutionOf returns the Resolution of profile's engine.
+func ResolutionOf(profile LexerProfile) Resolution {
+	if p, ok := profile.(NameResolution); ok {
+		return p.NameResolution()
+	}
+	return Resolution{}
 }
 
 // LexError is returned for unterminated strings/comments; the scanner

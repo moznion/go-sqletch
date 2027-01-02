@@ -43,6 +43,7 @@ var funcWhitelist = map[string]bool{
 // row; with grouping sets the () set aggregates a possibly-empty
 // input. FILTER clauses empty a group's aggregated input and OVER
 // changes the semantics entirely — TargetItem.AggArg is nil for both.
+// sum and avg are not strict where dialect.SumsCanBeNull.
 var strictAggs = map[string]bool{
 	"sum": true,
 	"min": true,
@@ -213,14 +214,17 @@ func analyzeShape(profile dialect.LexerProfile, maxTree dialect.Tree, maxR ast.R
 			if !inSkeleton(maxR, cr.Loc) {
 				continue
 			}
-			inst, c, ok := res.resolve(cr.Fields)
+			_, cols, ok := res.resolve(cr.Fields)
 			if !ok {
 				continue
 			}
-			if p := present[inst.table.OID]; p == nil || p.count != 1 || p.poisoned {
-				continue
+			// Whichever of the tables the name denotes, its one instance is
+			// the filtered one.
+			for _, c := range cols {
+				if p := present[c.table.OID]; p != nil && p.count == 1 && !p.poisoned {
+					filtered[srcKey{rel: c.table.OID, att: c.Att}] = true
+				}
 			}
-			filtered[srcKey{rel: inst.table.OID, att: c.Att}] = true
 		}
 	}
 
@@ -229,15 +233,12 @@ func analyzeShape(profile dialect.LexerProfile, maxTree dialect.Tree, maxR ast.R
 	// equal lengths.
 	targets := maxTree.TargetItems()
 	aligned := len(targets) == len(desc.Columns)
-	hasSublinkTarget := false
 	for _, ti := range targets {
 		if ti.Star {
 			aligned = false
 		}
-		if ti.Sublink {
-			hasSublinkTarget = true
-		}
 	}
+	sublink := sublinkColumns(maxTree, targets, len(desc.Columns))
 
 	// Strict aggregates narrow only when every output row's group is
 	// non-empty: a statement-level GROUP BY in every shape, with no
@@ -281,9 +282,7 @@ func analyzeShape(profile dialect.LexerProfile, maxTree dialect.Tree, maxR ast.R
 		// which desc column it is, so no through-attributed column may be
 		// narrowed (audit-21; a star + a sublink over a BLOB otherwise
 		// narrows the sublink column that returns NULL on zero matches).
-		suppressSrc := (aligned && targets[i].Sublink) ||
-			(!aligned && hasSublinkTarget)
-		if col.SrcRel != 0 && cat != nil && !suppressSrc {
+		if col.SrcRel != 0 && cat != nil && !sublink(i) {
 			out[i] = srcVerdict(col, cat, trustSrc, untrusted, present, filtered)
 			if !out[i].Nullable && confirmed != nil && !confirmed[i] {
 				t := cat.LookupOID(col.SrcRel)
@@ -323,12 +322,17 @@ func analyzeShape(profile dialect.LexerProfile, maxTree dialect.Tree, maxR ast.R
 				out[i] = Verdict{Nullable: false,
 					Reason: "total expression (literal/EXISTS/null test/total coalesce)"}
 				continue
+			case (ti.FuncName == "sum" || ti.FuncName == "avg") && dialect.SumsCanBeNull(profile):
+				out[i] = Verdict{Nullable: true,
+					Reason: ti.FuncName + "() is NULL when its input holds both +Inf and -Inf, which the declared type of a column does not rule out"}
+				continue
 			case groupedAggs && strictAggs[ti.FuncName] && ti.AggArg != nil:
-				if inst, c, ok := res.resolve(ti.AggArg); ok &&
-					!inst.NullableSide && c.NotNull &&
-					(!res.names.unenforced(inst.table) || inst.Only) {
+				if inst, cols, ok := res.resolve(ti.AggArg); ok && !inst.NullableSide &&
+					!slices.ContainsFunc(cols, func(c tableColumn) bool {
+						return !c.NotNull || res.names.unenforced(c.table) && !inst.Only
+					}) {
 					out[i] = Verdict{Nullable: false,
-						Reason: ti.FuncName + "(" + inst.table.Name + "." + c.Name +
+						Reason: ti.FuncName + "(" + cols[0].table.Name + "." + cols[0].Name +
 							") over a non-null column with GROUP BY"}
 					continue
 				}
@@ -338,6 +342,29 @@ func analyzeShape(profile dialect.LexerProfile, maxTree dialect.Tree, maxR ast.R
 			Reason: "expression column without a totality proof"}
 	}
 	return out
+}
+
+// sublinkColumns returns, for a statement of n described columns, which of
+// them can be a scalar subquery of its select list (targets) or its RETURNING
+// list: every one when there is such an item and a star hides its position.
+func sublinkColumns(t dialect.Tree, targets []dialect.TargetItem, n int) func(i int) bool {
+	var items []bool
+	star := false
+	for _, ti := range targets {
+		items = append(items, ti.Sublink)
+		star = star || ti.Star
+	}
+	if r, ok := t.(dialect.ReturningRows); ok && len(targets) == 0 {
+		for _, item := range r.ReturningItems() {
+			items = append(items, item.Sublink)
+			star = star || item.Star
+		}
+	}
+	if star || len(items) != n {
+		hidden := slices.Contains(items, true)
+		return func(int) bool { return hidden }
+	}
+	return func(i int) bool { return items[i] }
 }
 
 const absentRowReason = "RETURNING reads the row before an INSERT or the row after a DELETE, which is all NULL"
@@ -418,8 +445,14 @@ func newNameKeys(profile dialect.LexerProfile, cat *cache.Catalog) nameKeys {
 	k := nameKeys{cat: cat, col: dialect.ColumnFold(profile), relMay: may, relMust: must,
 		refScope: dialect.CTEBodiesUseReferenceScope(profile)}
 	if cat != nil {
-		k.foreign = cat.ForeignDescendants()
-		k.unrecorded = dialect.TablesInherit(profile) && cat.Inheritance < cache.InheritanceVersion
+		// The record of a MySQL catalog names the members of MERGE tables.
+		// MySQL opens no MERGE table whose member allows a NULL where the
+		// MERGE table does not, so a member that the catalog does not hold
+		// (another database's) is no hazard.
+		if dialect.TablesInherit(profile) {
+			k.foreign = cat.ForeignDescendants()
+			k.unrecorded = !cat.RecordsInherits()
+		}
 	}
 	return k
 }
@@ -437,30 +470,24 @@ func (k nameKeys) unenforced(t *cache.Table) bool {
 }
 
 // tables resolves a written relation name: every catalog table it may
-// denote, and the one among them it must denote (nil when that depends on
-// server configuration). An unqualified name follows Catalog.Lookup's
-// schema preference per spelling. A name that may denote a foreign table
-// (cache.Catalog.ForeignTables, which Tables does not hold) must denote
-// nothing: the search path decides between it and a catalog table of the
-// same name in another schema, and a foreign table enforces no NOT NULL.
-func (k nameKeys) tables(schema, name string) (certain *cache.Table, may []*cache.Table) {
+// denote, and those of which it certainly denotes one (nil when something
+// else can carry the name, or when that depends on server configuration).
+// They are several for an unqualified name that tables of several schemas
+// have: the server's search path decides, which the catalog does not hold. A
+// name that may denote a foreign table (cache.Catalog.ForeignTables, which
+// Tables does not hold) has none for the same reason: a foreign table
+// enforces no NOT NULL.
+func (k nameKeys) tables(schema, name string) (oneOf, may []*cache.Table) {
 	key, schemaKey := k.relMay(name), k.relMay(schema)
 	for i := range k.cat.Tables {
 		t := &k.cat.Tables[i]
-		if k.relMay(t.Name) != key {
-			continue
-		}
-		if schema == "" {
-			if k.cat.Lookup(t.Name) != t {
-				continue
-			}
-		} else if k.relMay(t.Schema) != schemaKey {
+		if k.relMay(t.Name) != key || schema != "" && k.relMay(t.Schema) != schemaKey {
 			continue
 		}
 		may = append(may, t)
 		if k.relMust(t.Name) == k.relMust(name) &&
 			(schema == "" || k.relMust(t.Schema) == k.relMust(schema)) {
-			certain = t
+			oneOf = append(oneOf, t)
 		}
 	}
 	for _, f := range k.cat.ForeignTables {
@@ -468,7 +495,15 @@ func (k nameKeys) tables(schema, name string) (certain *cache.Table, may []*cach
 			return nil, may
 		}
 	}
-	return certain, may
+	return oneOf, may
+}
+
+// only returns the single table of a set, or nil.
+func only(tables []*cache.Table) *cache.Table {
+	if len(tables) != 1 {
+		return nil
+	}
+	return tables[0]
 }
 
 func (k nameKeys) column(t *cache.Table, name string) *cache.Column {
@@ -482,11 +517,11 @@ func (k nameKeys) column(t *cache.Table, name string) *cache.Column {
 }
 
 // instance is one named, non-guarded skeleton FROM relation resolved
-// against the catalog (nameKeys.tables): table is nil when the name only
+// against the catalog (nameKeys.tables): oneOf is nil when the name only
 // may denote the tables in may.
 type instance struct {
 	dialect.RelRef
-	table *cache.Table
+	oneOf []*cache.Table
 	may   []*cache.Table
 	item  int // index in instanceResolver.items
 }
@@ -498,8 +533,8 @@ type instance struct {
 // conjuncts belong to the outer scope. Cross-level instance COUNTS
 // live in the presence map instead.
 //
-// A resolution is a grant: it succeeds only for a relation whose table is
-// certain. A bare name still counts every relation that may have the
+// A resolution is a grant: it succeeds only for a relation that certainly is
+// one of known tables. A bare name still counts every relation that may have the
 // column, so an uncertain one makes it ambiguous. opaque records a
 // relation whose columns are not known (a derived table, a CTE, a
 // table-valued function): USING may merge its column into the bare name.
@@ -553,17 +588,17 @@ func (r *instanceResolver) elsewhere(inst instance, column string) bool {
 // table, another name. Its catalog name then means another column. The
 // catalog omits dropped and system columns, as the list does. A join
 // group's list counts as renaming every column in the group.
-func (r *instanceResolver) renamed(inst instance, c *cache.Column) bool {
+func (r *instanceResolver) renamed(inst instance, c tableColumn) bool {
 	if inst.JoinColumnsRenamed {
 		return true
 	}
-	i := slices.IndexFunc(inst.table.Cols, func(o cache.Column) bool { return o.Att == c.Att })
+	i := slices.IndexFunc(c.table.Cols, func(o cache.Column) bool { return o.Att == c.Att })
 	return i < len(inst.ColumnAliases) && r.names.col(inst.ColumnAliases[i]) != r.names.col(c.Name)
 }
 
 // add records the relation whose name was appended to items last.
-func (r *instanceResolver) add(rel dialect.RelRef, certain *cache.Table, may []*cache.Table) {
-	r.rels = append(r.rels, instance{RelRef: rel, table: certain, may: may, item: len(r.items) - 1})
+func (r *instanceResolver) add(rel dialect.RelRef, oneOf, may []*cache.Table) {
+	r.rels = append(r.rels, instance{RelRef: rel, oneOf: oneOf, may: may, item: len(r.items) - 1})
 }
 
 // firstUserTypeOID is PostgreSQL's FirstNormalObjectId: a type from there
@@ -577,11 +612,34 @@ func (r *instanceResolver) scalarColumn(fields []string) bool {
 	if fields == nil {
 		return false
 	}
-	_, c, ok := r.resolve(fields)
-	return ok && c.TypeOID < firstUserTypeOID
+	_, cols, ok := r.resolve(fields)
+	return ok && !slices.ContainsFunc(cols, func(c tableColumn) bool { return c.TypeOID >= firstUserTypeOID })
 }
 
-func (r *instanceResolver) resolve(fields []string) (instance, *cache.Column, bool) {
+// tableColumn is a column and the table that has it.
+type tableColumn struct {
+	*cache.Column
+	table *cache.Table
+}
+
+// columns returns the column that name is in each table that inst certainly
+// denotes one of, or nil unless each has it under that name.
+func (r *instanceResolver) columns(inst instance, name string) []tableColumn {
+	out := make([]tableColumn, 0, len(inst.oneOf))
+	for _, t := range inst.oneOf {
+		c := tableColumn{r.names.column(t, name), t}
+		if c.Column == nil || r.renamed(inst, c) {
+			return nil
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+// resolve returns the relation that a column name reads, and its column in
+// every table the relation may be: what follows from a grant must hold for
+// each of them.
+func (r *instanceResolver) resolve(fields []string) (instance, []tableColumn, bool) {
 	switch len(fields) {
 	case 1:
 		var found instance
@@ -602,10 +660,10 @@ func (r *instanceResolver) resolve(fields []string) (instance, *cache.Column, bo
 		}
 		// Beside an opaque relation the folds must not credit more names
 		// than the exact comparison of table and column does.
-		if n == 1 && found.table != nil {
-			if c := r.names.column(found.table, fields[0]); c != nil && !r.renamed(found, c) &&
-				(!r.opaque || c.Name == fields[0] && found.Table == found.table.Name) {
-				return found, c, true
+		if n == 1 {
+			if cols := r.columns(found, fields[0]); len(cols) > 0 &&
+				(!r.opaque || !slices.ContainsFunc(cols, func(c tableColumn) bool { return c.Name != fields[0] || found.Table != c.table.Name })) {
+				return found, cols, true
 			}
 		}
 	case 2:
@@ -613,10 +671,8 @@ func (r *instanceResolver) resolve(fields []string) (instance, *cache.Column, bo
 			if r.names.relMust(itemName(inst.RelRef)) != r.names.relMust(fields[0]) {
 				continue
 			}
-			if inst.table != nil && !r.elsewhere(inst, fields[1]) {
-				if c := r.names.column(inst.table, fields[1]); c != nil && !r.renamed(inst, c) {
-					return inst, c, true
-				}
+			if cols := r.columns(inst, fields[1]); len(cols) > 0 && !r.elsewhere(inst, fields[1]) {
+				return inst, cols, true
 			}
 			return instance{}, nil, false
 		}
@@ -659,7 +715,7 @@ func srcVerdict(col dialect.ColumnDesc, cat *cache.Catalog,
 	}
 	if p.inherited {
 		reason := qual + "'s table has inheritance children, which may drop NOT NULL, or a foreign-table partition, which does not enforce it"
-		if cat.Inheritance < cache.InheritanceVersion {
+		if !cat.RecordsInherits() {
 			// Only a dialect whose tables inherit sets inherited at all.
 			reason = "the committed catalog has no inheritance record, so " + qual +
 				"'s table may have descendants that do not enforce NOT NULL: run sqletch generate"
@@ -696,17 +752,25 @@ func srcVerdict(col dialect.ColumnDesc, cat *cache.Catalog,
 // snapshot (information_schema.tables.table_type = 'VIEW'). A base table
 // present in FROM alongside a view that exposes it is exactly the
 // unsound case this kill-switch closes.
+//
+// A name that a table of one schema and a view of another share does not fire
+// it: only PostgreSQL has such names, and it reports a view's columns with the
+// view as their source (design 05 §2b).
 func touchesView(t dialect.Tree, names nameKeys) bool {
 	if names.cat == nil {
 		return false
 	}
 	for _, tr := range t.DeepTables() {
-		if _, may := names.tables(tr.Schema, tr.Name); slices.ContainsFunc(may, func(tbl *cache.Table) bool { return tbl.IsView }) {
+		oneOf, may := names.tables(tr.Schema, tr.Name)
+		if slices.ContainsFunc(may, isView) &&
+			(len(oneOf) < 2 || !slices.ContainsFunc(oneOf, func(tbl *cache.Table) bool { return !tbl.IsView })) {
 			return true
 		}
 	}
 	return false
 }
+
+func isView(t *cache.Table) bool { return t.IsView }
 
 // inSkeleton reports whether a rendered offset lies in skeleton text:
 // covered by NO fragment. Fragments carry every conditional emission
@@ -989,9 +1053,9 @@ func collectPresence(t dialect.Tree, env cteEnv,
 		if hidden {
 			continue
 		}
-		certain, may := names.tables(rel.Schema, rel.Table)
+		oneOf, may := names.tables(rel.Schema, rel.Table)
 		if len(ctes) > 0 {
-			certain = nil
+			oneOf = nil
 		}
 		for _, tbl := range may {
 			p := present[tbl.OID]
@@ -1000,7 +1064,9 @@ func collectPresence(t dialect.Tree, env cteEnv,
 				present[tbl.OID] = p
 			}
 			p.count++
-			if tbl == certain {
+			// A column that reports tbl as its source settles which of them
+			// the name denotes.
+			if slices.Contains(oneOf, tbl) {
 				p.granted = true
 			}
 			if nullExt || rel.NullableSide {
@@ -1016,7 +1082,7 @@ func collectPresence(t dialect.Tree, env cteEnv,
 			}
 		}
 		if top {
-			res.add(rel, certain, may)
+			res.add(rel, oneOf, may)
 			res.opaque = res.opaque || len(may) == 0
 		}
 	}

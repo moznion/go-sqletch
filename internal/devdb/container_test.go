@@ -97,6 +97,19 @@ func TestPublishFor_RemoteDaemonLeavesBindings(t *testing.T) {
 	}
 }
 
+// The MySQL module exposes the X protocol port beside 3306; the
+// container sqletch starts must publish 3306 alone.
+func TestExposeOnly_ReplacesTheModulePorts(t *testing.T) {
+	req := &testcontainers.GenericContainerRequest{}
+	req.ExposedPorts = []string{"3306/tcp", "33060/tcp"}
+	if err := exposeOnly("3306/tcp").Customize(req); err != nil {
+		t.Fatal(err)
+	}
+	if len(req.ExposedPorts) != 1 || req.ExposedPorts[0] != "3306/tcp" {
+		t.Errorf("ExposedPorts = %v, want [3306/tcp]", req.ExposedPorts)
+	}
+}
+
 func TestPublishFor_RejectsMalformedPort(t *testing.T) {
 	if _, err := publishFor("localhost", "not-a-port"); err == nil {
 		t.Fatal("a malformed port must be an error, not an unbound port")

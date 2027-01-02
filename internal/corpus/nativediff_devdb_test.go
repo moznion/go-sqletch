@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -67,6 +68,14 @@ CREATE TABLE fold_t (
     É   INT NOT NULL,
     Ƀ   INT
 );
+CREATE TABLE j1 (c1 INT);
+CREATE TABLE j2 (c2 INT);
+CREATE TABLE j3 (c3 INT);
+CREATE TABLE j4 (c4 INT);
+CREATE TABLE u1 (k INT, c1 INT);
+CREATE TABLE u2 (c2 INT, k INT);
+CREATE TABLE u3 (k INT, c3 INT);
+CREATE TABLE u4 (c4 INT, k INT);
 `
 
 // Statements both backends must accept, byte-identically.
@@ -92,6 +101,11 @@ var agreeSQL = []string{
 	// server's own fold, qualifiers exactly as spelled.
 	"SELECT s.LABEL, s.Id FROM second AS s",
 	"SELECT f.é, f.Ƀ FROM fold_t AS f",
+	// A star over joins whose order the parser changes, and its neighbours.
+	"SELECT * FROM j1 CROSS JOIN (j2 RIGHT JOIN j3 ON 1 = 1) LEFT JOIN j4 ON 1 = 1",
+	"SELECT * FROM j1 CROSS JOIN (j2 LEFT JOIN j3 ON 1 = 1) LEFT JOIN j4 ON 1 = 1",
+	"SELECT * FROM j1 CROSS JOIN (j2 RIGHT JOIN j3 ON 1 = 1)",
+	"SELECT j2.*, j3.* FROM j1 CROSS JOIN (j2 RIGHT JOIN j3 ON 1 = 1) LEFT JOIN j4 ON 1 = 1",
 }
 
 // Statements both backends must reject (engine parity: OracleError).
@@ -222,6 +236,105 @@ func TestNativeDifferential(t *testing.T) {
 		}
 	})
 
+	// The order of a star's columns, over every join of up to four tables. No
+	// answer of the server may count as a stale cache entry, and the order of
+	// the parse tree must where it is another one.
+	t.Run("star order", func(t *testing.T) {
+		cat, err := native.Snapshot(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stmts, stale := 0, 0
+		for n := 2; n <= 4; n++ {
+			for _, from := range joinTexts("j", []string{"%s CROSS JOIN %s", "%s, %s", "%s JOIN %s ON 1 = 1", "%s STRAIGHT_JOIN %s ON 1 = 1", "%s LEFT JOIN %s ON 1 = 1", "%s RIGHT JOIN %s ON 1 = 1"}, 1, n) {
+				sql := "SELECT * FROM " + from
+				desc, err := server.Describe(ctx, sql)
+				if err != nil {
+					continue
+				}
+				entry := dialect.EntryFromDesc("fp", sql, desc)
+				if mysql.StaleEntry(cat, entry) {
+					t.Errorf("the server's answer counts as stale: %s", sql)
+				}
+				tree, err := mysql.Frontend{}.Parse(sql)
+				if err != nil {
+					continue // the parser takes one ON behind STRAIGHT_JOIN, not two
+				}
+				stmts++
+				want, err := cache.EncodeOracle(entry)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err := entryBytes(t, native, sql)
+				if err != nil {
+					t.Errorf("native rejects what the server accepts: %s: %v", sql, err)
+					continue
+				}
+				if !bytes.Equal(want, got) {
+					t.Errorf("star drift on %s:\nserver: %s\nnative: %s", sql, want, got)
+				}
+
+				byOID := map[string]cache.EntryColumn{}
+				for _, c := range entry.Columns {
+					byOID[c.Name] = c
+				}
+				turned := *entry
+				turned.Columns = nil
+				for _, rel := range tree.Relations() {
+					turned.Columns = append(turned.Columns, byOID["c"+rel.Table[1:]])
+				}
+				if moved := !reflect.DeepEqual(turned.Columns, entry.Columns); moved != mysql.StaleEntry(cat, &turned) {
+					t.Errorf("%s: the tree's order differs: %v, but StaleEntry is %v", sql, moved, !moved)
+				} else if moved {
+					stale++
+				}
+			}
+		}
+		t.Logf("%d statements, %d with another order in the tree", stmts, stale)
+		if stale == 0 || stmts < 3500 {
+			t.Errorf("%d statements, %d with another order in the tree: the case proves nothing", stmts, stale)
+		}
+	})
+
+	// The native oracle describes no NATURAL or USING join, so no entry of one
+	// is stale. The server lists the right table of a right join first there,
+	// as the parse tree can (the tables j1… have no common column).
+	t.Run("merged star order", func(t *testing.T) {
+		cat, err := native.Snapshot(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		operators := []string{"%s CROSS JOIN %s", "%s LEFT JOIN %s ON 1 = 1", "%s RIGHT JOIN %s ON 1 = 1",
+			"%s NATURAL JOIN %s", "%s NATURAL LEFT JOIN %s", "%s NATURAL RIGHT JOIN %s"}
+		using := []string{"%s JOIN %s USING (k)", "%s LEFT JOIN %s USING (k)", "%s RIGHT JOIN %s USING (k)"}
+		for table, ops := range map[string][]string{"j": operators, "u": append(using, operators...)} {
+			stmts := 0
+			for n := 2; n <= 4; n++ {
+				for _, from := range joinTexts(table, ops, 1, n) {
+					if !strings.Contains(from, "NATURAL") && !strings.Contains(from, "USING") {
+						continue
+					}
+					sql := "SELECT * FROM " + from
+					desc, err := server.Describe(ctx, sql)
+					if err != nil {
+						continue
+					}
+					stmts++
+					if mysql.StaleEntry(cat, dialect.EntryFromDesc("fp", sql, desc)) {
+						t.Errorf("the server's answer counts as stale: %s", sql)
+					}
+					if _, err := native.Describe(ctx, sql); err == nil {
+						t.Errorf("native describes %s", sql)
+					}
+				}
+			}
+			t.Logf("tables %s: %d statements", table, stmts)
+			if stmts < 500 {
+				t.Errorf("tables %s: %d statements: the case proves nothing", table, stmts)
+			}
+		}
+	})
+
 	t.Run("generative", func(t *testing.T) {
 		for _, sql := range generativeSQL() {
 			want, err := entryBytes(t, server, sql)
@@ -239,6 +352,35 @@ func TestNativeDifferential(t *testing.T) {
 			}
 		}
 	})
+}
+
+// joinTexts returns every FROM clause that joins the tables <table><lo>…<table><hi>
+// in this order with the operators, each operand with and without parentheses.
+// Some are no valid SQL.
+func joinTexts(table string, operators []string, lo, hi int) []string {
+	if lo == hi {
+		return []string{fmt.Sprintf("%s%d", table, lo)}
+	}
+	operands := func(lo, hi int) []string {
+		out := joinTexts(table, operators, lo, hi)
+		if lo < hi {
+			for _, s := range out {
+				out = append(out, "("+s+")")
+			}
+		}
+		return out
+	}
+	var out []string
+	for mid := lo; mid < hi; mid++ {
+		for _, l := range operands(lo, mid) {
+			for _, r := range operands(mid+1, hi) {
+				for _, op := range operators {
+					out = append(out, fmt.Sprintf(op, l, r))
+				}
+			}
+		}
+	}
+	return out
 }
 
 // ---- seeded generative differential (design 15 §7.3) -----------------------

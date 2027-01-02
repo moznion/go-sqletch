@@ -11,7 +11,7 @@ import (
 )
 
 // dmlReadCases write acc from what they read in orders. Under a policy
-// that covers only `select` (design 14 §D6) tenant 2's orders must not
+// that covers only `select`, or only the kinds of `kinds` (design 14 §D6), tenant 2's orders must not
 // decide which acc rows are written: the read is woven or refused.
 var dmlReadCases = []struct {
 	name     string
@@ -19,6 +19,7 @@ var dmlReadCases = []struct {
 	src      string
 	del      bool
 	refused  bool
+	kinds    []dialect.StmtKind
 }{
 	{name: "UPDATE, subquery", dialects: []string{"postgres", "mysql", "sqlite"}, refused: true,
 		src: "UPDATE acc SET g = 9 WHERE id IN (SELECT o.acc_id FROM orders AS o)"},
@@ -37,18 +38,28 @@ var dmlReadCases = []struct {
 	// orders is written too, and its rows decide which acc rows are.
 	{name: "UPDATE of both tables", dialects: []string{"mysql"},
 		src: "UPDATE acc AS a JOIN orders AS o ON o.acc_id = a.id SET a.g = 9, o.v = 5"},
+	// A data-modifying CTE answers to its own kind under any outer one.
+	{name: "UPDATE FROM in WITH", dialects: []string{"postgres"}, refused: true, kinds: []dialect.StmtKind{dialect.StmtUpdate},
+		src: "WITH u AS (UPDATE acc AS a SET g = 9 FROM orders AS o WHERE o.acc_id = a.id RETURNING a.id) SELECT u.id FROM u"},
+	{name: "DELETE USING in WITH", dialects: []string{"postgres"}, refused: true, del: true, kinds: []dialect.StmtKind{dialect.StmtDelete},
+		src: "WITH d AS (DELETE FROM acc AS a USING orders AS o WHERE o.acc_id = a.id RETURNING a.id) SELECT d.id FROM d"},
+	{name: "UPDATE in WITH, read in another CTE", dialects: []string{"postgres"}, refused: true, kinds: []dialect.StmtKind{dialect.StmtUpdate},
+		src: "WITH s AS (SELECT o.acc_id FROM orders AS o), u AS (UPDATE acc AS a SET g = 9 FROM s WHERE s.acc_id = a.id RETURNING a.id) SELECT u.id FROM u"},
 }
 
 func checkDMLReads(t *testing.T, d leakDialect, eng leakEngine) {
 	t.Helper()
 	drv := driverFor(config.Config{Dialect: d.name})
 	pols := leakPolicies(d, 0)
-	pols[0].Kinds = []dialect.StmtKind{dialect.StmtSelect}
 	for _, tc := range dmlReadCases {
 		if !slices.Contains(tc.dialects, d.name) {
 			continue
 		}
 		t.Run(d.name+"/"+tc.name, func(t *testing.T) {
+			pols[0].Kinds = tc.kinds
+			if tc.kinds == nil {
+				pols[0].Kinds = []dialect.StmtKind{dialect.StmtSelect}
+			}
 			// written returns the acc ids the statement writes when tenant
 			// 1's orders name acc 1 and 2 and tenant 2's name acc 3.
 			written := func(sql string, args []any) string {

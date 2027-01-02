@@ -181,6 +181,11 @@ type queryBuilder struct {
 	// whenKinds is the literal kind of the first @when condition on each
 	// parameter: a parameter has one Go type, so later ones must match.
 	whenKinds map[string]ValueKind
+	// label tells a name after AS (`SELECT o.id AS where`) from a clause
+	// keyword, afterDot a part of a qualified name (`o.select`);
+	// transition never sees the text of such a name.
+	label    dialect.NameAfterAS
+	afterDot bool
 	// prevKw is the previous top-level keyword seen by transition, used
 	// to recognize the two-token `ON CONFLICT` sequence. afterOnConflict
 	// records that the INSERT conflict clause has begun: a WHERE inside
@@ -284,7 +289,7 @@ func (s *Scanner) ScanFileFrom(path string, src []byte, start int) (*QueryFile, 
 	fs.checkLoneCR(pos)
 	for pos <= len(src) {
 		if pos < len(src) && src[pos] == '@' {
-			if name, nameEnd := matchConstruct(src, pos); name != "" {
+			if name, nameEnd := matchConstruct(s.profile, src, pos); name != "" {
 				pos = fs.handleConstruct(name, pos, nameEnd)
 				if fs.qb != nil && !fs.qb.statementEnded {
 					fs.qb.q.StmtEnd = pos
@@ -328,7 +333,7 @@ func (s *Scanner) ScanFileFrom(path string, src []byte, start int) (*QueryFile, 
 //
 // It is a separate pass over the profile's token stream from pos, so
 // string/identifier quoting is the profile's own; constructs lex as
-// ordinary tokens here ('@' is an operator byte), which never changes
+// ordinary tokens here (an operator or a variable), which never changes
 // where a quoted token starts. A lex error ends the pass — the main
 // scan reports it.
 func (fs *fileScan) checkLoneCR(pos int) {
@@ -338,7 +343,9 @@ func (fs *fileScan) checkLoneCR(pos int) {
 		if err != nil || tok.Kind == dialect.KindEOF || tok.End <= pos {
 			return
 		}
-		if tok.Kind != dialect.KindString && tok.Kind != dialect.KindQuotedIdent {
+		quoted := tok.Kind == dialect.KindString || tok.Kind == dialect.KindQuotedIdent ||
+			tok.Kind == dialect.KindVariable // a CR can only stand in its quoted name
+		if !quoted {
 			for i := tok.Start; i < tok.End; i++ {
 				if src[i] == '\r' && (i+1 >= len(src) || src[i+1] != '\n') {
 					fs.emit(diagnostics.Errorf(diagnostics.CodeLoneCR, fs.span(i, i+1),
@@ -689,6 +696,13 @@ func (qb *queryBuilder) feed(fs *fileScan, tok dialect.Token) {
 		// statement token, semicolon excluded.
 		qb.q.StmtEnd = tok.End
 	}
+	isName := qb.label.Next(tok)
+	switch tok.Kind {
+	case dialect.KindWhitespace, dialect.KindLineComment, dialect.KindBlockComment:
+	default:
+		isName = isName || qb.afterDot || fs.dotAt(tok.End)
+		qb.afterDot = isDot(tok)
+	}
 	switch tok.Kind {
 	case dialect.KindLParen:
 		if qb.depth == 0 {
@@ -735,11 +749,33 @@ func (qb *queryBuilder) feed(fs *fileScan, tok dialect.Token) {
 			"positional parameter %q is not allowed; use a named parameter (:name)", tok.Text)
 	case dialect.KindIdent:
 		if qb.depth == 0 {
-			qb.transition(dialect.ASCIIUpper(tok.Text), tok)
+			kw := ""
+			if !isName {
+				kw = dialect.ASCIIUpper(tok.Text)
+			}
+			qb.transition(kw, tok)
 		}
 	}
 }
 
+// dotAt reports whether src[end] is the dot of a qualified name, so that
+// the word ending there is its first part: `select.id` names a table on
+// MySQL, which reads a reserved word as a keyword only when white space
+// stands before the dot. The dot of a number (`OFFSET.5`) is part of the
+// number's token.
+func (fs *fileScan) dotAt(end int) bool {
+	if end >= len(fs.src) || fs.src[end] != '.' {
+		return false
+	}
+	tok, err := fs.profile.NextToken(fs.src, end)
+	return err == nil && isDot(tok)
+}
+
+func isDot(tok dialect.Token) bool { return tok.Kind == dialect.KindOther && tok.Text == "." }
+
+// transition moves the clause context on one top-level identifier. kw is
+// its upper-cased text, or "" for a word that is a name whatever its
+// spelling.
 func (qb *queryBuilder) transition(kw string, tok dialect.Token) {
 	prevKw := qb.prevKw
 	qb.prevKw = kw
@@ -923,14 +959,17 @@ var constructVocab = map[string]bool{
 }
 
 // matchConstruct reports whether src[pos:] starts a template construct.
-// Returns the construct name and the offset just past it.
-func matchConstruct(src []byte, pos int) (string, int) {
+// Returns the construct name and the offset just past it. Where the
+// dialect has variables of the form @name, a construct's word that goes
+// on as such a name (`@end_date`, `@in1`, `@end.x`) is none: it is a
+// variable, which the lexer profile reads.
+func matchConstruct(profile dialect.LexerProfile, src []byte, pos int) (string, int) {
 	i := pos + 1
 	for i < len(src) && ((src[i] >= 'a' && src[i] <= 'z') || src[i] == '-') {
 		i++
 	}
 	name := string(src[pos+1 : i])
-	if !constructVocab[name] {
+	if !constructVocab[name] || i < len(src) && dialect.ContinuesAtVariable(profile, src[i]) {
 		return "", pos
 	}
 	return name, i
@@ -960,6 +999,8 @@ func (fs *fileScan) handleConstruct(name string, pos, nameEnd int) int {
 	// and lands on the FOLLOWING query — an opt-out scoping the wrong
 	// query.
 	fs.applyDirectives(fs.qb.q)
+	fs.qb.label.Reset()
+	fs.qb.afterDot = false
 	switch name {
 	case "if-present":
 		return fs.parseIfPresent(pos, nameEnd)
@@ -1059,7 +1100,7 @@ func (fs *fileScan) consumeBody(pos int, terminators map[string]bool,
 	var stack []string // expected closers of nested constructs
 	for {
 		if pos < len(fs.src) && fs.src[pos] == '@' {
-			if name, nameEnd := matchConstruct(fs.src, pos); name != "" {
+			if name, nameEnd := matchConstruct(fs.profile, fs.src, pos); name != "" {
 				switch name {
 				case "if-present", "choose", "when":
 					fs.emit(diagnostics.Errorf(diagnostics.CodeConstructNesting,
@@ -1103,8 +1144,9 @@ func (fs *fileScan) consumeBody(pos int, terminators map[string]bool,
 					if len(stack) == 0 && terminators[name] {
 						return pos, name
 					}
-					pos = nameEnd
-					continue
+					// Not a marker of this block: SQL text, and the
+					// profile decides what its `@` is. SQLite reads
+					// `@key` as a bind variable.
 				}
 			}
 		}
@@ -1369,7 +1411,7 @@ func (fs *fileScan) finishGuardBlock(pos, afterArgs int, guards []GuardAtom, mar
 		fs.errorf(diagnostics.CodeConstructGrammar, fs.span(pos, afterArgs),
 			"unterminated @%s: missing @%s", markerName, terminator)
 	} else {
-		_, e := matchConstruct(fs.src, bodyEnd)
+		_, e := matchConstruct(fs.profile, fs.src, bodyEnd)
 		endPos = e
 	}
 
@@ -1500,7 +1542,7 @@ func (fs *fileScan) parseChoose(pos, nameEnd int) int {
 			endPos = bodyEnd
 			break
 		}
-		_, markerEnd := matchConstruct(fs.src, bodyEnd)
+		_, markerEnd := matchConstruct(fs.profile, fs.src, bodyEnd)
 		switch term {
 		case "end":
 			endPos = markerEnd
@@ -1616,7 +1658,7 @@ func (fs *fileScan) parseOrderBy(pos, nameEnd int) int {
 			endPos = bodyEnd
 			break
 		}
-		_, markerEnd := matchConstruct(fs.src, bodyEnd)
+		_, markerEnd := matchConstruct(fs.profile, fs.src, bodyEnd)
 		switch term {
 		case "end":
 			endPos = markerEnd
@@ -1749,7 +1791,7 @@ func (fs *fileScan) parseFilterTree(pos, nameEnd int) int {
 			endPos = bodyEnd
 			break
 		}
-		_, markerEnd := matchConstruct(fs.src, bodyEnd)
+		_, markerEnd := matchConstruct(fs.profile, fs.src, bodyEnd)
 		switch term {
 		case "end":
 			endPos = markerEnd
@@ -1948,7 +1990,7 @@ func (fs *fileScan) peekBodyEnd(pos int, terminators map[string]bool) (int, stri
 	var stack []string
 	for {
 		if pos < len(fs.src) && fs.src[pos] == '@' {
-			if name, nameEnd := matchConstruct(fs.src, pos); name != "" {
+			if name, nameEnd := matchConstruct(fs.profile, fs.src, pos); name != "" {
 				switch name {
 				case "if-present":
 					stack = append(stack, "endif")
@@ -1981,8 +2023,7 @@ func (fs *fileScan) peekBodyEnd(pos int, terminators map[string]bool) (int, stri
 					if len(stack) == 0 && terminators[name] {
 						return pos, name
 					}
-					pos = nameEnd
-					continue
+					// lexed as SQL, as in consumeBody
 				case "in":
 					pos = nameEnd
 					continue
@@ -2056,30 +2097,14 @@ func (qb *queryBuilder) flushSkeleton(fs *fileScan, upTo int) {
 	qb.skelStart = -1
 }
 
-// closeLineComment returns body with a newline appended when its last
-// token is a line comment, and body itself otherwise. Trimming a body
-// removes the newline that ends such a comment, and the text composed
-// directly after a body (a list separator, ` DESC`, a closing
-// parenthesis, the skeleton text on the terminator's line) would then
-// be read by the engine as part of the comment. BodySpan keeps naming
-// the trimmed text; the newline stands at the offset just past it.
+// closeLineComment ends a line comment that closes body
+// (dialect.CloseLineComment). Trimming a body removes the newline that
+// ends such a comment, and the text composed directly after a body (a
+// list separator, ` DESC`, a closing parenthesis, the skeleton text on
+// the terminator's line) would then belong to the comment. BodySpan keeps
+// naming the trimmed text; the newline stands at the offset just past it.
 func (fs *fileScan) closeLineComment(body string) string {
-	src := []byte(body)
-	last := dialect.KindEOF
-	for pos := 0; pos < len(src); {
-		tok, err := fs.profile.NextToken(src, pos)
-		if err != nil || tok.Kind == dialect.KindEOF || tok.End <= pos {
-			break
-		}
-		if tok.Kind != dialect.KindWhitespace {
-			last = tok.Kind
-		}
-		pos = tok.End
-	}
-	if last == dialect.KindLineComment {
-		return body + "\n"
-	}
-	return body
+	return dialect.CloseLineComment(fs.profile, body)
 }
 
 // trimEdges trims whitespace-only edges of src[start:end], returning
@@ -2103,9 +2128,15 @@ func (fs *fileScan) finalize(file *QueryFile, upTo int) {
 	}
 	qb.flushSkeleton(fs, upTo)
 	fs.checkFilterTreeTail(qb.q)
+	fs.checkJoinFront(qb.q)
 	fs.checkGuardTail(qb.q)
-	fs.checkEncodingLimits(qb.q)
-	fs.assignGuardBits(qb.q)
+	fs.checkParamBoundaries(qb.q)
+	fs.checkSortTail(qb.q)
+	encodable := fs.checkEncodingLimits(qb.q)
+	if fs.assignGuardBits(qb.q) && encodable {
+		// Its time grows faster than the numbers that the limits bound.
+		fs.checkConstructBoundaries(qb.q)
+	}
 	file.Queries = append(file.Queries, qb.q)
 	fs.qb = nil
 }
@@ -2240,6 +2271,205 @@ func (fs *fileScan) checkFilterTreeTail(q *QueryTemplate) {
 	}
 }
 
+// joinFrontWords are the words that leave a FROM item unfinished and
+// still let a join keyword follow: a join type without its JOIN, and the
+// AS in front of an alias (`AS left`). RIGHT and FULL joins are never
+// optional (SQLETCH101), and FULL is an alias on MySQL.
+var joinFrontWords = map[string]bool{
+	"INNER": true, "LEFT": true, "RIGHT": true, "CROSS": true,
+	"NATURAL": true, "OUTER": true, "AS": true,
+}
+
+// indexHintWords start an index hint (MySQL USE/FORCE/IGNORE INDEX,
+// SQLite INDEXED BY/NOT INDEXED). Where the dialect reads the word as an
+// alias instead, the join probe refuses the body.
+var indexHintWords = map[string]bool{
+	"USE": true, "FORCE": true, "IGNORE": true, "INDEXED": true, "NOT": true,
+}
+
+// checkJoinFront enforces the opening half of the anchoring of a guarded
+// join, which has no separator to lift: the marker stands between two
+// FROM items. The text in front of it must not end in a word that the
+// next join completes (`a LEFT @if-present(x) JOIN b … @endif JOIN c …`
+// makes c the nullable side when the guard is off), and the body must
+// start with its own join keyword, because anything in front of that
+// keyword (an alias, call arguments, TABLESAMPLE) belongs to the relation
+// before the marker. An index hint does too, but it changes only the plan.
+func (fs *fileScan) checkJoinFront(q *QueryTemplate) {
+	for i, it := range q.Items {
+		g, ok := it.(*IfPresent)
+		if !ok || g.Slot != SlotJoinItem {
+			continue
+		}
+		if word := fs.openJoinWord(q, i); word != "" {
+			hint := fmt.Sprintf("move %s inside the block: `@if-present(…) LEFT JOIN … @endif`", word)
+			if !joinFrontWords[dialect.ASCIIUpper(word)] {
+				hint = fmt.Sprintf("complete the text behind %s before the block", word)
+			}
+			fs.emit(diagnostics.Errorf(diagnostics.CodeConjunctNeedsAnd, g.Span,
+				"an optional join must start at its join keyword but is preceded by %q; that word would attach to the fragment when its guard is on and to the text behind it when the guard is off (R1)", word).
+				WithHint("%s", hint))
+			continue
+		}
+		first := fs.firstSignificantToken(g.Body)
+		_, isJoin := joinTailJoinKeywords[first]
+		if first == "" || first == "," || isJoin || indexHintWords[first] {
+			continue
+		}
+		fs.emit(diagnostics.Errorf(diagnostics.CodeConjunctNeedsAnd, g.BodySpan,
+			"an optional join must start with its join keyword but starts with %q; that text belongs to the relation before the block, which would be another one when the guard is off (R1)", first).
+			WithHint("start the block with `JOIN`, `INNER JOIN` or `LEFT JOIN`, and move the text in front of it before the block"))
+	}
+}
+
+// openJoinWord returns the text in which the skeleton directly in front of
+// q.Items[i] ends and that waits for more, or "": a joinFrontWords entry
+// that is no name, or a token that a name or an operand has to follow.
+func (fs *fileScan) openJoinWord(q *QueryTemplate, i int) string {
+	if i == 0 {
+		return ""
+	}
+	front, ok := q.Items[i-1].(*Skeleton)
+	if !ok {
+		return "" // another block: the text in front of it is judged there
+	}
+	toks := fs.significantTokens(front.Text)
+	last := len(toks) - 1
+	if last < 0 {
+		return ""
+	}
+	word := wordOf(toks[last])
+	if joinFrontWords[word] && !nameAt(toks, last) {
+		return word
+	}
+	if needsName(toks, last) || indexedBy(toks, last) {
+		return toks[last].Text
+	}
+	return ""
+}
+
+// significantTokens returns the tokens of text without space and comments,
+// up to the first one that does not lex.
+func (fs *fileScan) significantTokens(text string) []dialect.Token {
+	var out []dialect.Token
+	src := []byte(text)
+	for pos := 0; ; {
+		tok, err := fs.profile.NextToken(src, pos)
+		if err != nil || tok.Kind == dialect.KindEOF {
+			return out
+		}
+		pos = tok.End
+		switch tok.Kind {
+		case dialect.KindWhitespace, dialect.KindLineComment, dialect.KindBlockComment:
+		default:
+			out = append(out, tok)
+		}
+	}
+}
+
+// wordOf returns an unquoted word in upper case, "" for any other token.
+func wordOf(tok dialect.Token) string {
+	if tok.Kind != dialect.KindIdent {
+		return ""
+	}
+	return dialect.ASCIIUpper(tok.Text)
+}
+
+// nameAt reports whether toks[i] can only be a name, whatever keyword it
+// is spelled like, because the token in front of it needs one: `public.as`,
+// `AS left`, and on SQLite, whose join words are names, `INDEXED BY left`
+// or `= left`.
+func nameAt(toks []dialect.Token, i int) bool {
+	return i > 0 && needsName(toks, i-1)
+}
+
+// needsName reports whether a name or an operand has to follow toks[i], so
+// that no join can start there. The words are the ones every dialect
+// reserves, which are names only behind a dot (`public.as`) or an `@`
+// (MySQL: `@as`), and the operators of SQLite that it takes as names too
+// (operatorAt). Another word can be a name itself, which ends an operand.
+func needsName(toks []dialect.Token, i int) bool {
+	switch word := wordOf(toks[i]); word {
+	case "":
+	case "AS", "FROM", "JOIN", "ON", "AND", "OR", "NOT", "IS", "IN", "COLLATE":
+		return i == 0 || toks[i-1].Text != "." && toks[i-1].Text != "@"
+	case "BY":
+		// Behind ONLY it can be PostgreSQL's relation `indexed` with the
+		// alias `by`, where no name has to follow.
+		return indexedBy(toks, i) && !onlyKeyword(toks, i-2)
+	case "LIKE", "GLOB", "REGEXP", "MATCH", "ESCAPE":
+		return operatorAt(toks, i)
+	default:
+		return false
+	}
+	switch toks[i].Kind {
+	case dialect.KindCast, dialect.KindLParen, dialect.KindComma:
+		return true
+	case dialect.KindOperator:
+		return toks[i].Text != "*" || !behindRelation(toks[:i])
+	}
+	return toks[i].Text == "." || toks[i].Text == "@"
+}
+
+// indexedBy reports whether toks[i] is the BY of an INDEXED BY, which
+// follows a relation (SQLite). Where a name is due, `indexed` is
+// PostgreSQL's relation of that name, with the alias `by`.
+func indexedBy(toks []dialect.Token, i int) bool {
+	return i > 1 && wordOf(toks[i]) == "BY" && wordOf(toks[i-1]) == "INDEXED" && !nameAt(toks, i-1)
+}
+
+// onlyKeyword reports whether toks[i] can be PostgreSQL's ONLY, which
+// starts a FROM item. Anywhere else `only` is a name (SQLite).
+func onlyKeyword(toks []dialect.Token, i int) bool {
+	if i == 0 || wordOf(toks[i]) != "ONLY" {
+		return false
+	}
+	if toks[i-1].Kind == dialect.KindComma {
+		return true
+	}
+	word := wordOf(toks[i-1])
+	return word == "FROM" || word == "JOIN"
+}
+
+// operatorAt reports whether toks[i], a word that SQLite takes as an
+// operator and as a name, is the operator: an operand ends in front of it
+// or of its NOT. Behind a relation the word is an alias.
+func operatorAt(toks []dialect.Token, i int) bool {
+	end := i
+	if i > 0 && wordOf(toks[i-1]) == "NOT" && (i == 1 || toks[i-2].Text != ".") {
+		end--
+	}
+	return end > 0 && !needsName(toks, end-1) && !behindRelation(toks[:i])
+}
+
+// behindRelation reports whether toks ends in a relation name and not in
+// an ON expression: a `*` there is PostgreSQL's `FROM t *`, no product.
+func behindRelation(toks []dialect.Token) bool {
+	depth := 0
+	for i := len(toks) - 1; i >= 0; i-- {
+		switch toks[i].Kind {
+		case dialect.KindRParen:
+			depth++
+		case dialect.KindLParen:
+			depth = max(0, depth-1)
+		case dialect.KindComma:
+			if depth == 0 {
+				return true // an ON expression has none outside parentheses
+			}
+		}
+		if depth > 0 {
+			continue
+		}
+		switch wordOf(toks[i]) {
+		case "ON":
+			return false
+		case "FROM", "JOIN":
+			return i == 0 || wordOf(toks[i-1]) != "DISTINCT" // IS DISTINCT FROM
+		}
+	}
+	return false
+}
+
 // checkGuardTail enforces the closing half of the separator discipline
 // for guarded fragments (the opening half — the lifted `AND` / comma —
 // is checked in finishGuardBlock). A fragment must be one complete node
@@ -2290,6 +2520,38 @@ func (fs *fileScan) checkGuardTail(q *QueryTemplate) {
 		fs.emit(diagnostics.Errorf(diagnostics.CodeConjunctNeedsAnd, g.Span,
 			"%s but is followed by %q; the text after the end marker would attach to the fragment when its guard is on and to the item before it when the guard is off (R1)", what, first).
 			WithHint("%s", hint))
+	}
+}
+
+// checkSortTail anchors the end of an @order-by, and of a whole-clause
+// @choose whose @default is empty: both have a shape in which they emit
+// nothing. The text behind one must start a clause of its own. Anything
+// else continues the last sort key or group item in some shapes and the
+// clause in front of the construct in the others (`WHERE p @order-by …
+// @end OR q`). An @order-by with a @default is no exception: a key can
+// carry its own DESC, which nothing may follow.
+func (fs *fileScan) checkSortTail(q *QueryTemplate) {
+	for i, it := range q.Items {
+		var what string
+		var span diagnostics.Span
+		switch v := it.(type) {
+		case *OrderBy:
+			what, span = "@order-by", v.Span
+		case *Choose:
+			if v.Slot != SlotOrderBy && v.Slot != SlotGroupBy || v.Default == nil || v.Default.Body != "" {
+				continue
+			}
+			what, span = "a @choose with an empty @default", v.Span
+		default:
+			continue
+		}
+		first := fs.tailAfter(q, i)
+		if first == "" || first != "AND" && conjunctTailTokens[first] {
+			continue
+		}
+		fs.emit(diagnostics.Errorf(diagnostics.CodeConjunctNeedsAnd, span,
+			"%s must end its clause but is followed by %q; the text after @end would attach to the clause in front of the construct when it emits nothing (R1)", what, first).
+			WithHint("continue with a clause keyword or `;` after @end, and move the rest into the sort key or clause it belongs to"))
 	}
 }
 
@@ -2368,9 +2630,11 @@ func (fs *fileScan) firstSignificantToken(text string) string {
 // bind plan's parameter index. Unlike the guard limit these cannot be
 // folded into assignGuardBits — the construct dimensions are per block,
 // and a query may carry several blocks, each of which should be
-// reported.
-func (fs *fileScan) checkEncodingLimits(q *QueryTemplate) {
+// reported. It reports whether q is within them.
+func (fs *fileScan) checkEncodingLimits(q *QueryTemplate) bool {
+	ok := true
 	if n := len(q.ParamOrder); n > MaxParams {
+		ok = false
 		fs.errorf(diagnostics.CodeTooManyParams, q.HeaderSpan,
 			"query %s declares %d parameters; at most %d are supported",
 			q.Name, n, MaxParams)
@@ -2379,6 +2643,7 @@ func (fs *fileScan) checkEncodingLimits(q *QueryTemplate) {
 		switch v := it.(type) {
 		case *OrderBy:
 			if n := len(v.Keys); n > MaxOrderKeys {
+				ok = false
 				fs.errorf(diagnostics.CodeTooManyGuards, v.Span,
 					"@order-by(%s) declares %d sort keys; at most %d are supported",
 					v.Param, n, MaxOrderKeys)
@@ -2389,15 +2654,19 @@ func (fs *fileScan) checkEncodingLimits(q *QueryTemplate) {
 				n++
 			}
 			if n > MaxChooseOrdinals {
+				ok = false
 				fs.errorf(diagnostics.CodeTooManyGuards, v.Span,
 					"@choose(%s) declares %d cases (counting @default); at most %d are supported",
 					v.Param, n, MaxChooseOrdinals)
 			}
 		}
 	}
+	return ok
 }
 
-func (fs *fileScan) assignGuardBits(q *QueryTemplate) {
+// assignGuardBits numbers the guard atoms of q. It reports false when
+// there are more than MaxGuards.
+func (fs *fileScan) assignGuardBits(q *QueryTemplate) bool {
 	seen := map[GuardAtom]int{}
 	for _, it := range q.Items {
 		ip, ok := it.(*IfPresent)
@@ -2412,7 +2681,7 @@ func (fs *fileScan) assignGuardBits(q *QueryTemplate) {
 			if bit >= MaxGuards {
 				fs.errorf(diagnostics.CodeTooManyGuards, ip.Span,
 					"a query may have at most %d guard conditions", MaxGuards)
-				return
+				return false
 			}
 			seen[g] = bit
 			q.GuardAtoms = append(q.GuardAtoms, g)
@@ -2425,4 +2694,5 @@ func (fs *fileScan) assignGuardBits(q *QueryTemplate) {
 			p.GuardBit = bit
 		}
 	}
+	return true
 }

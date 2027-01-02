@@ -66,7 +66,9 @@ const genericPlanPrefix = "EXPLAIN (GENERIC_PLAN) "
 
 // Plan surfaces planner-stage errors invisible to prepare. GENERIC_PLAN
 // (PostgreSQL 16+) plans a parameterized statement without values —
-// exactly the shape-verification need.
+// exactly the shape-verification need. The caller has described sql
+// before: this is a simple query too (see PlanText), and it is the
+// Prepare of Describe that refuses a second statement.
 func (o *Oracle) Plan(ctx context.Context, sql string) error {
 	if _, err := o.conn.Exec(ctx, genericPlanPrefix+sql); err != nil {
 		return dialect.ShiftOracleErrPos(mapOracleErr(err), len(genericPlanPrefix))
@@ -78,7 +80,14 @@ func (o *Oracle) Plan(ctx context.Context, sql string) error {
 // `explain --analyze` payload. It goes through pgconn's raw simple
 // query: GENERIC_PLAN takes bare $n placeholders without values, and
 // pgx's higher-level paths would demand arguments for them.
+//
+// A simple query runs every statement of its text and the EXPLAIN in
+// front covers the first one only, so the rendering is prepared first:
+// the server refuses to prepare more than one statement.
 func (o *Oracle) PlanText(ctx context.Context, sql string) (string, error) {
+	if _, err := o.conn.PgConn().Prepare(ctx, "", sql, nil); err != nil {
+		return "", mapOracleErr(err)
+	}
 	results, err := o.conn.PgConn().Exec(ctx, genericPlanPrefix+sql).ReadAll()
 	if err != nil {
 		return "", dialect.ShiftOracleErrPos(mapOracleErr(err), len(genericPlanPrefix))
@@ -104,7 +113,8 @@ func (o *Oracle) PlanText(ctx context.Context, sql string) (string, error) {
 // the rows that were there, so a column with such a constraint is nullable
 // until the constraint is validated. PostgreSQL 16 and 17 keep no not-null
 // constraint in pg_constraint (contype 'n'), and there attnotnull decides
-// alone.
+// alone. A relation without columns (CREATE VIEW v AS SELECT FROM t) is one
+// row whose column fields are NULL: a query can count its rows.
 const snapshotQuery = `
 SELECT n.nspname, c.relname, c.oid,
        (c.relhassubclass AND c.relkind = 'r') AS has_children,
@@ -118,10 +128,9 @@ SELECT n.nspname, c.relname, c.oid,
        a.atthasdef
 FROM pg_class c
 JOIN pg_namespace n ON n.oid = c.relnamespace
-JOIN pg_attribute a ON a.attrelid = c.oid
-JOIN pg_type t ON t.oid = a.atttypid
+LEFT JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+LEFT JOIN pg_type t ON t.oid = a.atttypid
 WHERE c.relkind IN ('r', 'v', 'm', 'p')
-  AND a.attnum > 0 AND NOT a.attisdropped
   AND n.nspname NOT IN ('pg_catalog', 'information_schema')
 ORDER BY n.nspname, c.relname, a.attnum`
 
@@ -135,22 +144,29 @@ func (o *Oracle) Snapshot(ctx context.Context) (*cache.Catalog, error) {
 	cat := &cache.Catalog{}
 	var cur *cache.Table
 	for rows.Next() {
-		var schema, rel, col, typ string
-		var oid, typOID uint32
-		var att int16
-		var hasChildren, isView, notNull, hasDef bool
+		var schema, rel string
+		var oid uint32
+		var hasChildren, isView bool
+		var col, typ *string
+		var typOID *uint32
+		var att *int16
+		var notNull, hasDef *bool
 		if err := rows.Scan(&schema, &rel, &oid, &hasChildren, &isView, &col, &att, &typOID, &typ, &notNull, &hasDef); err != nil {
 			return nil, err
 		}
 		if cur == nil || cur.OID != oid {
 			cat.Tables = append(cat.Tables, cache.Table{
 				Schema: schema, Name: rel, OID: oid, HasChildren: hasChildren, IsView: isView,
+				Cols: []cache.Column{},
 			})
 			cur = &cat.Tables[len(cat.Tables)-1]
 		}
+		if col == nil {
+			continue
+		}
 		cur.Cols = append(cur.Cols, cache.Column{
-			Name: col, Att: att, TypeOID: typOID, TypeName: typ,
-			NotNull: notNull, HasDefault: hasDef,
+			Name: *col, Att: *att, TypeOID: *typOID, TypeName: *typ,
+			NotNull: *notNull, HasDefault: *hasDef,
 		})
 	}
 	if err := rows.Err(); err != nil {

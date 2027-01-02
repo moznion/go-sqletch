@@ -68,7 +68,7 @@ func newRootCommand() *cobra.Command {
 	// key could silently arm a destructive reset of a database the
 	// developer pointed sqletch at, so the confirmation is a flag that
 	// stays visible on the command line and in CI logs.
-	const destructiveFlagUsage = "state that the database at a user-supplied database.dsn is a disposable dev database, letting sqletch connect to it and drop and recreate its schema (required for every run that needs the database at a dsn you set; SQLETCH204 otherwise)"
+	const destructiveFlagUsage = "state that the database at a user-supplied database.dsn is a disposable dev database, letting sqletch connect to it and drop and recreate its schema and run the schema files with all rights of the DSN's account (required for every run that needs the database at a dsn you set; SQLETCH204 otherwise)"
 
 	// Unlike the two escape hatches above, linting is harmless to arm
 	// in config (`lint: true`): it only adds warnings. The flag

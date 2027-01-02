@@ -6,7 +6,9 @@
 package mysql
 
 import (
+	"bytes"
 	"fmt"
+	"strings"
 
 	"github.com/moznion/go-sqletch/internal/dialect"
 )
@@ -19,10 +21,15 @@ var (
 	_ dialect.InEmpty                = Profile{}
 	_ dialect.CaseInsensitiveIdents  = Profile{}
 	_ dialect.PipesOr                = Profile{}
+	_ dialect.IntervalQuantity       = Profile{}
+	_ dialect.AtVariables            = Profile{}
 	_ dialect.ReservedClauseKeywords = Profile{}
 	_ dialect.CTEReferenceScope      = Profile{}
 	_ dialect.NamedProvenance        = Profile{}
 )
+
+// MergeTables implements dialect.MergeTables (ENGINE=MERGE).
+func (Profile) MergeTables() bool { return true }
 
 // ReservedClauseKeyword leaves out OFFSET and RETURNING, which are
 // unreserved, and INTERSECT, which is so before 8.0.31.
@@ -42,11 +49,58 @@ func (Profile) PlaceholderStyle() dialect.PlaceholderStyle { return dialect.Plac
 // references case-insensitively, so R3/R2 name matching must fold.
 func (Profile) CaseInsensitiveIdents() bool { return true }
 
+// LiteralPrefixes are the hex, bit and national string prefixes. A
+// character set introducer (`_utf8mb4'…'`) is none: the server reads it
+// as one token with and without white space before the quote. Behind a
+// dot (`t.x'…'`) the server reads a name, but the TiDB parser a literal.
+func (Profile) LiteralPrefixes() []string { return []string{"x'", "b'", "n'"} }
+
+// BreaksToken follows the server's lexer:
+//
+//   - `?` is a parameter only where no identifier character follows;
+//   - a number ends before a letter (`1.5AND`, `1e5AND`; NextToken
+//     already reads `1AND` as the name it is), but an `e` behind a decimal
+//     (`1.5END`) opens an exponent, and without digits that is an error;
+//   - behind a name and its dot, digits are a name too, so `d.1AND` is the
+//     column 1AND, and a name in front of `.5` is followed by the name 5;
+//   - a `.` continues the name of a user variable (`@v.x`).
+func (Profile) BreaksToken(before, tok string, kind dialect.TokenKind, next string) bool {
+	dotDigit := next[0] == '.' && len(next) > 1 && isDigit(next[1])
+	switch kind {
+	case dialect.KindPositionalParam:
+		return isIdentCont(next[0])
+	case dialect.KindNumber:
+		if tok[0] == '.' && before != "" && (isIdentCont(before[len(before)-1]) || before[0] == '`') {
+			return isIdentCont(next[0]) || dotDigit
+		}
+		return (next[0] == 'e' || next[0] == 'E') && !strings.ContainsAny(tok, "eE")
+	case dialect.KindIdent, dialect.KindQuotedIdent:
+		return dotDigit || next[0] == '.' && strings.HasSuffix(before, "@")
+	}
+	return false
+}
+
 // PipesOr reports that MySQL parses `||` as logical OR under the default
 // sql_mode (TiDB grammar: `pipes`/`or` < `xor` < `and`), so it binds
 // looser than AND. With PIPES_AS_CONCAT it is concatenation instead;
 // treating it as OR-class then costs only a redundant wrap.
 func (Profile) PipesOr() bool { return true }
+
+// IntervalUnit reports the keywords that end the quantity of an INTERVAL
+// (TiDB grammar: `INTERVAL Expression TimeUnit`).
+func (Profile) IntervalUnit(up string) bool {
+	switch strings.TrimPrefix(up, "SQL_TSI_") {
+	case "MICROSECOND", "SECOND", "MINUTE", "HOUR", "DAY", "WEEK", "MONTH", "QUARTER", "YEAR",
+		"SECOND_MICROSECOND", "MINUTE_MICROSECOND", "MINUTE_SECOND",
+		"HOUR_MICROSECOND", "HOUR_SECOND", "HOUR_MINUTE",
+		"DAY_MICROSECOND", "DAY_SECOND", "DAY_MINUTE", "DAY_HOUR", "YEAR_MONTH":
+		return true
+	}
+	return false
+}
+
+// AtVariableByte reports the characters of an unquoted variable name.
+func (Profile) AtVariableByte(c byte) bool { return isVarChar(c) }
 
 // CTEReferenceScope reports that MySQL resolves a CTE's body in the scope
 // of each reference (TestNullabilityNameFold_MySQL*).
@@ -59,11 +113,23 @@ func (Profile) CTEReferenceScope() bool { return true }
 // (TestMySQLNullabilitySoundnessAdversarial).
 func (Profile) NamedProvenance() bool { return true }
 
+// RelationsVersion is the version of the relations record
+// (dialect.RelationsRecord). A catalog without it can hold a MERGE table
+// whose members it does not name.
+func (Profile) RelationsVersion() int { return 1 }
+
+// ViewReadsVersion is the version of the rules of Oracle.viewReads
+// (dialect.ViewReadsRecord). 1 took a usage row hidden from the account
+// for a relation the view does not read; 2 reads the view's body too.
+func (Profile) ViewReadsVersion() int { return 2 }
+
 // InEmptySQL is the arity-0 @in emission (FALSE even for NULL
 // operands; MySQL needs FROM DUAL to attach a WHERE).
 func (Profile) InEmptySQL() string { return "IN (SELECT NULL FROM DUAL WHERE FALSE)" }
 
-func isSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' }
+// isSpace reports the bytes that the server and TiDB skip between tokens:
+// space, \t, \n, \v, \f, \r.
+func isSpace(c byte) bool { return c == ' ' || (c >= '\t' && c <= '\r') }
 func isDigit(c byte) bool { return c >= '0' && c <= '9' }
 
 // dashDashOpens reports the bytes after `--` on which the server
@@ -87,6 +153,12 @@ func dashDashAt(src []byte, i int) bool {
 		(i+2 >= len(src) || dashDashOpens(src[i+2]) || dashDashDisputed(src[i+2]))
 }
 
+// TiDBCommentAt reports whether a TiDB feature comment `/*T! … */` starts
+// at src[i].
+func TiDBCommentAt(src []byte, i int) bool {
+	return bytes.HasPrefix(src[i:], []byte("/*T!"))
+}
+
 // lineCommentEnd returns the end of a line comment whose body starts at
 // i: the next '\n' (excluded) or end of input.
 func lineCommentEnd(src []byte, i int) int {
@@ -104,12 +176,12 @@ func isIdentStart(c byte) bool {
 func isIdentCont(c byte) bool { return isIdentStart(c) || isDigit(c) }
 
 // MySQL operator characters, minus paren/comma handled separately.
-// '@' is included: template constructs are matched by the scanner
-// *before* this profile ever sees the '@'; user/system variables lex
-// as operator + ident, which is fine for boundary purposes.
+// '@' is not among them: it starts a variable (variableEnd) and ends
+// an operator run. Template constructs are matched by the scanner
+// *before* this profile ever sees their '@'.
 func isOpChar(c byte) bool {
 	switch c {
-	case '+', '-', '*', '/', '<', '>', '=', '~', '!', '@', '%', '^', '&', '|':
+	case '+', '-', '*', '/', '<', '>', '=', '~', '!', '%', '^', '&', '|':
 		return true
 	}
 	return false
@@ -167,6 +239,13 @@ func (Profile) NextToken(src []byte, pos int) (dialect.Token, error) {
 			return dialect.Token{}, &dialect.LexError{Pos: pos,
 				Msg: "MySQL executable comment /*! ... */ is not supported: the server strips the markers and executes the content, so placeholders inside it are invisible to sqletch; move the SQL out of the comment (drop the /*! and */), or gate the version outside the template"}
 		}
+		// `/*T! ... */`, with or without a feature list, is the opposite: a
+		// comment to the server and live SQL to the TiDB parser, whose tree
+		// would then describe another statement than the one that runs.
+		if TiDBCommentAt(src, pos) {
+			return dialect.Token{}, &dialect.LexError{Pos: pos,
+				Msg: "TiDB comment /*T! ... */ is not supported: the MySQL server skips its content, but the parser that sqletch checks the query with reads it as SQL; remove the T! or the whole comment"}
+		}
 		// MySQL block comments do NOT nest: the first */ closes.
 		i := pos + 2
 		for i+1 < len(src) {
@@ -185,20 +264,21 @@ func (Profile) NextToken(src []byte, pos int) (dialect.Token, error) {
 		return mk(dialect.KindString, end)
 
 	case c == '`':
-		// Backtick identifier: doubled backticks escape; backslash is
-		// literal inside backticks.
-		i := pos + 1
-		for i < len(src) {
-			if src[i] == '`' {
-				if i+1 < len(src) && src[i+1] == '`' {
-					i += 2
-					continue
-				}
-				return mk(dialect.KindQuotedIdent, i+1)
-			}
-			i++
+		end, err := lexBacktick(src, pos)
+		if err != nil {
+			return dialect.Token{}, err
 		}
-		return dialect.Token{}, &dialect.LexError{Pos: pos, Msg: "unterminated quoted identifier"}
+		return mk(dialect.KindQuotedIdent, end)
+
+	case c == '@':
+		end, err := variableEnd(src, pos)
+		if err != nil {
+			return dialect.Token{}, err
+		}
+		if end == pos+1 {
+			return mk(dialect.KindOperator, end) // no name follows
+		}
+		return mk(dialect.KindVariable, end)
 
 	case c == '?':
 		return mk(dialect.KindPositionalParam, pos+1)
@@ -225,16 +305,17 @@ func (Profile) NextToken(src []byte, pos int) (dialect.Token, error) {
 	case c == ';':
 		return mk(dialect.KindSemicolon, pos+1)
 
+	case c == '.' && identEndsAt(src, pos, 1):
+		return mk(dialect.KindOther, pos+1)
+	case isDigit(c) && pos > 0 && src[pos-1] == '.' && identEndsAt(src, pos-1, 1):
+		return mk(dialect.KindIdent, identRunEnd(src, pos))
+
 	case isDigit(c) || (c == '.' && pos+1 < len(src) && isDigit(src[pos+1])):
 		kind, end := lexNumberOrIdent(src, pos)
 		return mk(kind, end)
 
 	case isIdentStart(c):
-		i := pos
-		for i < len(src) && isIdentCont(src[i]) {
-			i++
-		}
-		return mk(dialect.KindIdent, i)
+		return mk(dialect.KindIdent, identRunEnd(src, pos))
 
 	case isOpChar(c):
 		i := pos
@@ -261,6 +342,93 @@ func (Profile) NextToken(src []byte, pos int) (dialect.Token, error) {
 	}
 }
 
+// isVarChar reports the characters of an unquoted variable name: those of
+// an identifier and the dot (`@a.b` is one user variable).
+func isVarChar(c byte) bool { return isIdentCont(c) || c == '.' }
+
+// variableEnd returns the end of the user or system variable that starts
+// at the '@' at pos, or pos+1 when no name follows it. The name belongs
+// to the variable's token on the server and in TiDB, so a clause keyword
+// (`@limit`, `@@session.group`) is no keyword there. Forms: `@name`,
+// `@'name'`, `@"name"`, @ and a backtick-quoted name, and the same after
+// `@@`, whose optional scope (`@@session.`) can stand before a quoted name.
+func variableEnd(src []byte, pos int) (int, error) {
+	i := pos + 1
+	system := i < len(src) && src[i] == '@'
+	if system {
+		i++
+	}
+	start := i
+	for i < len(src) && isVarChar(src[i]) {
+		i++
+	}
+	if i < len(src) && (i == start || system && src[i-1] == '.') {
+		switch src[i] {
+		case '\'', '"':
+			return lexQuoted(src, i+1, src[i])
+		case '`':
+			return lexBacktick(src, i)
+		}
+	}
+	if i == start {
+		return pos + 1, nil
+	}
+	return i, nil
+}
+
+// lexBacktick returns the end of the backtick identifier that opens at
+// pos. Doubled backticks escape; a backslash is literal.
+func lexBacktick(src []byte, pos int) (int, error) {
+	for i := pos + 1; i < len(src); i++ {
+		if src[i] != '`' {
+			continue
+		}
+		if i+1 < len(src) && src[i+1] == '`' {
+			i++
+			continue
+		}
+		return i + 1, nil
+	}
+	return 0, &dialect.LexError{Pos: pos, Msg: "unterminated quoted identifier"}
+}
+
+// identRunEnd returns the end of the identifier characters at i.
+func identRunEnd(src []byte, i int) int {
+	for i < len(src) && isIdentCont(src[i]) {
+		i++
+	}
+	return i
+}
+
+// identEndsAt reports whether an identifier ends at pos, the offset of a
+// dot. The dot then separates a qualified name, and the characters after
+// it are a name even if they start with a digit or look like a number:
+// `o.1limit` and `o.1e5` are columns, for the server and for TiDB. With
+// white space before the dot, and after a number, `.1` is a number.
+//
+// dots is how many further dots the name may hold: one, because a name
+// has at most three parts (`db.table.column`).
+func identEndsAt(src []byte, pos, dots int) bool {
+	start := pos
+	for start > 0 && isIdentCont(src[start-1]) {
+		start--
+	}
+	switch {
+	case start == pos:
+		// TiDB reads a name here; the server refuses the statement.
+		return pos > 0 && src[pos-1] == '`'
+	case start > 0 && src[start-1] == ':':
+		return false // a parameter
+	case !isDigit(src[start]):
+		return true
+	case dots > 0 && start > 0 && src[start-1] == '.' && identEndsAt(src, start-1, dots-1):
+		return true // the middle of `a.1.b`
+	}
+	// A number that ends before pos leaves an identifier: `1e5abc`.
+	kind, end := lexNumberOrIdent(src, start)
+	return kind == dialect.KindIdent || end < pos
+}
+
 // lexNumberOrIdent lexes the token starting at a digit (or a `.`
 // followed by one) the way the TiDB frontend does, mirroring the
 // server's MY_LEX_NUMBER_IDENT:
@@ -277,12 +445,6 @@ func (Profile) NextToken(src []byte, pos int) (dialect.Token, error) {
 // The old loop absorbed every `.` and always ended a number at the first
 // non-digit, splitting identifiers like `1abc` into number + identifier.
 func lexNumberOrIdent(src []byte, pos int) (dialect.TokenKind, int) {
-	identEnd := func(i int) int {
-		for i < len(src) && isIdentCont(src[i]) {
-			i++
-		}
-		return i
-	}
 	if src[pos] == '0' && pos+1 < len(src) {
 		var digit func(byte) bool
 		switch src[pos+1] {
@@ -299,7 +461,7 @@ func lexNumberOrIdent(src []byte, pos int) (dialect.TokenKind, int) {
 			if i > pos+2 && (i >= len(src) || !isIdentCont(src[i])) {
 				return dialect.KindNumber, i
 			}
-			return dialect.KindIdent, identEnd(pos)
+			return dialect.KindIdent, identRunEnd(src, pos)
 		}
 	}
 	digits := func(i int) int {
@@ -328,7 +490,7 @@ func lexNumberOrIdent(src []byte, pos int) (dialect.TokenKind, int) {
 				return dialect.KindNumber, end
 			}
 			if i < len(src) && isIdentCont(src[i]) {
-				return dialect.KindIdent, identEnd(i)
+				return dialect.KindIdent, identRunEnd(src, i)
 			}
 			return dialect.KindNumber, i
 		}
@@ -358,4 +520,13 @@ func lexQuoted(src []byte, i int, q byte) (int, error) {
 		}
 	}
 	return 0, &dialect.LexError{Pos: start - 1, Msg: "unterminated quoted token"}
+}
+
+// NameResolution implements dialect.NameResolution. `_rowid` is the
+// single-column integer key of a table.
+func (Profile) NameResolution() dialect.Resolution {
+	return dialect.Resolution{
+		QualifierFallsThrough: true,
+		ImplicitColumns:       []string{"_rowid"},
+	}
 }

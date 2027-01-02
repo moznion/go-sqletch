@@ -448,6 +448,12 @@ func renderCore(profile dialect.LexerProfile, q *template.QueryTemplate,
 						r.emitSynth(" AND ", v.Span.Start)
 					}
 					r.emitSynth("(", v.Span.Start)
+					// The parameters are arguments of this leaf: one that
+					// another predicate has too is another argument, with a
+					// placeholder (and on PostgreSQL a type) of its own.
+					for _, name := range pr.Params {
+						delete(r.paramNum, name)
+					}
 					if err := r.emitVerbatim(pr.Body, pr.Span.Start); err != nil {
 						return Rendering{}, err
 					}

@@ -86,6 +86,47 @@ func TestFrontend_SetOpBranches(t *testing.T) {
 			Deep:     [][]string{{"orders", "users"}, {"archive"}},
 		},
 		{
+			SQL:      "SELECT 1 FROM DUAL UNION SELECT id FROM orders",
+			Branches: [][]string{{}, {"orders"}},
+			Deep:     [][]string{nil, {"orders"}},
+		},
+		{
+			SQL:      "SELECT id FROM orders UNION TABLE archive",
+			Branches: [][]string{{"orders"}, {"archive"}},
+			Deep:     [][]string{{"orders"}, {"archive"}},
+		},
+		{
+			SQL:      "TABLE orders UNION SELECT id FROM archive",
+			Branches: [][]string{{"orders"}, {"archive"}},
+			Deep:     [][]string{{"orders"}, {"archive"}},
+		},
+		{
+			SQL:      "(TABLE orders LIMIT 1) UNION ALL TABLE archive ORDER BY id",
+			Branches: [][]string{{"orders"}, {"archive"}},
+			Deep:     [][]string{{"orders"}, {"archive"}},
+		},
+		{
+			SQL:      "((TABLE orders)) UNION DISTINCT (TABLE archive)",
+			Branches: [][]string{{"orders"}, {"archive"}},
+			Deep:     [][]string{{"orders"}, {"archive"}},
+		},
+		{
+			SQL:      "WITH c AS (TABLE x) TABLE orders UNION TABLE app.archive",
+			Branches: [][]string{{"orders"}, {"archive"}},
+			Deep:     [][]string{{"orders"}, {"archive"}},
+		},
+		{
+			SQL:      "(VALUES ROW(1), ROW(2)) UNION TABLE orders",
+			Branches: [][]string{{}, {"orders"}},
+			Deep:     [][]string{nil, {"orders"}},
+		},
+		// A TABLE elsewhere is a hidden read of its branch.
+		{
+			SQL:      "SELECT id FROM orders WHERE id IN (TABLE x) UNION TABLE archive",
+			Branches: [][]string{{"orders"}, {"archive"}},
+			Deep:     [][]string{{"orders", "x"}, {"archive"}},
+		},
+		{
 			SQL:      "SELECT id FROM orders UNION VALUES ROW(1)",
 			Branches: [][]string{{"orders"}, {}},
 			Deep:     [][]string{{"orders"}, nil},

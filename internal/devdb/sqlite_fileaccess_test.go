@@ -151,7 +151,6 @@ CREATE TABLE users (
 CREATE INDEX users_org ON users(org_id);
 CREATE VIEW user_emails AS SELECT id, email FROM users;
 CREATE TRIGGER users_ai AFTER INSERT ON users BEGIN SELECT 1; END;
-CREATE TEMP TABLE scratch (x INTEGER);
 CREATE VIRTUAL TABLE docs USING fts5(body);
 INSERT INTO orgs (id, name) VALUES (1, 'acme');
 COMMIT;

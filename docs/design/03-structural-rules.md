@@ -90,7 +90,12 @@ documented in 08.
 
 ## 6. R3 — resolution-based guarded scope (catalog-dependent)
 
-The heart of this phase. Needs a *reference resolver* over the maximal
+The maximal rendering holds the first case of each `@choose` and the keys
+of each `@order-by`. The other cases and the `@default` bodies are in one
+other rendering each, so `cli.resolvedChecks` runs R3 and R2's star check
+on those too (`appendOtherBodies`) and drops what it has reported already.
+
+The heart of this phase. Needs a *reference resolver* over a rendering's
 tree:
 
 ```go
@@ -149,6 +154,12 @@ report them in `ColumnRefs` and the same R3 check judges them.
 | Row of a relation: `WHERE ou IS NOT NULL`, `count(ou)`, `to_jsonb(ou)`, `(ou).user_id`, `(ou).*`, `user_id(ou)` | PostgreSQL | an unqualified `ColRef` | the relation of that name, when no column has the name |
 | `ou.*` in an expression or in a subquery: `row_to_json(ou.*)`, `EXISTS (SELECT ou.* …)` | PostgreSQL | a `ColRef` with `Star` | the relation of that name, innermost-first like a qualifier |
 | Locking clause table list: `FOR UPDATE OF ou` | PostgreSQL, MySQL | a `ColRef` with `Relation` | the relation of that name in the statement's own FROM |
+| Table list of a multi-table DELETE: `DELETE ou, u FROM …` | MySQL | a `ColRef` with `Relation` | the same |
+
+A name that states a schema (`public.orgs.id`, `DELETE db1.orgs`,
+`db1.orgs.*`) is not judged against a relation that states another one,
+in R2 and R3 alike. When only one side states a schema, the relation
+stays a candidate.
 
 A top-level `ou.*` select item stays R2's finding and is not reported a
 second time. A locking clause inside a subquery names only that
@@ -178,29 +189,102 @@ the name:
 
 A relation cannot define the name in two cases:
 
-- it is a derived table whose select list states every output name
-  (each item has an alias or is a bare column; no star, no set
-  operation, no VALUES, no column alias list on the relation) and the
-  name is not among them;
+- it is a derived table or a CTE whose select list (or column list)
+  states every output name (each item has an alias or is a bare column;
+  no star, no set operation, no VALUES, no column alias list on the
+  relation) and the name is not among them;
 - it is a table function and the reference stands in its own arguments
   (`RelRef.ArgRefs`: `JOIN LATERAL jsonb_each(to_jsonb(ou)) AS e`),
   where the function's output columns are not visible.
 
-Known limits: the row reading stays unreported when a CTE, a table
-function, a table missing from the catalog, a relation with a column
-alias list, or a derived table whose output names are not all stated is
-in every shape of the reference; and an unqualified name inside a
-subquery scope is not resolved at all (`EXISTS (SELECT 1 FROM t WHERE
-t.id = (ou).user_id)`). The shape without the join then fails to
+Known limit: the row reading stays unreported when a table function, a
+table missing from the catalog, a relation with a column alias list, or a
+CTE or derived table whose output names are not all stated is in every
+shape of the reference. The shape without the join then fails to
 prepare, and only `check --exhaustive` reports it.
+
+**Names in no catalog relation.** An optional join can be on a CTE or on a
+table that the catalog does not hold. An unqualified name that no catalog
+relation has is judged in this order (`unlistedCandidates`):
+
+1. A relation that can define the name and is in every shape of the
+   reference keeps it unreported.
+2. An uncovered optional relation that states the name (`WITH q AS (SELECT
+   1 AS score) …`) is what it reads: SQLETCH115.
+3. The row reading above.
+4. An uncovered optional relation whose names are not known is what it
+   reads, because the engine accepted the statement and nothing else can
+   have the name: SQLETCH115. An output column that the engine can read
+   there, `old`/`new` in a PostgreSQL RETURNING list (`ColRef.Returning`), an implicit column (`ctid`, `_rowid`, `rowid`) and, on SQLite, a
+   table in every shape (it can have a generated column, which the catalog
+   does not list) rule this out.
+
+SQLite does not report the alias of parentheses (`JOIN (orgs) AS j`), so a
+qualifier that names no relation is taken for the one of an optional join
+written so, unless parentheses in every shape have an alias too.
 
 **Star in a subquery.** `ou.*` inside a subquery reads the nearest
 relation of that name, so a subquery scope that has the name takes it.
 A schema-qualified star (`public.orgs.*`) binds only to a table without
 an alias and passes by an alias of that spelling (`FROM audits AS
-orgs`). The scope takes it only when the statement also references a
-table of that name beyond its own FROM clause (`Tree.DeepTables`);
-otherwise it is judged against the statement's own relation.
+orgs`). The scope takes it only when a FROM item visible at the star
+reads a table of that name without an alias (`ColRef.Scope`; an
+unqualified name that is also a CTE's does not count). That item has to
+state the star's schema when the statement's own relation states it
+(`JOIN other.orgs … EXISTS (SELECT other.orgs.* FROM orgs)`), because
+`search_path` can give the unqualified name another schema. Otherwise the
+star is judged against the statement's own relation.
+
+**USING and NATURAL.** A `USING (k)` or `NATURAL` join compares columns
+that no column reference names. Its left column comes from whatever
+relation in front of the join has one. When that is an optional join's
+relation, the shape without it compares another relation's column
+(SQLite takes the first relation that has the name), fails, or, for a
+`NATURAL` join left without common columns, is a cross join. The facades
+report these joins with the relations on their two sides
+(`Tree.MergingJoins`), and `checkMergingJoins` reports SQLETCH115 when
+
+- the first relation on the left that can have the column is an optional
+  one whose guard does not cover the join. Relations are judged in text
+  order; the first one that has the column and is in every shape of the
+  join settles it. A `NATURAL` join is judged for each column of its
+  right side;
+- on SQLite, such an optional table stands in front of the relation that
+  settles it, or of one whose columns are not known, and the catalog does
+  not list the column there. It can have
+  the column: the catalog holds no generated columns, and the engine
+  compares the first relation that has the name. A view, CTE or derived
+  table has no generated column;
+- the columns of a `NATURAL` join's right side are not known, and an
+  uncovered optional join is on its left;
+- the catalog lists a `USING` column in no relation on the left (a
+  SQLite generated column), and the table of an uncovered optional join
+  is among them. A view, CTE or derived table whose column names are
+  known cannot be the one that has it.
+
+An unqualified table name can mean a table of any schema. When only some
+of the tables with that name have the column, it is not known whether the
+relation has it: a relation in every shape then settles nothing, and
+stating the schema (`public.docs`) does.
+
+On PostgreSQL the column list of a CTE can name only its first columns
+(`dialect.PartialColumnLists`): the select list gives the others.
+The columns of a derived table or CTE are its column list, or its select
+list when that states every name. They are not known for a star, an
+expression without an alias, a table function, a renaming column alias
+list or, on SQLite, a repeated name (it renames the second `k` to
+`k:1`). Such a relation can have any name, so an uncovered optional join on
+it is reported unless another relation settles the column: one in front
+of it, or on PostgreSQL and MySQL any one on the left, because they
+refuse two candidates as ambiguous. Known limit: a `NATURAL` join over a SQLite
+generated column of an optional join is not reported when the catalog
+lists the column in no relation in front of the join, all of which have
+known columns, or not on its right side. A `USING` or `NATURAL` join is
+not reported either when a relation with unknown columns (`SELECT *`) is
+in every shape, stands in front of the optional join and can be the one
+with the name: a generated column that only the optional table has is
+then missed. Refusing it would refuse every such join whose column the
+`SELECT *` relation does have.
 
 **Output aliases.** A select-list alias can have the name of the
 optional join or of one of its columns. It takes an unqualified name
@@ -219,16 +303,34 @@ is judged as a column or a row.
 | Inside an ORDER BY or GROUP BY expression: `ORDER BY x IS NULL`, `x::text`, `lower(x)` | column or row | column first | column first | judged |
 | WHERE, HAVING, select list, window definition | column or row | column (HAVING: column or output column) | column first | judged |
 
-PostgreSQL also reads an output column in `DISTINCT ON (x)` and inside
-a grouping set (`ROLLUP (x)`). The facades do not report these
-positions, so a name there is judged, and a name that is only the
-optional join's alias is SQLETCH115.
+`ColRef.Outputs` holds the output names that the engine can read at a
+reference, and `OutputFirst` says that it reads them before the FROM
+clause: on PostgreSQL an ORDER BY or DISTINCT ON item that is the name
+and nothing else, the names that PostgreSQL gives to outputs without an
+alias included (`count`). Elsewhere they only keep a name unreported that
+an optional join with unknown columns could define. PostgreSQL also reads
+an output column inside a grouping set (`ROLLUP (x)`); there a name that
+is only the optional join's alias is SQLETCH115.
+
+**References in the FROM clause.** An unqualified name there does not see
+every relation: a join's `ON` sees its two sides, a `LATERAL` derived
+table or a table function call the items before it (`ColRef.Visible`,
+PostgreSQL and MySQL; a SQLite `ON` sees all). Only these count as what
+the name can read, so `LATERAL (SELECT x AS x)` does not provide its own
+`x`.
+
+**Parenthesized joins.** SQLite reads the relations in `(orgs) AS j`
+under the alias. `RelRef.JoinAlias` carries it, and `j.x` is judged
+against those relations.
 
 **MySQL locations.** The TiDB parser gives the locked table names no
 offsets. `lockedNameLocs` reads them from the token stream (the names
-after the last depth-0 `FOR UPDATE OF` / `FOR SHARE OF`); the tree
-decides which names are locked. When the two disagree on the count, the
-references are reported at the query header.
+after the last depth-0 `FOR UPDATE OF` / `FOR SHARE OF`), and
+`deletedNameLocs` those of a DELETE list; the tree decides which names
+are listed. When the two disagree on the count, the
+references are reported at the query header. The columns of
+`DEFAULT(col)` and `MATCH (a, b)` have no offsets either and are read
+from the parentheses behind the function word.
 
 Also here: `FOR UPDATE`/`FOR SHARE` (Tree.HasLockingClause) combined
 with any guarded LEFT join → `SQLETCH116` (planner-sensitive
@@ -260,18 +362,100 @@ and is still checked: dropping it would be a genuine R3 soundness hole,
 regression-pinned by `TestCheckResolved_R3_CorrelatedSubqueryRef`
 (`... EXISTS (SELECT 1 FROM audits a WHERE a.user_id = ou.user_id)`
 where `ou` is the guarded top-level join must fire `SQLETCH115`).
-Facades deliberately **under-collect** the scope set — set-operation
-branch FROMs are omitted, and a SubLink test expression keeps the
-enclosing scope — so a missing name only leaves the sound check in
-place; an extra name would be the only way to wrongly suppress one. The
+The set holds only the names **visible at the reference**, which are not
+all of a subquery's FROM names:
+
+| Position in the subquery | Names it sees |
+|---|---|
+| select list, WHERE and the other clauses | all of the FROM clause |
+| a WITH body, a derived table, `TABLESAMPLE` arguments | none |
+| a `LATERAL` derived table, a table function call | the FROM items before it |
+| a join's `ON` (PostgreSQL, MySQL) | that join's two sides |
+| a join's `ON` (SQLite) | all of the FROM clause |
+| the test expression in front of `IN`/`ANY`/`ALL` | the enclosing query's |
+
+The engines look any other name up in the enclosing query, so in
+`FROM audits AS o, (SELECT o.id) AS d` the inner `o.id` reads an outer
+`o`. Where a facade is not sure it **under-collects**: a missing name only
+leaves the sound check in place; an extra name would be the only way to
+wrongly suppress one. The
 per-shape EXPLAIN property test remains the mechanical backstop.
 
-Still a limitation: **unqualified** refs inside subquery scopes are
-skipped (`ColRef.InSubquery`) — resolving a bare column against nested
-scopes is not modeled, and the EXPLAIN backstop covers the corner.
+PostgreSQL stops at the nearest relation of the qualifier's name. MySQL
+and SQLite go on to the enclosing query when that relation has no such
+column (`dialect.Resolution.QualifierFallsThrough`): in `EXISTS (SELECT 1
+FROM tags AS o WHERE o.tenant_id = 1)` a `tenant_id` that `tags` lacks is
+the statement's own `o.tenant_id`. There the inner relation shadows only
+when it can have the column. A SQLite column that the catalog lists in
+neither table can be a generated one of either, and is reported: give the
+inner relation another alias.
+
+An unqualified name that is also a CTE's reads the CTE, except for the
+table that an UPDATE or DELETE writes (`RelRef.DMLTarget`): that is always
+the table.
+
+### Unqualified names in a subquery
+
+An unqualified name in a subquery reads the nearest query that has it.
+Each facade records what the enclosing subqueries show at the reference:
+their FROM items with the table each one reads (`ColRef.Scope`, the same
+positions as in the table above) and the output aliases that the engine
+can read there (`ColRef.ScopeOutputs`). `outerCandidates` reports
+SQLETCH115 when none of these can define the name and every relation of
+the statement that can have it is an uncovered optional join:
+
+```sql
+SELECT d.id FROM docs AS d
+@if-present(org) JOIN orgs AS o ON o.id = :org @endif
+WHERE EXISTS (SELECT 1 FROM tags AS t WHERE t.label = tenant_id);  -- only orgs has it
+```
+
+An item can define a name when its table has the column in the catalog or
+implicitly, or when its columns are not known: a derived table, a CTE, a
+table function, a table that the catalog does not hold, a column alias
+list. The alias of SQLite parentheses around a join (`(tags JOIN blocks)
+AS o`) has the columns of the tables inside and hides the alias of a join
+further in; around one item it replaces the item's name. The facades **over-collect** here: an unqualified table name that is
+also a CTE's anywhere in the statement counts as one, and the ORDER BY of
+a set operation sees one item that can have any name.
+
+| Output aliases of a subquery are readable in | |
+|---|---|
+| PostgreSQL | an ORDER BY, GROUP BY or DISTINCT ON item that is the name and nothing else; GROUP BY also takes items out of grouping sets and of rows without ROW |
+| MySQL | GROUP BY, HAVING, ORDER BY |
+| SQLite | ON and every clause behind the FROM clause, except a named `WINDOW` |
+
+PostgreSQL names an output column without an alias after its function,
+column or type. The facade reports these names too, and one item that can
+have any name when it does not know the rule for an expression.
+
+A WITH body of the statement, and a derived table that is not LATERAL, do
+not see the statement's own relations (`ColRef.Detached`): their names are
+not judged.
+
+An unqualified table name that several schemas have counts as having only
+the columns of all those tables when an optional join certainly has the
+name: the engine would refuse two candidates as ambiguous.
+
+Known limits: a name stays unreported beside a subquery item whose columns
+are not known, and beside one whose unqualified name also means a table of
+another schema that has the column. A SQLite generated column of a subquery's table is not in
+the catalog, so its bare name is reported when an uncovered optional join
+has a column of that name; qualify it. A SQLite table declared `WITHOUT
+ROWID`, and a view, count as having `rowid`, `oid` and `_rowid_`, because
+the catalog does not say that they lack them: such a name in a subquery,
+bare or qualified, can read the optional join and stays unreported. When
+another table of the statement has the name too, every shape prepares and
+the shapes read different values, so `check --exhaustive` does not show it
+either.
 
 ## 7. R2 — star expansion & shape constancy (catalog-dependent)
 
+- `RETURNING *` on PostgreSQL returns the columns of every relation of
+  the statement, so `UPDATE … FROM` / `DELETE … USING` with a guarded
+  join is `SQLETCH117` too (`ReturningItem.AllRelations`). A qualified
+  star there is a column reference and R3's finding. SQLite's
+  `RETURNING *` is the written table alone.
 - `SELECT *` / `qualifier.*` in the target list: expand against the
   resolver's relation list. If expansion includes any column from a
   guarded join's relation → `SQLETCH117` (R2: optional joins

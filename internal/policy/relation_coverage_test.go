@@ -12,7 +12,6 @@ import (
 	"github.com/moznion/go-sqletch/internal/cache"
 	"github.com/moznion/go-sqletch/internal/diagnostics"
 	"github.com/moznion/go-sqletch/internal/dialect"
-	"github.com/moznion/go-sqletch/internal/dialect/postgres"
 	"github.com/moznion/go-sqletch/internal/template"
 )
 
@@ -29,7 +28,8 @@ type relationOutcome struct {
 // weaverMayRefuse are the forms in which the weaver cannot place a
 // conjunct for a designated relation and says so (SQLETCH125): the
 // target of a DELETE inside a CTE, the target of a row-modifying
-// conflict arm, and a read in an INSERT's SELECT body. In every other
+// conflict arm, and a read in an INSERT's SELECT body; on MySQL also a
+// read in a subquery, which only PostgreSQL weaves. In every other
 // form a refusal by the weaver is a failure, so an implementation that
 // refuses everything does not pass.
 var weaverMayRefuse = map[int]bool{formDeleteCTE: true, formUpsert: true, formInsertSelect: true}
@@ -57,7 +57,16 @@ func checkRelationCoverage(t *testing.T, m relModel) relationOutcome {
 	}
 
 	// ---- catalog layer ----
-	cat, shuffled := m.catalog(false), m.catalog(true)
+	// The MySQL catalog is the snapshot's: what shares rows there is a
+	// table option only the snapshot reads, so a hand-written catalog
+	// could not show one that leaves it out.
+	snapshot := func() *cache.Catalog {
+		if m.mysql {
+			return m.aged(mysqlSnapshot(t, m))
+		}
+		return m.catalog(false)
+	}
+	cat, shuffled := snapshot(), m.catalog(true)
 	if m.age == ageCurrent {
 		if got, want := factsOf(cat), m.facts(); !reflect.DeepEqual(got, want) {
 			fail("the catalog's closures differ from the model's:\n got %+v\nwant %+v", got, want)
@@ -66,15 +75,17 @@ func checkRelationCoverage(t *testing.T, m relModel) relationOutcome {
 	if a, b := factsOf(cat), factsOf(shuffled); !reflect.DeepEqual(a, b) {
 		fail("the catalog depends on OIDs or on the order of tables and edges:\n%+v\n%+v", a, b)
 	}
-	if m.age == ageCurrent {
+	if m.age == ageCurrent && len(cat.Inherits) > 0 {
 		// Recording the same edges again changes nothing.
 		before, _ := json.Marshal(cat)
-		again := m.catalog(false)
+		again := snapshot()
 		direct := map[cache.RelName][]cache.RelName{}
 		for _, in := range again.Inherits {
 			direct[in.Child] = in.Parents
 		}
+		version := again.Inheritance
 		again.SetInherits(direct)
+		again.Inheritance = version
 		if after, _ := json.Marshal(again); string(before) != string(after) {
 			fail("recording the inheritance twice changes the catalog:\n%s\n%s", before, after)
 		}
@@ -83,12 +94,12 @@ func checkRelationCoverage(t *testing.T, m relModel) relationOutcome {
 	// ---- policy layer ----
 	pols := m.policies()
 	src := m.source()
-	f, diags := template.NewScanner(postgres.Profile{}).ScanFile("model.sql", []byte(src))
+	f, diags := template.NewScanner(m.profile()).ScanFile("model.sql", []byte(src))
 	if diagnostics.HasErrors(diags) || len(f.Queries) != 1 {
 		fail("the model's template does not scan: %+v", diags)
 	}
 	q := f.Queries[0]
-	if vd := Validate(postgres.Profile{}, postgres.Frontend{}, pols, "sqletch.yaml"); len(vd) != 0 {
+	if vd := Validate(m.profile(), m.frontend(), pols, "sqletch.yaml"); len(vd) != 0 {
 		fail("the model's policies are invalid: %+v", vd)
 	}
 
@@ -99,14 +110,14 @@ func checkRelationCoverage(t *testing.T, m relModel) relationOutcome {
 		anyApplies = anyApplies || (verdicts[i].applies && m.optOut != i+1)
 	}
 
-	res := Weave(postgres.Profile{}, postgres.Frontend{}, pols, q)
+	res := Weave(m.profile(), m.frontend(), pols, q)
 	if diagnostics.HasErrors(res.Diags) {
 		for _, d := range res.Diags {
 			if d.Code != diagnostics.CodePolicyUnweavable {
 				fail("the weaver reports %s: %s", d.Code, d.Message)
 			}
 		}
-		if !weaverMayRefuse[m.form] || !anyApplies {
+		if mayRefuse := weaverMayRefuse[m.form] || (m.mysql && m.form == formExists); !mayRefuse || !anyApplies {
 			fail("the weaver refuses a query it must weave or leave alone: %+v", res.Diags)
 		}
 		out.weaverRefused = true
@@ -184,20 +195,20 @@ func (m relModel) wantReports() []string {
 // and returns "<code> <policy>" per diagnostic, in the order reported.
 func relationDiags(t *testing.T, m relModel, pols []Policy, q *template.QueryTemplate, cat *cache.Catalog) []string {
 	t.Helper()
-	r, err := ast.Render(postgres.Profile{}, q, nil)
+	r, err := ast.Render(m.profile(), q, nil)
 	if err != nil {
 		t.Fatalf("render: %v\nmodel:\n%s", err, m)
 	}
-	tree, err := postgres.Frontend{}.Parse(r.SQL)
+	tree, err := m.frontend().Parse(r.SQL)
 	if err != nil {
 		t.Fatalf("the woven statement does not parse: %v\n%s\nmodel:\n%s", err, r.SQL, m)
 	}
-	diags := EnforceWithCatalog(postgres.Profile{}, postgres.Frontend{}, pols, q, tree, r, cat)
+	diags := EnforceWithCatalog(m.profile(), m.frontend(), pols, q, tree, r, cat)
 	// Relations read once and used again give the same reports: using
 	// them changes nothing in them.
-	rel := NewCatalogRelations(postgres.Profile{}, cat)
+	rel := NewCatalogRelations(m.profile(), cat)
 	for range 2 {
-		if again := EnforceWithRelations(postgres.Profile{}, postgres.Frontend{}, pols, q, tree, r, rel); !reflect.DeepEqual(again, diags) {
+		if again := EnforceWithRelations(m.profile(), m.frontend(), pols, q, tree, r, rel); !reflect.DeepEqual(again, diags) {
 			t.Fatalf("shared relations report\n%+v\na fresh read of the catalog reports\n%+v\nmodel:\n%s", again, diags, m)
 		}
 	}
@@ -268,6 +279,21 @@ func fixedRelationCases() []fixedRelationCase {
 	sel := func(rels []modelRel, pols []modelPolicy, r int) relModel {
 		return relModel{rels: rels, pols: pols, form: formSelect, r: r, s: 0}
 	}
+	// MySQL: 0 and 1 = MERGE tables, 2 = a member of 0, 3 = a member of
+	// both, 4 = a MERGE table without members, 5 = an ordinary table, 6 = a
+	// view over 0, 7 = a view over that view, 8 = a view over member 2.
+	merges := named(modelRel{kind: relMerge}, modelRel{kind: relMerge}, plainTable(0), plainTable(0, 1),
+		modelRel{kind: relMerge}, plainTable(), viewOver(0), viewOver(6), viewOver(2))
+	// The same, but member 3 declares its columns in the other order, so
+	// both MERGE tables mix its columns.
+	mixed := slices.Clone(merges)
+	mixed[3].swapped = true
+	// Every table the other way round: nothing is mixed.
+	turned := slices.Clone(merges)
+	for i := range turned {
+		turned[i].swapped = !turned[i].view
+	}
+	my := func(m relModel) relModel { m.mysql = true; return m }
 	aged := func(m relModel, age catalogAge) relModel { m.age = age; return m }
 
 	return []fixedRelationCase{
@@ -317,6 +343,27 @@ func fixedRelationCases() []fixedRelationCase {
 		// out: that one adds no conjunct, the other one stays woven.
 		{"opt-out of one of two policies on an UPDATE target", relModel{rels: siblings,
 			pols: []modelPolicy{{name: "pol0", designated: []int{0}}, {name: "pol1", designated: []int{0}}}, form: formUpdate, r: 0, optOut: 1}, nil},
+		// A MERGE table returns its members' rows under its own name.
+		{"merge: member designated, MERGE table read", my(sel(merges, onePolicy(2), 0)), []string{refused}},
+		{"merge: member designated, view over the MERGE table read", my(sel(merges, onePolicy(2), 6)), []string{refused}},
+		{"merge: member designated, view of a view of the MERGE table read", my(sel(merges, onePolicy(2), 7)), []string{refused}},
+		{"merge: MERGE table designated, member read", my(sel(merges, onePolicy(0), 2)), []string{refused}},
+		{"merge: MERGE table designated, view over the member read", my(sel(merges, onePolicy(0), 8)), []string{refused}},
+		{"merge: two MERGE tables share a member", my(sel(merges, onePolicy(0), 1)), []string{refused}},
+		{"merge: the other member is not refused", my(sel(merges, onePolicy(2), 3)), nil},
+		{"merge: a MERGE table without the designated member", my(sel(merges, onePolicy(2), 1)), nil},
+		{"merge: a MERGE table without members", my(sel(merges, onePolicy(0), 4)), nil},
+		{"merge: an ordinary table", my(sel(merges, onePolicy(0), 5)), nil},
+		{"merge: MERGE table updated", my(relModel{rels: merges, pols: onePolicy(2), form: formUpdate, r: 0}), []string{refused}},
+		{"merge: both designated", my(sel(merges, onePolicy(0, 2), 0)), nil},
+		{"mixed columns: the MERGE table read", my(sel(mixed, onePolicy(0, 2, 3), 0)), []string{refused}},
+		{"mixed columns: a MERGE table of one member read", my(sel(mixed, onePolicy(1, 3), 1)), []string{refused}},
+		{"mixed columns: the member read", my(sel(mixed, onePolicy(0, 2, 3), 3)), nil},
+		{"mixed columns: designated view over the view read", my(sel(mixed, onePolicy(0, 2, 3, 6, 7), 7)), []string{refused}},
+		{"mixed columns: designated view over a member read", my(sel(mixed, onePolicy(0, 2, 3, 8), 8)), nil},
+		{"mixed columns: MERGE table updated", my(relModel{rels: mixed, pols: onePolicy(0, 2, 3), form: formUpdate, r: 0}), []string{refused}},
+		{"mixed columns: MERGE table deleted from", my(relModel{rels: mixed, pols: onePolicy(0, 2, 3), form: formDelete, r: 0}), []string{refused}},
+		{"every table in the other order", my(sel(turned, onePolicy(0, 2, 3), 0)), nil},
 	}
 }
 
@@ -380,7 +427,8 @@ func relationCorpus(n int) [][]byte {
 // refused all pass for a reason that tests nothing.
 func TestPolicyRelationCoverage_GeneratorIsLive(t *testing.T) {
 	var total, weaverRefused, refused, clean, applied, exempt, badOptOut int
-	var shapes [10]int
+	var shapes [14]int
+	var onMySQL, mysqlRefused, mysqlClean int
 	ages := map[catalogAge]int{}
 	forms := map[int]int{}
 	for _, data := range relationCorpus(4000) {
@@ -393,6 +441,15 @@ func TestPolicyRelationCoverage_GeneratorIsLive(t *testing.T) {
 			continue
 		}
 		forms[m.form]++
+		if m.mysql {
+			onMySQL++
+			if o.refused > 0 && m.age == ageCurrent {
+				mysqlRefused++
+			}
+			if o.clean {
+				mysqlClean++
+			}
+		}
 		if o.refused > 0 {
 			refused++
 		}
@@ -410,12 +467,14 @@ func TestPolicyRelationCoverage_GeneratorIsLive(t *testing.T) {
 		}
 		s := m.shape()
 		for i, b := range []bool{s.multipleInheritance, s.sharedChild, s.deepInheritance, s.partition, s.viewOverView,
-			s.viewJoin, s.unknownView, s.constantView, s.twoSchemas, s.quotedName} {
+			s.viewJoin, s.unknownView, s.constantView, s.twoSchemas, s.quotedName,
+			s.merge, s.sharedMember, s.viewOverMerge, s.mixedColumns} {
 			if b {
 				shapes[i]++
 			}
 		}
 	}
+	t.Logf("MySQL models judged %d: refused %d, clean %d", onMySQL, mysqlRefused, mysqlClean)
 	t.Logf("models %d: weaver refused %d, refused %d, clean %d, woven %d, exempt %d, bad opt-out %d; shapes %v; ages %v; forms %v",
 		total, weaverRefused, refused, clean, applied, exempt, badOptOut, shapes, ages, forms)
 	for _, c := range []struct {
@@ -438,6 +497,13 @@ func TestPolicyRelationCoverage_GeneratorIsLive(t *testing.T) {
 		{"constant views", shapes[7], total * 2 / 100},
 		{"a name in two schemas", shapes[8], total * 5 / 100},
 		{"quoted names", shapes[9], total * 5 / 100},
+		{"MySQL schemas", onMySQL, total * 10 / 100},
+		{"MySQL, current catalog, refused", mysqlRefused, total * 2 / 100},
+		{"MySQL, accepted without any report", mysqlClean, total * 2 / 100},
+		{"MERGE tables with members", shapes[10], total * 5 / 100},
+		{"MERGE tables sharing a member", shapes[11], total * 1 / 100},
+		{"views over a MERGE table", shapes[12], total * 2 / 100},
+		{"MERGE tables that mix columns", shapes[13], total * 1 / 100},
 		{"catalogs without the inheritance record", ages[ageNoInheritance], total * 5 / 100},
 		{"catalogs without view reads", ages[ageNoViewReads], total * 5 / 100},
 	} {
@@ -454,7 +520,8 @@ func TestPolicyRelationCoverage_GeneratorIsLive(t *testing.T) {
 
 // FuzzPolicyRelationCoverage: for a generated schema (tables with
 // inheritance and partitions, views over them), generated policies and
-// one query, the query is refused exactly when it reads rows of a
+// one query, on PostgreSQL or MySQL (where MERGE tables return their
+// members' rows), the query is refused exactly when it reads rows of a
 // designated table under a name the policy does not designate. The
 // expectation is computed from the model's direct edges by handing rows
 // to parents (relation_model_test.go), never with the catalog's closures

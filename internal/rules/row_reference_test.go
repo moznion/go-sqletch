@@ -275,8 +275,8 @@ func TestRowReferenceProfile(t *testing.T) {
 }
 
 // An output alias takes a bare name from the optional join only where the
-// engine reads an output column: PostgreSQL does in a GROUP BY or ORDER BY
-// item that is the name and nothing else. Everywhere else the name is the
+// engine reads an output column: PostgreSQL does in a GROUP BY, ORDER BY or
+// DISTINCT ON item that is the name and nothing else. Everywhere else the name is the
 // relation's row, whatever the select list calls its columns
 // (e2e.TestOutputAlias_RowReference_Postgres).
 func TestCheckResolved_R3_RowReference_OutputAlias_Postgres(t *testing.T) {
@@ -296,8 +296,8 @@ func TestCheckResolved_R3_RowReference_OutputAlias_Postgres(t *testing.T) {
 		{name: "GROUP BY expression", tail: "GROUP BY u.id, u.status, o IS NULL", ref: "o IS NULL"},
 		{name: "window PARTITION BY", proj: ", count(*) OVER (PARTITION BY o) AS n", ref: "o) AS n"},
 		{name: "window ORDER BY", proj: ", count(*) OVER (ORDER BY o) AS n", ref: "o) AS n"},
-		// PostgreSQL reads an output column in these two as well; the
-		// facades do not report the positions, so the name stays reported.
+		// PostgreSQL reads an output column here as well; the facade does
+		// not report the position, so the name stays reported.
 		{name: "GROUP BY ROLLUP", tail: "GROUP BY u.id, ROLLUP (o)", ref: "o);"},
 	}
 	for _, c := range rejected {
@@ -314,8 +314,8 @@ func TestCheckResolved_R3_RowReference_OutputAlias_Postgres(t *testing.T) {
 	}
 	t.Run("DISTINCT ON", func(t *testing.T) {
 		src := strings.Replace(tmpl("", "", ""), "SELECT u.id", "SELECT DISTINCT ON (o) u.id", 1)
-		if got := scopeViolations(checkResolved(t, src)); len(got) != 1 {
-			t.Fatalf("want one SQLETCH115, got %+v", got)
+		if got := scopeViolations(checkResolved(t, src)); len(got) != 0 {
+			t.Fatalf("unexpected SQLETCH115: %+v", got)
 		}
 	})
 	for _, tail := range []string{
@@ -487,6 +487,9 @@ WHERE TRUE AND EXISTS (` + sub + `)
 		"SELECT public.orgs.* FROM orgs",
 		"SELECT public.orgs.* FROM public.orgs",
 		"SELECT row_to_json(public.orgs.*) FROM orgs",
+		"SELECT public.orgs.* FROM orgs UNION ALL SELECT a.* FROM audits AS a",
+		"SELECT 1 FROM orgs WHERE EXISTS (SELECT public.orgs.* FROM audits AS orgs)",
+		"SELECT public.orgs.* FROM audits AS a JOIN orgs TABLESAMPLE SYSTEM (1) ON TRUE",
 	} {
 		t.Run("accepted "+sub, func(t *testing.T) {
 			if got := scopeViolations(checkResolved(t, tmpl(sub))); len(got) != 0 {
@@ -498,11 +501,49 @@ WHERE TRUE AND EXISTS (` + sub + `)
 		"SELECT orgs.* FROM audits AS a",
 		"SELECT public.orgs.* FROM audits AS a",
 		"SELECT public.orgs.* FROM audits AS orgs",
+		// Another place of the subquery reads the table.
+		"SELECT public.orgs.* FROM audits AS orgs UNION ALL SELECT * FROM orgs",
+		"SELECT public.orgs.* FROM audits AS orgs WHERE EXISTS (SELECT 1 FROM orgs)",
+		"SELECT public.orgs.* FROM (SELECT * FROM orgs) AS orgs",
+		"SELECT public.orgs.* FROM other.orgs",
+		"WITH orgs AS (SELECT 1 AS id) SELECT public.orgs.* FROM orgs",
 	} {
 		t.Run("rejected "+sub, func(t *testing.T) {
 			if got := scopeViolations(checkResolved(t, tmpl(sub))); len(got) != 1 {
 				t.Fatalf("want one SQLETCH115, got %+v", got)
 			}
 		})
+	}
+}
+
+// An unqualified `orgs` in the subquery is a table of whatever schema the
+// search_path finds first. It takes `s.orgs.*` from an optional join of
+// `s.orgs` only when it states that schema.
+func TestCheckResolved_R3_SchemaQualifiedStarBesideQualifiedJoin(t *testing.T) {
+	for _, tt := range []struct {
+		join, sub string
+		refused   bool
+	}{
+		{"other.orgs", "SELECT row_to_json(other.orgs.*) FROM orgs", true},
+		{"other.orgs", "SELECT row_to_json(other.orgs.*) FROM orgs UNION ALL SELECT NULL", true},
+		{"other.orgs", "SELECT other.orgs.* FROM orgs, public.orgs", true},
+		{"other.orgs", "SELECT 1 FROM orgs WHERE EXISTS (SELECT other.orgs.* FROM audits AS a)", true},
+		{"public.orgs", "SELECT public.orgs.* FROM orgs", true},
+
+		{"other.orgs", "SELECT other.orgs.* FROM other.orgs", false},
+		{"other.orgs", "SELECT other.orgs.* FROM orgs, other.orgs", false},
+		{"other.orgs", "SELECT 1 FROM other.orgs WHERE EXISTS (SELECT other.orgs.* FROM orgs)", false},
+		{"other.orgs", "SELECT public.orgs.* FROM orgs", false},
+		{"other.orgs", "SELECT orgs.* FROM orgs", false},
+		// The same search_path finds both.
+		{"orgs", "SELECT public.orgs.* FROM orgs", false},
+		// Such a star reads no relation with an alias.
+		{"other.orgs AS orgs", "SELECT other.orgs.* FROM orgs", false},
+	} {
+		src := "-- name: Q :many\nSELECT u.id FROM users AS u\n@if-present(k)\nJOIN " + tt.join +
+			" ON orgs.id = u.org_id AND orgs.id = :k\n@endif\nWHERE TRUE AND EXISTS (" + tt.sub + ")\n;\n"
+		if got := scopeViolations(checkResolved(t, src)); (len(got) == 1) != tt.refused || len(got) > 1 {
+			t.Errorf("SQLETCH115 = %+v, want refused %v\n%s", got, tt.refused, src)
+		}
 	}
 }

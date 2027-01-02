@@ -95,8 +95,16 @@ func destructiveResetDiag(cfg config.Config, err error) (diagnostics.Diagnostic,
 		diagnostics.Span{File: cfg.Path},
 		"refusing to use the %s database at database.dsn: sqletch treats a dev database as disposable — it drops the schema before applying the schema files, which destroys data, and records the tables the database holds in the committed cache",
 		dre.Server)
-	d.Hint = "leave database.dsn empty to use a disposable container, or point it at a throwaway database and pass --allow-destructive to state that it is a disposable dev database (sqletch may drop and recreate its schema)"
+	d.Hint = "leave database.dsn empty to use a disposable container, or point it at a throwaway database and pass --allow-destructive to state that it is a disposable dev database (sqletch may drop and recreate its schema, and runs the schema files with all rights of the DSN's account)"
 	return d, true
+}
+
+// powerfulAccountDiag warns that the schema files can reach more than the
+// database that --allow-destructive speaks of. Never an error: a
+// disposable server commonly has no lesser account.
+func powerfulAccountDiag(cfg config.Config, why string) diagnostics.Diagnostic {
+	return diagnostics.Warnf(diagnostics.CodeDestructiveReset, diagnostics.Span{File: cfg.Path},
+		"the account of database.dsn %s: the schema files run with all its rights, not only on this database", why)
 }
 
 // cacheSymlinkDiag converts the cache store's refusal to write through a
@@ -152,11 +160,28 @@ func sqlModeDiag(cfg config.Config, err error) (diagnostics.Diagnostic, bool) {
 	return d, true
 }
 
+// sessionDiag converts devdb's refusal of a dev database session that
+// reads statements differently from sqletch, or is on another database
+// than database.dsn's, into SQLETCH208 against the config file.
+func sessionDiag(cfg config.Config, err error) (diagnostics.Diagnostic, bool) {
+	var se *devdb.SessionError
+	if !errors.As(err, &se) {
+		return diagnostics.Diagnostic{}, false
+	}
+	d := diagnostics.Errorf(diagnostics.CodeDevSession, diagnostics.Span{File: cfg.Path}, "%v", se)
+	if se.Setting == devdb.SessionDatabase {
+		d.Hint = "remove the USE statement from the schema files; a file of `mysqldump --databases` has one: dump without --databases"
+	} else {
+		d.Hint = fmt.Sprintf("remove the statement that sets %s from the schema files, or from the defaults of the database, the account or the server", se.Setting)
+	}
+	return d, true
+}
+
 // acquireDiag maps the oracle-acquisition errors that are user-facing
 // configuration refusals rather than environment failures.
 func acquireDiag(cfg config.Config, err error) (diagnostics.Diagnostic, bool) {
 	for _, f := range []func(config.Config, error) (diagnostics.Diagnostic, bool){
-		versionPinDiag, destructiveResetDiag, dsnPolicyDiag, sqlModeDiag,
+		versionPinDiag, destructiveResetDiag, dsnPolicyDiag, sqlModeDiag, sessionDiag,
 	} {
 		if d, ok := f(cfg, err); ok {
 			return d, true
@@ -189,6 +214,11 @@ type RunOptions struct {
 	// sqletch provisioned itself (empty dsn → a disposable container or
 	// temp file) is never gated.
 	AllowDestructive bool
+
+	// notify prints a diagnostic that must reach the user before the run
+	// ends, and that Run then leaves out of its Result. Nil: it is in the
+	// Result.
+	notify func(diagnostics.Diagnostic)
 }
 
 type compiledQuery struct {
@@ -250,6 +280,14 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 	if diagnostics.HasErrors(res.Diags) {
 		return res, nil
 	}
+	// Cache entries and expanded SQL are kept by output path too, and
+	// collide like the directories. Here only directories that exist can be
+	// compared; generate creates the others right before its first write
+	// (createOutputDirs).
+	if d := sharedOutputDirs(cfg, resolution.Targets); len(d) > 0 {
+		res.Diags = append(res.Diags, d...)
+		return res, nil
+	}
 	scanner := template.NewScanner(profile)
 	var queries []*compiledQuery
 	queryTargets := map[string][]string{} // query name -> output paths defining it
@@ -265,8 +303,7 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 			res.Diags = append(res.Diags, diags...)
 			for _, q := range file.Queries {
 				if prev, dup := names[q.Name]; dup {
-					res.Diags = append(res.Diags, diagnostics.Errorf(diagnostics.CodeDuplicateQueryName,
-						q.HeaderSpan, "query %q already defined in %s (within the target %s)", q.Name, prev, t.Path))
+					res.Diags = append(res.Diags, duplicateNameDiag(q, prev, t))
 					continue
 				}
 				names[q.Name] = p
@@ -332,7 +369,7 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 	for _, cq := range queries {
 		cq.descs = make([]dialect.Desc, len(cq.rs))
 		for i, r := range cq.rs {
-			if e, ok := loadOracleEntry(drv, store, oracleRef(cq.slug, cq.q.Name, r), fp, r.SQL); ok {
+			if e, ok := loadOracleEntry(drv, store, cat, oracleRef(cq.slug, cq.q.Name, r), fp, r.SQL); ok {
 				cq.descs[i] = dialect.DescFromEntry(e)
 				hits = append(hits, committedEntry{cq: cq, ri: i, entry: e})
 				res.OracleHits++
@@ -353,7 +390,14 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 			return oracle, nil
 		}
 		var det devdb.Detected
-		o, cleanup, err := drv.acquire(ctx, cfg, schemaAcq, opts.AllowDestructive, &det)
+		o, cleanup, err := drv.acquire(ctx, cfg, schemaAcq, opts.AllowDestructive, &det, func(why string) {
+			d := powerfulAccountDiag(cfg, why)
+			if opts.notify != nil {
+				opts.notify(d)
+			} else {
+				res.Diags = append(res.Diags, d)
+			}
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -382,6 +426,16 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 		if err := store.CheckWritable(refs); err != nil {
 			return nil, err
 		}
+		if mode == ModeGenerate {
+			d, err := createOutputDirs(cfg, resolution.Targets)
+			if err != nil {
+				return nil, err
+			}
+			if len(d) > 0 {
+				res.Diags = append(res.Diags, d...)
+				return nil, errSharedOutputDir
+			}
+		}
 		// check --exhaustive first re-verifies the committed tree and
 		// must leave it as it was on a mismatch, a missing env.json
 		// included: there the record is adopted once the verification
@@ -409,8 +463,8 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 		if err == nil {
 			return o, true, nil
 		}
-		if errors.Is(err, errServerDrift) {
-			return nil, false, nil // SQLETCH203 is already in res.Diags
+		if errors.Is(err, errServerDrift) || errors.Is(err, errSharedOutputDir) {
+			return nil, false, nil // SQLETCH203 or 315 is already in res.Diags
 		}
 		d, ok := acquireDiag(cfg, err)
 		if !ok {
@@ -424,6 +478,11 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 		}
 		if ok {
 			res.Diags = append(res.Diags, d)
+			for _, f := range schemaAcq { // the line and excerpt of a schema statement
+				if f.Path == d.Span.File {
+					res.Sources[f.Path] = f.Content
+				}
+			}
 			return nil, false, nil
 		}
 		return nil, false, err
@@ -543,6 +602,7 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 		}
 		return keys
 	}, cfg.Path)...)
+	res.Diags = append(res.Diags, policy.ShadowedTableFunctions(drv.profile, drv.frontend, pols, rel, cfg.Path)...)
 	for _, cq := range queries {
 		types, d, err := resolvedChecks(drv, cfg.Dialect, pols, cq.q, cq.rs, cq.descs, rel, lintOn)
 		if err != nil {
@@ -627,7 +687,8 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 			Columns:    cq.descs[0].Columns,
 			Nullable:   cq.nullable,
 
-			NullableParams: cq.nullableParams,
+			NullableParams:   cq.nullableParams,
+			PolicyParamTypes: policyParamTypes(drv, cq.woven),
 		}
 		if expandedNames[cq.q.Name] {
 			for _, it := range cq.q.Items {
@@ -652,6 +713,15 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 			if shapes != nil {
 				in.ExpandedShapes = shapes
 				if mode == ModeGenerate {
+					// The first write of a run that did not connect.
+					shared, err := createOutputDirs(cfg, resolution.Targets)
+					if err != nil {
+						return nil, err
+					}
+					if len(shared) > 0 {
+						res.Diags = append(res.Diags, shared...)
+						return res, nil
+					}
 					d, err := writeExpandedFiles(cfg, resolution.Targets[cq.target], cq.q.Name, shapes)
 					if err != nil {
 						return nil, err
@@ -667,7 +737,7 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 	if diagnostics.HasErrors(res.Diags) {
 		return res, nil
 	}
-	var stale []diagnostics.Diagnostic
+	generated := make([]map[string][]byte, len(resolution.Targets))
 	for ti, t := range resolution.Targets {
 		files, diags := codegen.Generate(codegen.Options{
 			Package:  t.Package,
@@ -678,9 +748,25 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 			Explain:        drv.explain,
 		}, drv.typemap, inputsByTarget[ti])
 		res.Diags = append(res.Diags, diags...)
-		if diagnostics.HasErrors(res.Diags) {
-			continue
+		generated[ti] = files
+	}
+	if diagnostics.HasErrors(res.Diags) {
+		return res, nil
+	}
+	if mode == ModeGenerate {
+		// The first write of a run that neither connected nor expanded.
+		d, err := createOutputDirs(cfg, resolution.Targets)
+		if err != nil {
+			return nil, err
 		}
+		if len(d) > 0 {
+			res.Diags = append(res.Diags, d...)
+			return res, nil
+		}
+	}
+	var stale []diagnostics.Diagnostic
+	for ti, t := range resolution.Targets {
+		files := generated[ti]
 		if mode != ModeGenerate {
 			// check writes nothing; it compares the bytes generate
 			// would write with the files on disk (design 07 §2.1).
@@ -692,9 +778,6 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 			continue
 		}
 		outDir := t.Abs(cfg)
-		if err := os.MkdirAll(outDir, 0o755); err != nil {
-			return nil, err
-		}
 		//maporder:ok one file per element; only which write error is returned depends on the order
 		for name, content := range files {
 			path := filepath.Join(outDir, name)
@@ -705,11 +788,9 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 				return nil, err
 			}
 		}
-		d, err := removeStaleGenerated(cfg, t, files)
-		if err != nil {
+		if err := removeStaleGenerated(cfg, t, files); err != nil {
 			return nil, err
 		}
-		res.Diags = append(res.Diags, d...)
 	}
 	if diagnostics.HasErrors(res.Diags) {
 		return res, nil
@@ -719,6 +800,11 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 		// files on disk: after an error in any target the findings are
 		// dropped, the error being what the author has to fix first.
 		res.Diags = append(res.Diags, stale...)
+		left, err := leftoverPackages(cfg, resolution.Targets, diagnostics.Error)
+		if err != nil {
+			return nil, err
+		}
+		res.Diags = append(res.Diags, left...)
 		return res, nil
 	}
 	// The committed tree is now exactly the live set: every entry this
@@ -739,6 +825,11 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 		return nil, err
 	}
 	res.Diags = append(res.Diags, explainDiags...)
+	left, err := leftoverPackages(cfg, resolution.Targets, diagnostics.Warning)
+	if err != nil {
+		return nil, err
+	}
+	res.Diags = append(res.Diags, left...)
 	return res, nil
 }
 
@@ -750,7 +841,8 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 // statement that names a database file into SQLETCH322 with a span on
 // the statement. The in-process engine would otherwise create or
 // overwrite that file wherever the repo-controlled path points — a
-// path escape SQLETCH306 cannot see (security audit F15).
+// path escape SQLETCH306 cannot see (security audit F15). A statement
+// that creates something in the temp schema has the same code.
 func sqliteFileAccessDiag(err error) (diagnostics.Diagnostic, bool) {
 	fae, ok := errors.AsType[*devdb.SQLiteFileAccessError](err)
 	if !ok {
@@ -759,6 +851,12 @@ func sqliteFileAccessDiag(err error) (diagnostics.Diagnostic, bool) {
 	span := diagnostics.Span{File: fae.File}
 	if fae.Pos >= 0 {
 		span.Start, span.End = fae.Pos, fae.Pos+1
+	}
+	if fae.Temp {
+		return diagnostics.Errorf(diagnostics.CodeSQLiteFileAccess, span,
+			"%q is created in the temp schema: it would hide a table, view or table function of the same name from every query, the schema snapshot does not show it, and no other connection has it",
+			fae.Target).
+			WithHint("create it in the main database: drop TEMP/TEMPORARY and the `temp.` prefix, or remove the statement from the schema files"), true
 	}
 	d := diagnostics.Errorf(diagnostics.CodeSQLiteFileAccess, span,
 		"%s is refused in a SQLite schema: the engine runs in-process with filesystem access, so a statement naming a database file would read or write outside the project, bypassing the path-escape policy (SQLETCH306)",
@@ -897,6 +995,25 @@ type policyCoverage struct {
 	Conjuncts []string `json:"conjuncts,omitempty"`
 }
 
+// policyParamTypes lists, per parameter name, the type that each policy
+// woven into a query declares for it. The woven template keeps the first
+// declaration only, so codegen needs all of them to refuse policies that
+// disagree.
+func policyParamTypes(drv driver, woven []policy.WovenPolicy) map[string][]codegen.PolicyParamType {
+	out := map[string][]codegen.PolicyParamType{}
+	for _, wp := range woven {
+		p := wp.Policy
+		if wp.OptedOut || p.ParamName == "" || p.ParamType == "" {
+			continue
+		}
+		tr, ok := drv.typeByName(p.ParamType)
+		out[p.ParamName] = append(out[p.ParamName], codegen.PolicyParamType{
+			Policy: p.Name, SQLType: p.ParamType, Type: tr, Known: ok,
+		})
+	}
+	return out
+}
+
 func policyCoverageOf(cq *compiledQuery) []policyCoverage {
 	var out []policyCoverage
 	for _, wp := range cq.woven {
@@ -1023,28 +1140,67 @@ func nameScopeDiags(cfg config.Config, queryTargets map[string][]string) []diagn
 	return diags
 }
 
+// errSharedOutputDir is acquireOracle's signal that two targets share an
+// output directory; the SQLETCH315 is already in the run's diagnostics.
+var errSharedOutputDir = errors.New("two targets share an output directory")
+
+// createOutputDirs creates the targets' output directories and then reports
+// those that are one directory (sharedOutputDirs), which the filesystem
+// tells only once they exist. generate calls it before it writes anything.
+// Every path was checked to stay inside the project when it was loaded or
+// resolved (SQLETCH306).
+func createOutputDirs(cfg config.Config, targets []config.ResolvedTarget) ([]diagnostics.Diagnostic, error) {
+	for _, t := range targets {
+		if err := os.MkdirAll(t.Abs(cfg), 0o755); err != nil {
+			return nil, err
+		}
+	}
+	return sharedOutputDirs(cfg, targets), nil
+}
+
+// sharedOutputDirs reports every target whose output directory is that of
+// an earlier target: each would overwrite and remove the other's files.
+// config.ResolveTargets compares the paths; whether two that differ in
+// case name one directory is known only to the filesystem, so the
+// directories that exist are compared by identity.
+func sharedOutputDirs(cfg config.Config, targets []config.ResolvedTarget) []diagnostics.Diagnostic {
+	type outputDir struct {
+		path string
+		info os.FileInfo
+	}
+	var dirs []outputDir
+	var diags []diagnostics.Diagnostic
+next:
+	for _, t := range targets {
+		info, err := os.Stat(t.Abs(cfg))
+		if err != nil {
+			continue // absent: it holds nothing of another target
+		}
+		for _, prev := range dirs {
+			if os.SameFile(prev.info, info) {
+				diags = append(diags, config.OneDirectoryDiag(diagnostics.Span{File: cfg.Path}, prev.path, t.Path))
+				continue next
+			}
+		}
+		dirs = append(dirs, outputDir{t.Path, info})
+	}
+	return diags
+}
+
 // removeStaleGenerated deletes the *.gen.go files in a target's output
 // directory that this run did not write — a deleted or renamed query
 // otherwise leaves a stale method compiled into the package forever.
 //
 // Only `*.gen.go` is ever removed: every file sqletch emits ends in
 // that suffix (pinned by a codegen test), so a hand-written file in the
-// same directory is never touched, and neither is a subdirectory. An
-// output directory OUTSIDE the project (the absolute path config.Load
-// only warns about) is skipped with a warning rather than swept:
-// deleting files outside the repository sqletch was pointed at is not
-// something a committed config gets to ask for.
-func removeStaleGenerated(cfg config.Config, t config.ResolvedTarget, written map[string][]byte) ([]diagnostics.Diagnostic, error) {
+// same directory is never touched, and neither is a subdirectory. The
+// directory is inside the project: an output.path that leaves it is
+// refused (SQLETCH306).
+func removeStaleGenerated(cfg config.Config, t config.ResolvedTarget, written map[string][]byte) error {
 	dir := t.Abs(cfg)
-	if outsideProject(cfg, t.Path) {
-		return []diagnostics.Diagnostic{diagnostics.Warnf(diagnostics.CodePathEscape,
-			diagnostics.Span{File: cfg.Path},
-			"output %q is outside the project directory, so stale generated files there are not removed", t.Path).
-			WithHint("move the output inside the project so sqletch can keep it consistent, or delete obsolete *.gen.go files yourself")}, nil
-	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".gen.go") {
@@ -1054,10 +1210,10 @@ func removeStaleGenerated(cfg config.Config, t config.ResolvedTarget, written ma
 			continue
 		}
 		if err := os.Remove(filepath.Join(dir, e.Name())); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	return nil, nil
+	return nil
 }
 
 // staleGenerated is `check`'s read-only counterpart of generate's write
@@ -1072,10 +1228,6 @@ func removeStaleGenerated(cfg config.Config, t config.ResolvedTarget, written ma
 // verified: without the comparison, a template, schema or config change
 // (a policy added to sqletch.yaml) that was never followed by generate
 // left the old code in place under a green check.
-//
-// Leftovers are reported only where generate sweeps them: an output
-// directory outside the project is never swept, so a *.gen.go there
-// that this run does not produce is not sqletch's to judge.
 func staleGenerated(cfg config.Config, t config.ResolvedTarget, files map[string][]byte) ([]diagnostics.Diagnostic, error) {
 	dir := t.Abs(cfg)
 	report := func(name, format string) diagnostics.Diagnostic {
@@ -1101,9 +1253,6 @@ func staleGenerated(cfg config.Config, t config.ResolvedTarget, files map[string
 			diags = append(diags, report(name,
 				"generated file %s is out of date: `sqletch generate` writes different content for the current templates, schema and config, so the code on disk is not the code this check verified"))
 		}
-	}
-	if outsideProject(cfg, t.Path) {
-		return diags, nil
 	}
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -1150,7 +1299,7 @@ func PrintDiags(w io.Writer, res *Result, jsonFormat bool) {
 				"file": d.Span.File, "line": line, "col": col,
 				"message": d.Message, "hint": d.Hint,
 			})
-			fmt.Fprintln(w, string(enc))
+			fmt.Fprintln(w, string(diagnostics.EscapeJSON(enc)))
 			continue
 		}
 		fmt.Fprintln(w, d.RenderExcerptWith(res.Sources[d.Span.File], lm))
@@ -1181,7 +1330,7 @@ func catalogPredatesNullabilityRecord(profile dialect.LexerProfile, cat *cache.C
 // catalogLacksInheritance reports a catalog of a dialect whose tables
 // inherit that does not say which do (cache.Catalog.Inheritance).
 func catalogLacksInheritance(profile dialect.LexerProfile, cat *cache.Catalog) bool {
-	return dialect.TablesInherit(profile) && cat.Inheritance < cache.InheritanceVersion
+	return dialect.TablesInherit(profile) && !cat.RecordsInherits()
 }
 
 // staleCatalogDiag is SQLETCH207: the committed catalog was written
@@ -1208,10 +1357,10 @@ func staleCatalogDiag(cfg config.Config, profile dialect.LexerProfile, cat *cach
 }
 
 // catalogPredatesPolicyRecords reports whether a committed catalog lacks
-// a record the policy checks read (design 14 §16, §17): what its views
-// read, or, on a dialect whose tables can inherit, which tables inherit
-// from which. Such a catalog was written by a release that did not take
-// the record. This function speaks for the policy checks alone: the
+// a record the policy checks read (design 14 §16, §17), or has it under
+// older rules of the dialect: what its views read, or its relations and
+// which of them return rows of another. Such a catalog was written by an
+// older release. This function speaks for the policy checks alone: the
 // nullability analyzer reads the inheritance record too (foreign
 // descendants, design 05 §2a), with or without policies, and
 // catalogPredatesNullabilityRecord covers that.
@@ -1219,10 +1368,10 @@ func catalogPredatesPolicyRecords(profile dialect.LexerProfile, pols []policy.Po
 	if len(pols) == 0 {
 		return false
 	}
-	if dialect.TablesInherit(profile) && cat.Inheritance < cache.InheritanceVersion {
+	if cat.Inheritance < dialect.RelationsVersion(profile) {
 		return true
 	}
-	if !cat.ViewReads {
+	if !cat.HasViewReads(dialect.ViewReadsVersion(profile)) {
 		for i := range cat.Tables {
 			if cat.Tables[i].IsView {
 				return true

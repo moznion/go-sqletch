@@ -106,6 +106,9 @@ Rules:
 - SQL comments are legal anywhere the dialect allows them and are
   **preserved verbatim** in the composed SQL — including the `-- @param`
   and `-- @column` directives ([type annotations](03-annotations.md)).
+  On MySQL, `/*! … */` and `/*T! … */` are refused (`SQLETCH001`): the
+  server executes the content of the first, and the parser sqletch uses
+  reads the content of the second as SQL, which the server does not.
 
 ---
 
@@ -274,11 +277,22 @@ and to the conjunct before it when it is absent.
 | `SET` item | `,`, `WHERE`, `FROM`, `RETURNING`, `ORDER BY`, `LIMIT`, `;` |
 | `INSERT` column or value | `)` |
 
+Put white space between a construct's word and a name or number that
+follows it (`@endif AND`, `@default 1`). MySQL and SQLite read `@name`
+as one variable, so `@endifAND` or `@end_date` is not a construct there.
+
 Another construct may follow directly, except an inline `@in`. After
-an optional join that has no `ON`/`USING` (`CROSS JOIN v`), a keyword
-the dialect does not reserve (such as `OFFSET` on MySQL and SQLite)
-is refused too, because the engine would read it as an alias. The same
-holds for `@when` … `@end`.
+an optional join that has no `ON`/`USING` (`NATURAL JOIN v` on SQLite),
+a keyword the dialect does not reserve (such as `OFFSET`) is refused
+too, because the engine would read it as an alias. The same holds for
+`@when` … `@end`.
+
+An optional join starts at its join keyword, inside the block: write
+`@if-present(x) LEFT JOIN b …`, not `LEFT @if-present(x) JOIN b …`, and
+give the table before the block its alias before the block
+(`SQLETCH008` otherwise). Without the parameter, a `LEFT` left outside
+would apply to the next join. The join's `ON` or `USING` belongs inside
+the block too.
 
 ### 4a. Optional WHERE conjunct
 
@@ -428,12 +442,23 @@ PostgreSQL (`ou IS NOT NULL`, `count(ou)`, `to_jsonb(ou)`,
 `(ou).user_id`, `row_to_json(ou.*)`) and its name in a locking clause
 (`FOR UPDATE OF ou`).
 
-Two forms of the row reference are not detected: a bare `ou` inside a
-subquery (`EXISTS (SELECT 1 FROM t WHERE t.id = (ou).user_id)`), and a
-bare `ou` in a query that also joins, unconditionally, a relation whose
-column names sqletch does not know (a CTE, a table function, a derived
+So does an unqualified name in a subquery when neither the subquery's
+tables nor an unconditional table of the query have it:
+
+```sql
+  AND EXISTS (SELECT 1 FROM tags AS t WHERE t.org_id = organization_id)  -- SQLETCH115: ou's
+```
+
+On MySQL and SQLite a qualified name is no exception: in `(SELECT 1 FROM
+tags AS ou WHERE ou.organization_id = 1)` the engine reads the outer `ou`
+when `tags` has no such column.
+
+One case is not detected: an unqualified name that only the optional join
+has, where a relation whose column names sqletch does not know can have it
+too (a table function, a table outside the schema files, a CTE or derived
 table with `*` or an unnamed expression, a relation with a column alias
-list). The shape without the join then fails to prepare at run time;
+list). It counts when it is unconditional or stands in the subquery. The
+shape without the join then fails to prepare at run time;
 `sqletch check --exhaustive` prepares every shape and reports it.
 
 ### 4c. Optional `SET` item (PATCH semantics)
@@ -952,6 +977,10 @@ state — stays a `[]<Query><Param>Key` slice.
 - Statement-level `ORDER BY` only.
 - Key expressions have an empty guard set (rule R3).
 - Without `@default`, an empty list omits the clause entirely.
+- After `@end` only a clause keyword (`LIMIT`, `FOR UPDATE`, …) or `;` may
+  follow (`SQLETCH008`). Other text, such as `@end OR …`, would continue
+  the `WHERE` clause when the list is empty. The same holds for a
+  `@choose` over `ORDER BY` or `GROUP BY` with an empty `@default`.
 - Forbidden under PostgreSQL's `DISTINCT ON` (`SQLETCH122`): that makes
   `ORDER BY` validity prefix-order-sensitive, breaking the
   subset/permutation argument. Use `@choose` there — every case is
@@ -1159,6 +1188,10 @@ no-setup version (`go run .`), and `examples/postgres/`,
 - Predicates have an empty guard set (rule R3).
 - The same predicate may appear several times in one tree with
   independent bindings; placeholders are numbered per occurrence.
+- A parameter that two predicates use is an argument of each of them.
+  On PostgreSQL each use must decide the type by itself, and both must
+  agree (`SQLETCH201`, `SQLETCH211`): write `:at::timestamptz` in both, or
+  use two names.
 - The runtime enforces tree caps — default 32 nodes, depth 8,
   configurable via `filter_tree_caps` in `sqletch.yaml` and baked into
   the generated code. Exceeding them returns `runtime.ErrTreeTooLarge`,
@@ -1343,7 +1376,8 @@ Anchoring (rule R6):
   result columns (no `SELECT *` over an optional join; optional joins
   are INNER/LEFT only).
 - **No dangling references** (R3): referring to an optional join's
-  columns requires sharing its guard.
+  columns requires sharing its guard. A `USING` or `NATURAL` join after
+  it counts as a reference when it takes a column from it.
 - **Closed choice** (R4): cases, keys, and predicates are fixed at
   compile time — nothing arbitrary can be injected through them.
 - **No nesting** (R5), **anchors** (R6), **INSERT pairing** (R7),

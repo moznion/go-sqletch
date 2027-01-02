@@ -23,9 +23,9 @@ func relCount(t *testing.T, sql string) int {
 	return len(tree.Relations())
 }
 
-// A lone TVF source must no longer render Relations()/DeepTables()
-// silently empty: the TVF is counted opaquely, and its own name is NOT
-// mistaken for a base table.
+// A lone TVF source must no longer render Relations() silently empty:
+// the TVF is counted opaquely there. Its name is in DeepTables, marked as
+// a call, because a virtual table is read in the same form.
 func TestTVF_LoneSourceIsVisibleOpaquely(t *testing.T) {
 	const sql = "SELECT value FROM json_each('[1,2]')"
 
@@ -46,8 +46,8 @@ func TestTVF_LoneSourceIsVisibleOpaquely(t *testing.T) {
 			t.Errorf("TVF relation Loc = %d, want -1 (opaque marker)", r.Loc)
 		}
 	}
-	if got := deepTableNames(t, sql); len(got) != 0 {
-		t.Errorf("DeepTables() = %v, want empty — a TVF name is not a base table", got)
+	if got := tree.DeepTables(); len(got) != 1 || got[0].Name != "json_each" || !got[0].Call || got[0].Loc != len("SELECT value FROM ") {
+		t.Errorf("DeepTables() = %+v, want json_each marked as a call", got)
 	}
 }
 
@@ -84,8 +84,8 @@ func TestTVF_WithNormalTableStillWorks(t *testing.T) {
 	if got := relCount(t, sql); got != 2 {
 		t.Errorf("Relations() count = %d, want 2 (users + opaque TVF)", got)
 	}
-	if got := deepTableNames(t, sql); !slices.Equal(got, []string{"users"}) {
-		t.Errorf("DeepTables() = %v, want [users]", got)
+	if got := deepTableNames(t, sql); !slices.Equal(got, []string{"json_each", "users"}) {
+		t.Errorf("DeepTables() = %v, want [json_each users]", got)
 	}
 }
 
@@ -111,5 +111,41 @@ func TestTVF_AliasEntersScope(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("ColumnRefs() did not surface the j.value reference")
+	}
+}
+
+// Every form that can read a virtual table names it in DeepTables. `t()`
+// is the table itself, so it is no call.
+func TestTVF_CallFormsAreInDeepTables(t *testing.T) {
+	for _, tc := range []struct {
+		sql, schema string
+		call        bool
+	}{
+		{"SELECT 1 FROM docs(?)", "", true},
+		{"SELECT 1 FROM main.docs(?) AS d", "main", true},
+		{"SELECT 1 FROM t JOIN docs(?) ON 1", "", true},
+		{"SELECT 1 FROM t WHERE a IN docs(?)", "", true},
+		{"SELECT 1 FROM t WHERE (a, b) NOT IN main.docs(?)", "main", true},
+		{"SELECT 1 FROM t WHERE a IN docs()", "", false},
+		{"UPDATE t SET a = 1 FROM docs(?) AS d WHERE d.rowid = t.id", "", true},
+		{"DELETE FROM t WHERE a IN docs(?)", "", true},
+	} {
+		tree, err := Frontend{}.Parse(tc.sql)
+		if err != nil {
+			t.Errorf("parse %q: %v", tc.sql, err)
+			continue
+		}
+		n := 0
+		for _, r := range tree.DeepTables() {
+			if r.Name == "docs" {
+				n++
+				if r.Schema != tc.schema || r.Call != tc.call {
+					t.Errorf("%s: got %+v", tc.sql, r)
+				}
+			}
+		}
+		if n != 1 {
+			t.Errorf("%s: docs is listed %d times in %+v", tc.sql, n, tree.DeepTables())
+		}
 	}
 }

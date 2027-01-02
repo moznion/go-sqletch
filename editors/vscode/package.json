@@ -23,7 +23,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "A workspace value of sqletch.path is ignored, in an untrusted workspace too; the user-level value, or sqletch on PATH, starts the language server.",
+      "description": "Only the highlighting works until you trust the workspace; the language server, which reads the files of the workspace, starts then. A workspace value of sqletch.path is always ignored.",
       "restrictedConfigurations": [
         "sqletch.path"
       ]
@@ -63,6 +63,6 @@
     "vscode-tmgrammar-test": "^0.1.3"
   },
   "scripts": {
-    "test": "vscode-tmgrammar-test -g syntaxes/sqletch.injection.tmLanguage.json 'tests/*.sql' && node --test tests/command.test.js"
+    "test": "vscode-tmgrammar-test -g syntaxes/sqletch.injection.tmLanguage.json 'tests/*.sql' && node --test tests/command.test.js tests/extension.test.js"
   }
 }

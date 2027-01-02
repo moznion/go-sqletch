@@ -237,11 +237,14 @@ func ResolveParamTypes(q *template.QueryTemplate, rs []ast.Rendering,
 				continue
 			}
 			if prev.OID != tr.OID {
-				diags = append(diags, diagnostics.Errorf(diagnostics.CodeParamAgreement,
+				d := diagnostics.Errorf(diagnostics.CodeParamAgreement,
 					alwaysPresentSpan(q, name),
-					"parameter %q is typed %s in one rendering and %s in another; all renderings must agree (premise P1)",
+					"parameter %q is typed %s in one place and %s in another; all its uses must agree, in every rendering (premise P1)",
 					":"+name, prev.Name, tr.Name).
-					WithHint("%s", castHint(name, prev)))
+					WithHint("%s", castHint(name, prev))
+				if !slices.Contains(diags, d) { // another rendering's finding
+					diags = append(diags, d)
+				}
 				break
 			}
 		}

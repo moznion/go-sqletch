@@ -3,6 +3,7 @@ package mysql
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pingcap/tidb/pkg/parser"
 	"github.com/pingcap/tidb/pkg/parser/format"
@@ -174,15 +175,33 @@ func TestLexer_TokenBoundaries(t *testing.T) {
 			},
 		},
 		{
-			name: "user variable at-sign lexes as operator plus ident",
-			src:  "@x @@global.y",
+			name: "a variable is one token with its name",
+			src:  "@x @@global.y @a.limit @1or @'a or' @\"b\" @`c``d` @@`e` @@session.`f` @$g",
 			want: []wantTok{
+				{dialect.KindVariable, "@x"},
+				{dialect.KindVariable, "@@global.y"},
+				{dialect.KindVariable, "@a.limit"},
+				{dialect.KindVariable, "@1or"},
+				{dialect.KindVariable, "@'a or'"},
+				{dialect.KindVariable, "@\"b\""},
+				{dialect.KindVariable, "@`c``d`"},
+				{dialect.KindVariable, "@@`e`"},
+				{dialect.KindVariable, "@@session.`f`"},
+				{dialect.KindVariable, "@$g"},
+			},
+		},
+		{
+			name: "a variable ends an operator run and starts after one",
+			src:  "a=@limit:=-@b @ limit",
+			want: []wantTok{
+				{dialect.KindIdent, "a"},
+				{dialect.KindOperator, "="},
+				{dialect.KindVariable, "@limit"},
+				{dialect.KindOperator, ":="},
+				{dialect.KindOperator, "-"},
+				{dialect.KindVariable, "@b"},
 				{dialect.KindOperator, "@"},
-				{dialect.KindIdent, "x"},
-				{dialect.KindOperator, "@@"},
-				{dialect.KindIdent, "global"},
-				{dialect.KindOther, "."},
-				{dialect.KindIdent, "y"},
+				{dialect.KindIdent, "limit"},
 			},
 		},
 	}
@@ -216,6 +235,40 @@ func TestLexer_Unterminated(t *testing.T) {
 		}
 		if err == nil {
 			t.Errorf("expected lex error for %q, got none", src)
+		}
+	}
+}
+
+// A TiDB comment is a comment to the server and SQL to the parser, so the
+// profile refuses it wherever it can stand. Neither engine gives the
+// neighbouring spellings a meaning.
+func TestLexer_RefusesTiDBComment(t *testing.T) {
+	for _, src := range []string{
+		"SELECT 1 /*T! WHERE ' */ UNION ALL SELECT 2 /* ' */",
+		"SELECT 1 /*T![clustered_index] + 1 */",
+		"SELECT 1 /*T![no_such_feature] + 1 */",
+		"SELECT 1+/*T!1*/",
+		"/*T!",
+	} {
+		pos := 0
+		var err error
+		for err == nil && pos < len(src) {
+			var tok dialect.Token
+			tok, err = Profile{}.NextToken([]byte(src), pos)
+			pos = tok.End
+		}
+		le, ok := err.(*dialect.LexError)
+		if !ok || !strings.Contains(le.Msg, "TiDB comment") || le.Pos != strings.Index(src, "/*T!") {
+			t.Errorf("%q: want a refusal of the TiDB comment at its start, got %v", src, err)
+		}
+	}
+	for _, c := range []string{"/*T x */", "/*t! x */", "/* T! x */", "/*M! x */", "/*T*/", "/*+ x */"} {
+		sql := "SELECT 1 " + c + " + 1"
+		if got := lexAll(t, sql); len(got) < 4 {
+			t.Errorf("%q lexes as %+v", sql, got)
+		}
+		if _, err := (Frontend{}).Parse("SELECT 1 " + c[:len(c)-2] + "' */ + 1"); err != nil {
+			t.Errorf("the parser does not skip %s: %v", c, err)
 		}
 	}
 }
@@ -300,6 +353,14 @@ func TestLexer_NumericLiteralsMatchTiDB(t *testing.T) {
 		{"1.2.3", []wantTok{{dialect.KindNumber, "1.2"}, {dialect.KindNumber, ".3"}}},
 		{"1.e5 .5e1 1.5abc", []wantTok{{dialect.KindNumber, "1.e5"}, {dialect.KindNumber, ".5e1"}, {dialect.KindNumber, "1.5"}, {dialect.KindIdent, "abc"}}},
 		{"1x'a' 0x1F'b'", []wantTok{{dialect.KindIdent, "1x"}, {dialect.KindString, "'a'"}, {dialect.KindNumber, "0x1F"}, {dialect.KindString, "'b'"}}},
+		// After a name and a dot, everything is a name.
+		{"o.1limit o.1e5 o.0x1F", []wantTok{{dialect.KindIdent, "o"}, {dialect.KindOther, "."}, {dialect.KindIdent, "1limit"}, {dialect.KindIdent, "o"}, {dialect.KindOther, "."}, {dialect.KindIdent, "1e5"}, {dialect.KindIdent, "o"}, {dialect.KindOther, "."}, {dialect.KindIdent, "0x1F"}}},
+		{"a.1.2+1", []wantTok{{dialect.KindIdent, "a"}, {dialect.KindOther, "."}, {dialect.KindIdent, "1"}, {dialect.KindOther, "."}, {dialect.KindIdent, "2"}, {dialect.KindOperator, "+"}, {dialect.KindNumber, "1"}}},
+		{"1d.1or 1e5d.1or", []wantTok{{dialect.KindIdent, "1d"}, {dialect.KindOther, "."}, {dialect.KindIdent, "1or"}, {dialect.KindNumber, "1e5"}, {dialect.KindIdent, "d"}, {dialect.KindOther, "."}, {dialect.KindIdent, "1or"}}},
+		{"`o`.1or group.1", []wantTok{{dialect.KindQuotedIdent, "`o`"}, {dialect.KindOther, "."}, {dialect.KindIdent, "1or"}, {dialect.KindIdent, "group"}, {dialect.KindOther, "."}, {dialect.KindIdent, "1"}}},
+		// Not after a number, a parameter, a string, or white space.
+		{"1e5.5or .5.5", []wantTok{{dialect.KindNumber, "1e5"}, {dialect.KindNumber, ".5"}, {dialect.KindIdent, "or"}, {dialect.KindNumber, ".5"}, {dialect.KindNumber, ".5"}}},
+		{":p.5 'a'.5 or .5or", []wantTok{{dialect.KindParamRef, ":p"}, {dialect.KindNumber, ".5"}, {dialect.KindString, "'a'"}, {dialect.KindNumber, ".5"}, {dialect.KindIdent, "or"}, {dialect.KindNumber, ".5"}, {dialect.KindIdent, "or"}}},
 		{"1--2 1#c", []wantTok{{dialect.KindNumber, "1"}, {dialect.KindOperator, "--"}, {dialect.KindNumber, "2"}, {dialect.KindNumber, "1"}, {dialect.KindLineComment, "#c"}}},
 	}
 	for _, tt := range tests {
@@ -321,16 +382,23 @@ func TestLexer_NumericLiteralsMatchTiDB(t *testing.T) {
 // changes them is noticed (the frontend is the profile's ground truth).
 func TestLexer_NumericLiteralsTiDBReadings(t *testing.T) {
 	for src, want := range map[string]string{
-		"1abc":   "SELECT `1abc`",
-		"1_000":  "SELECT `1_000`",
-		"1e+x":   "SELECT `1e`+`x`",
-		"1e5abc": "SELECT 1e+05 AS `abc`",
-		"1e1e1":  "SELECT 1e+01 AS `e1`",
-		"0x1F":   "SELECT x'1f'",
-		"0x1Fg":  "SELECT `0x1Fg`",
-		"0b012":  "SELECT `0b012`",
-		"1.5abc": "SELECT 1.5 AS `abc`",
-		"1x'a'":  "SELECT `1x` AS `a`",
+		"1abc":    "SELECT `1abc`",
+		"1_000":   "SELECT `1_000`",
+		"1e+x":    "SELECT `1e`+`x`",
+		"1e5abc":  "SELECT 1e+05 AS `abc`",
+		"1e1e1":   "SELECT 1e+01 AS `e1`",
+		"0x1F":    "SELECT x'1f'",
+		"0x1Fg":   "SELECT `0x1Fg`",
+		"0b012":   "SELECT `0b012`",
+		"1.5abc":  "SELECT 1.5 AS `abc`",
+		"1x'a'":   "SELECT `1x` AS `a`",
+		"o.1or":   "SELECT `o`.`1or`",
+		"o.1e5":   "SELECT `o`.`1e5`",
+		"o.1e+5":  "SELECT `o`.`1e`+5",
+		"a.1.2":   "SELECT `a`.`1`.`2`",
+		"`o`.1or": "SELECT `o`.`1or`",
+		"1d.1or":  "SELECT `1d`.`1or`",
+		"1+.5x":   "SELECT 1+0.5 AS `x`",
 	} {
 		stmt, err := parser.New().ParseOneStmt("SELECT "+src, "", "")
 		if err != nil {
@@ -344,5 +412,23 @@ func TestLexer_NumericLiteralsTiDBReadings(t *testing.T) {
 		if sb.String() != want {
 			t.Errorf("%q restores as %q, want %q", src, sb.String(), want)
 		}
+	}
+}
+
+// Every dot looks back for the name before it, over a bounded number of
+// names: 50,000 of them take milliseconds, and took many seconds when
+// each dot went back to the first.
+func TestLexer_DottedDigitsAreLinear(t *testing.T) {
+	src := []byte("a" + strings.Repeat(".1", 50_000))
+	start := time.Now()
+	for pos := 0; pos < len(src); {
+		tok, err := Profile{}.NextToken(src, pos)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pos = tok.End
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("lexing took %v", d)
 	}
 }

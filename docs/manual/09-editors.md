@@ -42,7 +42,9 @@ The extension in `editors/vscode` bundles both halves:
   trusted or not. Without a user-level value the server is `sqletch`
   on PATH. It is started in your home directory, not in the
   workspace, and is given the `sqletch.yaml` of the first workspace
-  folder (`--config`).
+  folder (`--config`). In a workspace you have not trusted (Restricted
+  Mode) only the highlighting works; the server starts as soon as you
+  trust the workspace.
 
 ## tree-sitter (Neovim, Helix, Zed, …)
 

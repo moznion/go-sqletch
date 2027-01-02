@@ -7,10 +7,20 @@ JSON lines on stderr), `--version` (print the version and exit).
 | --- | --- |
 | `sqletch generate` | Full pipeline: scan → rules → oracle (cache-aware) → nullability → emit Go into each target's `output.path`. Unchanged files keep their mtime; `*.gen.go` files the run did not write are removed. |
 | `sqletch check` | Everything except writing output, and a comparison of the generated files on disk with what `generate` would write ([below](#generated-code-must-be-current)). `--exhaustive` first compares the committed cache with the dev database — the catalog with a fresh snapshot, every committed entry the run uses with a fresh describe — and reports a difference as SQLETCH205 without rewriting anything; it then prepares AND plans **every enumerable shape** against the dev database and compares its parameter and column types with the verified ones (the compositional-verification claim, checked mechanically; needs the database), up to `verification.max_shapes` per query — a query reaching more fails (SQLETCH304) rather than being verified partway. |
-| `sqletch explain` | Per-query summary: guard bits, cases, shape count, parameter and column types, [policy coverage](12-policies.md) (woven / opted out with reason), maximal SQL (reads the data written by the last generate; a name defined in several targets prints once per target, under a `# target <path>` heading). `--enumerate` prints every shape's SQL (cap 4096). `--analyze` runs the dialect's plan explainer on every shape against the dev database (cap 64). `--max-shapes N` raises either cap; stopping at one is SQLETCH304 — a warning under `--enumerate`, an error (exit 1) under `--analyze`. |
+| `sqletch explain` | Per-query summary: guard bits, cases, shape count, parameter and column types, [policy coverage](12-policies.md) (woven / opted out with reason), maximal SQL (reads the data written by the last generate; a name defined in several targets prints once per target, under a `# target <path>` heading). `--enumerate` prints every shape's SQL (cap 4096). `--analyze` runs the dialect's plan explainer on every shape against the dev database (cap 64). It reports errors in the templates and policies before it connects to the database and resets it. When one of the names you pass does not exist, every mode prints no report, lists the missing names and exits 1, and `--analyze` leaves the database as it is. Errors in the queries that you named and that exist are shown with them; a template file that cannot be scanned or an invalid policy (SQLETCH303) is reported alone, so fix it first to see the missing names. `--max-shapes N` raises either cap; stopping at one is SQLETCH304 — a warning under `--enumerate`, an error (exit 1) under `--analyze`. |
 | `sqletch fmt` | Canonicalizes construct layout and inserts missing `TRUE` anchors. Skeleton SQL is preserved byte-for-byte; fmt∘fmt = fmt. `--check` lists files that would change (exit 1) instead of writing. |
 | `sqletch lsp` | The language server over stdio ([editors](09-editors.md)). Strictly offline. |
 | `sqletch version` | Prints the version — the same line as `sqletch --version`. Build-time `-ldflags="-X main.version=…"` wins; otherwise it comes from the module build info, so `go install …@vX.Y.Z` reports the right version with no release tooling. |
+
+Control characters and bidirectional controls in file names, SQL,
+database errors and query plans are printed visibly (`\x1b`, `\u202e`),
+also when the output goes to a file. So are the texts that a CI runner
+takes for a command: a `::name::` at the start of a line is printed as
+`\x3a:name::`, `##[` as `\x23#[`. In printed SQL, a line that starts with
+two casts gets an empty comment in front (`/**/::text::bigint`) and can
+still be executed. Under `--json` the same characters are JSON escapes
+(`\u001b`, `\u202e`, `\u0023`), so a JSON parser returns the original
+text.
 
 `generate` and `check` also take `--lint`: run the
 [performance lints](14-performance-lints.md) (`SQLETCHLnnn` warnings)
@@ -33,9 +43,14 @@ It reports SQLETCH323 (an error, exit 1), once per file, for:
 - a generated file that is missing — a project that has never run
   `generate` fails this way;
 - a `*.gen.go` file that `generate` would remove (a deleted or renamed
-  query's).
+  query's);
+- a generated file in a directory that no target writes into any more (a
+  removed or moved target's). `generate` warns about it and leaves it in
+  place.
 
-The fix is always `sqletch generate`, then committing the result. A
+The fix for the first three is `sqletch generate`, then committing the
+result. For the last one, delete the reported files, or restore the
+target. Other files in that directory may still be in use. A
 change that alters generated code without touching a template counts
 too: a policy or `query_timeout.default` in `sqletch.yaml`, a schema
 change, a new sqletch version.
@@ -43,6 +58,19 @@ change, a new sqletch version.
 A PostgreSQL `catalog.json` written under older nullability rules is
 reported as SQLETCH207 instead (see [offline behavior](#offline-behavior)):
 the fix is the same.
+
+The search for packages of no target covers the project directory, except
+hidden directories, `vendor`, `node_modules`, `testdata`, the cache,
+directories with their own `go.mod` or `sqletch.yaml`, directories whose
+name is not valid UTF-8, and links. With several configs in one project,
+each one's output is recognised as long as the config's name ends in
+`.yaml` or `.yml` and it lies inside the project directory; when one of
+them is broken, the run warns and skips this search.
+A config with a syntax error that is written in flow style on one line
+(`{dialect: …, targets: …`) is not recognised, and its output is reported.
+A copy of generated files kept elsewhere in the project, for example as a
+fixture, is reported too: keep it under `testdata` or a hidden directory,
+or outside the project.
 
 The comparison reads files only and needs no database: with a complete
 committed cache `check` stays offline. It runs after every other check
@@ -98,3 +126,12 @@ such a catalog as SQLETCH207, one error at `catalog.json`, and
 were written from that catalog, so comparing them proves nothing).
 `check --exhaustive` reports it as SQLETCH205 on `catalog.json`,
 naming both versions. Run `generate` after upgrading sqletch.
+
+With policies, `generate` connects once on every dialect when the
+committed `catalog.json` was written by a release that recorded fewer
+relations, or did not record which of them return rows of another (its
+`inheritance` version is absent or lower than the current one). `check`
+and the editor do not connect: they report SQLETCH134 for each query that
+names a table no policy designates, and on SQLite SQLETCH125 for a plain
+`INSERT` or `UPDATE` of a designated one. Without policies nothing reads the
+record, and the committed cache stays in use.

@@ -19,9 +19,8 @@ type ResolvedTarget struct {
 	// Package is the generated package name (captures substituted).
 	Package string
 	// Path is the output directory as written in the config (captures
-	// substituted): project-relative and slash-separated unless the
-	// user spelled an absolute path. Use Config.Abs for filesystem
-	// access and Slug for a derived-output namespace.
+	// substituted): project-relative and slash-separated. Use Abs for
+	// filesystem access and Slug for a derived-output namespace.
 	Path string
 	// Files are the template files, absolute and sorted.
 	Files []string
@@ -33,9 +32,8 @@ func (t ResolvedTarget) Abs(c Config) string { return c.Abs(filepath.FromSlash(t
 // Slug is the target's identity inside the derived-output trees
 // (.sqletch/explain/<slug>/…, .sqletch/expanded/<slug>/…). It mirrors
 // the output path so the tree is readable, with the escapes a path
-// component cannot carry folded away — an absolute or climbing path
-// (only reachable via the absolute-output warning) must not send a
-// derived write out of .sqletch/.
+// component cannot carry folded away, so that no path can send a derived
+// write out of .sqletch/.
 func (t ResolvedTarget) Slug() string {
 	slug := filepath.ToSlash(t.Path)
 	slug = strings.TrimPrefix(slug, "/")
@@ -117,8 +115,11 @@ func (c Config) validateTarget(span diagnostics.Span, i int, t Target) []diagnos
 		}
 	}
 
+	// A path that is absolute as written stays so whatever a capture holds.
+	if !t.Output.HasCaptureRefs() || filepath.IsAbs(t.Output.Path) || startsAtRoot(t.Output.Path, filepath.Separator) {
+		diags = append(diags, c.pathEscapeDiags(id+".output.path", t.Output.Path, absoluteRefused)...)
+	}
 	if !t.Output.HasCaptureRefs() {
-		diags = append(diags, c.pathEscapeDiags(id+".output.path", t.Output.Path, true)...)
 		if d, bad := packageDiag(span, id, t.Output.Package); bad {
 			diags = append(diags, d)
 		}
@@ -167,6 +168,11 @@ func (c Config) ResolveTargets() (Resolution, []diagnostics.Diagnostic) {
 	// checks, so a bad capture is reported ONCE and not once per file
 	// that expands to it.
 	rejected := map[string]bool{}
+	// spelled holds, per output directory, the path that named it first.
+	// Targets are grouped by the path as written, which names the cache
+	// entries, so a second spelling of one directory (`gen` and `./gen`)
+	// would be a second target there.
+	spelled := map[string]string{}
 	dirSeen := map[string]bool{}
 	var dirs []string
 
@@ -233,12 +239,10 @@ func (c Config) ResolveTargets() (Resolution, []diagnostics.Diagnostic) {
 					// writes, so they get the checks a `$`-free output
 					// already got at load.
 					if t.Output.HasCaptureRefs() {
-						if ds := c.pathEscapeDiags(id+".output.path", outPath, true); len(ds) > 0 {
+						if ds := c.pathEscapeDiags(id+".output.path", outPath, absoluteRefused); len(ds) > 0 {
 							diags = append(diags, ds...)
-							if diagnostics.HasErrors(ds) {
-								rejected[outPath] = true
-								continue
-							}
+							rejected[outPath] = true
+							continue
 						}
 						if d, bad := packageDiag(span, id, pkg); bad {
 							diags = append(diags, d)
@@ -246,6 +250,13 @@ func (c Config) ResolveTargets() (Resolution, []diagnostics.Diagnostic) {
 							continue
 						}
 					}
+					dir := c.outputDirKey(outPath)
+					if prev, ok := spelled[dir]; ok {
+						diags = append(diags, OneDirectoryDiag(span, prev, outPath))
+						rejected[outPath] = true
+						continue
+					}
+					spelled[dir] = outPath
 					g = &group{pkg: pkg, path: outPath, seen: map[string]bool{}}
 					groups[outPath] = g
 				}
@@ -284,6 +295,30 @@ func (c Config) ResolveTargets() (Resolution, []diagnostics.Diagnostic) {
 	sort.Strings(dirs)
 	res.Dirs = dirs
 	return res, diags
+}
+
+// outputDirKey identifies the directory an output path names: absolute,
+// with symlinks resolved as far as it exists.
+func (c Config) outputDirKey(outPath string) string {
+	dir := c.Abs(filepath.FromSlash(outPath))
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	if real, err := resolveExistingPrefix(dir); err == nil {
+		return real
+	}
+	return dir
+}
+
+// OneDirectoryDiag reports two targets whose output paths a and b, spelled
+// differently, are one directory. Each target removes the *.gen.go files it
+// did not write, so the two would delete each other's code, and nothing
+// compares their package and query names.
+func OneDirectoryDiag(span diagnostics.Span, a, b string) diagnostics.Diagnostic {
+	return diagnostics.Errorf(diagnostics.CodeTargetCollision, span,
+		"two targets generate into one directory under different spellings (%q and %q): one directory is one Go package, and each target would remove the files of the other",
+		a, b).
+		WithHint("write output.path the same way in both targets to merge them, or give them distinct directories")
 }
 
 // rel spells an absolute path relative to the project directory for a

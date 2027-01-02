@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/moznion/go-sqletch/internal/ast"
@@ -125,7 +126,7 @@ func cacheMismatchDiag(cfg config.Config, span diagnostics.Span, rel, difference
 func catalogDifference(committed, live *cache.Catalog) string {
 	// First: under other rules the same schema gives other facts, and
 	// a difference below would name a symptom.
-	if d, differs := nullabilityRecordDifference(committed, live); differs {
+	if d, differs := recordDifference(committed, live); differs {
 		return d
 	}
 	for i := range committed.Tables {
@@ -164,15 +165,30 @@ func catalogDifference(committed, live *cache.Catalog) string {
 	return "the catalog-level records differ"
 }
 
-// nullabilityRecordDifference names a difference of the nullability
-// record's version (cache.Catalog.Nullability): the committed catalog
-// was written under other snapshot rules, whatever else differs.
-func nullabilityRecordDifference(committed, live *cache.Catalog) (string, bool) {
-	if committed.Nullability == live.Nullability {
-		return "", false
+// recordDifference names a difference of a record's version
+// (cache.Catalog.Nullability, Inheritance, ViewReadsRecord): the committed
+// catalog was written under other snapshot rules, whatever else differs. A
+// catalog without views has no record of their reads, so that one counts only
+// between two catalogs that hold views: otherwise the schema differs.
+func recordDifference(committed, live *cache.Catalog) (string, bool) {
+	committedViews, liveViews := committed.ViewReadsRecord(), live.ViewReadsRecord()
+	if isView := func(t cache.Table) bool { return t.IsView }; !slices.ContainsFunc(committed.Tables, isView) || !slices.ContainsFunc(live.Tables, isView) {
+		committedViews, liveViews = 0, 0
 	}
-	return fmt.Sprintf("the cache was written under nullability record version %d, this sqletch reads the schema under version %d (the snapshot rules changed, the schema need not have)",
-		committed.Nullability, live.Nullability), true
+	for _, r := range []struct {
+		name            string
+		committed, live int
+	}{
+		{"nullability", committed.Nullability, live.Nullability},
+		{"relations (`inheritance`)", committed.Inheritance, live.Inheritance},
+		{"view reads", committedViews, liveViews},
+	} {
+		if r.committed != r.live {
+			return fmt.Sprintf("the cache was written under %s record version %d, this sqletch reads the schema under version %d (the snapshot rules changed, the schema need not have)",
+				r.name, r.committed, r.live), true
+		}
+	}
+	return "", false
 }
 
 func describeColumn(c *cache.Column) string {
@@ -184,7 +200,11 @@ func describeColumn(c *cache.Column) string {
 	if c.HasDefault {
 		def = "has a default"
 	}
-	return fmt.Sprintf("%q, attribute %d, type %s (%d), %s, %s", c.Name, c.Att, c.TypeName, c.TypeOID, null, def)
+	coll := ""
+	if c.Collation != "" {
+		coll = " COLLATE " + c.Collation
+	}
+	return fmt.Sprintf("%q, attribute %d, type %s%s (%d), %s, %s", c.Name, c.Att, c.TypeName, coll, c.TypeOID, null, def)
 }
 
 // entryDifference names the first place two oracle entries differ. Both

@@ -60,3 +60,44 @@ func TestParse_RightFullJoin_NoFalsePositive(t *testing.T) {
 		}
 	}
 }
+
+// SQLite and the parser take a form feed for space between two tokens, and the
+// lexer profile does not: the join operator is then visible in the tree only.
+func TestParse_RejectsRightFullJoin_FormFeed(t *testing.T) {
+	for _, sql := range []string{
+		"SELECT x FROM a FULL\fJOIN b ON a.id=b.id",
+		"SELECT x FROM a RIGHT \f JOIN b USING(id)",
+		"SELECT x FROM a RIGHT\fOUTER JOIN b USING(id)",
+		"SELECT x FROM a full OUTER\fJOIN b USING(id)",
+		"SELECT x FROM a NATURAL RIGHT\fJOIN b",
+		"SELECT x FROM c JOIN (a FULL\fJOIN b USING(id)) ON 1",
+		"SELECT x FROM (SELECT 1 FROM a FULL\fJOIN b USING(id)) AS d",
+		"WITH d AS (SELECT 1 FROM a FULL\fJOIN b USING(id)) SELECT x FROM d",
+		"SELECT 'é', (SELECT 1 FROM a FULL\fJOIN b USING(id)) FROM c",
+		"SELECT x FROM c WHERE EXISTS (SELECT 1 FROM a FULL\fJOIN b USING(id))",
+		"SELECT x FROM c ORDER BY CASE WHEN x IN (SELECT 1 FROM a FULL\fJOIN b USING(id)) THEN 1 END",
+		"SELECT 1 UNION SELECT x FROM a FULL\fJOIN b USING(id)",
+		"UPDATE c SET x = 1 FROM a FULL\fJOIN b USING(id)",
+		"INSERT INTO c SELECT x FROM a FULL\fJOIN b USING(id)",
+		"DELETE FROM c WHERE x IN (SELECT 1 FROM a FULL\fJOIN b USING(id))",
+	} {
+		_, err := Frontend{}.Parse(sql)
+		pe, ok := errors.AsType[*dialect.ParseError](err)
+		if !ok || !strings.Contains(pe.Msg, "RIGHT/FULL JOIN") {
+			t.Errorf("%q: error = %v, want a RIGHT/FULL JOIN ParseError", sql, err)
+			continue
+		}
+		if at := strings.ToUpper(sql[pe.Pos:]); !strings.HasPrefix(at, "RIGHT") && !strings.HasPrefix(at, "FULL") {
+			t.Errorf("%q: position %d is not the join operator", sql, pe.Pos)
+		}
+	}
+	for _, sql := range []string{
+		"SELECT x FROM a AS full\fJOIN b USING(id)",
+		"SELECT x FROM a LEFT\fJOIN b USING(id)",
+		"SELECT t.right, 'FULL JOIN' FROM t\fJOIN u",
+	} {
+		if _, err := (Frontend{}).Parse(sql); err != nil {
+			t.Errorf("unexpected rejection of %q: %v", sql, err)
+		}
+	}
+}

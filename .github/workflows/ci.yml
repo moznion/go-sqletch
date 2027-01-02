@@ -22,13 +22,16 @@ jobs:
           go-version-file: "go.mod"
       - name: Build
         run: go build ./...
+      - name: Build the WASM spike (build tag, not in ./...)
+        run: go build -tags spike -o /dev/null ./spike/...
       - name: Unit tests
         run: go test ./...
       - name: contrib/otel tests (separate module, doc 18 adapter)
         run: go test -C contrib/otel ./...
       - name: Format check (goimports via gofmt-compatible output)
+        # The golang.org/x/tools version of tools/maporder/go.mod.
         run: |
-          go run golang.org/x/tools/cmd/goimports@latest -l . | tee /tmp/fmt.out
+          go run golang.org/x/tools/cmd/goimports@v0.54.0 -l . | tee /tmp/fmt.out
           test ! -s /tmp/fmt.out
 
   e2e:
@@ -39,8 +42,10 @@ jobs:
       - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: "go.mod"
+      # The suite starts a container per server test and takes about as
+      # long as go test's default timeout of 10 minutes.
       - name: E2E suite (property test, generated module, CLI round-trip)
-        run: go test -tags devdb -v ./internal/e2e/
+        run: go test -tags devdb -timeout 20m -v ./internal/e2e/
       # Byte-identity across oracle backends is a hard invariant
       # (CLAUDE.md, doc 15): the devdb corpus tests
       # (TestMySQLCorpusGroundTruth, TestNativeDifferential) are the
@@ -53,10 +58,10 @@ jobs:
       # PostgreSQL/MySQL, nullability verdicts and shape soundness on PostgreSQL,
       # plus the comparison of SQLETCH135's reading with the server's): their
       # liveness guards, historic counterexamples and committed seed
-      # inputs (fuzzing itself is nightly). Together they need more than
-      # go test's default timeout of 10 minutes.
+      # inputs (fuzzing itself is nightly). Together they take 13 to more
+      # than 20 minutes, depending on the runner.
       - name: Policy-weave leak, nullability and shape harnesses on the server dialects (-tags devdb)
-        run: go test -tags devdb -timeout 20m -run 'PolicyWeaveNoLeak|NullabilitySound|ShapesSound|UntypedOutputRef' -v ./internal/cli/
+        run: go test -tags devdb -timeout 40m -run 'PolicyWeaveNoLeak|NullabilitySound|ShapesSound|UntypedOutputRef' -v ./internal/cli/
       # The schema model of the policy rules for views and inheritance,
       # judged by PostgreSQL: rows, snapshot and refusals (testing.md §7.5).
       - name: Policy relation coverage against PostgreSQL (-tags devdb)
@@ -82,7 +87,9 @@ jobs:
           go-version-file: "go.mod"
       - uses: golangci/golangci-lint-action@v10.0.0
         with:
-          version: latest
+          # The minimum that CLAUDE.md names. Raise it by hand: Dependabot
+          # updates the action, not this.
+          version: v2.15.0
           args: --build-tags devdb
       # Loops over a map that could decide an output (testing.md §8.1,
       # tools/maporder/README.md). The analyzer is its own module.

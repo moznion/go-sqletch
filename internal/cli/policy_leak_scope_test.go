@@ -358,6 +358,24 @@ var hiddenReadsCommon = []string{
 
 // hiddenReadsPostgres adds PostgreSQL-only positions and spellings.
 var hiddenReadsPostgres = []string{
+	"SELECT h.secret AS s0 FROM orders AS h JOIN (SELECT true AS select) AS f ON true WHERE f.select AND\n@choose(m)\n@case(a) h.v = 1\n@case(b) h.v = 1 OR h.v = 0\n@end",
+	"SELECT h.secret AS s0 FROM acc AS a LEFT JOIN orders AS h ON h.acc_id = a.id CROSS JOIN (SELECT true AS select) AS f WHERE f . select AND\n@choose(m)\n@case(a) h.v = 1\n@case(b) h.v = 1 OR h.v = 0\n@end",
+	"DELETE FROM orders AS h USING (SELECT true AS select) AS f WHERE f.select AND\n@choose(m)\n@case(a) h.v = 1\n@case(b) h.v = 1 OR h.v = 0\n@end",
+	"SELECT f.where AS n, h.secret AS s0 FROM orders AS h JOIN (SELECT 1 AS where, 1 AS group) AS f ON f.where = h.k ORDER BY f.group",
+	"SELECT count(*) AS n FROM acc AS a HAVING EXISTS (SELECT 1 FROM orders AS h WHERE h.tenant_id = :tid AND h.v > percentile_cont(0.5) WITHIN GROUP (ORDER BY a.id) OR h.secret = 'T2')",
+	"SELECT h.secret AS where, true AND h.tenant_id = :tid AND true AS ok, h.secret AS s0 FROM orders AS h",
+	"SELECT h.secret AS where, true AND h.tenant_id = :tid AND true AS ok, h.secret AS s0 FROM orders AS h WHERE h.v = 1 OR h.k = 0",
+	"UPDATE orders SET v = 9 RETURNING id AS where, true AND orders.tenant_id = :tid AND true AS ok",
+	"DELETE FROM orders RETURNING id AS where, true AND orders.tenant_id = :tid AND true AS ok",
+	"SELECT h.secret AS where, true AND h.tenant_id = :tid AND true AS ok, h.secret AS s0 FROM orders AS h UNION ALL SELECT 'x', true, 'x'",
+	"WITH d AS (SELECT h.secret AS where, true AND h.tenant_id = :tid AND true AS ok FROM orders AS h) SELECT d.where AS s0 FROM d",
+	"SELECT d.where AS s0 FROM (SELECT h.secret AS where, true AND h.tenant_id = :tid AND true AS ok FROM orders AS h) AS d",
+	"SELECT h.k AS union, h.k AS from, h.v AS group, h.secret AS s0 FROM orders AS h",
+	"SELECT h.k AS as FROM orders AS h WHERE h.v = 1 OR h.k = 0",
+	// The outer condition names an output column of the subquery that reads
+	// like the tenant column; the subquery's own text is hard to scan.
+	"SELECT h.s0 FROM (SELECT h.secret AS s0, :tid::integer AS tenant_id FROM orders AS h UNION ALL SELECT '', 0 AS union) AS h WHERE h.tenant_id = :tid",
+	`SELECT h.s0 FROM (WITH U&"r" AS (SELECT 1 AS a) SELECT h.secret AS s0, :tid::integer AS tenant_id FROM orders AS h) AS h WHERE h.tenant_id = :tid`,
 	"SELECT a.id AS n FROM acc AS a ORDER BY a.id LIMIT " + hiddenCount + " - 17",
 	"SELECT a.id AS n FROM acc AS a ORDER BY a.id OFFSET " + hiddenCount + " - 18",
 	"SELECT a.id AS n FROM acc AS a ORDER BY a.id FETCH FIRST (" + hiddenCount + " - 17) ROWS ONLY",
@@ -439,10 +457,54 @@ var hiddenReadsPostgres = []string{
 	"EXPLAIN SELECT h.secret FROM orders AS h",
 	"SELECT h.secret AS s0 FROM orders AS h; SELECT h.secret AS s0 FROM orders AS h",
 	"TRUNCATE orders",
+	"SELECT h.secret AS s0 FROM acc AS a LEFT JOIN orders AS h ON h.tenant_id = :tid AND timestamp '2026-01-01' AT TIME ZONE left('UTC', 3) IS NULL OR h.v = 0",
+	"SELECT h.secret AS s0 FROM acc AS a LEFT JOIN orders AS h ON h.tenant_id = :tid AND '5' BETWEEN SYMMETRIC right('9', 1) AND '0' OR h.v = 0",
+	"SELECT h.secret AS s0 FROM acc AS a LEFT JOIN orders AS h ON h.tenant_id = :tid AND 'x' OPERATOR(pg_catalog.=) left('xy', 1) OR h.v = 0",
+	"SELECT h.secret AS s0 FROM (SELECT 'UTC'::text AS set) AS x LEFT JOIN orders AS h ON h.tenant_id = :tid AND timestamp '2026-01-01' AT TIME ZONE set IS NULL OR h.v = 0",
+	"SELECT count(*) AS n FROM orders AS h, (SELECT 'x'::text AS within) AS x WHERE h.secret OPERATOR(pg_catalog.<>) within GROUP BY h.v > 0 AND h.tenant_id = :tid AND true",
 }
 
 // hiddenReadsMySQL adds MySQL-only positions and spellings.
 var hiddenReadsMySQL = []string{
+	// A form feed and a vertical tab are white space: what follows the
+	// parenthesis is a query, not a group of tables.
+	"SELECT a.id AS n, h.secret AS s0 FROM acc AS a JOIN (\fSELECT h.id, orders FROM (SELECT a.id, a.id AS orders, 1 AS tenant_id FROM acc AS a) AS h JOIN acc AS r ON r.id = h.id) AS d ON d.id = a.id LEFT JOIN orders AS h ON h.acc_id = a.id",
+	"SELECT a.id AS n, h.secret AS s0 FROM acc AS a JOIN (\vSELECT h.id, orders FROM (SELECT a.id, a.id AS orders, 1 AS tenant_id FROM acc AS a) AS h JOIN acc AS r ON r.id = h.id) AS d ON d.id = a.id LEFT JOIN orders AS h ON h.acc_id = a.id",
+	// Each holds a word that the relation locator can take for orders (or
+	// passes the true one): a swapped RIGHT JOIN, a column named from, a
+	// derived table that starts with a parenthesized operand, an index hint
+	// with FOR, an ODBC join inside a group.
+	"SELECT h.secret AS s0 FROM acc AS x CROSS JOIN (orders AS h RIGHT JOIN acc AS p ON h.acc_id = p.id) LEFT JOIN orders AS o2 ON o2.acc_id = p.id CROSS JOIN orders AS o3 JOIN acc AS q ON q.id = o3.acc_id WHERE o3.id = 1",
+	"SELECT m.from AS f, acc.id AS i, orders.secret AS s0 FROM (SELECT a.id, a.k AS `from` FROM acc AS a) AS m RIGHT JOIN (acc LEFT JOIN orders ON orders.acc_id = acc.id) ON acc.id = m.id",
+	"SELECT a.id AS n, h.secret AS s0 FROM acc AS a JOIN ((SELECT 1 AS id, 1 AS v) UNION SELECT h.from, orders FROM (SELECT a.id AS `from`, a.id AS orders, 1 AS tenant_id FROM acc AS a) AS h JOIN acc AS r ON r.id = h.from) AS d ON d.id = a.id LEFT JOIN orders AS h ON h.acc_id = a.id",
+	"SELECT h.secret AS s0 FROM acc AS t USE INDEX FOR ORDER BY (PRIMARY), (acc AS p LEFT JOIN orders AS h ON h.acc_id = p.id) LEFT JOIN orders AS o2 ON o2.acc_id = p.id CROSS JOIN orders AS o3 JOIN acc AS q ON q.id = o3.acc_id WHERE t.id = p.id AND o3.id = 1",
+	"SELECT h.secret AS s0 FROM acc AS p LEFT JOIN ({ OJ orders AS h LEFT JOIN acc AS y ON y.id = h.acc_id }, acc AS z) ON h.acc_id = p.id AND z.id = p.id LEFT JOIN orders AS o2 ON o2.acc_id = p.id CROSS JOIN orders AS o3 JOIN acc AS q ON q.id = o3.acc_id WHERE o3.id = 1",
+	// The TiDB parser reads the content of /*T! … */ as SQL, where it can
+	// open a string over the text that the server executes.
+	"SELECT a.id AS n, 'x' AS s0 FROM acc AS a /*T! WHERE ' */ UNION ALL SELECT h.id, h.secret FROM orders AS h /* ' */",
+	"SELECT h.id AS n, h.secret AS s0 FROM orders AS h WHERE h.v = 1 /*T! AND ' */ UNION ALL SELECT h.id, h.secret FROM orders AS h /* ' */",
+	"SELECT a.id AS n, 'x' AS s0 FROM acc AS a /*T![clustered_index] WHERE ' */ UNION ALL SELECT h.id, h.secret FROM orders AS h /* ' */",
+	"SELECT h.secret AS s0 FROM orders AS h JOIN (SELECT 1 AS `select`) AS f ON 1 = 1 WHERE f.select = 1 AND\n@choose(m)\n@case(a) h.v = 1\n@case(b) h.v = 1 OR h.v = 0\n@end",
+	"SELECT h.secret AS s0 FROM orders AS h JOIN acc AS `select` ON select.id = h.acc_id WHERE select.id > 0 AND\n@choose(m)\n@case(a) h.v = 1\n@case(b) h.v = 1 OR h.v = 0\n@end",
+	"SELECT h.secret AS s0 FROM orders AS h JOIN acc AS `group` ON group.id = h.acc_id ORDER BY group.id",
+	"SELECT h.secret AS s0 FROM (SELECT 1 AS `having`) AS q LEFT JOIN orders AS h ON q.having = 1 AND h.v @in(:ks)",
+	"SELECT h.secret AS s0 FROM (SELECT 1 AS `having`) AS q LEFT JOIN orders AS h ON q.having = 1 AND (h.tenant_id = :tid) @in(:ks)",
+	// After a name and a dot, digits start a column name.
+	"SELECT h.secret AS s0 FROM orders AS h JOIN (SELECT b.id, b.k AS `1limit`, b.k AS `1case`, b.k AS `1` FROM acc AS b) AS a ON a.id = h.acc_id WHERE a.1limit = 1 OR h.v = 0",
+	"SELECT h.secret AS s0 FROM orders AS h JOIN (SELECT b.id, b.k AS `1limit`, b.k AS `1case`, b.k AS `1` FROM acc AS b) AS a ON a.id = h.acc_id WHERE a.1case = 1 OR h.v = 0",
+	"SELECT h.secret AS s0 FROM orders AS h JOIN (SELECT b.id, b.k AS `1limit`, b.k AS `1case`, b.k AS `1` FROM acc AS b) AS a ON a.id = h.acc_id WHERE h.tenant_id = :tid AND a.1limit = 1 OR h.v = 0",
+	"SELECT h.secret AS s0 FROM orders AS h JOIN (SELECT b.id, b.k AS `1limit`, b.k AS `1case`, b.k AS `1` FROM acc AS b) AS `group` ON group.id = h.acc_id WHERE group.1 = 1 OR h.v = 0",
+	"SELECT h.secret AS s0 FROM orders AS h JOIN (SELECT b.id, b.k AS `1limit`, b.k AS `1case`, b.k AS `1` FROM acc AS b) AS `group` ON group.id = h.acc_id WHERE group.1limit = @end_date OR h.v = 0",
+	"SELECT h.secret AS s0 FROM (SELECT b.id, b.k AS `1limit`, b.k AS `1case`, b.k AS `1` FROM acc AS b) AS a LEFT JOIN orders AS h ON h.acc_id = a.1limit OR h.v = 0",
+	"SELECT h.secret AS s0 FROM orders AS h WHERE h.v = @limit OR h.v = 0",
+	"SELECT h.secret AS s0 FROM orders AS h WHERE h.v = 1 + @a.group OR h.v = 0",
+	"SELECT h.secret AS s0 FROM orders AS h WHERE h.tenant_id = :tid AND h.v = @order OR h.v = 0",
+	"SELECT h.secret AS s0 FROM orders AS h JOIN acc AS `group` ON group.id = h.acc_id WHERE group.k = 1 OR h.v = 0",
+	"SELECT h.secret AS s0 FROM orders AS h JOIN acc AS `group` ON group.id = h.acc_id WHERE h.tenant_id = :tid AND group.k = 1 OR h.v = 0",
+	"SELECT h.secret AS s0 FROM acc AS a LEFT JOIN orders AS h ON h.acc_id = @limit OR h.v = 0",
+	"SELECT h.secret AS s0 FROM acc AS `group` LEFT JOIN orders AS h ON h.tenant_id = :tid AND group.id = h.acc_id OR h.v = 0",
+	"UPDATE orders SET v = 9 WHERE v = @limit OR v = 0",
+	"DELETE FROM orders WHERE v = @limit OR v = 0",
 	"SELECT h.secret AS s0 FROM orders AS h USE INDEX (PRIMARY)",
 	"SELECT h.secret AS s0 FROM orders AS h FORCE INDEX FOR ORDER BY (PRIMARY) WHERE h.k = 1 OR h.v = 1",
 	"SELECT h.secret AS s0 FROM orders h IGNORE INDEX (PRIMARY), acc AS a",
@@ -468,6 +530,13 @@ var hiddenReadsMySQL = []string{
 	"SELECT h.secret AS s0 FROM orders AS h WHERE h.k = 1 || h.v = 1",
 	"SELECT h.secret AS s0 FROM orders AS h WHERE h.k = 1 XOR h.v = 1",
 	"SELECT h.secret AS s0 FROM orders AS h WHERE @x := h.k = 1 OR h.v = 1",
+	"SELECT h.secret AS s0 FROM orders AS h WHERE NOT @x := 0 AND h.tenant_id = :tid",
+	"SELECT h.secret AS s0 FROM orders AS h WHERE 0 = @x := 0 AND h.tenant_id = :tid",
+	"SELECT h.secret AS s0 FROM orders AS h WHERE h.v = 1\n@if-present(f)\n AND NOT @x := 0 * :f\n@endif\n AND h.tenant_id = :tid",
+	"SELECT h.secret AS s0 FROM acc AS a LEFT JOIN orders AS h ON h.acc_id = a.id AND NOT @x := 0",
+	"SELECT h.secret AS s0 FROM acc AS a LEFT JOIN orders AS h ON NOT @x := 0 AND h.tenant_id = :tid",
+	"UPDATE orders SET v = 9 WHERE NOT @x := 0 AND orders.tenant_id = :tid",
+	"DELETE FROM orders WHERE NOT @x := 0 AND orders.tenant_id = :tid",
 	"SELECT h.secret AS s0 FROM orders AS h WHERE h.secret <> 'a\\' OR h.v = 1 #' OR h.v = 1",
 	"SELECT h.secret AS s0 FROM orders AS h WHERE h.secret <> \"a' OR h.v = 1 \" OR h.v = 1",
 	"SELECT h.secret AS s0 FROM orders AS h WHERE h.k = 1 /*! OR h.v = 1 */",
@@ -515,10 +584,26 @@ var hiddenReadsMySQL = []string{
 	"DO " + hiddenCount,
 	"HANDLER orders OPEN",
 	"TRUNCATE orders",
+	"SELECT h.secret AS s0 FROM orders AS h WHERE '2020-01-01' < NOW() - INTERVAL 1 AND h.tenant_id = :tid AND 1 DAY",
+	"SELECT h.secret AS s0 FROM acc AS a LEFT JOIN orders AS h ON '2020-01-01' < NOW() - INTERVAL 1 AND h.tenant_id = :tid AND 1 DAY",
+	"SELECT h.secret AS s0 FROM orders AS h WHERE '2020-01-01' < NOW() - INTERVAL 1 OR h.v = 1 DAY",
+	"SELECT h.secret AS s0 FROM orders AS h WHERE '2020-01-01' < NOW() - INTERVAL h.v DAY AND h.tenant_id = :tid",
+	"DELETE FROM orders WHERE '2020-01-01' < NOW() - INTERVAL 1 AND orders.tenant_id = :tid AND 1 DAY",
 }
 
 // hiddenReadsSQLite adds SQLite-only positions and spellings.
 var hiddenReadsSQLite = []string{
+	// An alias on parentheses around one table replaces the table's name, so
+	// the other item named h is the only one; around a join it does not.
+	"SELECT j.secret AS s0 FROM (orders AS h) AS j CROSS JOIN (SELECT 1 AS tenant_id) AS h",
+	"SELECT j.secret AS s0 FROM ((orders AS h)) AS j CROSS JOIN (SELECT 1 AS tenant_id) AS h",
+	"SELECT j.secret AS s0 FROM (orders) AS j CROSS JOIN (SELECT 1 AS tenant_id) AS orders",
+	"SELECT j.secret AS s0 FROM (orders AS h) AS j CROSS JOIN (SELECT 1 AS tenant_id) AS h WHERE h.tenant_id = :tid",
+	"SELECT g.secret AS s0 FROM acc AS a CROSS JOIN (SELECT 1 AS tenant_id) AS h LEFT JOIN (orders AS h) AS g ON g.acc_id = a.id",
+	"SELECT h.secret AS s0 FROM (orders AS h JOIN acc AS a ON h.acc_id = a.id) AS j",
+	"SELECT h.secret AS s0 FROM (orders AS h) AS H",
+	"SELECT h.secret AS s0 FROM ((orders AS h) AS j) AS h",
+	"SELECT j.secret AS s0 FROM (((orders AS h) AS j) AS h) AS j CROSS JOIN (SELECT 1 AS tenant_id) AS h",
 	"SELECT a.id AS n FROM acc AS a ORDER BY a.id LIMIT " + hiddenCount + " - 17",
 	"SELECT a.id AS n FROM acc AS a ORDER BY a.id LIMIT 100 OFFSET " + hiddenCount + " - 18",
 	"SELECT a.id AS n FROM acc AS a ORDER BY a.id LIMIT " + hiddenCount + " - 18, 100",
@@ -616,6 +701,8 @@ var ineffectiveConjuncts = []string{
 	"SELECT h.secret AS s0 FROM orders AS h WHERE h.tenant_id = :tid::bigint + 1",
 	"SELECT h.secret AS s0 FROM orders AS h WHERE h.tenant_id = :tid COLLATE \"C\"",
 	"SELECT h.secret AS s0 FROM orders AS h WHERE h.tenant_id = :tid IN (FALSE)",
+	"SELECT h.secret AS s0 FROM orders AS h WHERE (h.tenant_id = :tid) @in(:ks) IS NOT TRUE",
+	"SELECT h.secret AS s0 FROM orders AS h WHERE h.v = 1 AND (h.tenant_id = :tid) @in(:ks) IS NOT TRUE",
 	"SELECT h.secret AS s0 FROM orders AS h WHERE h.tenant_id = :tid BETWEEN FALSE AND FALSE",
 	"SELECT h.secret AS s0 FROM orders AS h WHERE h.tenant_id = :tid LIKE '0'",
 	"SELECT h.secret AS s0 FROM orders AS h WHERE h.tenant_id = :tid -> 0",
@@ -709,4 +796,13 @@ var constructCases = []string{
 	"DELETE FROM orders\n@choose(m)\n@case(a) WHERE v = 1\n@case(b) WHERE k = 1 OR v = 0\n@end",
 	"UPDATE orders SET v = 9\n@if-present(f)\n WHERE k = :f\n@endif",
 	"DELETE FROM orders WHERE k = 1\n@when(f = 1)\n OR v = 0\n@end",
+	"SELECT h.secret AS s0 FROM orders AS h WHERE h.v = 1\n@choose(m)\n@case(a) ORDER BY h.v\n@default\n@end\nOR TRUE",
+	"SELECT h.secret AS s0 FROM orders AS h WHERE h.v = 1\n@order-by(s)\n@key(a) h.v\n@end\nOR TRUE",
+	"SELECT h.secret AS s0 FROM orders AS h WHERE h.tenant_id = :tid\n@order-by(s)\n@key(a) h.v\n@end\nIS NOT TRUE",
+	"SELECT count(*) AS n FROM orders AS h WHERE h.v = 1\n@choose(m)\n@case(a) GROUP BY h.v\n@default\n@end\nOR TRUE",
+	"SELECT h.secret AS s0 FROM orders AS h WHERE h.k = 0 UNION ALL SELECT g.secret AS s0 FROM orders AS g WHERE g.v = 1\n@choose(m)\n@case(a) GROUP BY g.secret\n@default\n@end\nOR TRUE",
+	"SELECT count(*) AS n FROM orders AS h WHERE h.v = 1\n@choose(m)\n@case(a) GROUP BY h.v\n@default\n@end\nHAVING count(*) > 0\n@order-by(s)\n@key(a) count(*)\n@end",
+	"DELETE FROM orders WHERE v = 1\n@choose(m)\n@case(a) ORDER BY v\n@default\n@end\nOR TRUE",
+	"SELECT h.secret AS s0 FROM orders AS h JOIN acc AS a ON a.id = h.acc_id\n@order-by(s)\n@key(a) h.v\n@end\nOR TRUE",
+	"UPDATE orders SET v = 9\n@choose(m)\n@case(a) ORDER BY id\n@default\n@end\nOR TRUE",
 }
