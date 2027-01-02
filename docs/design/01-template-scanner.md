@@ -243,6 +243,13 @@ through); `@if-present (` with a space is diagnostic `SQLETCH001`
 ("construct arguments must follow immediately") — strictness keeps the
 grammar unambiguous and formattable.
 
+Inside a construct body only the words that end that body are markers,
+and a word that opens or closes a block, or `@in`, is a diagnostic. `@case`,
+`@default`, `@key` and `@predicate` in the body of another construct are
+SQL text, which the profile lexes: an operator and a name on PostgreSQL
+(`@key` is an absolute value), a user variable on MySQL, and on SQLite a
+bind variable, refused as `SQLETCH011` like any other (§7).
+
 Guard-argument idents must be `snake_case` (`[a-z][a-z0-9_]*`);
 violations are `SQLETCH002`.
 

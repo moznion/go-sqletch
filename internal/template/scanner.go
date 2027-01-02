@@ -1103,8 +1103,9 @@ func (fs *fileScan) consumeBody(pos int, terminators map[string]bool,
 					if len(stack) == 0 && terminators[name] {
 						return pos, name
 					}
-					pos = nameEnd
-					continue
+					// Not a marker of this block: SQL text, and the
+					// profile decides what its `@` is. SQLite reads
+					// `@key` as a bind variable.
 				}
 			}
 		}
@@ -1981,8 +1982,7 @@ func (fs *fileScan) peekBodyEnd(pos int, terminators map[string]bool) (int, stri
 					if len(stack) == 0 && terminators[name] {
 						return pos, name
 					}
-					pos = nameEnd
-					continue
+					// lexed as SQL, as in consumeBody
 				case "in":
 					pos = nameEnd
 					continue
