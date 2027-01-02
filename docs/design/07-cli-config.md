@@ -139,6 +139,18 @@ user-supplied PostgreSQL DSN becomes a connection config, used by
    forced, so cleartext and MD5 requests are refused and trust auth is
    refused too.
 
+Two kinds of refusal repeat no part of `database.dsn`, on PostgreSQL or
+MySQL, other than a key that sqletch knows: a DSN that does not parse,
+and one that this policy refuses. Both drivers quote the text they cannot
+read, which in a malformed DSN can be the password, and pgx masks only
+the spellings it recognizes. A DSN that does not parse is reported by the
+setting at fault (`postgres.DSNParseError`) or by the expected form; a
+refused key is named only when it is a known one
+(`postgres.knownDSNKeys`), because an unquoted password with a blank and
+a `=` reads as a key. A failed connection is another matter: its error is
+the driver's or the server's and can name the host, the user and the
+database.
+
 Ambient settings that are not credentials (PGUSER, PGSSLMODE, a client
 certificate from `~/.postgresql`, which proves possession without
 disclosing the key) still apply. sqletch's own container DSN is not

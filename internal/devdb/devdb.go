@@ -168,11 +168,8 @@ func Acquire(ctx context.Context, cfg Config) (*pgx.Conn, func(), error) {
 		var err error
 		connCfg, ambientDropped, err = postgres.DevConnConfig(cfg.DSN)
 		if err != nil {
-			var pe *postgres.DSNPolicyError
-			if errors.As(err, &pe) {
-				return nil, func() {}, err
-			}
-			return nil, func() {}, fmt.Errorf("parse database.dsn: %w", err)
+			// Neither kind of error repeats a part of the DSN.
+			return nil, func() {}, err
 		}
 	} else {
 		image := "postgres:16-alpine"

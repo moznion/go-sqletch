@@ -226,6 +226,29 @@ session mode is the server's global one; the container sqletch starts
 runs the default mode and always passes. The native oracle contacts no
 server and models the default mode.
 
+### 2.4 MySQL connection settings
+
+`database.dsn` has go-sql-driver's format, and go-mysql makes the
+connection. `devdb.dialMySQL` applies the settings of the DSN that
+decide what crosses the network, with go-sql-driver's meaning:
+
+- `tls=true` and `tls=skip-verify`: the login happens inside TLS, with
+  and without a check of the server's certificate. A server that offers
+  no TLS is refused before the login. A name for a registered TLS
+  configuration is refused, because sqletch registers none.
+- `tls=preferred`, or `tls=true`/`tls=skip-verify` together with
+  `allowFallbackToPlaintext=true`: TLS when the server offers it,
+  otherwise a connection without it. The server's handshake on the
+  connection of the login decides; no error text does, and no second
+  connection is made.
+- `allowCleartextPasswords`: a server can answer a login with a request
+  for the password itself (`mysql_clear_password`). On a TCP connection
+  without TLS the login ends there unless the DSN sets this to `true`.
+
+Without `tls` the connection is not encrypted. The other parameters of
+the format act on go-sql-driver's own sessions and have no effect on
+this connection.
+
 ## 3. `internal/cache` — committed cache
 
 Layout (path from config, default `.sqletch/cache/`, committed to VCS).

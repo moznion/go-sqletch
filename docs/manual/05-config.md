@@ -130,6 +130,15 @@ policies:                      # cross-query policies (see the policies chapter)
   only when that host is loopback (`localhost`, `127.0.0.0/8`, `::1`, a
   unix socket); any other host gets only the DSN's own password, and
   only over SCRAM-SHA-256 (cleartext and MD5 requests are refused).
+  A MySQL DSN is encrypted only when it says so: `tls=true` (the
+  server's certificate is verified), `tls=skip-verify` (it is not) or
+  `tls=preferred` (TLS when the server offers it). With the first two, a
+  server without TLS is refused, unless the DSN also has
+  `allowFallbackToPlaintext=true`: the login is then not encrypted there,
+  as with `preferred`. A server that asks for the password in
+  clear text gets it only inside TLS, over a unix socket, or when the
+  DSN has `allowCleartextPasswords=true`. Other parameters, such as
+  `parseTime`, have no effect on this connection.
   A SQLite `file:` DSN may carry `_pragma=` parameters. They run under
   the same rule as the reset: on a database you supplied, only with
   `--allow-destructive` (SQLETCH204 otherwise, and nothing is written),
