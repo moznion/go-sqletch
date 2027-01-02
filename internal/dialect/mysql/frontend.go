@@ -1496,17 +1496,7 @@ func (t *tree) TargetItems() []dialect.TargetItem {
 		}
 		switch e := f.Expr.(type) {
 		case *ast.FuncCallExpr:
-			// A schema-qualified call (`mydb.count(x)`) invokes a STORED
-			// function that merely shares a builtin's name — it is not the
-			// total builtin. Leaving FuncName blank keeps the nullability
-			// analyzer's funcWhitelist/strictAggs from matching it, so its
-			// column is not narrowed to non-nullable on a false pretense.
-			// MySQL matches builtin names ASCII-only (`İFNULL(…)` is a
-			// stored-function lookup on 8.4), so never TiDB's
-			// strings.ToLower-folded FnName.L.
-			if e.Schema.O == "" {
-				item.FuncName = dialect.ASCIILower(e.FnName.O)
-			}
+			item.FuncName = builtinCall(e, t.sql)
 		case *ast.AggregateFuncExpr:
 			item.FuncName = dialect.ASCIILower(e.F)
 			// MySQL has no FILTER clause, and window functions parse
@@ -1519,7 +1509,7 @@ func (t *tree) TargetItems() []dialect.TargetItem {
 			}
 		}
 		item.Column = bareColumn(f.Expr)
-		item.Total = totalExpr(f.Expr)
+		item.Total = totalExpr(f.Expr, t.sql)
 		out = append(out, item)
 	}
 	return out
@@ -1549,9 +1539,34 @@ func columnPath(n *ast.ColumnName) []string {
 	return out
 }
 
+// builtinCall returns the name of the built-in function that a call in the
+// statement sql certainly invokes, ASCII-lowered, or "" when it may invoke a
+// stored function of that name. MySQL looks up a stored function when the name
+// has a schema, when it is quoted, and, for the names it reads as functions
+// only directly before a parenthesis (count, now), when anything stands between
+// the two. coalesce is no such name. The parse tree tells only the schema. A
+// sub-tree carries no text (sql is empty), so none of its calls is certain.
+//
+// MySQL matches builtin names ASCII-only (`İFNULL(…)` is a stored-function
+// lookup on 8.4), so never use TiDB's strings.ToLower-folded FnName.L.
+func builtinCall(e *ast.FuncCallExpr, sql string) string {
+	pos, name := e.OriginTextPosition(), e.FnName.O
+	if e.Schema.O != "" || pos < 0 || pos > len(sql) {
+		return ""
+	}
+	rest, ok := strings.CutPrefix(sql[pos:], name) // a quoted one starts with the quote
+	if !ok {
+		return ""
+	}
+	if name = dialect.ASCIILower(name); name != "coalesce" && !strings.HasPrefix(rest, "(") {
+		return ""
+	}
+	return name
+}
+
 // totalExpr reports a data-independent never-NULL expression (see
-// dialect.TargetItem.Total).
-func totalExpr(e ast.ExprNode) bool {
+// dialect.TargetItem.Total) in the statement sql.
+func totalExpr(e ast.ExprNode, sql string) bool {
 	switch v := e.(type) {
 	case ast.ValueExpr:
 		return v.GetValue() != nil
@@ -1560,14 +1575,14 @@ func totalExpr(e ast.ExprNode) bool {
 	case *ast.IsNullExpr, *ast.IsTruthExpr:
 		return true
 	case *ast.ParenthesesExpr:
-		return totalExpr(v.Expr)
+		return totalExpr(v.Expr, sql)
 	case *ast.FuncCastExpr:
 		// MySQL CAST returns NULL on conversion failure — never total.
 		return false
 	case *ast.FuncCallExpr:
-		if dialect.ASCIILower(v.FnName.O) == "coalesce" {
+		if builtinCall(v, sql) == "coalesce" {
 			for _, arg := range v.Args {
-				if totalExpr(arg) {
+				if totalExpr(arg, sql) {
 					return true
 				}
 			}

@@ -302,6 +302,11 @@ What this means in practice:
   `count("any")`). Every call under that name is then nullable, the
   `pg_catalog.`-qualified one included. Give the function another name
   to get the builtin's verdict back.
+- **MySQL stored functions named like a builtin**: a call with a qualified
+  or quoted name (`mydb.coalesce(a, 1)`, `` `now`() ``) is nullable, and
+  so is `count (x)` with a space before the parenthesis, because MySQL looks
+  up a stored function for it. Write `count(x)`, `now()` and
+  `coalesce(a, 1)`.
 - **PostgreSQL `NOT NULL … NOT VALID`** (PostgreSQL 18): a constraint
   added with `NOT VALID` does not check the rows that were there, so the
   column stays nullable until `ALTER TABLE … VALIDATE CONSTRAINT` is in
