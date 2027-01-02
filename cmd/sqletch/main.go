@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"runtime/debug"
 
@@ -35,6 +36,9 @@ func resolvedVersion() string {
 
 func main() {
 	if err := newRootCommand().Execute(); err != nil {
+		// The commands report their own failures and exit; what arrives
+		// here is a command line that cobra refused.
+		fmt.Fprintln(os.Stderr, "sqletch:", err)
 		os.Exit(cli.ExitEnvironment)
 	}
 }

@@ -2,7 +2,13 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	"os"
+	"os/exec"
+	"strings"
 	"testing"
+
+	"github.com/moznion/go-sqletch/internal/cli"
 )
 
 // Both spellings of the version must render the same line: a release
@@ -79,6 +85,34 @@ func TestLintFlagOverride(t *testing.T) {
 			if got != want {
 				t.Errorf("%s %q: override = %s, want %s", name, args, got, want)
 			}
+		}
+	}
+}
+
+// A command line that cobra refuses must say why: the exit code alone
+// does not name the typo.
+func TestRefusedCommandLineIsReported(t *testing.T) {
+	if os.Getenv("SQLETCH_TEST_MAIN") == "1" {
+		os.Args = append([]string{"sqletch"}, strings.Fields(os.Getenv("SQLETCH_TEST_ARGS"))...)
+		main()
+		return
+	}
+	for args, want := range map[string]string{
+		"chekc":         `unknown command "chekc"`,
+		"check --jsonn": "unknown flag: --jsonn",
+		"fmt --config":  "flag needs an argument: --config",
+	} {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestRefusedCommandLineIsReported$")
+		cmd.Env = append(os.Environ(), "SQLETCH_TEST_MAIN=1", "SQLETCH_TEST_ARGS="+args)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		err := cmd.Run()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != cli.ExitEnvironment {
+			t.Errorf("sqletch %s: %v, want exit code %d", args, err, cli.ExitEnvironment)
+		}
+		if got := stderr.String(); !strings.HasPrefix(got, "sqletch: ") || !strings.Contains(got, want) {
+			t.Errorf("sqletch %s printed %q, want %q", args, got, want)
 		}
 	}
 }

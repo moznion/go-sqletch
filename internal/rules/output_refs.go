@@ -71,7 +71,7 @@ func checkUntypedOutputRefs(profile dialect.LexerProfile, tree dialect.Tree, r a
 			// reserved word (`limit`), which no item reads unquoted. The
 			// facade spells it; the item's first token need not be a name
 			// (`U&"…"`).
-			d = d.WithHint("cast the parameter in the select list and keep the column's name, which a cast alone would change: `:%s::text AS %s`; an occurrence that needs another type then takes a cast of its own (`LIMIT :%s::bigint`)", name, ref.ImplicitName, name)
+			d = d.WithHint("cast the parameter in the select list and keep the column's name, which a cast alone would change: `:%s::text AS %s`; an occurrence that needs another type then takes a cast of its own (`LIMIT :%s::bigint`). If the query returns the column, also replace that alias, here and in the item, with a name that is a Go identifier (SQLETCH307 otherwise)", name, ref.ImplicitName, name)
 		} else {
 			d = d.WithHint("cast the parameter in the select list: `:%s::text`; an occurrence that needs another type then takes a cast of its own (`LIMIT :%s::bigint`)", name, name)
 		}

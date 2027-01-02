@@ -28,6 +28,32 @@ type ParamType struct {
 func CheckTypeAgreement(q *template.QueryTemplate, rs []ast.Rendering,
 	descs []dialect.Desc) []diagnostics.Diagnostic {
 
+	if len(rs) == 0 || len(rs) != len(descs) {
+		return nil
+	}
+	n := substitutions(rs)
+	diags := CheckColumnAgreement(q, rs, descs)
+
+	_, paramDiags := ResolveParamTypes(q, rs, descs)
+	diags = append(diags, paramDiags...)
+
+	shapes := NewShapeTypes(q, rs, descs, nil)
+	for i := n; i < len(rs) && len(diags) == 0; i++ {
+		d, _ := shapes.Check(rs[i].About, rs[i], descs[i])
+		diags = append(diags, d...)
+	}
+
+	return diags
+}
+
+// CheckColumnAgreement verifies R2's constant result shape on every
+// dialect: each substitution rendering has the result columns of the
+// maximal one, in number, order, name and type. On SQLite the caller
+// fills the columns without a declared type from their annotations
+// first; a column that is still untyped is not compared.
+func CheckColumnAgreement(q *template.QueryTemplate, rs []ast.Rendering,
+	descs []dialect.Desc) []diagnostics.Diagnostic {
+
 	var diags []diagnostics.Diagnostic
 	if len(rs) == 0 || len(rs) != len(descs) {
 		return nil
@@ -45,6 +71,9 @@ func CheckTypeAgreement(q *template.QueryTemplate, rs []ast.Rendering,
 			continue
 		}
 		for c := range d.Columns {
+			if d.Columns[c].Type.OID == 0 || base.Columns[c].Type.OID == 0 {
+				continue // untyped: the missing annotation is reported
+			}
 			if d.Columns[c].Name != base.Columns[c].Name || d.Columns[c].Type.OID != base.Columns[c].Type.OID {
 				diags = append(diags, diagnostics.Errorf(diagnostics.CodeColumnAgreement,
 					caseSpan(q, rs[i]),
@@ -53,15 +82,6 @@ func CheckTypeAgreement(q *template.QueryTemplate, rs []ast.Rendering,
 					base.Columns[c].Name, base.Columns[c].Type.Name))
 			}
 		}
-	}
-
-	_, paramDiags := ResolveParamTypes(q, rs, descs)
-	diags = append(diags, paramDiags...)
-
-	shapes := NewShapeTypes(q, rs, descs, nil)
-	for i := n; i < len(rs) && len(diags) == 0; i++ {
-		d, _ := shapes.Check(rs[i].About, rs[i], descs[i])
-		diags = append(diags, d...)
 	}
 
 	return diags

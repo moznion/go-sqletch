@@ -684,7 +684,9 @@ After all `Desc`s are in hand (from cache or live):
 
 - **Result columns**: every rendering must agree on column names,
   order, and type OIDs with the maximal rendering → `SQLETCH210`
-  (spec: `@choose` case type agreement; nullability union is P5).
+  (spec: `@choose` case type agreement; nullability union is P5). Where
+  `-- @column` supplies types (Tier 2), this runs after the annotations
+  are applied, so an engine type and an annotated one are compared.
 - **Params**: for each template param, collect the OID at every
   (rendering, position) it occupies via `ParamsSeq`; all must agree →
   `SQLETCH211` (names both types; e.g. a param typed text in one
