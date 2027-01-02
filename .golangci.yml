@@ -126,8 +126,10 @@ linters:
     rules:
       - path: _test\.go
         linters: [forbidigo]
-      # Generated Go identifiers follow Go's own rules.
-      - path: internal/codegen/
+      # Generated Go identifiers follow Go's own rules. Only the files
+      # that spell them are exempt; the rest of codegen compares engine
+      # names like every other package.
+      - path: internal/codegen/(naming|enums|generate)\.go$
         linters: [forbidigo]
         text: "design 01"
       - path-except: internal/codegen/

@@ -646,13 +646,17 @@ every pull request.
 | `internal/lsp` imports the standard library, `diagnostics`, `template` and `config` only | depguard `lsp-stdlib-only` |
 | `runtime` imports the standard library only | depguard `runtime-stdlib-only` |
 | The module-root package imports neither go-optional nor `encoding/json` | depguard `root-package` |
-| No Unicode case folding or classification (`strings.ToLower`, `strings.EqualFold`, `unicode.IsSpace`, …) and no `strings.Fields` outside generated-identifier naming in `internal/codegen` | forbidigo |
+| No Unicode case folding or classification (`strings.ToLower`, `strings.EqualFold`, `unicode.IsSpace`, …) outside the files that spell generated Go identifiers (`naming.go`, `enums.go`, `generate.go` in `internal/codegen`); no `strings.Fields` anywhere | forbidigo |
 | Codegen resolves types through `queryGen.resolveType` | forbidigo |
 | Each dialect's SQL parser is called in one place, where its depth is bounded (design 02 §3) | forbidigo |
 | A loop over a map does not decide an output | `tools/maporder` |
 
 The depguard and forbidigo rules are in `.golangci.yml`; the map-order
 analyzer and the forms it accepts are in `tools/maporder/README.md`.
+The analyzer judges a loop by the shape of its statements and reads no
+callee, so it is a check of the forms that README lists, not a proof:
+its "Limits" section names what passes unseen, and the determinism
+tests (byte-identical output over repeated runs) stay required.
 
 Rules for these checks:
 
