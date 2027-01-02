@@ -19,8 +19,9 @@ import (
 // settings with go-sql-driver's meaning (design 04 §2.4):
 //
 //   - tls=true / skip-verify: TLS or no login;
-//   - tls=preferred, or allowFallbackToPlaintext=true: a server that
-//     offers no TLS is logged in to without it;
+//   - tls=preferred, or tls=true/tls=skip-verify together with
+//     allowFallbackToPlaintext=true: a server that offers no TLS is
+//     logged in to without it;
 //   - allowCleartextPasswords: without it, a server that asks for the
 //     password itself over an unencrypted connection does not get it.
 //     go-mysql alone answers every such request.

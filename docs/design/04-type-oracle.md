@@ -211,10 +211,11 @@ decide what crosses the network, with go-sql-driver's meaning:
   and without a check of the server's certificate. A server that offers
   no TLS is refused before the login. A name for a registered TLS
   configuration is refused, because sqletch registers none.
-- `tls=preferred`, or `allowFallbackToPlaintext=true`: TLS when the
-  server offers it, otherwise a connection without it. The server's
-  handshake on the connection of the login decides; no error text does,
-  and no second connection is made.
+- `tls=preferred`, or `tls=true`/`tls=skip-verify` together with
+  `allowFallbackToPlaintext=true`: TLS when the server offers it,
+  otherwise a connection without it. The server's handshake on the
+  connection of the login decides; no error text does, and no second
+  connection is made.
 - `allowCleartextPasswords`: a server can answer a login with a request
   for the password itself (`mysql_clear_password`). On a TCP connection
   without TLS the login ends there unless the DSN sets this to `true`.
