@@ -1509,7 +1509,7 @@ does not credit one (`SQLETCH124`), and R1 refuses a guarded join.
 
 Pinned by `locate_refs_test.go` (random table references whose writer
 records where each name stands), `mysql_relation_location_test.go` and,
-by execution, the first entries of `hiddenReadsMySQL`.
+by execution, entries of `hiddenReadsMySQL`.
 
 ### 11.25 Column names that start with a digit (MySQL)
 
