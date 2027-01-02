@@ -495,10 +495,20 @@ func Load(path string) (Config, []diagnostics.Diagnostic) {
 			cfg.QueryTimeout.DefaultDuration = d
 		}
 	}
+	// Two entries that force one column both ways have no winner to pick:
+	// NullOverridesFor would keep the later one without a word.
+	forced := map[[2]string]bool{}
 	for i, o := range cfg.Overrides {
 		if o.Query == "" || o.Column == "" || o.Nullable == nil {
 			invalid("overrides[%d] needs query, column, and nullable", i)
+			continue
 		}
+		key := [2]string{o.Query, o.Column}
+		if prev, ok := forced[key]; ok && prev != *o.Nullable {
+			invalid("overrides[%d] forces column %q of query %q to nullable: %t, but an earlier entry forces it to nullable: %t; keep one of the two", i, o.Column, o.Query, *o.Nullable, prev)
+			continue
+		}
+		forced[key] = *o.Nullable
 	}
 	badPolicy := func(format string, args ...any) {
 		diags = append(diags, diagnostics.Errorf(diagnostics.CodePolicyInvalid, span, format, args...))
