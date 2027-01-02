@@ -74,6 +74,16 @@ WHERE -- anchor missing
 ;
 `,
 		},
+		{
+			name: "conjunct ending in a column named where",
+			src: `-- name: A :many
+SELECT t.id FROM t WHERE t.where
+@if-present(x)
+  AND t.x = :x
+@endif
+;
+`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

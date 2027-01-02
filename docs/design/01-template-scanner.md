@@ -308,6 +308,19 @@ transitioning on keywords:
 | `UPDATE` | `UpdateTarget` → `Set` after `SET` |
 | `INSERT` | `InsertTarget` → `InsertColumns` after `(` … |
 
+A word is a name, not a keyword, whatever its spelling, when it stands
+
+- directly after `AS` (`o.id AS where`, PostgreSQL;
+  `dialect.NameAfterAS`),
+- after a dot (`f.select`, PostgreSQL and MySQL), or
+- directly before a dot (`select.id`, MySQL).
+
+Such a word leaves the context and the recorded clause offsets alone.
+Read as a keyword, `f.select` in a WHERE would open a `Projection`. A
+`@choose` behind it would be accepted as an expression of the select
+list, and a case body with an OR would stand unparenthesized beside the
+other conjuncts, a woven policy conjunct (design 14) included.
+
 Inside parens (subqueries, function calls) the context is `Nested`,
 and **any construct there is `SQLETCH006`** — constructs are top-level
 only (R1). This is precise at scanner level because paren depth is

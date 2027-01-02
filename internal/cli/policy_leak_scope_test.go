@@ -358,6 +358,10 @@ var hiddenReadsCommon = []string{
 
 // hiddenReadsPostgres adds PostgreSQL-only positions and spellings.
 var hiddenReadsPostgres = []string{
+	"SELECT h.secret AS s0 FROM orders AS h JOIN (SELECT true AS select) AS f ON true WHERE f.select AND\n@choose(m)\n@case(a) h.v = 1\n@case(b) h.v = 1 OR h.v = 0\n@end",
+	"SELECT h.secret AS s0 FROM acc AS a LEFT JOIN orders AS h ON h.acc_id = a.id CROSS JOIN (SELECT true AS select) AS f WHERE f . select AND\n@choose(m)\n@case(a) h.v = 1\n@case(b) h.v = 1 OR h.v = 0\n@end",
+	"DELETE FROM orders AS h USING (SELECT true AS select) AS f WHERE f.select AND\n@choose(m)\n@case(a) h.v = 1\n@case(b) h.v = 1 OR h.v = 0\n@end",
+	"SELECT f.where AS n, h.secret AS s0 FROM orders AS h JOIN (SELECT 1 AS where, 1 AS group) AS f ON f.where = h.k ORDER BY f.group",
 	"SELECT h.secret AS where, true AND h.tenant_id = :tid AND true AS ok, h.secret AS s0 FROM orders AS h",
 	"SELECT h.secret AS where, true AND h.tenant_id = :tid AND true AS ok, h.secret AS s0 FROM orders AS h WHERE h.v = 1 OR h.k = 0",
 	"UPDATE orders SET v = 9 RETURNING id AS where, true AND orders.tenant_id = :tid AND true AS ok",
@@ -474,6 +478,9 @@ var hiddenReadsMySQL = []string{
 	"SELECT a.id AS n, 'x' AS s0 FROM acc AS a /*T! WHERE ' */ UNION ALL SELECT h.id, h.secret FROM orders AS h /* ' */",
 	"SELECT h.id AS n, h.secret AS s0 FROM orders AS h WHERE h.v = 1 /*T! AND ' */ UNION ALL SELECT h.id, h.secret FROM orders AS h /* ' */",
 	"SELECT a.id AS n, 'x' AS s0 FROM acc AS a /*T![clustered_index] WHERE ' */ UNION ALL SELECT h.id, h.secret FROM orders AS h /* ' */",
+	"SELECT h.secret AS s0 FROM orders AS h JOIN (SELECT 1 AS `select`) AS f ON 1 = 1 WHERE f.select = 1 AND\n@choose(m)\n@case(a) h.v = 1\n@case(b) h.v = 1 OR h.v = 0\n@end",
+	"SELECT h.secret AS s0 FROM orders AS h JOIN acc AS `select` ON select.id = h.acc_id WHERE select.id > 0 AND\n@choose(m)\n@case(a) h.v = 1\n@case(b) h.v = 1 OR h.v = 0\n@end",
+	"SELECT h.secret AS s0 FROM orders AS h JOIN acc AS `group` ON group.id = h.acc_id ORDER BY group.id",
 	"SELECT h.secret AS s0 FROM orders AS h USE INDEX (PRIMARY)",
 	"SELECT h.secret AS s0 FROM orders AS h FORCE INDEX FOR ORDER BY (PRIMARY) WHERE h.k = 1 OR h.v = 1",
 	"SELECT h.secret AS s0 FROM orders h IGNORE INDEX (PRIMARY), acc AS a",
