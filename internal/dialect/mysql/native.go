@@ -778,20 +778,30 @@ func (v *refVisitor) Enter(n ast.Node) (ast.Node, bool) {
 		}
 		return n, true
 	case *ast.FuncCallExpr:
-		v.err = checkCall(x)
+		if v.err = checkCall(x, v.d.sql); v.err == nil && isAggregate(x) {
+			v.enterAggregate(x.OriginTextPosition())
+		}
 		return n, v.err != nil
 	case *ast.AggregateFuncExpr:
-		if v.err = checkAggregate(x); v.err == nil && v.aggregates > 0 {
-			v.err = &dialect.OracleError{Pos: x.OriginTextPosition(), Msg: "invalid use of group function: an aggregate inside an aggregate"}
+		if v.err = checkAggregate(x); v.err == nil {
+			v.enterAggregate(x.OriginTextPosition())
 		}
-		v.aggregates++ // Leave runs for a skipped node too
 		return n, v.err != nil
 	}
 	return n, false
 }
 
+func (v *refVisitor) enterAggregate(pos int) {
+	if v.aggregates > 0 {
+		v.err = &dialect.OracleError{Pos: pos, Msg: "invalid use of group function: an aggregate inside an aggregate"}
+	}
+	v.aggregates++
+}
+
+// Leave stops the walk at the first error, so aggregates is not read
+// after one and need not be exact there.
 func (v *refVisitor) Leave(n ast.Node) (ast.Node, bool) {
-	if _, ok := n.(*ast.AggregateFuncExpr); ok {
+	if isAggregate(n) {
 		v.aggregates--
 	}
 	return n, v.err == nil

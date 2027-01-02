@@ -161,8 +161,9 @@ What the native backend must also replicate is the *rejection*
 surface of `COM_STMT_PREPARE`, because prepare failures are how the
 pipeline reports broken renderings (`SQLETCH202`): unknown
 table/column, ambiguous unqualified reference, wrong function arity, an
-aggregate inside an aggregate, `*` with no FROM, and so on. The functions
-and their arity are a table taken from a MySQL 8.4 server
+aggregate inside an aggregate, `*` with no FROM, and so on. The functions,
+their arity and the spellings they allow (quoted, or with a space before the
+parenthesis) are a table taken from a MySQL 8.4 server
 (`functions_table.go`; `TestMySQLFunctionTableMatchesServer` compares it
 with the server, `SQLETCH_UPDATE_FUNCTIONS=1` rewrites it). A function
 that is not in it is refused (`SQLETCH214`), because the schema inputs

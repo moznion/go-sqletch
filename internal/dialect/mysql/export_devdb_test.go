@@ -30,7 +30,11 @@ func NativeGaps() []NativeGap {
 // functions and the number of argument counts its masks hold.
 var FunctionArity = functionArity
 
-const ProbedArity = probedArity
+const (
+	ProbedArity = probedArity
+	QuotedName  = quotedName
+	SpacedName  = spacedName
+)
 
 // NativeCalls is nativeCalls, statement to answer.
 func NativeCalls() map[string]bool {
