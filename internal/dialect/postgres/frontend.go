@@ -907,8 +907,8 @@ func (t *tree) MergingJoins() []dialect.MergingJoin {
 		left := walk(je.Larg, from)
 		right := walk(je.Rarg, from+left)
 		if merges {
-			out[at].Left = dialect.IndexRange(from, left)
-			out[at].Right = dialect.IndexRange(from+left, right)
+			out[at].Left = dialect.RelRange{From: from, To: from + left}
+			out[at].Right = dialect.RelRange{From: from + left, To: from + left + right}
 		}
 		return left + right
 	}

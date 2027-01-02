@@ -616,14 +616,10 @@ func (res *resolver) definedNames(derived []dialect.SubRel, ctes []dialect.CTEDe
 	}
 }
 
-func (res *resolver) relsAt(idx []int) []*relInfo {
-	out := make([]*relInfo, 0, len(idx))
-	for _, i := range idx {
-		if i < len(res.rels) {
-			out = append(out, res.rels[i])
-		}
-	}
-	return out
+// relsAt returns the relations in r, without a copy.
+func (res *resolver) relsAt(r dialect.RelRange) []*relInfo {
+	to := min(r.To, len(res.rels))
+	return res.rels[min(r.From, to):to:to]
 }
 
 // mergedFrom returns the optional relation among left that a merging

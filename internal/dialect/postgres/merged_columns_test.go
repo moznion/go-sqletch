@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/moznion/go-sqletch/internal/dialect"
 )
 
 func TestMergedColumns(t *testing.T) {
@@ -50,10 +52,10 @@ func TestMergingJoins_Sides(t *testing.T) {
 			t.Fatalf("%s: %v", tc.sql, err)
 		}
 		rels := tree.Relations()
-		names := func(idx []int) string {
+		names := func(r dialect.RelRange) string {
 			var out []string
-			for _, i := range idx {
-				out = append(out, rels[i].Table+rels[i].Alias)
+			for _, rel := range rels[r.From:r.To] {
+				out = append(out, rel.Table+rel.Alias)
 			}
 			return strings.Join(out, " ")
 		}
@@ -70,22 +72,28 @@ func TestMergingJoins_Sides(t *testing.T) {
 // The work grows with the number of joins, not with its square. The
 // allocated bytes say so without a clock.
 func TestMergingJoins_OnePass(t *testing.T) {
-	bytes := func(joins int) uint64 {
-		tree, err := Frontend{}.Parse("SELECT 1 FROM a" + strings.Repeat(" JOIN b ON 1 = 1", joins))
+	bytes := func(join string, joins int) uint64 {
+		tree, err := Frontend{}.Parse("SELECT 1 FROM a" + strings.Repeat(join, joins))
 		if err != nil {
 			t.Fatal(err)
 		}
 		var before, after runtime.MemStats
+		want := joins
+		if strings.Contains(join, " ON ") {
+			want = 0
+		}
 		runtime.ReadMemStats(&before)
 		for range 20 {
-			if got := tree.MergingJoins(); len(got) != 0 {
-				t.Fatalf("MergingJoins() = %v, want none", got)
+			if got := tree.MergingJoins(); len(got) != want {
+				t.Fatalf("%s: %d merging joins, want %d", join, len(got), want)
 			}
 		}
 		runtime.ReadMemStats(&after)
 		return after.TotalAlloc - before.TotalAlloc
 	}
-	if small, large := bytes(100), bytes(800); large > 20*small {
-		t.Errorf("8 times the joins take %d times the memory (%d, %d bytes)", large/small, small, large)
+	for _, join := range []string{" JOIN b ON 1 = 1", " JOIN b USING (k)", " NATURAL JOIN b"} {
+		if small, large := bytes(join, 100), bytes(join, 800); large > 20*small {
+			t.Errorf("%s: 8 times the joins take %d times the memory (%d, %d bytes)", join, large/small, small, large)
+		}
 	}
 }

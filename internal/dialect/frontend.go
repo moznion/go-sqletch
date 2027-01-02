@@ -537,13 +537,18 @@ type Tree interface {
 
 // MergingJoin is a join whose condition is a list of column names: USING,
 // or the common columns of a NATURAL join, which the tree does not say.
-// Left and Right are the indexes in Relations() of the relations on its
-// two sides, in text order.
+// Left and Right are the relations on its two sides, in text order.
 type MergingJoin struct {
 	Natural     bool
 	Using       []string
-	Left, Right []int
+	Left, Right RelRange
 }
+
+// RelRange is the part of Relations() from the index From up to To, which
+// is not in it. The relations of a join, and those in front of a FROM item,
+// stand side by side there, and a list of them for each join of a chain
+// would grow with the square of its length.
+type RelRange struct{ From, To int }
 
 // MergedNames is Tree.MergedColumns over the joins MergingJoins returns.
 func MergedNames(joins []MergingJoin) (using []string, natural bool) {
@@ -552,15 +557,6 @@ func MergedNames(joins []MergingJoin) (using []string, natural bool) {
 		natural = natural || j.Natural
 	}
 	return using, natural
-}
-
-// IndexRange returns from, from+1, … (n values), for MergingJoin.
-func IndexRange(from, n int) []int {
-	out := make([]int, n)
-	for i := range out {
-		out[i] = from + i
-	}
-	return out
 }
 
 // NestedDML is one data-modifying statement nested inside the parsed
