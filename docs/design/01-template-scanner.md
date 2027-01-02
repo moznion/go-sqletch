@@ -315,7 +315,10 @@ start are checked (`checkJoinFront`, `SQLETCH008`):
   an operand, or behind one and `NOT`, they are operators, and behind a
   relation or an operator names (`operatorAt`). The skeleton
   text must not end in such a token either (`ON a.x =`): the join's
-  first word would be read as the name.
+  first word would be read as the name. `INDEXED BY` counts there also
+  behind a word `only`, which is an alias on SQLite, so PostgreSQL's
+  `FROM ONLY indexed by` (a table `indexed` with the alias `by`) is
+  refused in front of an optional join; `AS by` passes.
 - The body must start with `JOIN`, `INNER`, `LEFT`, `RIGHT`, `CROSS`,
   `NATURAL`, `FULL` or `STRAIGHT_JOIN` (a comma passes here; R2 refuses
   it). Any other first token (an alias, call arguments,

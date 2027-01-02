@@ -217,6 +217,10 @@ func TestReachableShapes_SQLite(t *testing.T) {
 }
 
 var shapeCases = []shapeCase{
+	{
+		name: "INDEXED BY behind an alias named only", dialects: []string{"sqlite"}, code: diagnostics.CodeConjunctNeedsAnd,
+		src: "SELECT only.id FROM sh_docs AS only INDEXED BY\n@if-present(tag)\nLEFT JOIN sh_tags AS t ON t.doc_id = only.id AND t.label = :tag\n@endif",
+	},
 	// The text in front of a guarded join must end a FROM item: a join
 	// keyword there binds to the next join when the guard is off.
 	{

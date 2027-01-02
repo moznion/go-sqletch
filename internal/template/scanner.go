@@ -2312,7 +2312,7 @@ func (fs *fileScan) openJoinWord(q *QueryTemplate, i int) string {
 	if joinFrontWords[word] && !nameAt(toks, last) {
 		return word
 	}
-	if needsName(toks, last) {
+	if needsName(toks, last) || indexedBy(toks, last) {
 		return toks[last].Text
 	}
 	return ""
@@ -2364,9 +2364,9 @@ func needsName(toks []dialect.Token, i int) bool {
 	case "AS", "FROM", "JOIN", "ON", "AND", "OR", "NOT", "IS", "IN", "COLLATE":
 		return i == 0 || toks[i-1].Text != "." && toks[i-1].Text != "@"
 	case "BY":
-		// INDEXED BY follows a relation (SQLite). PostgreSQL has `indexed`
-		// as a relation with the alias `by`.
-		return i > 1 && wordOf(toks[i-1]) == "INDEXED" && !nameAt(toks, i-1) && wordOf(toks[i-2]) != "ONLY"
+		// Behind ONLY it can be PostgreSQL's relation `indexed` with the
+		// alias `by`, where no name has to follow.
+		return indexedBy(toks, i) && wordOf(toks[i-2]) != "ONLY"
 	case "LIKE", "GLOB", "REGEXP", "MATCH", "ESCAPE":
 		return operatorAt(toks, i)
 	default:
@@ -2379,6 +2379,13 @@ func needsName(toks []dialect.Token, i int) bool {
 		return toks[i].Text != "*" || !behindRelation(toks[:i])
 	}
 	return toks[i].Text == "." || toks[i].Text == "@"
+}
+
+// indexedBy reports whether toks[i] is the BY of an INDEXED BY, which
+// follows a relation (SQLite). Where a name is due, `indexed` is
+// PostgreSQL's relation of that name, with the alias `by`.
+func indexedBy(toks []dialect.Token, i int) bool {
+	return i > 1 && wordOf(toks[i]) == "BY" && wordOf(toks[i-1]) == "INDEXED" && !nameAt(toks, i-1)
 }
 
 // operatorAt reports whether toks[i], a word that SQLite takes as an

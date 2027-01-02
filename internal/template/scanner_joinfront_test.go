@@ -59,6 +59,9 @@ func TestScan_JoinFront(t *testing.T) {
 		{"a comma", tailAll, block("t,", "LEFT JOIN"), true},
 		{"a relation named indexed", tailPG, block("indexed by LEFT", "JOIN"), true},
 		{"a relation named indexed behind ONLY", tailPG, block("ONLY indexed by LEFT", "JOIN"), true},
+		{"INDEXED BY behind an alias named only", tailSQLite, block("t AS only INDEXED BY", "LEFT JOIN"), true},
+		{"INDEXED BY behind a bare alias named only", tailSQLite, block("t only INDEXED BY", "LEFT JOIN"), true},
+		{"an alias named by behind ONLY indexed", tailPG, block("ONLY indexed by", "JOIN"), true}, // as on SQLite
 		{"a relation named indexed behind a schema", tailPG, block("t JOIN public.indexed by LEFT", "JOIN"), true},
 		{"body: AS alias", tailAll, block("t", "AS a JOIN"), true},
 		{"body: alias", tailAll, block("t", "a JOIN"), true},
@@ -69,6 +72,7 @@ func TestScan_JoinFront(t *testing.T) {
 		{"body: PARTITION", tailMySQL, block("t", "PARTITION (p0) JOIN"), true},
 
 		{"plain", tailAll, block("t", "JOIN"), false},
+		{"an alias AS by behind ONLY indexed", tailPG, block("ONLY indexed AS by", "JOIN"), false},
 		{"alias in front", tailAll, block("t AS a", "LEFT OUTER JOIN"), false},
 		{"table spelled LEFT behind a schema", tailSQLite, block("main.left", "JOIN"), false},
 		{"alias spelled LEFT behind AS", tailSQLite, block("t AS left", "JOIN"), false},
