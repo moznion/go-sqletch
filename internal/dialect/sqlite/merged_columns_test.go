@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -66,6 +67,7 @@ func TestMergingJoins_Sides(t *testing.T) {
 	for _, tc := range []struct{ sql, sides string }{
 		{"SELECT 1 FROM a JOIN (b JOIN c ON 1 = 1) JOIN d USING (k) NATURAL JOIN (e CROSS JOIN f)", "a b c d|e f; a b c|d"},
 		{"SELECT 1 FROM a JOIN (b NATURAL JOIN c) ON 1 = 1", "b|c"},
+		{"SELECT 1 FROM a JOIN (SELECT 1 FROM b JOIN c) AS s ON 1 = 1 JOIN d USING (k)", "a s|d"},
 		{"UPDATE t SET x = 1 FROM a JOIN b USING (k)", "a|b"},
 	} {
 		tree, err := Frontend{}.Parse(tc.sql)
@@ -87,5 +89,28 @@ func TestMergingJoins_Sides(t *testing.T) {
 		if s := strings.Join(got, "; "); s != tc.sides {
 			t.Errorf("%s: sides %q, want %q", tc.sql, s, tc.sides)
 		}
+	}
+}
+
+// The work grows with the number of joins, not with its square. The
+// allocated bytes say so without a clock.
+func TestMergingJoins_OnePass(t *testing.T) {
+	bytes := func(joins int) uint64 {
+		tree, err := Frontend{}.Parse("SELECT 1 FROM a" + strings.Repeat(" JOIN b ON 1 = 1", joins))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		for range 20 {
+			if got := tree.MergingJoins(); len(got) != 0 {
+				t.Fatalf("MergingJoins() = %v, want none", got)
+			}
+		}
+		runtime.ReadMemStats(&after)
+		return after.TotalAlloc - before.TotalAlloc
+	}
+	if small, large := bytes(100), bytes(800); large > 20*small {
+		t.Errorf("8 times the joins take %d times the memory (%d, %d bytes)", large/small, small, large)
 	}
 }

@@ -667,34 +667,35 @@ func (t *tree) MergedColumns() (using []string, natural bool) {
 
 func (t *tree) MergingJoins() []dialect.MergingJoin {
 	var out []dialect.MergingJoin
-	count := func(node ast.ResultSetNode) int {
-		var rels []dialect.RelRef
-		collectJoin(node, dialect.JoinBase, false, &rels)
-		return len(rels)
-	}
-	var walk func(node ast.ResultSetNode, from int)
-	walk = func(node ast.ResultSetNode, from int) {
+	// walk returns how many relations node has; the first one's index is from.
+	var walk func(node ast.ResultSetNode, from int) int
+	walk = func(node ast.ResultSetNode, from int) int {
 		if ts, ok := node.(*ast.TableSource); ok {
-			node, _ = ts.Source.(*ast.Join)
-		}
-		j, ok := node.(*ast.Join) // parenthesized or not
-		if !ok || j == nil {
-			return
-		}
-		left := count(j.Left)
-		if j.NaturalJoin || len(j.Using) > 0 {
-			mj := dialect.MergingJoin{
-				Natural: j.NaturalJoin,
-				Left:    dialect.IndexRange(from, left),
-				Right:   dialect.IndexRange(from+left, count(j.Right)),
+			if j, ok := ts.Source.(*ast.Join); ok { // parenthesized
+				node = j
 			}
+		}
+		j, ok := node.(*ast.Join)
+		if !ok {
+			var rels []dialect.RelRef
+			collectJoin(node, dialect.JoinBase, false, &rels)
+			return len(rels)
+		}
+		at, merges := len(out), j.NaturalJoin || len(j.Using) > 0
+		if merges {
+			mj := dialect.MergingJoin{Natural: j.NaturalJoin}
 			for _, c := range j.Using {
 				mj.Using = append(mj.Using, c.Name.O)
 			}
 			out = append(out, mj)
 		}
-		walk(j.Left, from)
-		walk(j.Right, from+left)
+		left := walk(j.Left, from)
+		right := walk(j.Right, from+left)
+		if merges {
+			out[at].Left = dialect.IndexRange(from, left)
+			out[at].Right = dialect.IndexRange(from+left, right)
+		}
+		return left + right
 	}
 	switch s := t.first().(type) {
 	case *ast.SelectStmt:

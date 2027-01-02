@@ -623,32 +623,36 @@ func (t *tree) MergedColumns() (using []string, natural bool) {
 
 func (t *tree) MergingJoins() []dialect.MergingJoin {
 	var out []dialect.MergingJoin
-	count := func(src rsql.Source) int {
-		var rels []dialect.RelRef
-		collectSource(src, dialect.JoinBase, false, &rels)
-		return len(rels)
-	}
-	var walk func(src rsql.Source, from int)
-	walk = func(src rsql.Source, from int) {
+	// walk returns how many relations src has; the first one's index is from.
+	var walk func(src rsql.Source, from int) int
+	walk = func(src rsql.Source, from int) int {
 		switch v := src.(type) {
 		case *rsql.JoinClause:
-			left := count(v.X)
 			mj := dialect.MergingJoin{Natural: v.Operator != nil && v.Operator.Natural.IsValid()}
 			if u, ok := v.Constraint.(*rsql.UsingConstraint); ok {
 				for _, c := range u.Columns {
 					mj.Using = append(mj.Using, c.Name)
 				}
 			}
-			if mj.Natural || len(mj.Using) > 0 {
-				mj.Left = dialect.IndexRange(from, left)
-				mj.Right = dialect.IndexRange(from+left, count(v.Y))
+			at, merges := len(out), mj.Natural || len(mj.Using) > 0
+			if merges {
 				out = append(out, mj)
 			}
-			walk(v.X, from)
-			walk(v.Y, from+left)
-		case *rsql.ParenSource: // a parenthesized join; a subquery is no join
-			walk(v.X, from)
+			left := walk(v.X, from)
+			right := walk(v.Y, from+left)
+			if merges {
+				out[at].Left = dialect.IndexRange(from, left)
+				out[at].Right = dialect.IndexRange(from+left, right)
+			}
+			return left + right
+		case *rsql.ParenSource:
+			if _, subquery := v.X.(*rsql.SelectStatement); !subquery {
+				return walk(v.X, from) // a parenthesized join
+			}
 		}
+		var rels []dialect.RelRef
+		collectSource(src, dialect.JoinBase, false, &rels)
+		return len(rels)
 	}
 	switch s := t.first().(type) {
 	case *rsql.SelectStatement:

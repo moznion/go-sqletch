@@ -887,39 +887,37 @@ func (t *tree) MergedColumns() (using []string, natural bool) {
 
 func (t *tree) MergingJoins() []dialect.MergingJoin {
 	var out []dialect.MergingJoin
-	count := func(item *pgquery.Node) int {
-		var rels []dialect.RelRef
-		collectFromItem(item, dialect.JoinBase, false, &rels)
-		return len(rels)
-	}
-	var walk func(node *pgquery.Node, from int)
-	walk = func(node *pgquery.Node, from int) {
+	// walk returns how many relations node has; the first one's index is from.
+	var walk func(node *pgquery.Node, from int) int
+	walk = func(node *pgquery.Node, from int) int {
 		je := node.GetJoinExpr()
 		if je == nil {
-			return
+			var rels []dialect.RelRef
+			collectFromItem(node, dialect.JoinBase, false, &rels)
+			return len(rels)
 		}
-		left := count(je.Larg)
-		if je.IsNatural || len(je.UsingClause) > 0 {
-			mj := dialect.MergingJoin{
-				Natural: je.IsNatural,
-				Left:    dialect.IndexRange(from, left),
-				Right:   dialect.IndexRange(from+left, count(je.Rarg)),
-			}
+		at, merges := len(out), je.IsNatural || len(je.UsingClause) > 0
+		if merges {
+			mj := dialect.MergingJoin{Natural: je.IsNatural}
 			for _, c := range je.UsingClause {
 				mj.Using = append(mj.Using, c.GetString_().GetSval())
 			}
 			out = append(out, mj)
 		}
-		walk(je.Larg, from)
-		walk(je.Rarg, from+left)
+		left := walk(je.Larg, from)
+		right := walk(je.Rarg, from+left)
+		if merges {
+			out[at].Left = dialect.IndexRange(from, left)
+			out[at].Right = dialect.IndexRange(from+left, right)
+		}
+		return left + right
 	}
 	from := 0
 	if k := t.Kind(); k == dialect.StmtUpdate || k == dialect.StmtDelete {
 		from = 1 // the written table comes first
 	}
 	for _, item := range t.fromItems() {
-		walk(item, from)
-		from += count(item)
+		from += walk(item, from)
 	}
 	return out
 }
