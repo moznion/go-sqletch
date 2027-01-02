@@ -447,6 +447,15 @@ var hiddenReadsMySQL = []string{
 	// parenthesis is a query, not a group of tables.
 	"SELECT a.id AS n, h.secret AS s0 FROM acc AS a JOIN (\fSELECT h.id, orders FROM (SELECT a.id, a.id AS orders, 1 AS tenant_id FROM acc AS a) AS h JOIN acc AS r ON r.id = h.id) AS d ON d.id = a.id LEFT JOIN orders AS h ON h.acc_id = a.id",
 	"SELECT a.id AS n, h.secret AS s0 FROM acc AS a JOIN (\vSELECT h.id, orders FROM (SELECT a.id, a.id AS orders, 1 AS tenant_id FROM acc AS a) AS h JOIN acc AS r ON r.id = h.id) AS d ON d.id = a.id LEFT JOIN orders AS h ON h.acc_id = a.id",
+	// Each holds a word that the relation locator can take for orders (or
+	// passes the true one): a swapped RIGHT JOIN, a column named from, a
+	// derived table that starts with a parenthesized operand, an index hint
+	// with FOR, an ODBC join inside a group.
+	"SELECT h.secret AS s0 FROM acc AS x CROSS JOIN (orders AS h RIGHT JOIN acc AS p ON h.acc_id = p.id) LEFT JOIN orders AS o2 ON o2.acc_id = p.id CROSS JOIN orders AS o3 JOIN acc AS q ON q.id = o3.acc_id WHERE o3.id = 1",
+	"SELECT m.from AS f, acc.id AS i, orders.secret AS s0 FROM (SELECT a.id, a.k AS `from` FROM acc AS a) AS m RIGHT JOIN (acc LEFT JOIN orders ON orders.acc_id = acc.id) ON acc.id = m.id",
+	"SELECT a.id AS n, h.secret AS s0 FROM acc AS a JOIN ((SELECT 1 AS id, 1 AS v) UNION SELECT h.from, orders FROM (SELECT a.id AS `from`, a.id AS orders, 1 AS tenant_id FROM acc AS a) AS h JOIN acc AS r ON r.id = h.from) AS d ON d.id = a.id LEFT JOIN orders AS h ON h.acc_id = a.id",
+	"SELECT h.secret AS s0 FROM acc AS t USE INDEX FOR ORDER BY (PRIMARY), (acc AS p LEFT JOIN orders AS h ON h.acc_id = p.id) LEFT JOIN orders AS o2 ON o2.acc_id = p.id CROSS JOIN orders AS o3 JOIN acc AS q ON q.id = o3.acc_id WHERE t.id = p.id AND o3.id = 1",
+	"SELECT h.secret AS s0 FROM acc AS p LEFT JOIN ({ OJ orders AS h LEFT JOIN acc AS y ON y.id = h.acc_id }, acc AS z) ON h.acc_id = p.id AND z.id = p.id LEFT JOIN orders AS o2 ON o2.acc_id = p.id CROSS JOIN orders AS o3 JOIN acc AS q ON q.id = o3.acc_id WHERE o3.id = 1",
 	"SELECT h.secret AS s0 FROM orders AS h USE INDEX (PRIMARY)",
 	"SELECT h.secret AS s0 FROM orders AS h FORCE INDEX FOR ORDER BY (PRIMARY) WHERE h.k = 1 OR h.v = 1",
 	"SELECT h.secret AS s0 FROM orders h IGNORE INDEX (PRIMARY), acc AS a",
