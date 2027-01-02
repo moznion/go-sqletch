@@ -748,7 +748,10 @@ func boundYAMLExpansion(raw []byte) error {
 // alias it reaches is resolved, memoizing each anchor's size in anchors.
 // The result saturates near maxExpandedNodes: aggregate nodes stop
 // summing children once they pass the cap, so a bomb is detected without
-// ever materializing the expansion.
+// ever materializing the expansion. A node that wraps another one (a tag,
+// an explicit key) counts as what it wraps, and a node type this function
+// does not know counts as over the cap: what the decoder makes of it is
+// unknown too.
 func expandedNodeSize(n ast.Node, anchors map[string]int64) int64 {
 	if n == nil {
 		return 1
@@ -793,8 +796,18 @@ func expandedNodeSize(n ast.Node, anchors map[string]int64) int64 {
 		return expandedNodeSize(t.Key, anchors) + expandedNodeSize(t.Value, anchors)
 	case *ast.DocumentNode:
 		return expandedNodeSize(t.Body, anchors)
-	default:
+	case *ast.TagNode:
+		return expandedNodeSize(t.Value, anchors)
+	case *ast.MappingKeyNode:
+		return expandedNodeSize(t.Value, anchors)
+	case *ast.SequenceEntryNode:
+		return expandedNodeSize(t.Value, anchors)
+	case *ast.NullNode, *ast.BoolNode, *ast.IntegerNode, *ast.FloatNode, *ast.InfinityNode, *ast.NanNode,
+		*ast.StringNode, *ast.LiteralNode, *ast.MergeKeyNode,
+		*ast.DirectiveNode, *ast.CommentNode, *ast.CommentGroupNode:
 		return 1
+	default:
+		return maxExpandedNodes + 1
 	}
 }
 
