@@ -1435,3 +1435,85 @@ func parameterGivenLater(m map[string]int, h, other *holder) {
 	h = other
 	sort.Strings(other.names)
 }
+
+func ownEntryCutInPlace(m map[string]int, out map[string][]string) {
+	for k := range m {
+		p := out[k]
+		_ = p
+		out[k] = out[k][:0]
+	}
+}
+
+func ownEntryAssertedInPlace(m map[string]int, recs map[string]any) {
+	for k := range m {
+		p := recs[k]
+		_ = p
+		recs[k] = recs[k].(*holder)
+	}
+}
+
+func ownEntryReplacedByItsPart(nodes map[string]*node) {
+	for k := range nodes {
+		nodes[k] = nodes[k].parent
+		p := nodes[k]
+		_ = p
+	}
+}
+
+func oneObjectPutInTheRangedMap(recs map[string]*holder, h *holder) {
+	for k := range recs { // want `appends to p.names, which this function does not sort afterwards`
+		recs[k] = h
+		p := recs[k]
+		p.names = append(p.names, k)
+	}
+}
+
+func oneObjectWrittenThroughTheRangedMap(recs map[string]*holder, h *holder) {
+	for k := range recs { // want `appends to recs\[k\].names, which this function does not sort afterwards`
+		recs[k] = h
+		recs[k].names = append(recs[k].names, k)
+	}
+}
+
+func oneObjectPutInThroughAnotherMap(m map[string]int, recs, other map[string]*holder, h *holder) {
+	for k := range m { // want `appends to p.names, which this function does not sort afterwards`
+		other[k] = h
+		recs[k] = other[k]
+		p := recs[k]
+		p.names = append(p.names, k)
+	}
+}
+
+func entriesMovedBetweenMaps(m map[string]int, recs, other map[string]*holder) {
+	for k := range m {
+		recs[k], other[k] = other[k], recs[k]
+		p := recs[k]
+		p.names = append(p.names, k)
+	}
+}
+
+func sharedObjectWrittenThroughAnEntry(m map[string]int, nodes map[string]*node) {
+	for k := range m { // want `appends to r.parent.children, which this function does not sort afterwards`
+		r := nodes[k]
+		r.parent.children = append(r.parent.children, k)
+	}
+}
+
+func sharedElementWrittenThroughAnEntry(m map[string]int, recs map[string][]*holder) {
+	for k := range m { // want `appends to r\[0\].names, which this function does not sort afterwards`
+		r := recs[k]
+		r[0].names = append(r[0].names, k)
+	}
+}
+
+type wrapped struct{ inner holder }
+
+func ownStructPartWrittenThroughAnEntry(m map[string]int, recs map[string]any, ws map[string]*wrapped) {
+	for k := range m {
+		w := ws[k]
+		w.inner.names = append(w.inner.names, k)
+		(*w).inner.names = append((*w).inner.names, k)
+		r := recs[k]
+		r.(*holder).names = append(r.(*holder).names, k)
+	}
+}

@@ -60,7 +60,8 @@ key and the element included), anything reached through one, and the
 element of the ranged map at the loop's key. A variable given the entry
 of any map at the loop's key (`p := recs[k]`) is one too, unless the
 body puts a value from outside into that map (`recs[k] = h`); what a
-field or an element of the entry refers to (`recs[k].parent`) is not. A
+field or an element of the entry refers to (`recs[k].parent`, and
+`p.parent.children` through the variable) is not. A
 variable of the loop that is given a pointer, map, slice or interface
 living outside it (`p := h`, `var p = &x`, `p, ok := hs["shared"]`, the
 element of a nested range over such a value) is not one: a write through

@@ -203,6 +203,9 @@ type loop struct {
 	// entries holds the variables of the loop that are given the entry of
 	// another map at the loop's key (holdsEntry).
 	entries map[types.Object]bool
+	// asked holds the maps that the running question of sharesEntries has
+	// reached.
+	asked map[string]bool
 	// entryCopies are the variables of the loop that hold what an entry
 	// of a map held, with the names of that map: `prev := out[x]`, and every
 	// variable assigned from an expression that reads one. A value built
@@ -436,13 +439,23 @@ func (l *loop) effect(x ast.Expr) {
 // perIteration reports whether x names a value that belongs to one
 // iteration: a variable declared inside the loop (the key and the
 // element included), something reached through one, or the element of
-// the ranged map at the loop's key.
+// the ranged map at the loop's key, unless the body puts a value from
+// outside there. Through a variable that holds the entry of another map,
+// what a field or an element of the entry refers to does not belong to it
+// (r.parent.children): several entries can share it.
 func (l *loop) perIteration(x ast.Expr) bool {
+	whole := unwrapped(x)
+	behind := false // x goes on behind a reference below the variable
 	for {
-		switch e := ast.Unparen(x).(type) {
+		part := ast.Unparen(x)
+		switch part.(type) {
+		case *ast.SelectorExpr, *ast.IndexExpr:
+			behind = behind || part != whole && isReference(l.info.TypeOf(part))
+		}
+		switch e := part.(type) {
 		case *ast.Ident:
 			obj := l.info.ObjectOf(e)
-			return l.local(obj) && !l.aliases[obj]
+			return l.local(obj) && !l.aliases[obj] && !(behind && l.entries[obj])
 		case *ast.SelectorExpr:
 			x = e.X
 		case *ast.StarExpr:
@@ -455,7 +468,7 @@ func (l *loop) perIteration(x ast.Expr) bool {
 			x = e.X
 		case *ast.IndexExpr:
 			if same(e.X, l.rs.X) && l.isLoopKey(e.Index) {
-				return true
+				return !l.sharesEntries(e.X)
 			}
 			x = e.X
 		default:
@@ -1015,8 +1028,8 @@ func (l *loop) entry(x ast.Expr) (*ast.IndexExpr, bool) {
 // from outside there. What a field of the entry refers to does not:
 // several entries can share it.
 func (l *loop) outside(x ast.Expr) bool {
-	if ix, ok := l.entry(x); ok && !l.sharesEntries(ix.X) {
-		return false
+	if ix, ok := l.entry(x); ok {
+		return l.sharesEntries(ix.X)
 	}
 	for e := ast.Unparen(x); ; {
 		switch p := e.(type) {
@@ -1054,7 +1067,18 @@ func (l *loop) outside(x ast.Expr) bool {
 
 // sharesEntries reports whether the body assigns a reference from outside
 // the loop to an entry of the map m: `recs[k] = h` gives every entry one h.
+// The value can come from the entry of a further map, or of m itself, which
+// outside asks about here again: each map is looked at once per question.
 func (l *loop) sharesEntries(m ast.Expr) bool {
+	if l.asked == nil {
+		l.asked = map[string]bool{}
+		defer func() { l.asked = nil }()
+	}
+	name := types.ExprString(m)
+	if l.asked[name] {
+		return false
+	}
+	l.asked[name] = true
 	names := l.names(m)
 	found := false
 	ast.Inspect(l.rs.Body, func(n ast.Node) bool {
@@ -1065,11 +1089,6 @@ func (l *loop) sharesEntries(m ast.Expr) bool {
 		for i, lhs := range as.Lhs {
 			ix, ok := ast.Unparen(lhs).(*ast.IndexExpr)
 			if !ok || !isMap(l.info.TypeOf(ix.X)) || !isReference(l.info.TypeOf(as.Rhs[i])) || !shareName(l.names(ix.X), names) {
-				continue
-			}
-			// An entry at the loop's key, of this map or another, is judged
-			// where it is assigned from outside itself.
-			if rx, ok := ast.Unparen(as.Rhs[i]).(*ast.IndexExpr); ok && isMap(l.info.TypeOf(rx.X)) && l.isLoopKey(rx.Index) {
 				continue
 			}
 			found = found || l.outside(as.Rhs[i])
