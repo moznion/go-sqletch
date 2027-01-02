@@ -688,6 +688,8 @@ After all `Desc`s are in hand (from cache or live):
   `-- @column` supplies types (Tier 2), this runs after the annotations
   are applied, so an engine type
   in one rendering is compared with an annotated one in another.
+  There only different Go types are a disagreement: the server's types
+  carry details (CHAR or VARCHAR) that generated code does not depend on.
 - **Params**: for each template param, collect the OID at every
   (rendering, position) it occupies via `ParamsSeq`; all must agree →
   `SQLETCH211` (names both types; e.g. a param typed text in one

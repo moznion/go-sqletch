@@ -31,7 +31,7 @@ func NewShapeTypes(q *template.QueryTemplate, rs []ast.Rendering, descs []dialec
 	same func(a, b dialect.TypeRef) bool) *ShapeTypes {
 
 	if same == nil {
-		same = func(a, b dialect.TypeRef) bool { return a.OID == b.OID }
+		same = sameOID
 	}
 	s := &ShapeTypes{q: q, params: map[string]dialect.TypeRef{}, same: same, reported: map[string]bool{}}
 	if len(descs) > 0 {
@@ -43,6 +43,8 @@ func NewShapeTypes(q *template.QueryTemplate, rs []ast.Rendering, descs []dialec
 	}
 	return s
 }
+
+func sameOID(a, b dialect.TypeRef) bool { return a.OID == b.OID }
 
 // Check reports how the description of one shape departs from the pinned
 // types: SQLETCH210 for result columns, SQLETCH211 for parameters. about

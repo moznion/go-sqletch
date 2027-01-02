@@ -755,7 +755,7 @@ func resolvedChecks(drv driver, dialectName string, pols []policy.Policy, q *tem
 	if drv.annotationsRequired {
 		// Tier 1 compared the columns in CheckTypeAgreement above. Here
 		// the annotations had to fill the untyped ones first.
-		diags = append(diags, rules.CheckColumnAgreement(q, rs, descs)...)
+		diags = append(diags, rules.CheckColumnAgreement(q, rs, descs, sameShapeType(drv))...)
 	}
 	// `-- @column` hints ASSERT against any column type the oracle
 	// supplied (SQLETCH216, the SQLETCH213 rule applied to columns):

@@ -32,7 +32,7 @@ func CheckTypeAgreement(q *template.QueryTemplate, rs []ast.Rendering,
 		return nil
 	}
 	n := substitutions(rs)
-	diags := substitutionColumns(q, rs, descs)
+	diags := substitutionColumns(q, rs, descs, sameOID)
 
 	_, paramDiags := ResolveParamTypes(q, rs, descs)
 	diags = append(diags, paramDiags...)
@@ -49,17 +49,16 @@ func CheckTypeAgreement(q *template.QueryTemplate, rs []ast.Rendering,
 // CheckColumnAgreement is the result-column half of CheckTypeAgreement,
 // for the dialects whose parameter types come from annotations (R2). The
 // caller fills the columns without a declared type from their
-// annotations first; a column that is still untyped is not compared.
-func CheckColumnAgreement(q *template.QueryTemplate, rs []ast.Rendering,
-	descs []dialect.Desc) []diagnostics.Diagnostic {
+// annotations first. same decides whether two types are interchangeable
+// for generated code.
+func CheckColumnAgreement(q *template.QueryTemplate, rs []ast.Rendering, descs []dialect.Desc,
+	same func(a, b dialect.TypeRef) bool) []diagnostics.Diagnostic {
 
 	if len(rs) == 0 || len(rs) != len(descs) {
 		return nil
 	}
-	diags := substitutionColumns(q, rs, descs)
-	shapes := NewShapeTypes(q, nil, descs, func(a, b dialect.TypeRef) bool {
-		return a.OID == b.OID || a.OID == 0 || b.OID == 0
-	})
+	diags := substitutionColumns(q, rs, descs, same)
+	shapes := NewShapeTypes(q, nil, descs, same)
 	for i := substitutions(rs); i < len(rs) && len(diags) == 0; i++ {
 		diags, _ = shapes.Check(rs[i].About, rs[i], descs[i])
 	}
@@ -68,8 +67,8 @@ func CheckColumnAgreement(q *template.QueryTemplate, rs []ast.Rendering,
 
 // substitutionColumns verifies that each substitution rendering has the
 // result columns of the maximal one, in number, order, name and type.
-func substitutionColumns(q *template.QueryTemplate, rs []ast.Rendering,
-	descs []dialect.Desc) []diagnostics.Diagnostic {
+func substitutionColumns(q *template.QueryTemplate, rs []ast.Rendering, descs []dialect.Desc,
+	same func(a, b dialect.TypeRef) bool) []diagnostics.Diagnostic {
 
 	var diags []diagnostics.Diagnostic
 	if len(rs) == 0 || len(rs) != len(descs) {
@@ -88,10 +87,7 @@ func substitutionColumns(q *template.QueryTemplate, rs []ast.Rendering,
 			continue
 		}
 		for c := range d.Columns {
-			if d.Columns[c].Type.OID == 0 || base.Columns[c].Type.OID == 0 {
-				continue // untyped: the missing annotation is reported
-			}
-			if d.Columns[c].Name != base.Columns[c].Name || d.Columns[c].Type.OID != base.Columns[c].Type.OID {
+			if d.Columns[c].Name != base.Columns[c].Name || !same(d.Columns[c].Type, base.Columns[c].Type) {
 				diags = append(diags, diagnostics.Errorf(diagnostics.CodeColumnAgreement,
 					caseSpan(q, rs[i]),
 					"result column %d is %q %s here but %q %s in the maximal rendering; all cases must agree (R2)",

@@ -24,7 +24,8 @@ const whenMySQLSchema = `CREATE TABLE items (
     active  BOOLEAN NOT NULL,
     small   TINYINT NOT NULL,
     payload BLOB NOT NULL,
-    seen    DATETIME NOT NULL
+    seen    DATETIME NOT NULL,
+    note    TEXT NOT NULL
 );
 `
 

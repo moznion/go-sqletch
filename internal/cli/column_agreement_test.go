@@ -31,6 +31,9 @@ func TestColumnAgreement_AnnotatedDialects(t *testing.T) {
 			"SELECT @choose(c) @case(a) i.id @case(b) i.id + 1 @end AS v FROM items AS i LIMIT 1;", diagnostics.CodeUnsupportedType},
 		{"one type", "sqlite",
 			"-- @column v: integer\nSELECT @choose(c) @case(a) i.id @case(b) i.id + 1 @end AS v FROM items AS i LIMIT 1;", noAgreement},
+		// Both scan into a string.
+		{"two SQL types of one Go type", "mysql",
+			"SELECT @choose(c) @case(a) i.name @case(b) i.note @end AS v FROM items AS i LIMIT 1;", noAgreement},
 		{"columns of two types", "mysql",
 			"SELECT @choose(c) @case(a) i.id @case(b) i.name @end AS v FROM items AS i LIMIT 1;", diagnostics.CodeColumnAgreement},
 		{"one type", "mysql",

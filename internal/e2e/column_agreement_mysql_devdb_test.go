@@ -28,20 +28,31 @@ func TestMySQLColumnAgreement(t *testing.T) {
 	}
 	defer cleanup()
 
-	for _, tc := range []struct{ name, item string }{
+	for _, tc := range []struct {
+		name, item string
+		accepted   bool
+	}{
 		{"two blocks together",
-			"@choose(a) @case(d) i.d @case(n) i.n @end + @choose(b) @case(d) i.d @case(n) i.n @end"},
-		{"one block", "@choose(a) @case(d) i.d @case(n) i.n @end"},
+			"@choose(a) @case(d) i.d @case(n) i.n @end + @choose(b) @case(d) i.d @case(n) i.n @end", false},
+		{"one block", "@choose(a) @case(d) i.d @case(n) i.n @end", false},
+		// The server tells them apart, generated code does not.
+		{"types of one Go type", "@choose(a) @case(c) i.c @case(v) i.v @case(t) i.t @case(l) lower(i.v) @end", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			writeFile(t, dir, "schema.sql", "CREATE TABLE items (id BIGINT PRIMARY KEY, n BIGINT NOT NULL, d DOUBLE NOT NULL);")
+			writeFile(t, dir, "schema.sql", "CREATE TABLE items (id BIGINT PRIMARY KEY, n BIGINT NOT NULL, d DOUBLE NOT NULL, c CHAR(8) NOT NULL, v VARCHAR(64) NOT NULL, t TEXT NOT NULL);")
 			writeFile(t, dir, "queries/q.sql", "-- name: Q :many\nSELECT "+tc.item+" AS v FROM items AS i;\n")
 			writeFile(t, dir, "sqletch.yaml", "version: 1\ndialect: mysql\nserver_version: \"8.4\"\ndatabase:\n  dsn: "+dsn+
 				"\nschema:\n  files: [schema.sql]\ntargets:\n  - queries: [queries/*.sql]\n    output:\n      package: gen\n      path: gen\n")
 			var out, errW bytes.Buffer
 			code := cli.Generate(ctx, filepath.Join(dir, "sqletch.yaml"), false, cli.RunOptions{AllowDestructive: true}, &out, &errW)
 			t.Log(errW.String())
+			if tc.accepted {
+				if code != cli.ExitOK {
+					t.Errorf("generate: exit %d, want it accepted", code)
+				}
+				return
+			}
 			if code != cli.ExitDiagnostics || !strings.Contains(errW.String(), "SQLETCH210") {
 				t.Errorf("generate: exit %d, want SQLETCH210", code)
 			}
