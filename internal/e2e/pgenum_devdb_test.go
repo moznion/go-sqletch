@@ -248,7 +248,7 @@ cache:
 
 	// 1. Cold generate: no cast anywhere, and no SQLETCH311.
 	writeFile(t, dir, "sqletch.yaml", config(dsn))
-	if out := generate(); strings.Contains(out, "SQLETCH") {
+	if out := withoutAccountWarning(generate()); strings.Contains(out, "SQLETCH") {
 		t.Fatalf("cold generate reported diagnostics:\n%s", out)
 	}
 	assertPatternsIn(t, readFile(t, dir, "gen/insert_event.sql.gen.go"),
@@ -334,7 +334,7 @@ cache:
 	// entries carry new OIDs while the cached catalog keeps the old ones
 	// — a pre-existing mixed-epoch effect that widens nullability, not
 	// something this test is about.)
-	if out := generate(); strings.Contains(out, "SQLETCH") {
+	if out := withoutAccountWarning(generate()); strings.Contains(out, "SQLETCH") {
 		t.Fatalf("re-describing generate reported diagnostics:\n%s", out)
 	}
 	for p := range original {

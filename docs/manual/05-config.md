@@ -151,12 +151,45 @@ policies:                      # cross-query policies (see the policies chapter)
   the database at a `dsn` you set is refused (SQLETCH204) until you
   pass `--allow-destructive`, which states that the database is a
   disposable dev database; the refusal does not depend on what
-  `schema.files` contain. On
+  `schema.files` contain. The schema files run with all rights of the
+  DSN's account, not only on the named database: as a PostgreSQL
+  superuser they can run programs and read or write files on the
+  server's machine, and as a MySQL account with global privileges they
+  can change other databases and accounts. sqletch warns about such an
+  account before the reset (SQLETCH204 as a warning; the exit code stays
+  the same). For a project you do not trust, use an account that owns
+  nothing but the dev database, or a server that holds nothing else. On
   PostgreSQL that reset hands out new object identities (OIDs), which
   the committed cache records; so with a configured DSN, any run that
   has to reach the database re-describes every query and rewrites the
   cache's OIDs, not only the entries it was missing. The empty
   (container) default reproduces identical OIDs and keeps its hits.
+- The schema files run on the session that sqletch then describes the
+  queries on. A file that leaves the session with a setting that changes
+  how statements are read, or on another MySQL database, is refused
+  ([SQLETCH208](08-diagnostics.md)). Of the statements that dump tools
+  write, two are: the `USE` of `mysqldump --databases` (dump without
+  `--databases`, or remove the line), and a `SET client_encoding` of
+  `pg_dump` to another encoding than `UTF8` and the database's own (dump
+  with `--encoding=UTF8`). `SET NAMES utf8mb4` and `SET NAMES binary` are
+  accepted. So are single-byte character sets such as `latin1`, but the
+  file must really be in that encoding: sqletch describes the queries in
+  `utf8mb4`, so a UTF-8 file that declares `latin1` creates a column `é`
+  that the queries cannot find. Executable comments (`/*!40101 … */`),
+  which `mysqldump` and `mydumper` write around such statements, are not
+  supported in a MySQL schema file: remove them, or their `/*!` and `*/`.
+- A PostgreSQL database in another encoding than UTF-8, such as `LATIN1`,
+  needs care when the schema has names beyond ASCII. The server converts a
+  whole schema file with the `client_encoding` in effect when the file
+  starts, and a query with the one the last file left. If the two differ,
+  a column `é` is stored under a name that the queries cannot find
+  ("column … does not exist", [SQLETCH202](08-diagnostics.md)). This
+  happens when a `SET client_encoding = 'UTF8'` stands in the file that
+  creates the column, as in a `pg_dump` file, and when it stands in an
+  earlier file and a later `RESET` ends it. Use a UTF-8 database, or put
+  the `SET` into a schema file of its own before the others and do not
+  reset it. Without any `SET` the queries find the column, but the
+  database stores its name as `Ã©`.
 - **`database.oracle`** selects the type-oracle backend: `server`
   (default) or `native` — sqletch's own corpus-validated inference,
   MySQL only, no server anywhere (setting a `dsn` alongside it is a

@@ -52,6 +52,7 @@ func runPipeline(ctx context.Context, configPath string, mode Mode, jsonFormat b
 		printBare(errW, diags, jsonFormat)
 		return ExitDiagnostics
 	}
+	opts.notify = func(d diagnostics.Diagnostic) { printBare(errW, []diagnostics.Diagnostic{d}, jsonFormat) }
 	res, err := Run(ctx, cfg, mode, opts)
 	if err != nil {
 		printErr(errW, err)
@@ -550,7 +551,9 @@ func explainAnalyze(ctx context.Context, cfg config.Config, queryNames []string,
 	// No drift sink: explain --analyze reads plans and writes no cache
 	// entries, so there is nothing for a mismatched server to
 	// contaminate (SQLETCH203 belongs to the paths that write).
-	o, cleanup, err := drv.acquire(ctx, cfg, schema, allowDestructive, nil)
+	o, cleanup, err := drv.acquire(ctx, cfg, schema, allowDestructive, nil, func(why string) {
+		printBare(errW, []diagnostics.Diagnostic{powerfulAccountDiag(cfg, why)}, false)
+	})
 	if d, ok := acquireDiag(cfg, err); ok {
 		// Same user mistake, same code, whichever command hits it.
 		PrintDiags(errW, &Result{Diags: []diagnostics.Diagnostic{d}}, false)

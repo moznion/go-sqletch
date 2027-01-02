@@ -22,7 +22,8 @@ SQL is written only with the constructs below.
 - Ask the user before you do any of these. Each one removes a protection:
   - pass `--allow-destructive` (it states that the database at
     `database.dsn` is a disposable dev database: sqletch **drops its
-    schema** and records its tables in the cache) or `--allow-server-drift`
+    schema**, records its tables in the cache, and runs the schema files
+    with all rights of the DSN's account) or `--allow-server-drift`
   - add `-- @policy-optout` (the query then reads across tenants, or whatever
     the policy scopes)
   - add `-- @nullable col: false` (an unchecked claim; a NULL then fails at
@@ -428,9 +429,10 @@ filtered, err := q.FilterUsers(ctx,
 | SQLETCH201 | PostgreSQL cannot infer the type. Add a cast: `:param::text`. |
 | SQLETCH202 | The database rejected the SQL. Check names and types against the schema files. If the message names two cases, those cases of different `@choose`/`@order-by` blocks do not fit together. |
 | SQLETCH203 | The cache came from another server version. Ask whether to regenerate the whole cache or to match the version. |
-| SQLETCH204 | sqletch refused to use the database at `database.dsn` (it drops the schema there and records the database's tables in the cache). Ask the user; an empty `dsn` uses a disposable database. |
+| SQLETCH204 | sqletch refused to use the database at `database.dsn` (it drops the schema there and records the database's tables in the cache). Ask the user; an empty `dsn` uses a disposable database. As a warning: the DSN's account has rights beyond that database and the schema files run with them; tell the user. |
 | SQLETCH205 | `check --exhaustive` found a committed cache file that differs from the database. Delete the file or files the hint names and run `sqletch generate`; never edit cache JSON by hand. |
 | SQLETCH206 | The MySQL dev database session has a `sql_mode` that changes how statements are parsed (the message names the modes). Remove a `SET sql_mode` from the schema files; when the server's global `sql_mode` has them, ask the user to remove them there. An empty `dsn` uses a disposable database. |
+| SQLETCH208 | A schema file left the dev database session in a state where statements are read differently (`standard_conforming_strings`, `transform_null_equals`, `client_encoding` on PostgreSQL; `character_set_client` on MySQL), or on another MySQL database. The message names the setting. Remove the `SET` or `USE` from the schema files; dump MySQL schemas without `--databases`. When no schema file has it, it is a default of the database, account or server: ask the user to remove it there. |
 | SQLETCH207 | The committed `catalog.json` comes from an older sqletch release (older nullability rules). Run `sqletch generate` (it needs the dev database once), then `sqletch check` again, and commit the cache and the generated files. |
 | SQLETCH210 | The result columns differ between shapes. Give every `@choose` projection case the same names and types, and cast a projected parameter (`:param::text`). |
 | SQLETCH211 | A parameter has different types in different shapes: write the same cast at every occurrence. Or a `@when` literal does not agree with the type of a parameter that also binds in SQL: write a literal of that type (string for text, integer for numbers, `true`/`false` for booleans; MySQL `BOOLEAN` is an integer), or compare a separate control parameter. |

@@ -66,7 +66,9 @@ type driver struct {
 	// receives what connecting revealed about the server (SQLETCH203
 	// drift detection); a backend that contacts no server leaves it
 	// untouched.
-	acquire func(ctx context.Context, cfg config.Config, schema []cache.SchemaFile, allowDestructive bool, det *devdb.Detected) (dialect.Oracle, func(), error)
+	// onPowerful is devdb.Config.OnPowerfulAccount; SQLite and the native
+	// oracle have no account and never call it.
+	acquire func(ctx context.Context, cfg config.Config, schema []cache.SchemaFile, allowDestructive bool, det *devdb.Detected, onPowerful func(why string)) (dialect.Oracle, func(), error)
 }
 
 func schemaSQLOf(schema []cache.SchemaFile) []string {
@@ -143,7 +145,7 @@ func driverFor(cfg config.Config) driver {
 			expandIn:            true,
 			annotationsRequired: true,
 			columnHintsRequired: true,
-			acquire: func(ctx context.Context, cfg config.Config, schema []cache.SchemaFile, allowDestructive bool, det *devdb.Detected) (dialect.Oracle, func(), error) {
+			acquire: func(ctx context.Context, cfg config.Config, schema []cache.SchemaFile, allowDestructive bool, det *devdb.Detected, onPowerful func(why string)) (dialect.Oracle, func(), error) {
 				dsn, err := sqliteDSNPath(cfg)
 				if err != nil {
 					return nil, func() {}, err
@@ -176,7 +178,7 @@ func driverFor(cfg config.Config) driver {
 			expandIn:            true,
 			annotationsRequired: true,
 			staleEntry:          mysql.StaleEntry,
-			acquire: func(ctx context.Context, cfg config.Config, schema []cache.SchemaFile, allowDestructive bool, det *devdb.Detected) (dialect.Oracle, func(), error) {
+			acquire: func(ctx context.Context, cfg config.Config, schema []cache.SchemaFile, allowDestructive bool, det *devdb.Detected, onPowerful func(why string)) (dialect.Oracle, func(), error) {
 				if cfg.NativeOracle() {
 					// No server is ever contacted: det stays empty and
 					// this run has nothing to compare (design 04 §3.1).
@@ -184,11 +186,12 @@ func driverFor(cfg config.Config) driver {
 					return o, func() {}, err
 				}
 				conn, cleanup, err := devdb.AcquireMySQL(ctx, devdb.Config{
-					DSN:              cfg.Database.DSN,
-					ServerVersion:    cfg.ServerVersion,
-					SchemaSQL:        schemaSQLOf(schema),
-					AllowDestructive: allowDestructive,
-					Detected:         det,
+					DSN:               cfg.Database.DSN,
+					ServerVersion:     cfg.ServerVersion,
+					SchemaSQL:         schemaSQLOf(schema),
+					AllowDestructive:  allowDestructive,
+					Detected:          det,
+					OnPowerfulAccount: onPowerful,
 				})
 				if err != nil {
 					return nil, cleanup, err
@@ -207,13 +210,14 @@ func driverFor(cfg config.Config) driver {
 		explain:      runtime.ExplainPostgres,
 		staleEntry:   func(_ *cache.Catalog, e *cache.OracleEntry) bool { return postgres.StaleEntry(e) },
 		epochNeutral: postgres.EpochNeutral,
-		acquire: func(ctx context.Context, cfg config.Config, schema []cache.SchemaFile, allowDestructive bool, det *devdb.Detected) (dialect.Oracle, func(), error) {
+		acquire: func(ctx context.Context, cfg config.Config, schema []cache.SchemaFile, allowDestructive bool, det *devdb.Detected, onPowerful func(why string)) (dialect.Oracle, func(), error) {
 			conn, cleanup, err := devdb.Acquire(ctx, devdb.Config{
-				DSN:              cfg.Database.DSN,
-				ServerVersion:    cfg.ServerVersion,
-				SchemaSQL:        schemaSQLOf(schema),
-				AllowDestructive: allowDestructive,
-				Detected:         det,
+				DSN:               cfg.Database.DSN,
+				ServerVersion:     cfg.ServerVersion,
+				SchemaSQL:         schemaSQLOf(schema),
+				AllowDestructive:  allowDestructive,
+				Detected:          det,
+				OnPowerfulAccount: onPowerful,
 			})
 			if err != nil {
 				return nil, cleanup, err

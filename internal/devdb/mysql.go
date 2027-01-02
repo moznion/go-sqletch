@@ -105,7 +105,8 @@ func acquireMySQL(ctx context.Context, cfg Config) (*gomysqlclient.Conn, string,
 
 	// Before anything is reset, applied or described: a session that
 	// parses statements differently verifies other statements.
-	if err := checkMySQLSQLMode(conn); err != nil {
+	database, err := checkMySQLSession(conn)
+	if err != nil {
 		closeAll()
 		return nil, "", func() {}, err
 	}
@@ -125,6 +126,7 @@ func acquireMySQL(ctx context.Context, cfg Config) (*gomysqlclient.Conn, string,
 		}
 	}
 
+	cfg.reportAccount(func() (string, error) { return mysqlRights(conn) })
 	if hasSchema(cfg.SchemaSQL) {
 		if err := resetMySQL(conn); err != nil {
 			closeAll()
@@ -140,7 +142,12 @@ func acquireMySQL(ctx context.Context, cfg Config) (*gomysqlclient.Conn, string,
 		}
 		// The schema statements ran on this session, and it is the one
 		// the oracle describes on: a SET they issued counts as well.
-		if err := checkMySQLSQLMode(conn); err != nil {
+		now, err := checkMySQLSession(conn)
+		if err == nil && now != database {
+			err = &SessionError{Server: "MySQL", Setting: SessionDatabase, Value: now, Want: database,
+				Why: "the schema and the queries would be read in another database than the one of database.dsn"}
+		}
+		if err != nil {
 			closeAll()
 			return nil, "", func() {}, err
 		}
@@ -175,7 +182,7 @@ func (e *SQLModeError) Error() string {
 // checkMySQLSQLMode refuses a session that has a parse-changing
 // sql_mode. The connection takes no session variables from the DSN, so
 // the mode is the server's global default until a schema statement
-// changes it; acquireMySQL asks before and after the schema.
+// changes it; checkMySQLSession asks before and after the schema.
 func checkMySQLSQLMode(conn *gomysqlclient.Conn) error {
 	r, err := conn.Execute(runtime.MySQLSQLModeQuery)
 	if err != nil {

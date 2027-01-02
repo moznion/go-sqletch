@@ -95,8 +95,16 @@ func destructiveResetDiag(cfg config.Config, err error) (diagnostics.Diagnostic,
 		diagnostics.Span{File: cfg.Path},
 		"refusing to use the %s database at database.dsn: sqletch treats a dev database as disposable — it drops the schema before applying the schema files, which destroys data, and records the tables the database holds in the committed cache",
 		dre.Server)
-	d.Hint = "leave database.dsn empty to use a disposable container, or point it at a throwaway database and pass --allow-destructive to state that it is a disposable dev database (sqletch may drop and recreate its schema)"
+	d.Hint = "leave database.dsn empty to use a disposable container, or point it at a throwaway database and pass --allow-destructive to state that it is a disposable dev database (sqletch may drop and recreate its schema, and runs the schema files with all rights of the DSN's account)"
 	return d, true
+}
+
+// powerfulAccountDiag warns that the schema files can reach more than the
+// database that --allow-destructive speaks of. Never an error: a
+// disposable server commonly has no lesser account.
+func powerfulAccountDiag(cfg config.Config, why string) diagnostics.Diagnostic {
+	return diagnostics.Warnf(diagnostics.CodeDestructiveReset, diagnostics.Span{File: cfg.Path},
+		"the account of database.dsn %s: the schema files run with all its rights, not only on this database", why)
 }
 
 // cacheSymlinkDiag converts the cache store's refusal to write through a
@@ -152,11 +160,28 @@ func sqlModeDiag(cfg config.Config, err error) (diagnostics.Diagnostic, bool) {
 	return d, true
 }
 
+// sessionDiag converts devdb's refusal of a dev database session that
+// reads statements differently from sqletch, or is on another database
+// than database.dsn's, into SQLETCH208 against the config file.
+func sessionDiag(cfg config.Config, err error) (diagnostics.Diagnostic, bool) {
+	var se *devdb.SessionError
+	if !errors.As(err, &se) {
+		return diagnostics.Diagnostic{}, false
+	}
+	d := diagnostics.Errorf(diagnostics.CodeDevSession, diagnostics.Span{File: cfg.Path}, "%v", se)
+	if se.Setting == devdb.SessionDatabase {
+		d.Hint = "remove the USE statement from the schema files; a file of `mysqldump --databases` has one: dump without --databases"
+	} else {
+		d.Hint = fmt.Sprintf("remove the statement that sets %s from the schema files, or from the defaults of the database, the account or the server", se.Setting)
+	}
+	return d, true
+}
+
 // acquireDiag maps the oracle-acquisition errors that are user-facing
 // configuration refusals rather than environment failures.
 func acquireDiag(cfg config.Config, err error) (diagnostics.Diagnostic, bool) {
 	for _, f := range []func(config.Config, error) (diagnostics.Diagnostic, bool){
-		versionPinDiag, destructiveResetDiag, dsnPolicyDiag, sqlModeDiag,
+		versionPinDiag, destructiveResetDiag, dsnPolicyDiag, sqlModeDiag, sessionDiag,
 	} {
 		if d, ok := f(cfg, err); ok {
 			return d, true
@@ -189,6 +214,11 @@ type RunOptions struct {
 	// sqletch provisioned itself (empty dsn → a disposable container or
 	// temp file) is never gated.
 	AllowDestructive bool
+
+	// notify prints a diagnostic that must reach the user before the run
+	// ends, and that Run then leaves out of its Result. Nil: it is in the
+	// Result.
+	notify func(diagnostics.Diagnostic)
 }
 
 type compiledQuery struct {
@@ -361,7 +391,14 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 			return oracle, nil
 		}
 		var det devdb.Detected
-		o, cleanup, err := drv.acquire(ctx, cfg, schemaAcq, opts.AllowDestructive, &det)
+		o, cleanup, err := drv.acquire(ctx, cfg, schemaAcq, opts.AllowDestructive, &det, func(why string) {
+			d := powerfulAccountDiag(cfg, why)
+			if opts.notify != nil {
+				opts.notify(d)
+			} else {
+				res.Diags = append(res.Diags, d)
+			}
+		})
 		if err != nil {
 			return nil, err
 		}

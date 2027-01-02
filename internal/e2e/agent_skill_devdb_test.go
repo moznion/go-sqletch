@@ -96,8 +96,8 @@ targets:
 	if code := cli.Check(ctx, configPath, true, false, opts, &out, &errW); code != cli.ExitOK {
 		t.Fatalf("check --exhaustive: exit %d\n%s%s", code, out.String(), errW.String())
 	}
-	if errW.Len() != 0 {
-		t.Errorf("unexpected diagnostics:\n%s", errW.String())
+	if rest := withoutAccountWarning(errW.String()); rest != "" {
+		t.Errorf("unexpected diagnostics:\n%s", rest)
 	}
 
 	goBlocks := blocks("go")
