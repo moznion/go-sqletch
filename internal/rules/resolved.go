@@ -486,7 +486,7 @@ func (res *resolver) hasName(outputs []string, name string) bool {
 // visible returns the statement's own relations that an unqualified name of
 // the reference can read.
 func (res *resolver) visible(cr dialect.ColRef) []*relInfo {
-	if cr.Visible == nil {
+	if cr.Visible == (dialect.RelRange{}) {
 		return res.rels
 	}
 	return res.relsAt(cr.Visible)

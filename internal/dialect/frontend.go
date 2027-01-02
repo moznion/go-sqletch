@@ -311,12 +311,12 @@ type ColRef struct {
 	// before the FROM clause, not after it.
 	Outputs     []string
 	OutputFirst bool
-	// Visible holds the indexes in Relations of the relations that a
-	// reference in the statement's own FROM clause sees: a join's ON its
-	// two sides, a LATERAL item or a function call the items before it. It
-	// is nil when the reference sees all of them, and for the first item,
-	// where no name of a valid statement reads one.
-	Visible []int
+	// Visible is the part of Relations that a reference in the statement's
+	// own FROM clause sees: a join's ON its two sides, a LATERAL item or a
+	// function call the items before it. It is zero when the reference sees
+	// all of them, and for the first item, where no name of a valid
+	// statement reads one.
+	Visible RelRange
 	// Detached marks a reference in a WITH body or a derived table of the
 	// statement that is not LATERAL: it does not see the statement's own
 	// relations.
@@ -610,6 +610,16 @@ type MergingJoin struct {
 // stand side by side there, and a list of them for each join of a chain
 // would grow with the square of its length.
 type RelRange struct{ From, To int }
+
+// Extend returns r and the relations behind it up to the index to. They
+// begin at from, which is where r ends unless it is zero.
+func (r RelRange) Extend(from, to int) RelRange {
+	if r == (RelRange{}) {
+		r.From = from
+	}
+	r.To = to
+	return r
+}
 
 // MergedNames is Tree.MergedColumns over the joins MergingJoins returns.
 func MergedNames(joins []MergingJoin) (using []string, natural bool) {

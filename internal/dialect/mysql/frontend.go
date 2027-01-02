@@ -1163,9 +1163,9 @@ func (t *tree) ColumnRefs() []dialect.ColRef {
 	}
 	ctes := cteNames{}
 	n.Accept(ctes)
-	v := &colRefVisitor{sql: t.sql, root: n, ctes: ctes, sees: map[ast.Node][]int{}}
+	v := &colRefVisitor{sql: t.sql, root: n, ctes: ctes, sees: map[ast.Node]dialect.RelRange{}}
 	if refs := tableRefs(n); refs != nil && refs.TableRefs != nil {
-		v.ownFrom(refs.TableRefs, 0, nil)
+		v.ownFrom(refs.TableRefs, 0, dialect.RelRange{})
 	}
 	n.Accept(v)
 	return slices.Concat(v.out, t.lockedRelations(), t.deletedRelations())
@@ -1322,8 +1322,8 @@ type colRefVisitor struct {
 	// sees maps the parts of the statement's own FROM clause that do not see
 	// all of its relations to ColRef.Visible (ownFrom); seen stacks the
 	// current ones.
-	sees map[ast.Node][]int
-	seen [][]int
+	sees map[ast.Node]dialect.RelRange
+	seen []dialect.RelRange
 	// setOrder holds the ORDER BY of each set operation: it reads output
 	// columns, so it sees one more item that can have any name.
 	setOrder []*ast.OrderByClause
@@ -1625,9 +1625,9 @@ func tableRefs(n ast.Node) *ast.TableRefsClause {
 }
 
 // ownFrom is fromScopes for the FROM clause of the statement itself: it
-// fills sees with indexes in Relations. node's first relation has the index
+// fills sees with parts of Relations. node's first relation has the index
 // first, and left are those before it; it returns how many node has.
-func (v *colRefVisitor) ownFrom(node ast.ResultSetNode, first int, left []int) int {
+func (v *colRefVisitor) ownFrom(node ast.ResultSetNode, first int, left dialect.RelRange) int {
 	switch x := node.(type) {
 	case *ast.Join:
 		if x == nil || x.Left == nil {
@@ -1635,10 +1635,10 @@ func (v *colRefVisitor) ownFrom(node ast.ResultSetNode, first int, left []int) i
 		}
 		n := v.ownFrom(x.Left, first, left)
 		if x.Right != nil {
-			n += v.ownFrom(x.Right, first+n, slices.Concat(left, dialect.IndexRange(first, n)))
+			n += v.ownFrom(x.Right, first+n, left.Extend(first, first+n))
 		}
 		if x.On != nil {
-			v.sees[x.On] = dialect.IndexRange(first, n)
+			v.sees[x.On] = dialect.RelRange{From: first, To: first + n}
 		}
 		return n
 	case *ast.TableSource:

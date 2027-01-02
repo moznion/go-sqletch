@@ -1129,7 +1129,7 @@ type refScope struct {
 	// own, ownFirst and visible are ColRef.Outputs, OutputFirst and Visible.
 	own      []string
 	ownFirst bool
-	visible  []int
+	visible  dialect.RelRange
 	// returning is ColRef.Returning.
 	returning bool
 }
@@ -1220,12 +1220,12 @@ func (c *refCollector) collect(m protoreflect.Message, sc refScope) {
 // leaves it.
 func (c *refCollector) statement(m protoreflect.Message, from []*pgquery.Node, first int, sc refScope,
 	other func(field string, child protoreflect.Message) bool) {
-	var left []int
+	var left dialect.RelRange
 	for _, item := range from {
 		first += c.ownFrom(item, sc, first, left)
-		left = dialect.IndexRange(0, first)
+		left.To = first
 		if m.Descriptor().Name() != "SelectStmt" {
-			left = left[1:] // the written table is not visible in FROM
+			left.From = 1 // the written table is not visible in FROM
 		}
 	}
 	eachChild(m, func(field string, child protoreflect.Message) {
@@ -1241,12 +1241,12 @@ func (c *refCollector) statement(m protoreflect.Message, from []*pgquery.Node, f
 // ownFrom is fromRefs for the FROM clause of the statement itself: it
 // counts relations (see Relations) where fromRefs collects scope items.
 // item's first relation has the index first; it returns how many there are.
-func (c *refCollector) ownFrom(item *pgquery.Node, sc refScope, first int, left []int) int {
+func (c *refCollector) ownFrom(item *pgquery.Node, sc refScope, first int, left dialect.RelRange) int {
 	if je := item.GetJoinExpr(); je != nil {
 		n := c.ownFrom(je.Larg, sc, first, left)
-		n += c.ownFrom(je.Rarg, sc, first+n, slices.Concat(left, dialect.IndexRange(first, n)))
+		n += c.ownFrom(je.Rarg, sc, first+n, left.Extend(first, first+n))
 		if je.Quals != nil {
-			sc.visible = dialect.IndexRange(first, n)
+			sc.visible = dialect.RelRange{From: first, To: first + n}
 			c.collect(je.Quals.ProtoReflect(), sc)
 		}
 		return n
