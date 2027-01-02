@@ -427,7 +427,7 @@ filtered, err := q.FilterUsers(ctx,
 | SQLETCH213, SQLETCH216 | The annotation contradicts the database. Correct or remove it. |
 | SQLETCH311 | Add the missing `-- @param` or `-- @column`, or cast to a supported type. |
 | SQLETCH322 | A SQLite schema file names a database file (`ATTACH`, `VACUUM`) or creates something in the temp schema (`CREATE TEMP …`, `CREATE … temp.x`). Create the relation in the main database, or remove the statement. |
-| SQLETCH323 | A generated file is out of date, missing or left over. Run `sqletch generate`, then `sqletch check` again. Never edit a `*.gen.go` file. |
+| SQLETCH323 | A generated file is out of date, missing or left over. Run `sqletch generate`, then `sqletch check` again. Never edit a `*.gen.go` file. When the message says that no target writes into the directory any more (a target was removed or moved), `generate` does not remove the files: switch the callers to the current package and delete the reported generated files. |
 
 `SQLETCHLnnn` codes are performance warnings. Prefer the rewrite in `help:`; if
 the finding is intended, add `-- @nolint SQLETCHL003 (reason)` after the header.

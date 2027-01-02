@@ -165,10 +165,23 @@ performs, so they are validated (`SQLETCH306`) — at `Load` for a
 is the first moment the written path exists (design 19 §4): a **relative** path escaping
 the project directory via `..` is an **error** (a committed relative
 path climbing out of the repo is the clone-and-run write-redirection
-vector), while an **absolute** path is a deliberate operator choice and
-only **warns**; in-tree relative paths are unaffected. Combined with the
-symlink-safe writes in design 04 §3, this closes the arbitrary-overwrite
-surface for an untrusted cloned repository.
+vector); in-tree relative paths are unaffected. An **absolute**
+`output.path`, or one that starts with a path separator (which Go does
+not call absolute on Windows), is an **error** too, also one inside the
+project, with a capture in it, or absolute only because a leading
+capture matched no directory: the committed config names it, not the
+person who runs sqletch. An absolute `cache.path` only **warns**. Symlinks are
+followed for this judgement, and only a component that does not exist is
+taken as one the run will create. A component that exists and cannot be
+resolved — a dangling link, a loop, a link the system would open but
+whose resolved path is too long, a name with a NUL byte — is the same
+**error**: a dangling link starts to lead outside as soon as the run
+creates a directory it passes through. The rule covers the files read
+through `schema.files`, `targets[].queries` and `server_version_file`
+too, except that a dangling link matched by a pattern is no escape: it
+leads to no file, so reading it fails (`SQLETCH308` in the editor).
+Combined with the symlink-safe writes in design 04 §3, this closes the
+arbitrary-overwrite surface for an untrusted cloned repository.
 
 A SQLite `database.dsn` names a file the engine creates and opens, so
 its relative forms are held to the same check (an absolute path is
@@ -246,6 +259,7 @@ the hint ``run `sqletch generate` ``:
 | different bytes | present | `SQLETCH323` (out of date) |
 | absent | present | `SQLETCH323` (missing) |
 | a `*.gen.go` file | absent | `SQLETCH323` (left over) |
+| a generated file in a directory of no target | — | `SQLETCH323` (left over, see below) |
 | any other file, any directory | absent | nothing |
 
 Rules:
@@ -263,10 +277,8 @@ Rules:
   `querier.gen.go`, `enums.gen.go`, `policy.gen.go` and whatever else
   codegen emits. The derived trees under `.sqletch/explain` and
   `.sqletch/expanded` are not compared: they are not committed.
-- **Leftovers follow the sweep.** A `*.gen.go` file is left over
-  exactly where `generate` would remove it; an output directory
-  outside the project is never swept, so only the files `generate`
-  writes there are compared.
+- **Leftovers follow the sweep.** In a target's directory, a `*.gen.go`
+  file is left over exactly where `generate` would remove it.
 - **Missing counts.** A project that has never run `generate` has
   every file missing and fails.
 - **After everything else.** The comparison is reported only when the
@@ -275,6 +287,47 @@ Rules:
 - **Read-only and offline.** It reads files and nothing else; a run
   whose cache lookups all hit still opens no database.
 - The language server does not run it.
+
+**Packages of no target.** A target that is removed, moved, or matches no
+template any more leaves its package behind. The package compiles on with
+the SQL of its last run, without a policy added later. `check` reports
+each of its files as a `SQLETCH323` error. `generate` reports the same
+as a warning and deletes nothing: it removes files in the directories of
+its current targets only.
+
+No list of former outputs is kept. `cli.leftoverPackages` walks the
+project directory for `*.gen.go` files whose first line is sqletch's
+header and whose directory no current target writes into.
+
+- **Several configs.** A `*.yaml` or `*.yml` file found on the walk whose
+  top level has the keys `dialect` and `targets` is another sqletch config
+  (`config.IsConfig`). The config decoder decides this, so keys from a
+  YAML merge (`<<`) count. Its targets are resolved, and their
+  directories are not left over. When such a config cannot be loaded or
+  resolved, or a YAML file cannot be read, the run warns at that file and
+  reports no package of no target. The warning gives the diagnostic's code
+  only, because its text can quote a file that the other config names. The
+  other configs are read only when there is a file in question.
+- **Not searched:** hidden directories, `vendor`, `node_modules`,
+  `testdata`, the cache directory, directories with a `go.mod` or a
+  `sqletch.yaml` of their own, directories whose name is not valid UTF-8,
+  anything behind a symlink, and what the user has no permission to read.
+- **Bounds.** A YAML file larger than a config may be (256 KiB) is no
+  config. Above 200,000 files and directories the search stops with a
+  warning. A directory is listed whole before its entries are counted. All
+  reads go through an `os.Root` of the project directory, except that
+  another config is loaded like the run's own.
+- **Not found:** leftovers in the places above, and files whose name or
+  first line was changed.
+- **Found by mistake:**
+  - The output of a config that the walk does not see. That is a config
+    above the project directory that writes into it, or one whose name does
+    not end in `.yaml` or `.yml`.
+  - The output of a config with a syntax error that is written in flow
+    style on one line (`{dialect: …, targets: …`).
+  - A copy of generated files kept elsewhere in the project, for example
+    as a fixture. Keep it under `testdata` or a hidden directory, or
+    outside the project.
 
 The **verification rendering set** every check builds up front (the
 maximal rendering plus one per additional `@choose` ordinal, per

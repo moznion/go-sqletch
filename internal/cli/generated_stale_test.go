@@ -302,47 +302,6 @@ func TestCheck_EarlierErrorsSkipTheComparison(t *testing.T) {
 	}
 }
 
-// An output directory outside the project is written by generate but
-// never swept, so check compares the files generate writes there and
-// does not call an unrelated *.gen.go a leftover.
-func TestCheck_OutsideProjectOutputIsComparedNotSwept(t *testing.T) {
-	outside := filepath.Join(t.TempDir(), "gen")
-	cfg := writeFanOutProject(t, `targets:
-  - queries: ["app/signin/queries/q.sql"]
-    output:
-      package: gen
-      path: `+filepath.ToSlash(outside)+"\n")
-	res, err := Run(context.Background(), cfg, ModeGenerate, RunOptions{})
-	if err != nil || diagnostics.HasErrors(res.Diags) {
-		t.Fatalf("generate: %v %+v", err, res)
-	}
-	if err := os.WriteFile(filepath.Join(outside, "other.gen.go"), []byte("package gen\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	got, _ := staleDiags(t, cfg, ModeCheck)
-	wantStale(t, got)
-
-	if err := os.Remove(filepath.Join(outside, "db.gen.go")); err != nil {
-		t.Fatal(err)
-	}
-	res, err = Run(context.Background(), cfg, ModeCheck, RunOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	n := 0
-	for _, d := range res.Diags {
-		if d.Code == diagnostics.CodeGeneratedStale {
-			n++
-			if d.Span.File != filepath.Join(outside, "db.gen.go") {
-				t.Errorf("span = %q", d.Span.File)
-			}
-		}
-	}
-	if n != 1 {
-		t.Fatalf("want one SQLETCH323 for the missing file, got %+v", res.Diags)
-	}
-}
-
 // The command: exit 1, the code and the hint on stderr, and the same
 // through --json.
 func TestCheckCommand_StaleGeneratedCodeExitsWithDiagnostics(t *testing.T) {

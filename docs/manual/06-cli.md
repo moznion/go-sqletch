@@ -43,9 +43,14 @@ It reports SQLETCH323 (an error, exit 1), once per file, for:
 - a generated file that is missing — a project that has never run
   `generate` fails this way;
 - a `*.gen.go` file that `generate` would remove (a deleted or renamed
-  query's).
+  query's);
+- a generated file in a directory that no target writes into any more (a
+  removed or moved target's). `generate` warns about it and leaves it in
+  place.
 
-The fix is always `sqletch generate`, then committing the result. A
+The fix for the first three is `sqletch generate`, then committing the
+result. For the last one, delete the reported files, or restore the
+target. Other files in that directory may still be in use. A
 change that alters generated code without touching a template counts
 too: a policy or `query_timeout.default` in `sqletch.yaml`, a schema
 change, a new sqletch version.
@@ -53,6 +58,19 @@ change, a new sqletch version.
 A PostgreSQL `catalog.json` written under older nullability rules is
 reported as SQLETCH207 instead (see [offline behavior](#offline-behavior)):
 the fix is the same.
+
+The search for packages of no target covers the project directory, except
+hidden directories, `vendor`, `node_modules`, `testdata`, the cache,
+directories with their own `go.mod` or `sqletch.yaml`, directories whose
+name is not valid UTF-8, and links. With several configs in one project,
+each one's output is recognised as long as the config's name ends in
+`.yaml` or `.yml` and it lies inside the project directory; when one of
+them is broken, the run warns and skips this search.
+A config with a syntax error that is written in flow style on one line
+(`{dialect: …, targets: …`) is not recognised, and its output is reported.
+A copy of generated files kept elsewhere in the project, for example as a
+fixture, is reported too: keep it under `testdata` or a hidden directory,
+or outside the project.
 
 The comparison reads files only and needs no database: with a complete
 committed cache `check` stays offline. It runs after every other check

@@ -255,7 +255,10 @@ project-relative; an absolute or `..`-climbing pattern is refused
 **Captures.** `(` … `)` around whole path segments captures the text
 they matched; `$1`…`$9` (or `${1}`) substitute it into `output.path`
 and `output.package`, and `$$` is a literal `$`. Every `$n` the output
-uses must exist in *every* pattern of that entry.
+uses must exist in *every* pattern of that entry. `output.path` is
+relative to the directory of `sqletch.yaml` and stays inside it: an
+absolute path, a `..` climb, or a symlink leading out is an error
+(SQLETCH306).
 
 **Grouping.** The key is the *substituted output*, not the config
 entry: patterns that land on the same `(package, path)` merge into one
@@ -279,9 +282,11 @@ applies to all of them and says so (SQLETCH317).
 **Stale output.** `generate` removes the `*.gen.go` files in a
 target's directory that the run did not write, so a deleted or renamed
 query leaves nothing behind. Only `*.gen.go` is removed — hand-written
-neighbours and subdirectories are untouched — and a target whose
-output is outside the project directory is skipped with a warning
-rather than swept. `check` never deletes anything.
+neighbours and subdirectories are untouched. `check` never deletes
+anything. When you remove or move a target, delete its generated
+files yourself: `generate` warns about each of them and `check` fails
+(SQLETCH323, see
+[generated code must be current](06-cli.md#generated-code-must-be-current)).
 
 **Derived output** (`.sqletch/explain/`, `.sqletch/expanded/`) is
 namespaced by target path, so two packages' same-named queries cannot

@@ -235,7 +235,9 @@ const (
 
 	// CodeGeneratedStale: `check` found a generated file on disk that
 	// is not what `generate` writes for the current templates, schema
-	// and config — different bytes, missing, or a leftover *.gen.go
+	// and config — different bytes, missing, or a leftover *.gen.go,
+	// also in a directory that no target writes into any more (a warning
+	// from `generate`)
 	// (docs/design/07-cli-config.md "Generated-code currency").
 	CodeGeneratedStale Code = "SQLETCH323"
 )

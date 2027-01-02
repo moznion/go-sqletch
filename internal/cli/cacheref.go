@@ -25,10 +25,10 @@ func oracleRef(slug, query string, r ast.Rendering) cache.OracleRef {
 }
 
 // outsideProject reports whether a configured write path leaves the
-// project directory. sqletch sweeps stale files out of directories it
-// owns, and a committed config does not get to point that sweep at the
-// rest of the filesystem: both callers (the cache sweep and the
-// *.gen.go sweep) refuse with SQLETCH306 instead.
+// project directory, as an absolute cache.path may. sqletch sweeps stale
+// files out of directories it owns, and a committed config does not get to
+// point that sweep at the rest of the filesystem: the cache sweep refuses
+// with SQLETCH306 instead.
 func outsideProject(cfg config.Config, configured string) bool {
 	rel, err := filepath.Rel(cfg.Dir, cfg.Abs(configured))
 	return filepath.IsAbs(configured) || err != nil ||

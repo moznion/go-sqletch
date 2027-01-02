@@ -84,9 +84,8 @@ func TestLoad_NoEnvExpansion(t *testing.T) {
 
 // TestLoad_PathEscape pins the M6 fix: a committed RELATIVE cache/output
 // path climbing out of the project with `..` is refused (SQLETCH306
-// error) because a cloned repo could redirect writes; an ABSOLUTE path
-// is a deliberate operator choice and only warns; an in-tree relative
-// path is unaffected.
+// error) because a cloned repo could redirect writes; an in-tree relative
+// path is unaffected. Absolute paths: TestAbsoluteOutputPathIsRefused.
 func TestLoad_PathEscape(t *testing.T) {
 	hasCode := func(diags []diagnostics.Diagnostic, sev diagnostics.Severity) bool {
 		for _, d := range diags {
@@ -106,19 +105,6 @@ func TestLoad_PathEscape(t *testing.T) {
 		}
 		if !diagnostics.HasErrors(diags) {
 			t.Error("a relative escape must fail the load")
-		}
-	})
-
-	t.Run("absolute path only warns", func(t *testing.T) {
-		dir := t.TempDir()
-		abs := filepath.Join(t.TempDir(), "out")
-		y := strings.Replace(validYAML, "path: gen", "path: "+abs, 1)
-		_, diags := Load(write(t, dir, "sqletch.yaml", y))
-		if !hasCode(diags, diagnostics.Warning) {
-			t.Fatalf("want SQLETCH306 warning, got %+v", diags)
-		}
-		if diagnostics.HasErrors(diags) {
-			t.Error("an absolute path must not fail the load")
 		}
 	})
 

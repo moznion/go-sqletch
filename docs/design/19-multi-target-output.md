@@ -133,10 +133,11 @@ It returns `[]ResolvedTarget{Package, Path, Files}` plus diagnostics:
 | Situation | Code | Severity |
 |---|---|---|
 | pattern matches no file | `SQLETCH316` | **warning** (a monorepo app may not exist yet; a target with no files emits nothing at all) |
-| expanded `output.path` escapes the project | `SQLETCH306` | error |
+| expanded `output.path` is absolute or escapes the project | `SQLETCH306` | error |
 | expanded `output.package` is not a Go identifier | `SQLETCH301` | error |
 | one file matched by two targets | `SQLETCH314` | error |
 | two targets → same path, different package | `SQLETCH315` | error |
+| two targets → same directory, paths spelled differently | `SQLETCH315` | error |
 | a query name lives in more than one target (overrides/static_expansion) | `SQLETCH317` | warning |
 
 Two patterns that expand to the **same** `(package, path)` merge into
@@ -147,12 +148,29 @@ every pattern of an entry rather than in a special singular `query:`
 key. Every `$n` an entry's output references must exist in **every**
 pattern of that entry (checked at load, no filesystem access).
 
+The key is the path as written, because it also names the cache entries.
+Two spellings of one directory (`gen` and `./gen`, a path through a
+symlink) therefore do not merge: each target would remove the other's
+`*.gen.go` files, so the second one is refused. Names that differ only in
+case are one directory on some filesystems, which only the filesystem can
+tell, and only of directories that exist. `cli.Run` therefore compares the
+directories themselves. `generate` creates the missing ones right before
+its first write of any kind (cache, expanded SQL, generated code),
+compares them, and refuses before that write. The path checks
+(`SQLETCH306`) come first. Limits:
+
+- `check` creates nothing, so it reports such a pair only when the
+  directory exists.
+- An empty output directory can remain when `generate` stops after
+  creating it, this refusal included.
+
 Targets are ordered by expanded path, and files within a target are
 sorted — determinism is not conditional on directory order.
 
 `output.path` validation moves from `Load` to resolution whenever it
 contains `$`: the final path is not knowable offline. A `$`-free path
-is still checked at load, so the common config fails early.
+is still checked at load, so the common config fails early, and so does
+a path that is absolute as written, whatever its captures hold.
 
 ## 5. Pipeline
 
@@ -197,13 +215,12 @@ A linked directory inside the tree is not entered.
 after writing a target, any `*.gen.go` in its directory that this run
 did not write is removed — a deleted query no longer leaves a stale
 method compiled into the package. Only `*.gen.go` is ever removed,
-never a hand-written file, never a directory. A target whose path is
-outside the project directory (the absolute-path case `Load` only
-warns about) is **skipped with a warning**: sqletch does not delete
-files outside the repository it was pointed at. `check` never
-deletes. Targets that vanish entirely (a captured directory removed)
-are not tracked — with the `path: $1/gen` idiom the generated
-directory is inside the captured directory and disappears with it.
+never a hand-written file, never a directory, and never outside the
+project, where no target can write. `check` never deletes. The directory
+of a target that vanished is not swept: `check` reports its generated
+files as `SQLETCH323` errors, `generate` as warnings (design 07 §2.1).
+With the `path: $1/gen` idiom the generated directory is inside the
+captured directory and disappears with it.
 
 ## 6. LSP
 
