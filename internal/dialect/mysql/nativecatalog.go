@@ -12,6 +12,7 @@ import (
 
 	"github.com/moznion/go-sqletch/internal/cache"
 	"github.com/moznion/go-sqletch/internal/dialect"
+	"github.com/moznion/go-sqletch/runtime"
 )
 
 // CatalogSchemaName is the schema name stamped on natively-built
@@ -53,12 +54,34 @@ func (e *UnsupportedDDLError) Error() string {
 // spellings, HasDefault mirrors the snapshot query's predicate
 // (non-NULL default, auto_increment, or generated default).
 //
-// v1 subset: CREATE TABLE, DROP TABLE, and no-op SET statements.
-func BuildCatalog(schema []cache.SchemaFile) (*cache.Catalog, error) {
+// v1 subset: CREATE TABLE, DROP TABLE, and SET statements that do not change
+// how the server parses the others (savedModes).
+//
+// serverVersion is the pinned version: it decides which executable
+// comments (`/*!NNNNN … */`) take effect.
+func BuildCatalog(schema []cache.SchemaFile, serverVersion string) (*cache.Catalog, error) {
 	tables := map[string]*cache.Table{}
-	for _, f := range schema {
-		content := string(f.Content)
-		stmts, err := parseSQL(content)
+	var database oneDatabase
+	type parsed struct {
+		content string
+		stmts   []ast.StmtNode
+		err     error
+	}
+	files := make([]parsed, len(schema))
+	var all []ast.StmtNode
+	for i, f := range schema {
+		content, err := serverComments(f.Path, string(f.Content), serverVersion)
+		if err != nil {
+			return nil, err
+		}
+		files[i].content = content
+		files[i].stmts, files[i].err = parseSQL(content)
+		all = append(all, files[i].stmts...)
+	}
+	saved := findSavedModes(all)
+	for i, f := range schema {
+		content := files[i].content
+		stmts, err := files[i].stmts, files[i].err
 		if err != nil {
 			pos := 0
 			var perr *dialect.ParseError
@@ -73,6 +96,9 @@ func BuildCatalog(schema []cache.SchemaFile) (*cache.Catalog, error) {
 			pos := stmtOffset(content, stmt, &searchFrom)
 			switch s := stmt.(type) {
 			case *ast.CreateTableStmt:
+				if !database.admit(s.Table) {
+					return nil, &UnsupportedDDLError{File: f.Path, Pos: pos, Msg: otherDatabaseMsg(s.Table)}
+				}
 				t, err := buildTable(f.Path, pos, s)
 				if err != nil {
 					return nil, err
@@ -86,7 +112,18 @@ func BuildCatalog(schema []cache.SchemaFile) (*cache.Catalog, error) {
 				if s.IsView {
 					return nil, &UnsupportedDDLError{File: f.Path, Pos: pos, Msg: unsupportedMsg("DROP VIEW")}
 				}
+				if s.TemporaryKeyword != ast.TemporaryNone {
+					// It leaves a permanent table of that name alone, and no
+					// temporary one exists: CREATE TEMPORARY TABLE is refused.
+					if s.IfExists {
+						continue
+					}
+					return nil, &UnsupportedDDLError{File: f.Path, Pos: pos, Msg: unsupportedMsg("DROP TEMPORARY TABLE")}
+				}
 				for _, tn := range s.Tables {
+					if !database.admit(tn) {
+						return nil, &UnsupportedDDLError{File: f.Path, Pos: pos, Msg: otherDatabaseMsg(tn)}
+					}
 					if _, ok := tables[tn.Name.O]; !ok && !s.IfExists {
 						return nil, &UnsupportedDDLError{File: f.Path, Pos: pos,
 							Msg: fmt.Sprintf("DROP TABLE %q: no such table in the schema inputs", tn.Name.O)}
@@ -94,7 +131,13 @@ func BuildCatalog(schema []cache.SchemaFile) (*cache.Catalog, error) {
 					delete(tables, tn.Name.O)
 				}
 			case *ast.SetStmt:
-				// Session/variable statements have no catalog effect.
+				// Only a mode that changes the parse of the later statements has
+				// an effect on the catalog.
+				if !saved.keepsParse(s) {
+					return nil, &UnsupportedDDLError{File: f.Path, Pos: pos,
+						Msg: "SET sql_mode to a value that has, or may have, a mode under which the server parses the later statements differently (" +
+							strings.Join(runtime.MySQLParseModes(), ", ") + "); write the schema for the default sql_mode and remove the mode"}
+				}
 			default:
 				return nil, &UnsupportedDDLError{File: f.Path, Pos: pos,
 					Msg: unsupportedMsg(stmtLabel(stmt))}
@@ -123,6 +166,31 @@ func BuildCatalog(schema []cache.SchemaFile) (*cache.Catalog, error) {
 
 func unsupportedMsg(what string) string {
 	return what + " is outside the native catalog builder's subset (CREATE TABLE, DROP TABLE, SET); consolidate the schema into plain CREATE TABLE files, or switch to database.oracle: \"server\""
+}
+
+// oneDatabase holds the database that the schema's table names state. The
+// catalog models one: with two, a table would stand for another of its name.
+type oneDatabase struct {
+	name string
+	set  bool
+}
+
+// admit reports whether tn is in the database of the names before it. A name
+// without a database is in CatalogSchemaName, the dev database of the server
+// backend.
+func (d *oneDatabase) admit(tn *ast.TableName) bool {
+	name := tn.Schema.O
+	if name == "" {
+		name = CatalogSchemaName
+	}
+	if !d.set {
+		d.name, d.set = name, true
+	}
+	return d.name == name
+}
+
+func otherDatabaseMsg(tn *ast.TableName) string {
+	return fmt.Sprintf("table %q is named in another database than the tables before it; the native catalog builder models one database: name every table in the same one, or switch to database.oracle: \"server\"", tn.Name.O)
 }
 
 func buildTable(file string, pos int, s *ast.CreateTableStmt) (*cache.Table, error) {

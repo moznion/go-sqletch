@@ -190,6 +190,14 @@ test applies inside a run of operator characters, because the server
 lexes each `-` on its own: `1+--<VT>:x` is `1+` followed by a comment,
 and `:x` is no parameter.
 
+**Comments whose content is SQL to one side only are refused** on MySQL
+(`SQLETCH001`). The server executes the content of `/*! … */`, where the
+profile would see a comment. The TiDB parser reads the content of
+`/*T! … */` as SQL, with or without a feature list, where the server sees
+a comment; an opening quote in it would make the parser take the SQL
+after the comment for a string. Every check that reads the tree would then
+judge another statement than the one that runs.
+
 **A lone `\r` (CR not followed by LF) outside a string literal or
 quoted identifier is SQLETCH024, on every dialect.** The engines
 disagree on whether it ends a line comment, and sqletch's readers of a

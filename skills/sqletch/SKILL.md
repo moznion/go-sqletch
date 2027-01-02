@@ -76,6 +76,8 @@ wrapping `runtime.ErrMySQLSQLMode` when the session it runs on has one. It
 tests one connection: set `sql_mode` in the DSN and call it once at startup.
 Do not name a query `CheckSQLMode` (SQLETCH307).
 
+On MySQL, do not write `/*! ... */` or `/*T! ... */` in a template (SQLETCH001).
+
 Annotations go directly after the `-- name:` line. Parameters that only
 select a shape (`@when`, `@choose`, `@order-by`, `@filter-tree`) take none.
 

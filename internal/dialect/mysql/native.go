@@ -36,7 +36,7 @@ type NativeOracle struct {
 // and the pinned server version (which it reports verbatim — under a
 // native backend the pin IS the modeled engine).
 func NewNativeOracle(schema []cache.SchemaFile, serverVersion string) (*NativeOracle, error) {
-	cat, err := BuildCatalog(schema)
+	cat, err := BuildCatalog(schema, serverVersion)
 	if err != nil {
 		return nil, err
 	}

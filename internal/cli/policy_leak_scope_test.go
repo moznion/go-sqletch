@@ -456,6 +456,11 @@ var hiddenReadsMySQL = []string{
 	"SELECT a.id AS n, h.secret AS s0 FROM acc AS a JOIN ((SELECT 1 AS id, 1 AS v) UNION SELECT h.from, orders FROM (SELECT a.id AS `from`, a.id AS orders, 1 AS tenant_id FROM acc AS a) AS h JOIN acc AS r ON r.id = h.from) AS d ON d.id = a.id LEFT JOIN orders AS h ON h.acc_id = a.id",
 	"SELECT h.secret AS s0 FROM acc AS t USE INDEX FOR ORDER BY (PRIMARY), (acc AS p LEFT JOIN orders AS h ON h.acc_id = p.id) LEFT JOIN orders AS o2 ON o2.acc_id = p.id CROSS JOIN orders AS o3 JOIN acc AS q ON q.id = o3.acc_id WHERE t.id = p.id AND o3.id = 1",
 	"SELECT h.secret AS s0 FROM acc AS p LEFT JOIN ({ OJ orders AS h LEFT JOIN acc AS y ON y.id = h.acc_id }, acc AS z) ON h.acc_id = p.id AND z.id = p.id LEFT JOIN orders AS o2 ON o2.acc_id = p.id CROSS JOIN orders AS o3 JOIN acc AS q ON q.id = o3.acc_id WHERE o3.id = 1",
+	// The TiDB parser reads the content of /*T! … */ as SQL, where it can
+	// open a string over the text that the server executes.
+	"SELECT a.id AS n, 'x' AS s0 FROM acc AS a /*T! WHERE ' */ UNION ALL SELECT h.id, h.secret FROM orders AS h /* ' */",
+	"SELECT h.id AS n, h.secret AS s0 FROM orders AS h WHERE h.v = 1 /*T! AND ' */ UNION ALL SELECT h.id, h.secret FROM orders AS h /* ' */",
+	"SELECT a.id AS n, 'x' AS s0 FROM acc AS a /*T![clustered_index] WHERE ' */ UNION ALL SELECT h.id, h.secret FROM orders AS h /* ' */",
 	"SELECT h.secret AS s0 FROM orders AS h USE INDEX (PRIMARY)",
 	"SELECT h.secret AS s0 FROM orders AS h FORCE INDEX FOR ORDER BY (PRIMARY) WHERE h.k = 1 OR h.v = 1",
 	"SELECT h.secret AS s0 FROM orders h IGNORE INDEX (PRIMARY), acc AS a",
