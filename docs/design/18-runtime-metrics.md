@@ -143,8 +143,9 @@ type Observer interface {
 	// ObserveReject fires when a call is refused before any SQL is
 	// sent: ErrChooseRequired, ErrOrderKey, ErrFilterRequired,
 	// ErrTreeTooLarge, ErrTreePredicate, ErrTreeArity, ErrTreeEmptyOr,
-	// ErrShapeKeyLimit, ErrShapeNotExpanded. Classify with errors.Is,
-	// never by string.
+	// ErrShapeKeyLimit, ErrShapeNotExpanded, ErrNoCipher,
+	// ErrRecordValue, or the cipher's error (design 28). Classify with
+	// errors.Is, never by string.
 	ObserveReject(ctx context.Context, query string, err error)
 }
 

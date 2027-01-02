@@ -211,7 +211,7 @@ func analyzeShape(profile dialect.LexerProfile, maxTree dialect.Tree, maxR ast.R
 	filtered := map[srcKey]bool{}
 	if trustSrc && cat != nil && maxTree.Kind() != dialect.StmtUpdate {
 		for _, cr := range maxTree.NotNullConjuncts() {
-			if !inSkeleton(maxR, cr.Loc) {
+			if !maxR.InSkeleton(cr.Loc) {
 				continue
 			}
 			_, cols, ok := res.resolve(cr.Fields)
@@ -771,23 +771,6 @@ func touchesView(t dialect.Tree, names nameKeys) bool {
 }
 
 func isView(t *cache.Table) bool { return t.IsView }
-
-// inSkeleton reports whether a rendered offset lies in skeleton text:
-// covered by NO fragment. Fragments carry every conditional emission
-// (@if-present, @when, @choose cases, @filter-tree, woven policies) —
-// only bare skeleton bytes are outside all of them, and only those
-// are present in every shape.
-func inSkeleton(maxR ast.Rendering, loc int) bool {
-	if loc < 0 {
-		return false
-	}
-	for _, fr := range maxR.Frags {
-		if loc >= fr.Start && loc < fr.End {
-			return false
-		}
-	}
-	return true
-}
 
 // presence is one accounted-for source OID with its aggregated
 // hazards across every path that exposes it: null-extension (its own

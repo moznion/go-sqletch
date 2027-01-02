@@ -40,7 +40,9 @@ type Observer interface {
 	// before any SQL is sent: [ErrChooseRequired], [ErrOrderKey],
 	// [ErrFilterRequired], [ErrTreeTooLarge], [ErrTreePredicate],
 	// [ErrTreeArity], [ErrTreeEmptyOr], [ErrShapeKeyLimit],
-	// [ErrShapeNotExpanded]. Classify with errors.Is, never by message.
+	// [ErrShapeNotExpanded], [ErrNoCipher], [ErrRecordValue], or the
+	// cipher's error when a parameter cannot be encrypted. Classify with
+	// errors.Is, never by message.
 	ObserveReject(ctx context.Context, query string, err error)
 }
 

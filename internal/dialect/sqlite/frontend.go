@@ -1172,6 +1172,9 @@ type refWalker struct {
 	// outputs are the output aliases that it can read, and onOutputs those
 	// of an ON of the select being walked.
 	outputs, onOutputs readable
+	// onNullTest, when set, gets the location of each column that is the
+	// whole operand of a null test (ColumnFlow.NullTests).
+	onNullTest func(loc int)
 }
 
 // readable holds ColRef.ScopeOutputs (sub) and ColRef.Outputs (own).
@@ -1179,7 +1182,21 @@ type readable struct{ sub, own []string }
 
 func (t *tree) ColumnRefs() []dialect.ColRef {
 	w := &refWalker{ctes: map[string]bool{}}
-	switch s := t.first().(type) {
+	w.walkStatement(t.first())
+	for i := range w.out {
+		w.out[i].Loc = t.b(w.out[i].Loc)
+		// An unqualified name can be a CTE's, wherever its WITH stands.
+		for k := range w.out[i].Scope {
+			if it := &w.out[i].Scope[k]; it.Schema == "" && w.ctes[dialect.ASCIILower(it.Table)] {
+				it.Table = ""
+			}
+		}
+	}
+	return w.out
+}
+
+func (w *refWalker) walkStatement(stmt rsql.Statement) {
+	switch s := stmt.(type) {
 	case *rsql.SelectStatement:
 		w.walkSelect(s, false, nil)
 	case *rsql.UpdateStatement:
@@ -1221,16 +1238,6 @@ func (t *tree) ColumnRefs() []dialect.ColRef {
 			}
 		}
 	}
-	for i := range w.out {
-		w.out[i].Loc = t.b(w.out[i].Loc)
-		// An unqualified name can be a CTE's, wherever its WITH stands.
-		for k := range w.out[i].Scope {
-			if it := &w.out[i].Scope[k]; it.Schema == "" && w.ctes[dialect.ASCIILower(it.Table)] {
-				it.Table = ""
-			}
-		}
-	}
-	return w.out
 }
 
 // The scope parameter threaded through the walk is the set of effective
@@ -1416,6 +1423,11 @@ func (w *refWalker) walkSource(src rsql.Source, inSub bool, scope, enclosing []d
 }
 
 func (w *refWalker) walkExpr(e rsql.Expr, inSub bool, scope []dialect.ScopeItem) {
+	if w.onNullTest != nil {
+		if x := nullTestOperand(e); bareColumn(x) != nil {
+			w.onNullTest(exprPos(unparen(x)))
+		}
+	}
 	switch v := e.(type) {
 	case nil:
 	case *rsql.Ident:

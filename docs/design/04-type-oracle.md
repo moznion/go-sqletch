@@ -451,7 +451,8 @@ type Catalog struct {
 }
 type Table struct{ Schema, Name string; OID uint32; Cols []Column }
 type Column struct{ Name string; Att int16; TypeOID uint32;
-                    NotNull bool; HasDefault bool }
+                    NotNull bool; HasDefault bool;
+                    AutoIncrement bool }  // MySQL only
 ```
 
 Snapshot query: single SELECT over `pg_class` ⋈ `pg_attribute` ⋈

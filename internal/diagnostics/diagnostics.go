@@ -113,6 +113,11 @@ const (
 	CodePolicyViewRead     Code = "SQLETCH134" // a view over a designated table is read, and the policy cannot scope it (128–133 are retired lint spellings)
 	CodeUntypedOutputRef   Code = "SQLETCH135" // an @order-by/@choose sort or grouping item reads a result column that is a parameter without a cast (premise P1)
 	CodePolicyUnknownTable Code = "SQLETCH136" // a policy designates a table the schema does not have
+
+	// Column encryption (docs/design/28-column-encryption.md).
+	CodeEncryptedUse    Code = "SQLETCH137" // an encrypted column stands where only ciphertext would be read or plaintext stored
+	CodeEncryptedRecord Code = "SQLETCH138" // the statement does not identify, or changes, the record an encrypted value is bound to
+	CodeEncryptedSchema Code = "SQLETCH139" // `encryption` declares a column the schema does not have or that cannot hold a stored value
 )
 
 // Performance-lint codes (docs/design/24-performance-lints.md), in

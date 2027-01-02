@@ -115,8 +115,9 @@ func (Profile) NamedProvenance() bool { return true }
 
 // RelationsVersion is the version of the relations record
 // (dialect.RelationsRecord). A catalog without it can hold a MERGE table
-// whose members it does not name.
-func (Profile) RelationsVersion() int { return 1 }
+// whose members it does not name; version 1 does not say which columns are
+// AUTO_INCREMENT.
+func (Profile) RelationsVersion() int { return 2 }
 
 // ViewReadsVersion is the version of the rules of Oracle.viewReads
 // (dialect.ViewReadsRecord). 1 took a usage row hidden from the account
@@ -528,5 +529,6 @@ func (Profile) NameResolution() dialect.Resolution {
 	return dialect.Resolution{
 		QualifierFallsThrough: true,
 		ImplicitColumns:       []string{"_rowid"},
+		RowKey:                []string{"_rowid"},
 	}
 }

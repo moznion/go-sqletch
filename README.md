@@ -300,6 +300,11 @@ per-dialect guides, and the
   column — checked across every reachable shape, suppressible per
   query with `-- @nolint`. See the
   [lint chapter](docs/manual/14-performance-lints.md).
+- **Column encryption**: columns declared in `sqletch.yaml` hold
+  ciphertext of [go-reseal](https://github.com/moznion/go-reseal), bound
+  to their row; Go code sees the plaintext, and a query that would store
+  plaintext or compare ciphertext does not compile. See the
+  [encryption chapter](docs/manual/16-column-encryption.md).
 - **Runtime**: per-query client-side deadlines (`-- @timeout`, or a
   config-wide default), an `Explain<Query>` sibling for every method
   that EXPLAINs (and on PostgreSQL/MySQL ANALYZEs, inside a rolled-back

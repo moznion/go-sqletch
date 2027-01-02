@@ -249,7 +249,7 @@ func (e *shapeEngine) accepted(src string, keep func(ast.Rendering) bool) (*temp
 			return nil, nil, false
 		}
 	}
-	_, diags, err = resolvedChecks(e.drv, "postgres", nil, wres.Query, rs, descs, policy.NewCatalogRelations(e.drv.profile, e.cat), false)
+	_, diags, err = resolvedChecks(e.drv, "postgres", nil, wres.Query, rs, descs, policy.NewCatalogRelations(e.drv.profile, e.cat), nil, false)
 	return wres.Query, rs, err == nil && !diagnostics.HasErrors(diags)
 }
 

@@ -122,6 +122,7 @@ breaks one is not done, whatever the unit suites say.
 | Cold → warm offline round trip | after the cache is committed, `check`/`generate` succeed with an unreachable DSN | `TestCLIColdWarmRoundTrip` | inside the full loop | inside the full loop |
 | SQL-shape conformance | the exact SQL text and binds each generated call hands the driver, through the public API | `TestSQLShapesPostgres` | `TestSQLShapesMySQL` | `TestSQLShapesSQLite` |
 | Policy weaving | the woven query hides the other tenant and keeps every own row; leak harness liveness + seeds | `TestPolicyWeavingEndToEnd`, `FuzzPolicyWeaveNoLeak_Postgres`, `TestPolicyWeaveNoLeak_Conjuncts_Postgres` (§7.9) | `TestMySQLPolicyWeaveCLI`, `FuzzPolicyWeaveNoLeak_MySQL`, `TestPolicyWeaveNoLeak_Conjuncts_MySQL` | `TestSQLitePolicyWeaveCLI`, `FuzzPolicyWeaveNoLeak_SQLite`, `TestPolicyWeaveNoLeak_Conjuncts_SQLite` |
+| Column encryption | the stored bytes are ciphertext, every read path returns the plaintext, a moved value does not decrypt; statements are accepted and refused as designed | `TestEncryptionRoundTripPostgres`, `TestEncryption_PostgresServer` | `TestEncryptionRoundTripMySQL`, `TestEncryption_MySQLServer` | `TestEncryptionRoundTripSQLite`, `TestEncryption_SQLite` |
 
 Cross-cutting suites with the same standing: the oracle ground truth
 (`TestMySQLCorpusGroundTruth`, `TestNativeDifferential` — the ONLY

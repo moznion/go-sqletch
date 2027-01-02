@@ -116,7 +116,9 @@ takes one value per runtime sentinel, matched with `errors.Is`:
 | `tree_empty_or` | `runtime.ErrTreeEmptyOr` | a filter tree holds an `Or` without operands |
 | `shape_key_limit` | `runtime.ErrShapeKeyLimit` | a construct exceeds the shape-key encoding limit (for example an `@in` list past 32767 elements) |
 | `shape_not_expanded` | `runtime.ErrShapeNotExpanded` | the shape is missing from the static expansion table (stale generated code) |
-| `other` | none of the above | the error matches no sentinel |
+| `no_cipher` | `runtime.ErrNoCipher` | `New` got no cipher for an encrypted column that the call writes |
+| `record_value` | `runtime.ErrRecordValue` | a parameter that identifies the record of an encrypted value identifies none |
+| `other` | none of the above | the error matches no sentinel, such as a key provider's error when a value is encrypted |
 
 ## Cardinality policy
 

@@ -55,7 +55,7 @@ func TestResolvedChecks_ParameterDisagreementIsReportedOnce(t *testing.T) {
 					Columns: []dialect.ColumnDesc{{Name: "id", Type: int4}},
 				}
 			}
-			_, diags, err = resolvedChecks(drv, "postgres", nil, q, rs, descs, policy.NewCatalogRelations(drv.profile, cat), false)
+			_, diags, err = resolvedChecks(drv, "postgres", nil, q, rs, descs, policy.NewCatalogRelations(drv.profile, cat), nil, false)
 			if err != nil {
 				t.Fatal(err)
 			}

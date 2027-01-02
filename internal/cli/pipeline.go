@@ -27,6 +27,7 @@ import (
 	"github.com/moznion/go-sqletch/internal/dialect"
 	"github.com/moznion/go-sqletch/internal/dialect/mysql"
 	"github.com/moznion/go-sqletch/internal/dialect/postgres"
+	"github.com/moznion/go-sqletch/internal/encryption"
 	"github.com/moznion/go-sqletch/internal/nullability"
 	"github.com/moznion/go-sqletch/internal/policy"
 	"github.com/moznion/go-sqletch/internal/rules"
@@ -237,6 +238,9 @@ type compiledQuery struct {
 	// nullableParams are design 20's catalog-derived nullable value
 	// parameters (optional.Option[T], None binds NULL).
 	nullableParams map[string]bool
+	// encryption says what generated code encrypts and decrypts (design
+	// 28); nil for a query without encrypted values.
+	encryption *encryption.Plan
 }
 
 // Run executes the pipeline. Diagnostics are user mistakes; the error
@@ -339,7 +343,7 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 	// ---- oracle (cache-aware) -------------------------------------------
 	cat, haveCat := store.LoadCatalog(fp)
 	if mode == ModeGenerate && haveCat &&
-		(catalogPredatesPolicyRecords(drv.profile, pols, cat) || catalogPredatesNullabilityRecord(drv.profile, cat)) {
+		(catalogPredatesPolicyRecords(drv.profile, len(pols) > 0 || len(cfg.Encryption.Columns) > 0, cat) || catalogPredatesNullabilityRecord(drv.profile, cat)) {
 		// generate takes the snapshot again, as for a missing catalog.
 		// For a policy record: the refusal this catalog causes
 		// (SQLETCH134) tells the author to run generate, and a warm
@@ -603,13 +607,17 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 		return keys
 	}, cfg.Path)...)
 	res.Diags = append(res.Diags, policy.ShadowedTableFunctions(drv.profile, drv.frontend, pols, rel, cfg.Path)...)
+	enc, encDiags := compileEncryption(drv, cfg, cat)
+	res.Diags = append(res.Diags, encDiags...)
+	res.Diags = append(res.Diags, unknownRawQueries(cfg, queryTargets)...)
 	for _, cq := range queries {
-		types, d, err := resolvedChecks(drv, cfg.Dialect, pols, cq.q, cq.rs, cq.descs, rel, lintOn)
+		found, d, err := resolvedChecks(drv, cfg.Dialect, pols, cq.q, cq.rs, cq.descs, rel, enc, lintOn)
 		if err != nil {
 			return nil, err
 		}
 		res.Diags = append(res.Diags, d...)
-		cq.paramTypes = types
+		cq.paramTypes = found.paramTypes
+		cq.encryption = found.encryption
 		// Design 20: parameters writing only nullable columns become
 		// Option[T]. It emits no diagnostics, so it lives beside the P5
 		// result analysis rather than in resolvedChecks (whose only
@@ -688,6 +696,7 @@ func Run(ctx context.Context, cfg config.Config, mode Mode, opts RunOptions) (*R
 			Nullable:   cq.nullable,
 
 			NullableParams:   cq.nullableParams,
+			Encryption:       cq.encryption,
 			PolicyParamTypes: policyParamTypes(drv, cq.woven),
 		}
 		if expandedNames[cq.q.Name] {
@@ -1077,6 +1086,11 @@ func writeExplainData(cfg config.Config, resolution config.Resolution, queries [
 			if cq.nullableParams[name] {
 				kinds = append(kinds, "nullable")
 			}
+			if cq.encryption != nil {
+				if u, ok := cq.encryption.Params[name]; ok {
+					kinds = append(kinds, "encrypted for "+u.Column.Label)
+				}
+			}
 			opt := ""
 			if len(kinds) > 0 {
 				opt = " (" + strings.Join(kinds, ", ") + ")"
@@ -1091,6 +1105,11 @@ func writeExplainData(cfg config.Config, resolution config.Resolution, queries [
 			why := ""
 			if i < len(cq.nullReasons) && cq.nullReasons[i] != "" {
 				why = "; " + cq.nullReasons[i]
+			}
+			if cq.encryption != nil {
+				if u, ok := cq.encryption.Results[i]; ok {
+					why += "; decrypted from " + u.Column.Label
+				}
 			}
 			d.Columns = append(d.Columns, fmt.Sprintf("%s: %s (%s%s)", col.Name, col.Type.Name, null, why))
 		}
@@ -1120,6 +1139,9 @@ func nameScopeDiags(cfg config.Config, queryTargets map[string][]string) []diagn
 	for _, n := range cfg.Expansion.Queries {
 		referenced[n] = "static_expansion.queries"
 	}
+	for _, n := range cfg.Encryption.RawQueries {
+		referenced[n] = "encryption.raw_queries"
+	}
 	names := make([]string, 0, len(referenced))
 	for n := range referenced {
 		names = append(names, n)
@@ -1136,6 +1158,21 @@ func nameScopeDiags(cfg config.Config, queryTargets map[string][]string) []diagn
 			"%s names query %q, which is defined in %d targets (%s): the entry applies to all of them",
 			referenced[n], n, len(paths), strings.Join(paths, ", ")).
 			WithHint("rename one of the queries if only one was meant"))
+	}
+	return diags
+}
+
+// unknownRawQueries reports the names in encryption.raw_queries that no
+// query has: a renamed query would otherwise lose the exemption with an
+// error that does not say why, and a query that takes the name later would
+// get it.
+func unknownRawQueries(cfg config.Config, queryTargets map[string][]string) []diagnostics.Diagnostic {
+	var diags []diagnostics.Diagnostic
+	for _, name := range cfg.Encryption.RawQueries {
+		if _, ok := queryTargets[name]; !ok {
+			diags = append(diags, diagnostics.Errorf(diagnostics.CodeConfigInvalid,
+				diagnostics.Span{File: cfg.Path}, "encryption.raw_queries lists unknown query %q", name))
+		}
 	}
 	return diags
 }
@@ -1364,8 +1401,8 @@ func staleCatalogDiag(cfg config.Config, profile dialect.LexerProfile, cat *cach
 // nullability analyzer reads the inheritance record too (foreign
 // descendants, design 05 §2a), with or without policies, and
 // catalogPredatesNullabilityRecord covers that.
-func catalogPredatesPolicyRecords(profile dialect.LexerProfile, pols []policy.Policy, cat *cache.Catalog) bool {
-	if len(pols) == 0 {
+func catalogPredatesPolicyRecords(profile dialect.LexerProfile, needed bool, cat *cache.Catalog) bool {
+	if !needed {
 		return false
 	}
 	if cat.Inheritance < dialect.RelationsVersion(profile) {

@@ -4,9 +4,10 @@
 // verification renderer (premise P2); a shared conformance test in the
 // compiler pins the equality.
 //
-// Nothing here parses SQL or touches user data: composition is
-// table-driven selection and concatenation, and user values travel
-// exclusively through bind parameters.
+// Nothing here parses SQL: composition is table-driven selection and
+// concatenation, and user values travel exclusively through bind
+// parameters. Only the functions for encrypted columns read user values:
+// [SealColumn] and [OpenColumn] hand them to a [ColumnCipher].
 //
 // # API contract (v1)
 //
@@ -26,13 +27,19 @@
 //     [ErrExplainUnsupported], [ErrExplainNoTx], [ErrExplainRollback],
 //     [ErrExplainRollbackAbandoned],
 //     [ExplainRollbackTimeout]. So is the MySQL sql_mode check:
-//     [ErrMySQLSQLMode], [MySQLParseModes], [MySQLParseModesIn].
+//     [ErrMySQLSQLMode], [MySQLParseModes], [MySQLParseModesIn]. So
+//     is column encryption (design doc 28): [ColumnCipher],
+//     [RecordIdentifier], [RecordValue] and its constructors
+//     ([RecordInt], [RecordText], [RecordUUID], [RecordBytes], …),
+//     [RecordIdentifiers], [ErrNoCipher], [ErrRecordValue],
+//     [ErrStoredNull].
 //
 //   - The GENERATED-CODE CONTRACT — [Frag], [ShapeKey], [Bind],
 //     [Compose] and friends, [ComposedCache], [Expanded],
 //     [ExplainDialect], [ExplainStatement], [ExplainSavepoint],
 //     [ExplainRollback], [ExplainDetachedRollback], [SQLitePlan],
-//     [CheckMySQLSQLMode], [MySQLSQLModeQuery]. These are
+//     [CheckMySQLSQLMode], [MySQLSQLModeQuery], [SealColumn],
+//     [OpenColumn], [OpenColumnNotNull]. These are
 //     public only because generated code lives outside this module.
 //     They also follow Go API compatibility within v1, but their
 //     semantics are pinned to the sqletch compiler: after upgrading

@@ -60,6 +60,15 @@ policies:                      # cross-query policies (see the policies chapter)
       type: bigint             # required on MySQL/SQLite
     applies_to: [select, update, delete]   # default: all three
     require_annotation: false    # default; true demands @policy-apply/@policy-optout
+
+encryption:                    # encrypted columns (see the encryption chapter)
+  columns:
+    - column: users.email      # [schema.]table.column
+      purpose: account.email.v1
+      key_name: pii
+      record: [tenant_id, id]  # columns that identify the row
+      type: string             # default; or bytes
+  raw_queries: [RotateEmail]   # queries that see the stored bytes
 ```
 
 ## Field notes
@@ -259,6 +268,12 @@ policies:                      # cross-query policies (see the policies chapter)
   (SQLETCH127 otherwise). It never changes what is woven — an
   unannotated query is scoped and *then* reported — so it buys review
   legibility, not safety.
+- **`encryption`** declares columns whose values generated code encrypts
+  and decrypts with go-reseal, and the queries that are exempt from it —
+  see [Column encryption](16-column-encryption.md). Malformed entries are
+  SQLETCH301, entries that do not fit the schema SQLETCH139. It is not part
+  of the cache fingerprint. Do not change `purpose`, `key_name`, or the
+  names and order in `record`, of a column that has data.
 
 ## Targets: one config, many packages
 

@@ -14,6 +14,7 @@ import (
 
 	"github.com/moznion/go-sqletch/internal/diagnostics"
 	"github.com/moznion/go-sqletch/internal/dialect"
+	"github.com/moznion/go-sqletch/internal/encryption"
 	"github.com/moznion/go-sqletch/internal/shape"
 	"github.com/moznion/go-sqletch/internal/template"
 	"github.com/moznion/go-sqletch/runtime"
@@ -54,6 +55,9 @@ type QueryInput struct {
 	// ParamTypes has one type per name, so policies that share a name
 	// must agree on it (design 14: SQLETCH310 otherwise).
 	PolicyParamTypes map[string][]PolicyParamType
+	// Encryption says which parameters are encrypted before they are bound
+	// and which result columns are decrypted (design 28); nil for none.
+	Encryption *encryption.Plan
 	// ExpandedShapes, when non-nil, switches the query to strict static
 	// expansion: keys are canonical shape-key strings, precomputed by
 	// the pipeline via runtime.Compose. The function dispatches by
@@ -209,6 +213,9 @@ func generatePackage(opts Options, tm dialect.TypeMap, queries []QueryInput) (ma
 	enumConsts, enumDiags := checkEnumNames(enums, typeNames, policyTypes, pkgConsts)
 	diags = append(diags, enumDiags...)
 
+	ciphers, cipherDiags := cipherFields(sorted)
+	diags = append(diags, cipherDiags...)
+
 	if !diagnostics.HasErrors(diags) {
 		// hookTree is only emitted for packages that actually have a
 		// @filter-tree query; emitting it always would leave an unused
@@ -225,6 +232,10 @@ func generatePackage(opts Options, tm dialect.TypeMap, queries []QueryInput) (ma
 			files["db.gen.go"] = []byte(dbFileQuestion(opts.Package, nil, treeHook+explainHelperSQLite, space))
 		default:
 			files["db.gen.go"] = []byte(dbFile(opts.Package, treeHook+explainHelperPostgres, space))
+		}
+		if len(ciphers) > 0 {
+			files["db.gen.go"] = []byte(withCiphers(string(files["db.gen.go"])))
+			files["encryption.gen.go"] = []byte(encryptionFile(opts.Package, ciphers))
 		}
 		files["querier.gen.go"] = []byte(querierFile(opts.Package, querier, sigImports))
 		if len(policyTypes) > 0 {
@@ -486,6 +497,10 @@ func (g *queryGen) emit(typeNames map[string]string, policyTypes map[string]*pol
 					pt.Policy, name, pt.SQLType, q.Name, tr.Name, goType.Name)
 				continue
 			}
+			if u, sealed := g.sealedParam(name); sealed {
+				goType = dialect.GoTypeRef{Name: plainType(u.Column)}
+				comment = " // stored encrypted in " + commentText(u.Column.Label)
+			}
 			g.addImport(goType.Import)
 			typImport = goType.Import
 			typ = goType.Name
@@ -497,15 +512,19 @@ func (g *queryGen) emit(typeNames map[string]string, policyTypes map[string]*pol
 			}
 			if g.nullableParam(name) {
 				typ = "optional.Option[" + typ + "]"
-				comment = " // None binds NULL"
+				comment = joinComment(comment, "None binds NULL")
 				g.addImport(optionalImport)
 			}
 			if p.Optional {
 				typ = "sqletch.Omittable[" + typ + "]"
-				if comment == " // None binds NULL" {
-					comment = " // zero value omits the guarded fragment(s); None binds NULL"
-				} else {
-					comment = " // zero value omits the guarded fragment(s)"
+				omits := "zero value omits the guarded fragment(s)"
+				switch _, sealed := g.sealedParam(name); {
+				case sealed:
+					comment = joinComment(comment, omits)
+				case g.nullableParam(name):
+					comment = " // " + omits + "; None binds NULL"
+				default:
+					comment = " // " + omits
 				}
 				g.addImport(sqletchImport)
 			}
@@ -671,6 +690,9 @@ func (g *queryGen) emit(typeNames map[string]string, policyTypes map[string]*pol
 					col.Type.Name, col.Type.OID, col.Name)
 				continue
 			}
+			if u, opened := g.openedColumn(i); opened {
+				goType = dialect.GoTypeRef{Name: plainType(u.Column)}
+			}
 			g.addImport(goType.Import)
 			typ, optElem := goType.Name, ""
 			if i < len(g.in.Nullable) && g.in.Nullable[i] {
@@ -713,7 +735,7 @@ func (g *queryGen) emit(typeNames map[string]string, policyTypes map[string]*pol
 	// choose/order error paths use fmt, the observer's exec clock uses
 	// time in every method body, and :maybe-one's no-row branch needs
 	// the Option package plus the driver's no-rows sentinel.
-	if len(chooses) > 0 || len(orders) > 0 {
+	if len(chooses) > 0 || len(orders) > 0 || g.encrypts() {
 		g.imports["fmt"] = true
 	}
 	g.imports["time"] = true
@@ -875,9 +897,9 @@ func policyFile(pkg string, types map[string]*policyType) string {
 }
 
 // reservedLocal matches an indexed local writeFunc emits (ord0, oseq1,
-// nul2, …); a required argument spelled the same way would redeclare or
+// nul2, stored0, sealed0, opened0, …) and the list of stored values of a :many query; a required argument spelled the same way would redeclare or
 // shadow it in the query method's body.
-var reservedLocal = regexp.MustCompile(`^(?:ord|oseq|nul)[0-9]+$`)
+var reservedLocal = regexp.MustCompile(`^(?:ord|oseq|nul|stored|sealed|opened)[0-9]+$|^sealedRows$`)
 
 // generatedPkgNames are the package-level identifiers db.gen.go and
 // querier.gen.go always declare, independent of any query: the DBTX /
@@ -890,6 +912,7 @@ var reservedLocal = regexp.MustCompile(`^(?:ord|oseq|nul)[0-9]+$`)
 var generatedPkgNames = map[string]bool{
 	"DBTX": true, "Queries": true, "Querier": true, "New": true,
 	"And": true, "Or": true, "filterTreeOf": true, "filterTrees": true, "ShapeSpace": true,
+	"Ciphers": true, "NewCiphers": true, // encryption.gen.go
 }
 
 // queriesMethodNames are the methods every generated *Queries carries
@@ -905,6 +928,7 @@ var queriesMethodNames = map[string]bool{
 	"observeReject": true, "observeExecResult": true, "observeExecTree": true,
 	"explain": true, "explainTx": true,
 	"CheckSQLMode": true,
+	"ciphers":      true, // a field of an encrypting package's Queries
 }
 
 // importPkgIdents are the package identifiers a generated query body may
@@ -930,7 +954,7 @@ var importPkgIdents = map[string]bool{
 // every set. Keep this in sync with the locals writeFunc emits:
 // ctx/arg/q (signature + receiver), opts (the Explain<Query> method's
 // trailing parameter, design 22), the fixed locals below, the indexed
-// ord/oseq/nul families (reservedLocal), the imports (importPkgIdents),
+// ord/oseq/nul/stored/sealed/opened families (reservedLocal), the imports (importPkgIdents),
 // and the frags/shapes vars writeFragsVar/writeShapesVar declare.
 func argIdent(param, queryName string) string {
 	name := lowerCamel(GoName(param))
@@ -1292,7 +1316,11 @@ func (g *queryGen) writeFunc(w *strings.Builder, paramsName, rowName string,
 	declTemps := func(indent string) string {
 		var b strings.Builder
 		n := 0
-		for _, f := range rowFields {
+		for i, f := range rowFields {
+			if g.opened(i) {
+				fmt.Fprintf(&b, "%svar sealed%d *[]byte\n", indent, i)
+				continue
+			}
 			if f.optElem != "" {
 				fmt.Fprintf(&b, "%svar nul%d *%s\n", indent, n, f.optElem)
 				n++
@@ -1303,7 +1331,10 @@ func (g *queryGen) writeFunc(w *strings.Builder, paramsName, rowName string,
 	assignTemps := func(indent string) string {
 		var b strings.Builder
 		n := 0
-		for _, f := range rowFields {
+		for i, f := range rowFields {
+			if g.opened(i) {
+				continue // writeOpens, once the connection is free
+			}
 			if f.optElem != "" {
 				fmt.Fprintf(&b, "%si.%s = optional.FromNillable(nul%d)\n", indent, f.name, n)
 				n++
@@ -1314,7 +1345,11 @@ func (g *queryGen) writeFunc(w *strings.Builder, paramsName, rowName string,
 	scanList := func() string {
 		var refs []string
 		n := 0
-		for _, f := range rowFields {
+		for i, f := range rowFields {
+			if g.opened(i) {
+				refs = append(refs, fmt.Sprintf("&sealed%d", i))
+				continue
+			}
 			if f.optElem != "" {
 				refs = append(refs, fmt.Sprintf("&nul%d", n))
 				n++
@@ -1346,13 +1381,22 @@ func (g *queryGen) writeFunc(w *strings.Builder, paramsName, rowName string,
 		fmt.Fprintf(w, "\tif err != nil {\n%s\t\t%s\n\t}\n", observe("\t\t", "-1", "err"), errRet("err"))
 		fmt.Fprint(w, "\tdefer rows.Close()\n")
 		fmt.Fprintf(w, "\tvar items []%s\n", rowName)
+		opens := g.opens()
+		if len(opens) > 0 {
+			fmt.Fprintf(w, "\tvar sealedRows [][%d]*[]byte\n", len(opens))
+		}
 		fmt.Fprint(w, "\tfor rows.Next() {\n")
 		fmt.Fprintf(w, "\t\tvar i %s\n", rowName)
 		fmt.Fprint(w, declTemps("\t\t"))
 		fmt.Fprintf(w, "\t\tif err := rows.Scan(%s); err != nil {\n%s\t\t\treturn nil, err\n\t\t}\n",
 			scanList(), observe("\t\t\t", "-1", "err"))
 		fmt.Fprint(w, assignTemps("\t\t"))
-		fmt.Fprint(w, "\t\titems = append(items, i)\n\t}\n")
+		fmt.Fprint(w, "\t\titems = append(items, i)\n")
+		if len(opens) > 0 {
+			g.writeOpenRows(w, opens, rowFields, argExpr, observe)
+			break
+		}
+		fmt.Fprint(w, "\t}\n")
 		fmt.Fprint(w, observe("\t", "int64(len(items))", "rows.Err()"))
 		fmt.Fprint(w, "\treturn items, rows.Err()\n")
 	case template.AnnotationOne:
@@ -1362,6 +1406,7 @@ func (g *queryGen) writeFunc(w *strings.Builder, paramsName, rowName string,
 		fmt.Fprintf(w, "\tif err := row.Scan(%s); err != nil {\n%s\t\treturn zero, err\n\t}\n",
 			scanList(), observe("\t\t", "-1", "err"))
 		fmt.Fprint(w, assignTemps("\t"))
+		g.writeOpens(w, "\t", rowFields, argExpr, observe)
 		fmt.Fprint(w, observe("\t", "1", "nil"))
 		fmt.Fprint(w, "\treturn i, nil\n")
 	case template.AnnotationMaybeOne:
@@ -1379,6 +1424,7 @@ func (g *queryGen) writeFunc(w *strings.Builder, paramsName, rowName string,
 			noRows, observe("\t\t\t", "0", "nil"))
 		fmt.Fprintf(w, "%s\t\treturn zero, err\n\t}\n", observe("\t\t", "-1", "err"))
 		fmt.Fprint(w, assignTemps("\t"))
+		g.writeOpens(w, "\t", rowFields, argExpr, observe)
 		fmt.Fprint(w, observe("\t", "1", "nil"))
 		fmt.Fprint(w, "\treturn optional.Some(i), nil\n")
 	case template.AnnotationExecRows:
@@ -1561,9 +1607,12 @@ func (g *queryGen) writePreamble(w *strings.Builder, chooses []chooseMeta, order
 	}
 
 	argExpr := requiredArgExprs(requiredArgs)
+	sealed := g.writeSeals(w, argExpr, fail)
 	var vals []string
 	for _, name := range q.ParamOrder {
 		switch {
+		case sealed[name] != "":
+			vals = append(vals, sealed[name])
 		case filter != nil && name == filter.Param:
 			vals = append(vals, "nil /* tree control */")
 		case filterOnlyParam(q.Params[name]):

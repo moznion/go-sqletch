@@ -176,3 +176,24 @@ func (TypeMap) TypeByName(name string) (dialect.TypeRef, bool) {
 	}
 	return t, ok
 }
+
+// StorageKind implements dialect.StorageKinds. A string with a character
+// set is StorageOther: under the default collations two different strings are
+// equal, so a WHERE clause finds a row under another spelling than the
+// stored one.
+func (TypeMap) StorageKind(oid uint32) dialect.StorageKind {
+	binary := oid&FlagBinary != 0
+	switch oid &^ (FlagUnsigned | FlagBinary) {
+	case typeTiny, typeShort, typeInt24, typeLong, typeLonglong:
+		return dialect.StorageInt
+	case typeVarString, typeBlob, typeTinyBlob, typeMedumBlob, typeLongBlob:
+		if binary {
+			return dialect.StorageBinary
+		}
+	case typeString:
+		if binary {
+			return dialect.StorageFixedBinary
+		}
+	}
+	return dialect.StorageOther
+}

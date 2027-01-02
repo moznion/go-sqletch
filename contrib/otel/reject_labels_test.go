@@ -32,11 +32,14 @@ var rejectSentinels = map[string]error{
 	"ErrTreeEmptyOr":      runtime.ErrTreeEmptyOr,
 	"ErrShapeKeyLimit":    runtime.ErrShapeKeyLimit,
 	"ErrShapeNotExpanded": runtime.ErrShapeNotExpanded,
+	"ErrNoCipher":         runtime.ErrNoCipher,
+	"ErrRecordValue":      runtime.ErrRecordValue,
 }
 
-// notRejections are returned by the Explain methods and CheckSQLMode
-// only, which report nothing to the observer.
-var notRejections = []string{"ErrExplainNoTx", "ErrExplainRollback", "ErrExplainRollbackAbandoned", "ErrExplainUnsupported", "ErrMySQLSQLMode"}
+// notRejections are returned by the Explain methods and CheckSQLMode,
+// which report nothing to the observer, and by a failed decryption, which
+// is reported as a failed execution.
+var notRejections = []string{"ErrExplainNoTx", "ErrExplainRollback", "ErrExplainRollbackAbandoned", "ErrExplainUnsupported", "ErrMySQLSQLMode", "ErrStoredNull"}
 
 // runtimeDir is the runtime package this module builds against (the
 // replace directive in go.mod).

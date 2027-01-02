@@ -125,3 +125,16 @@ func (TypeMap) TypeByName(name string) (dialect.TypeRef, bool) {
 	}
 	return AffinityRef(n)
 }
+
+// StorageKind implements dialect.StorageKinds.
+func (TypeMap) StorageKind(oid uint32) dialect.StorageKind {
+	switch oid {
+	case TypeBlob:
+		return dialect.StorageBinary
+	case TypeInteger:
+		return dialect.StorageInt
+	case TypeText:
+		return dialect.StorageText
+	}
+	return dialect.StorageOther
+}

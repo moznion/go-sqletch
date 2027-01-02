@@ -314,9 +314,9 @@ type SystemRelations interface {
 // and which of them return rows of another (cache.Catalog.Inheritance).
 // RelationsVersion is the version of the current rules; raise it with every
 // change that lets the snapshot list a relation or an edge it left out
-// before. The policy check does not trust a catalog of a lower version, and
-// generate takes the snapshot again when policies are declared (design 14
-// §17.3).
+// before, or a fact that the encryption check reads. The policy and
+// encryption checks do not trust a catalog of a lower version, and generate
+// takes the snapshot again when one of them is configured (design 14 §17.3).
 type RelationsRecord interface {
 	RelationsVersion() int
 }
@@ -531,6 +531,12 @@ type Resolution struct {
 	// ImplicitColumns are the columns that a table has without declaring
 	// them, in folded form.
 	ImplicitColumns []string
+	// RowKey are those of them that are a second name of an integer NOT NULL
+	// key column and can be written: a write to one changes that column. A
+	// declared column of the name hides it.
+	RowKey []string
+	// RowKeyDefaulted: the catalog gives that key column a default.
+	RowKeyDefaulted bool
 }
 
 // ResolutionOf returns the Resolution of profile's engine.

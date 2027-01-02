@@ -253,6 +253,7 @@ func buildTable(file string, pos int, s *ast.CreateTableStmt) (*cache.Table, err
 				col.NotNull = true
 			case ast.ColumnOptionAutoIncrement:
 				col.HasDefault = true // snapshot: extra LIKE '%auto_increment%'
+				col.AutoIncrement = true
 			case ast.ColumnOptionDefaultValue:
 				// DEFAULT NULL leaves information_schema.column_default
 				// NULL, so the snapshot predicate reports no default.

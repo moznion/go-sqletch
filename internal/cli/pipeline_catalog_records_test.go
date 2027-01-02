@@ -46,19 +46,20 @@ func TestCatalogPredatesPolicyRecords(t *testing.T) {
 		{"postgres, views with their reads", postgres.Profile{}, pols, cache.Catalog{Inheritance: cache.InheritanceVersion, ViewReads: true, Tables: withView}, false},
 		{"postgres with an older one", postgres.Profile{}, pols, cache.Catalog{Inheritance: cache.InheritanceVersion - 1, Tables: plain}, true},
 		{"mysql without the relations record", mysql.Profile{}, pols, cache.Catalog{Tables: plain}, true},
-		{"mysql with it", mysql.Profile{}, pols, cache.Catalog{Inheritance: 1, Tables: plain}, false},
+		{"mysql with it", mysql.Profile{}, pols, cache.Catalog{Inheritance: mysql.Profile{}.RelationsVersion(), Tables: plain}, false},
+		{"mysql with the record from before AUTO_INCREMENT", mysql.Profile{}, pols, cache.Catalog{Inheritance: 1, Tables: plain}, true},
 		{"mysql without policies", mysql.Profile{}, nil, cache.Catalog{Tables: plain}, false},
 		{"sqlite without the relations record", sqlite.Profile{}, pols, cache.Catalog{Tables: plain}, true},
 		{"sqlite with it", sqlite.Profile{}, pols, cache.Catalog{Inheritance: sqlite.Profile{}.RelationsVersion(), Tables: plain}, false},
 		{"sqlite without policies", sqlite.Profile{}, nil, cache.Catalog{Tables: plain}, false},
-		{"mysql, views without their reads", mysql.Profile{}, pols, cache.Catalog{Inheritance: 1, Tables: withView}, true},
+		{"mysql, views without their reads", mysql.Profile{}, pols, cache.Catalog{Inheritance: mysql.Profile{}.RelationsVersion(), Tables: withView}, true},
 		{"views with their reads of an older version", secondViewReads{postgres.Profile{}}, pols, cache.Catalog{Inheritance: cache.InheritanceVersion, ViewReads: true, Tables: withView}, true},
 		{"the same without policies", secondViewReads{postgres.Profile{}}, nil, cache.Catalog{Inheritance: cache.InheritanceVersion, ViewReads: true, Tables: withView}, false},
 		{"views with their reads of the current version", secondViewReads{postgres.Profile{}}, pols, cache.Catalog{Inheritance: cache.InheritanceVersion, ViewReads: true, ViewReadsVersion: 2, Tables: withView}, false},
 		{"an older version and no view", secondViewReads{postgres.Profile{}}, pols, cache.Catalog{Inheritance: cache.InheritanceVersion, Tables: plain}, false},
 		{"sqlite, views without their reads, no policies", sqlite.Profile{}, nil, cache.Catalog{Tables: withView}, false},
 	} {
-		if got := catalogPredatesPolicyRecords(tc.prof, tc.pols, &tc.cat); got != tc.want {
+		if got := catalogPredatesPolicyRecords(tc.prof, len(tc.pols) > 0, &tc.cat); got != tc.want {
 			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
 		}
 	}
