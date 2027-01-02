@@ -2528,15 +2528,15 @@ func (fs *fileScan) checkGuardTail(q *QueryTemplate) {
 // cases in the same order, and to a @default in all of them or in none:
 // one value selects the case of every block.
 func (fs *fileScan) checkCoupledChoose(q *QueryTemplate) {
-	cases := func(c *Choose) []string {
-		var names []string
-		for _, cs := range c.Cases {
-			names = append(names, "@case("+cs.Name+")")
+	// at names the i-th alternative of c, "nothing" past the last one.
+	at := func(c *Choose, i int) string {
+		switch {
+		case i < len(c.Cases):
+			return "@case(" + c.Cases[i].Name + ")"
+		case i == len(c.Cases) && c.Default != nil:
+			return "@default"
 		}
-		if c.Default != nil {
-			names = append(names, "@default")
-		}
-		return names
+		return "nothing"
 	}
 	first := map[string]*Choose{}
 	for _, it := range q.Items {
@@ -2549,11 +2549,18 @@ func (fs *fileScan) checkCoupledChoose(q *QueryTemplate) {
 			first[c.Param] = c
 			continue
 		}
-		if want, got := cases(f), cases(c); !slices.Equal(want, got) {
-			fs.emit(diagnostics.Errorf(diagnostics.CodeChooseStructure, c.Span,
-				"this @choose(%s) declares %s, but the first one declares %s; one parameter selects the same case in every block, so the blocks must declare the same cases in the same order",
-				c.Param, strings.Join(got, ", "), strings.Join(want, ", ")).
-				WithHint("add the missing cases, or use another parameter name if the blocks are chosen independently"))
+		for i := 0; ; i++ {
+			want, got := at(f, i), at(c, i)
+			if want != got {
+				fs.emit(diagnostics.Errorf(diagnostics.CodeChooseStructure, c.Span,
+					"alternative %d of this @choose(%s) is %s, but %s in the first block; one parameter selects the same case in every block, so the blocks must declare the same cases in the same order",
+					i+1, c.Param, got, want).
+					WithHint("declare the same cases in both blocks, or use another parameter name if they are chosen independently"))
+				break
+			}
+			if want == "nothing" {
+				break
+			}
 		}
 	}
 }
