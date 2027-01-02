@@ -4,6 +4,7 @@ package postgres
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 
 	"github.com/moznion/go-sqletch/internal/dialect"
@@ -16,6 +17,7 @@ var (
 	_ dialect.Placeholders           = Profile{}
 	_ dialect.ReservedClauseKeywords = Profile{}
 	_ dialect.RowReferences          = Profile{}
+	_ dialect.PartialColumnLists     = Profile{}
 )
 
 // ReservedClauseKeyword leaves out only SET, which PostgreSQL does not
@@ -59,15 +61,22 @@ func (Profile) TableInheritance() bool { return true }
 // of its nullability record (dialect.NullabilityRecord).
 func (Profile) NullabilityRecord() bool { return true }
 
+// PartialColumnLists reports that `WITH c (a) AS (SELECT 1, 2 AS b)` has
+// the columns a and b (dialect.PartialColumnLists).
+func (Profile) PartialColumnLists() bool { return true }
+
 // RowReference reports that PostgreSQL reads a bare name that is no
 // column as the row of the FROM item of that name (dialect.RowReferences).
 // The system column names are columns of every table.
 func (Profile) RowReference(name string) bool {
-	switch name {
-	case "tableoid", "xmin", "cmin", "xmax", "cmax", "ctid":
-		return false
-	}
-	return true
+	return !slices.Contains(systemColumns, name)
+}
+
+var systemColumns = []string{"tableoid", "xmin", "cmin", "xmax", "cmax", "ctid"}
+
+// NameResolution implements dialect.NameResolution.
+func (Profile) NameResolution() dialect.Resolution {
+	return dialect.Resolution{ImplicitColumns: systemColumns}
 }
 
 // isSpace is scan.l's {space} class, [ \t\n\r\f\v] (scansup.c's

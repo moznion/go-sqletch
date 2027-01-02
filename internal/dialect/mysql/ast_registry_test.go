@@ -304,18 +304,14 @@ type columnNameField struct {
 var columnNameFields = map[string]columnNameField{
 	"Assignment.Column":   {sql: "UPDATE g SET secret = 1", why: "names the written table's own column"},
 	"ColumnNameExpr.Name": {sql: "SELECT secret FROM g", reported: true},
-	"DefaultExpr.Name": {
-		sql: "SELECT DEFAULT(secret) FROM g",
-		why: "gap: a column reference R3 does not see, and Accept does not visit it either",
-	},
-	"InsertStmt.Columns": {sql: "INSERT INTO g (secret) VALUES (1)", why: "names the written table's own columns"},
+	"DefaultExpr.Name":    {sql: "SELECT DEFAULT(secret) FROM g", reported: true},
+	"InsertStmt.Columns":  {sql: "INSERT INTO g (secret) VALUES (1)", why: "names the written table's own columns"},
 	"Join.Using": {
 		sql: "SELECT 1 FROM u JOIN g USING (secret)",
-		why: "gap: a column reference R3 does not see",
+		why: "R3 reads it from MergingJoins",
 	},
 	"MatchAgainst.ColumnNames": {
-		sql: "SELECT 1 FROM g WHERE MATCH(secret) AGAINST ('x')",
-		why: "gap: a column reference R3 does not see",
+		sql: "SELECT 1 FROM g WHERE MATCH(secret) AGAINST ('x')", reported: true,
 	},
 }
 

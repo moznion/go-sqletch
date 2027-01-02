@@ -160,6 +160,9 @@ LIMIT :limit;
   `@endif IS NOT TRUE` or `@endif + 10`, is SQLETCH008.
 - If every conjunct is optional, write `WHERE TRUE`.
 - Blocks do not nest. Use `@if-present(a, b)` to require both.
+- An optional join starts with its whole join keyword inside the block
+  (`@if-present(x) LEFT JOIN …`, never `LEFT @if-present(x) JOIN …`); the
+  alias of the table before it stays before the block.
 - An optional join is `INNER` or `LEFT` and only filters. Its columns may be
   used only in blocks with the same guard, never in the projection.
 - The guard parameter must be bound inside its own block and nowhere outside.
@@ -396,7 +399,7 @@ filtered, err := q.FilterUsers(ctx,
 |---|---|
 | SQLETCH001 | Fix the construct's syntax. If the message says "directly follows", put a space before the `:param`; if it says "directly in front of", put one after it; if it says "joins", put white space before the construct and after its end marker. |
 | SQLETCH006, SQLETCH007 | The construct is in a position that does not allow it. Move it to the top level of the statement. |
-| SQLETCH008 | Start the optional conjunct with `AND`, or the optional list item with a comma. If the message says "is followed by": after `@endif`/`@end` continue with `AND`, a comma, the next join or the next clause; move any other text into the item it belongs to. |
+| SQLETCH008 | Start the optional conjunct with `AND`, or the optional list item with a comma. If the message says "is followed by": after `@endif`/`@end` continue with `AND`, a comma, the next join or the next clause; move any other text into the item it belongs to. If it says "start at its join keyword" or "start with its join keyword": begin the block with `JOIN`/`LEFT JOIN` and move the rest before it. |
 | SQLETCH011 | Replace `$1` or `?` with `:name`. |
 | SQLETCH012 | Replace nested blocks with `@if-present(a, b)`. |
 | SQLETCH025 | Write every `@when` literal for the parameter in one kind (string, integer or boolean), or compare a separate parameter. |
@@ -405,7 +408,7 @@ filtered, err := q.FilterUsers(ctx,
 | SQLETCH111 | The guard parameter is not bound in its block. Bind it, or use `@when`. |
 | SQLETCH113 | Add `WHERE TRUE` (`sqletch fmt` does it). |
 | SQLETCH114 | Qualify the column with its table alias. |
-| SQLETCH115, SQLETCH117 | The column belongs to an optional join. Guard the reference identically, or make the join unconditional. SQLETCH115 also covers the relation itself: its row (`ou IS NOT NULL`, `count(ou)`, `to_jsonb(ou)`, `ou.*` in an expression) and `FOR UPDATE OF ou`. A bare `ou` inside a subquery, or beside an unconditional CTE, table function or `SELECT *` derived table, is not detected: run `check --exhaustive`. |
+| SQLETCH115, SQLETCH117 | The column belongs to an optional join. Guard the reference identically, or make the join unconditional. Replace `SELECT *` and PostgreSQL `RETURNING *` by the columns of the other tables. SQLETCH115 also covers the relation itself: its row (`ou IS NOT NULL`, `count(ou)`, `to_jsonb(ou)`, `ou.*` in an expression), `FOR UPDATE OF ou`, a MySQL `DELETE ou, u FROM …`, and a later `USING (k)`/`NATURAL` join that takes its column from it: write that join with `ON` (on SQLite also when the optional table only stands in front of the one that has the column). An unqualified name in a subquery counts too when only the optional join has it: qualify every column in a subquery, and on SQLite do not reuse the alias of an optional join there. An unqualified name beside a table function or a `SELECT *` CTE or derived table is not detected: run `check --exhaustive`. If a required table that has the column exists under the same name in another PostgreSQL schema without it, state the schema (`public.docs`). |
 | SQLETCH118 | Keep one unconditional `SET` or `INSERT` item. |
 | SQLETCH119 | Guard the `INSERT` column and value identically, in the same order, at the end. |
 | SQLETCH124, SQLETCH125 | A policy cannot scope this query. Usual causes: the scoped table is in a subquery or CTE, behind an optional join, on the nullable side of an outer join next to a `CROSS JOIN`, `NATURAL` or `USING` join (give every join its own `ON`), or has a column alias list (`orders AS o(x, y)`; rename in the select list). Another cause: the query uses the policy parameter's name for an `@in` list, a guard, a `@when` value or a control parameter (rename the query's own parameter). Restructure the query (`12-policies.md`); do not opt out without asking. |

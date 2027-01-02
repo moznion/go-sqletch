@@ -16,6 +16,7 @@ var (
 	_ dialect.CaseInsensitiveIdents  = Profile{}
 	_ dialect.IdentFolds             = Profile{}
 	_ dialect.TrailingJoinQual       = Profile{}
+	_ dialect.FirstColumnMerges      = Profile{}
 	_ dialect.ReservedClauseKeywords = Profile{}
 )
 
@@ -59,6 +60,10 @@ func (Profile) TrailingJoinQual() bool { return true }
 func (Profile) BreaksToken(_, _ string, kind dialect.TokenKind, next string) bool {
 	return kind == dialect.KindNumber && isIdentCont(next[0])
 }
+
+// FirstColumnMerges reports that `a JOIN b JOIN c USING (k)` compares
+// a.k even when b has a k too.
+func (Profile) FirstColumnMerges() bool { return true }
 
 // InEmptySQL is the arity-0 @in emission (FALSE even for NULL
 // operands; SQLite allows a FROM-less SELECT with WHERE).
@@ -361,4 +366,12 @@ func lexQuoted(src []byte, i int, q byte) (int, error) {
 		i++
 	}
 	return 0, &dialect.LexError{Pos: start - 1, Msg: "unterminated quoted token"}
+}
+
+// NameResolution implements dialect.NameResolution.
+func (Profile) NameResolution() dialect.Resolution {
+	return dialect.Resolution{
+		QualifierFallsThrough: true,
+		ImplicitColumns:       []string{"rowid", "oid", "_rowid_"},
+	}
 }

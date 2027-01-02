@@ -3,6 +3,7 @@ package sqlite
 import (
 	"cmp"
 	"errors"
+	"slices"
 	"strings"
 
 	rsql "github.com/rqlite/sql"
@@ -180,7 +181,7 @@ func (f Frontend) ProbeExpr(expr string) error {
 // ProbeJoinItem checks that item is a join item attachable to a
 // preceding FROM entry.
 func (f Frontend) ProbeJoinItem(item string) error {
-	sel, err := f.probeSelect("SELECT 1 FROM sqletch_probe_t " + item)
+	sel, err := f.probeSelect("SELECT 1 FROM " + dialect.JoinProbeTable + " " + item)
 	if err != nil {
 		return err
 	}
@@ -194,6 +195,9 @@ func (f Frontend) ProbeJoinItem(item string) error {
 	collectSource(sel.Source, dialect.JoinBase, false, &rels)
 	if len(rels) != 2 {
 		return bad
+	}
+	if !dialect.IsJoinProbeBase(rels[0]) {
+		return &dialect.ParseError{Pos: 0, Msg: dialect.JoinProbeBaseChanged}
 	}
 	if rels[1].Join == dialect.JoinBase {
 		return &dialect.ParseError{Pos: 0, Msg: "fragment does not join onto the preceding FROM entry"}
@@ -518,6 +522,7 @@ func collectSource(src rsql.Source, join dialect.JoinType, nullable bool, out *[
 		if v.Alias != nil {
 			for i := range (*out)[first:] {
 				(*out)[first+i].JoinAliased = true
+				(*out)[first+i].JoinAlias = v.Alias.Name
 			}
 		}
 	case *rsql.QualifiedTableFunctionName:
@@ -615,29 +620,49 @@ func (t *tree) DerivedRels() []dialect.SubRel {
 }
 
 func (t *tree) MergedColumns() (using []string, natural bool) {
-	var walk func(rsql.Source)
-	walk = func(src rsql.Source) {
+	return dialect.MergedNames(t.MergingJoins())
+}
+
+func (t *tree) MergingJoins() []dialect.MergingJoin {
+	var out []dialect.MergingJoin
+	// walk returns how many relations src has; the first one's index is from.
+	var walk func(src rsql.Source, from int) int
+	walk = func(src rsql.Source, from int) int {
 		switch v := src.(type) {
 		case *rsql.JoinClause:
-			natural = natural || v.Operator != nil && v.Operator.Natural.IsValid()
+			mj := dialect.MergingJoin{Natural: v.Operator != nil && v.Operator.Natural.IsValid()}
 			if u, ok := v.Constraint.(*rsql.UsingConstraint); ok {
 				for _, c := range u.Columns {
-					using = append(using, c.Name)
+					mj.Using = append(mj.Using, c.Name)
 				}
 			}
-			walk(v.X)
-			walk(v.Y)
-		case *rsql.ParenSource: // a parenthesized join; a subquery is no join
-			walk(v.X)
+			at, merges := len(out), mj.Natural || len(mj.Using) > 0
+			if merges {
+				out = append(out, mj)
+			}
+			left := walk(v.X, from)
+			right := walk(v.Y, from+left)
+			if merges {
+				out[at].Left = dialect.RelRange{From: from, To: from + left}
+				out[at].Right = dialect.RelRange{From: from + left, To: from + left + right}
+			}
+			return left + right
+		case *rsql.ParenSource:
+			if _, subquery := v.X.(*rsql.SelectStatement); !subquery {
+				return walk(v.X, from) // a parenthesized join
+			}
 		}
+		var rels []dialect.RelRef
+		collectSource(src, dialect.JoinBase, false, &rels)
+		return len(rels)
 	}
 	switch s := t.first().(type) {
 	case *rsql.SelectStatement:
-		walk(s.Source)
+		walk(s.Source, 0)
 	case *rsql.UpdateStatement:
-		walk(s.Source)
+		walk(s.Source, 1) // behind the written table
 	}
-	return using, natural
+	return out
 }
 
 func (t *tree) UnsettledQualifiers() []string {
@@ -1051,15 +1076,25 @@ func (w *tableWalker) walkInRHS(y rsql.Expr) {
 // masquerade as column references.
 type refWalker struct {
 	out []dialect.ColRef
+	// ctes are the names of the WITH bodies met, folded.
+	ctes map[string]bool
+	// detached is ColRef.Detached of the part being walked.
+	detached bool
+	// outputs are the output aliases that it can read, and onOutputs those
+	// of an ON of the select being walked.
+	outputs, onOutputs readable
 }
 
+// readable holds ColRef.ScopeOutputs (sub) and ColRef.Outputs (own).
+type readable struct{ sub, own []string }
+
 func (t *tree) ColumnRefs() []dialect.ColRef {
-	w := &refWalker{}
+	w := &refWalker{ctes: map[string]bool{}}
 	switch s := t.first().(type) {
 	case *rsql.SelectStatement:
 		w.walkSelect(s, false, nil)
 	case *rsql.UpdateStatement:
-		w.walkWith(s.WithClause, nil)
+		w.walkWith(s.WithClause, false, nil)
 		w.walkSource(s.Source, false, nil, nil) // UPDATE … FROM: resolve its columns
 		for _, a := range s.Assignments {
 			w.walkExpr(a.Expr, false, nil)
@@ -1071,7 +1106,7 @@ func (t *tree) ColumnRefs() []dialect.ColRef {
 			}
 		}
 	case *rsql.DeleteStatement:
-		w.walkWith(s.WithClause, nil)
+		w.walkWith(s.WithClause, false, nil)
 		w.walkExpr(s.WhereExpr, false, nil)
 		if s.ReturningClause != nil {
 			for _, rc := range s.ReturningClause.Columns {
@@ -1079,7 +1114,7 @@ func (t *tree) ColumnRefs() []dialect.ColRef {
 			}
 		}
 	case *rsql.InsertStatement:
-		w.walkWith(s.WithClause, nil)
+		w.walkWith(s.WithClause, false, nil)
 		for _, vl := range s.ValueLists {
 			for _, e := range vl.Exprs {
 				w.walkExpr(e, false, nil)
@@ -1099,6 +1134,12 @@ func (t *tree) ColumnRefs() []dialect.ColRef {
 	}
 	for i := range w.out {
 		w.out[i].Loc = t.b(w.out[i].Loc)
+		// An unqualified name can be a CTE's, wherever its WITH stands.
+		for k := range w.out[i].Scope {
+			if it := &w.out[i].Scope[k]; it.Schema == "" && w.ctes[dialect.ASCIILower(it.Table)] {
+				it.Table = ""
+			}
+		}
 	}
 	return w.out
 }
@@ -1115,31 +1156,41 @@ func (t *tree) ColumnRefs() []dialect.ColRef {
 // own scope, so refs inside them carry InSubquery. A CTE body does not
 // see the defining select's FROM, so it is entered with the enclosing
 // scope only.
-func (w *refWalker) walkWith(wc *rsql.WithClause, enclosing []string) {
+func (w *refWalker) walkWith(wc *rsql.WithClause, inSub bool, enclosing []dialect.ScopeItem) {
 	if wc == nil {
 		return
 	}
 	for _, cte := range wc.CTEs {
-		w.walkSelect(cte.Select, true, enclosing)
+		if cte.TableName != nil {
+			w.ctes[dialect.ASCIILower(cte.TableName.Name)] = true
+		}
+		w.walkFromBody(cte.Select, inSub, enclosing)
 	}
+}
+
+// walkFromBody walks a WITH body or a derived table of a statement or
+// subquery (inSub). In the statement's own it sees none of its relations.
+func (w *refWalker) walkFromBody(s *rsql.SelectStatement, inSub bool, enclosing []dialect.ScopeItem) {
+	detached := w.detached
+	w.detached = detached || !inSub
+	w.walkSelect(s, true, enclosing)
+	w.detached = detached
 }
 
 // walkSelect walks one select. enclosing is the scope from strictly
 // outer subqueries; the select's own FROM names are added to the scope
 // its own clauses see (its columns/WHERE/…) when it is a subquery.
-func (w *refWalker) walkSelect(s *rsql.SelectStatement, inSub bool, enclosing []string) {
+func (w *refWalker) walkSelect(s *rsql.SelectStatement, inSub bool, enclosing []dialect.ScopeItem) {
 	if s == nil {
 		return
 	}
 	scope := enclosing
 	if inSub {
-		var own []string
-		sourceNames(s.Source, &own)
-		if len(own) > 0 {
-			scope = append(append([]string(nil), enclosing...), own...)
-		}
+		var own []dialect.ScopeItem
+		sourceItems(s.Source, nil, nil, &own)
+		scope = slices.Concat(enclosing, own)
 	}
-	w.walkWith(s.WithClause, enclosing)
+	w.walkWith(s.WithClause, inSub, enclosing)
 	// VALUES-form rows (see tableWalker.walkSelect) can carry subqueries
 	// whose column refs must be resolved.
 	for _, vl := range s.ValueLists {
@@ -1150,22 +1201,44 @@ func (w *refWalker) walkSelect(s *rsql.SelectStatement, inSub bool, enclosing []
 	for _, rc := range s.Columns {
 		w.walkResultColumn(rc, inSub, scope)
 	}
+	// An ON and the clauses behind the FROM clause can read an output alias.
+	outputs, onOutputs := w.outputs, w.onOutputs
+	var aliases []string
+	for _, rc := range s.Columns {
+		if rc.Alias != nil {
+			aliases = append(aliases, rc.Alias.Name)
+		}
+	}
+	w.onOutputs = outputs
+	if inSub {
+		w.onOutputs.sub = slices.Concat(outputs.sub, aliases)
+	} else {
+		w.onOutputs.own = aliases
+	}
+	own := w.onOutputs
 	w.walkSource(s.Source, inSub, scope, enclosing)
+	w.outputs = own
 	w.walkExpr(s.WhereExpr, inSub, scope)
 	for _, e := range s.GroupByExprs {
 		w.walkExpr(e, inSub, scope)
 	}
 	w.walkExpr(s.HavingExpr, inSub, scope)
+	sorted := scope
+	if s.Compound != nil { // its output columns: an item that can have any name
+		sorted = slices.Concat(scope, []dialect.ScopeItem{{}})
+	}
 	for _, ot := range s.OrderingTerms {
-		w.walkExpr(ot.X, inSub, scope)
+		w.walkExpr(ot.X, inSub, sorted)
 	}
 	w.walkExpr(s.LimitExpr, inSub, scope)
 	w.walkExpr(s.OffsetExpr, inSub, scope)
+	w.outputs = outputs // a named window reads no output alias of its select
 	for _, win := range s.Windows {
 		if win != nil {
 			w.walkWindowDef(win.Definition, inSub, scope)
 		}
 	}
+	w.outputs, w.onOutputs = outputs, onOutputs
 	if s.Compound != nil {
 		w.walkSelect(s.Compound, inSub, enclosing)
 	}
@@ -1174,7 +1247,7 @@ func (w *refWalker) walkSelect(s *rsql.SelectStatement, inSub bool, enclosing []
 // walkUpsert mirrors tableWalker.walkUpsert for column-ref collection:
 // refs in the ON CONFLICT DO UPDATE SET values / WHERE clauses must be
 // resolved (R3) like any other expression.
-func (w *refWalker) walkUpsert(u *rsql.UpsertClause, inSub bool, scope []string) {
+func (w *refWalker) walkUpsert(u *rsql.UpsertClause, inSub bool, scope []dialect.ScopeItem) {
 	if u == nil {
 		return
 	}
@@ -1190,7 +1263,7 @@ func (w *refWalker) walkUpsert(u *rsql.UpsertClause, inSub bool, scope []string)
 // walkWindowDef mirrors tableWalker.walkWindowDef for column-ref
 // collection: refs inside a window's PARTITION BY / ORDER BY / frame
 // bounds must be resolved (R3) like any other expression.
-func (w *refWalker) walkWindowDef(d *rsql.WindowDefinition, inSub bool, scope []string) {
+func (w *refWalker) walkWindowDef(d *rsql.WindowDefinition, inSub bool, scope []dialect.ScopeItem) {
 	if d == nil {
 		return
 	}
@@ -1208,7 +1281,7 @@ func (w *refWalker) walkWindowDef(d *rsql.WindowDefinition, inSub bool, scope []
 	}
 }
 
-func (w *refWalker) walkResultColumn(rc *rsql.ResultColumn, inSub bool, scope []string) {
+func (w *refWalker) walkResultColumn(rc *rsql.ResultColumn, inSub bool, scope []dialect.ScopeItem) {
 	if rc == nil {
 		return
 	}
@@ -1223,18 +1296,21 @@ func (w *refWalker) walkResultColumn(rc *rsql.ResultColumn, inSub bool, scope []
 // the join's tables (this select's own scope), while a nested derived
 // table is entered with the enclosing scope only (non-lateral: it does
 // not see its sibling FROM items).
-func (w *refWalker) walkSource(src rsql.Source, inSub bool, scope, enclosing []string) {
+func (w *refWalker) walkSource(src rsql.Source, inSub bool, scope, enclosing []dialect.ScopeItem) {
 	switch v := src.(type) {
 	case nil:
 	case *rsql.JoinClause:
 		w.walkSource(v.X, inSub, scope, enclosing)
 		w.walkSource(v.Y, inSub, scope, enclosing)
 		if on, ok := v.Constraint.(*rsql.OnConstraint); ok {
+			outputs := w.outputs
+			w.outputs = w.onOutputs
 			w.walkExpr(on.X, inSub, scope)
+			w.outputs = outputs
 		}
 	case *rsql.ParenSource:
 		if sub, ok := v.X.(*rsql.SelectStatement); ok {
-			w.walkSelect(sub, true, enclosing)
+			w.walkFromBody(sub, inSub, enclosing)
 			return
 		}
 		w.walkSource(v.X, inSub, scope, enclosing)
@@ -1246,22 +1322,19 @@ func (w *refWalker) walkSource(src rsql.Source, inSub bool, scope, enclosing []s
 			w.walkExpr(a, inSub, scope)
 		}
 	case *rsql.SelectStatement:
-		w.walkSelect(v, true, enclosing)
+		w.walkFromBody(v, inSub, enclosing)
 	}
 }
 
-func (w *refWalker) walkExpr(e rsql.Expr, inSub bool, scope []string) {
+func (w *refWalker) walkExpr(e rsql.Expr, inSub bool, scope []dialect.ScopeItem) {
 	switch v := e.(type) {
 	case nil:
 	case *rsql.Ident:
-		w.out = append(w.out, dialect.ColRef{
-			Fields: []string{v.Name}, Loc: v.NamePos.Offset, InSubquery: inSub,
-		})
+		cr := w.ref(v.NamePos.Offset, inSub, scope)
+		cr.Fields = []string{v.Name}
+		w.out = append(w.out, cr)
 	case *rsql.QualifiedRef:
-		cr := dialect.ColRef{Loc: exprPos(v), InSubquery: inSub}
-		if len(scope) > 0 {
-			cr.ScopeAliases = append([]string(nil), scope...)
-		}
+		cr := w.ref(exprPos(v), inSub, scope)
 		if v.Schema != nil {
 			cr.Fields = append(cr.Fields, v.Schema.Name)
 		}
@@ -1276,7 +1349,9 @@ func (w *refWalker) walkExpr(e rsql.Expr, inSub bool, scope []string) {
 		w.out = append(w.out, cr)
 	case *rsql.BinaryExpr:
 		w.walkExpr(v.X, inSub, scope)
-		w.walkExpr(v.Y, inSub, scope)
+		if !namesTable(v) {
+			w.walkExpr(v.Y, inSub, scope)
+		}
 		w.walkExpr(v.EscapeExpr, inSub, scope)
 	case *rsql.UnaryExpr:
 		w.walkExpr(v.X, inSub, scope)
@@ -1320,37 +1395,78 @@ func (w *refWalker) walkExpr(e rsql.Expr, inSub bool, scope []string) {
 	// BindExpr, literals, Raise: no column references.
 }
 
-// sourceNames collects the effective FROM names (alias else table) of a
-// single select's own FROM source. Nested subquery/derived-table bodies
-// are not descended (their names belong to deeper scopes).
-func sourceNames(src rsql.Source, out *[]string) {
-	switch v := src.(type) {
-	case *rsql.JoinClause:
-		sourceNames(v.X, out)
-		sourceNames(v.Y, out)
-	case *rsql.QualifiedTableName:
-		if v.Alias != nil {
-			*out = append(*out, v.Alias.Name)
-		} else if v.Name != nil {
-			*out = append(*out, v.Name.Name)
+// ref starts the reference at loc.
+func (w *refWalker) ref(loc int, inSub bool, scope []dialect.ScopeItem) dialect.ColRef {
+	return dialect.ColRef{
+		Loc: loc, InSubquery: inSub, Detached: w.detached,
+		Scope: scope, ScopeAliases: dialect.ScopeNames(scope), ScopeOutputs: w.outputs.sub,
+		Outputs: w.outputs.own,
+	}
+}
+
+// namesTable reports whether v is `x IN t`, whose right side names a table
+// and no column.
+func namesTable(v *rsql.BinaryExpr) bool {
+	if v.Op != rsql.IN && v.Op != rsql.NOTIN {
+		return false
+	}
+	switch v.Y.(type) {
+	case *rsql.Ident, *rsql.QualifiedRef:
+		return true
+	}
+	return false
+}
+
+// sourceItems collects the FROM items of a single select's own FROM
+// source. Nested subquery/derived-table bodies are not descended (their
+// names belong to deeper scopes).
+//
+// Parentheses can carry an alias. Around one item it replaces the item's
+// name (alias is the outermost such). Around a join it is one more name for
+// the columns of every item inside, and hides the alias of a join further
+// in (group is the outermost such). So an item has at most two entries,
+// however deep the parentheses nest.
+func sourceItems(src rsql.Source, alias, group *rsql.Ident, out *[]dialect.ScopeItem) {
+	add := func(name, own *rsql.Ident, it dialect.ScopeItem) {
+		own = cmp.Or(alias, own)
+		it.Aliased = own != nil
+		if name = cmp.Or(own, name); name != nil {
+			it.Name = name.Name
 		}
+		*out = append(*out, it)
+		if group != nil {
+			it.Name, it.Aliased = group.Name, true
+			*out = append(*out, it)
+		}
+	}
+	switch v := src.(type) {
+	case nil:
+	case *rsql.JoinClause:
+		group = cmp.Or(group, alias)
+		sourceItems(v.X, nil, group, out)
+		sourceItems(v.Y, nil, group, out)
+	case *rsql.QualifiedTableName:
+		var it dialect.ScopeItem
+		if v.Name != nil {
+			it.Table = v.Name.Name
+		}
+		if v.Schema != nil {
+			it.Schema = v.Schema.Name
+		}
+		add(v.Name, v.Alias, it)
 	case *rsql.ParenSource:
 		if _, ok := v.X.(*rsql.SelectStatement); ok {
-			if v.Alias != nil {
-				*out = append(*out, v.Alias.Name)
-			}
+			add(nil, v.Alias, dialect.ScopeItem{})
 			return
 		}
-		sourceNames(v.X, out) // parenthesized join
+		sourceItems(v.X, cmp.Or(alias, v.Alias), group, out)
 	case *rsql.QualifiedTableFunctionName:
 		// A TVF introduces an effective FROM name (alias else function
 		// name) that a qualified ref can target, so it belongs in the
 		// scope set exactly like a table's own name.
-		if v.Alias != nil {
-			*out = append(*out, v.Alias.Name)
-		} else if v.Name != nil {
-			*out = append(*out, v.Name.Name)
-		}
+		add(v.Name, v.Alias, dialect.ScopeItem{})
+	default:
+		add(nil, nil, dialect.ScopeItem{})
 	}
 }
 

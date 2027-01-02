@@ -309,8 +309,40 @@ not the fragment. In a `Where` block the scanner requires the body to
 start with `AND` (token, not substring) and strips it (`Sep = SepAnd`).
 Bodies not starting with `AND`: `SQLETCH008` ("write the conjunct as
 `AND <predicate>`; sqletch owns the separator"). Join items have
-`SepNone`. (Comma lifting arrives with SET/INSERT slots in v0.2 — the
+`SepNone`; `checkJoinFront` anchors them instead, below. (Comma lifting arrives with SET/INSERT slots in v0.2 — the
 `Sep` enum already includes `SepComma`.)
+
+A guarded join stands between two FROM items, so both sides of its
+start are checked (`checkJoinFront`, `SQLETCH008`):
+
+- The skeleton text before the marker must not end in a word that a
+  following join completes: `INNER`, `LEFT`, `RIGHT`, `CROSS`,
+  `NATURAL`, `OUTER` or `AS`. In `a LEFT @if-present(x) JOIN b …
+  @endif JOIN c …` the `LEFT` binds to `c` when the guard is off. A
+  word is a name, and accepted, where the token in front of it needs a
+  name or an operand: behind a dot, `AS` (unless that `AS` is a name
+  behind a dot itself, `FROM public.as LEFT`), `INDEXED BY` or an
+  operator (`INDEXED BY left`, `ON a.x = left` on SQLite). SQLite takes
+  `LIKE`, `GLOB`, `REGEXP` and `MATCH` as operators and as names: behind
+  an operand, or behind one and `NOT`, they are operators, and behind a
+  relation or an operator names (`operatorAt`). The skeleton
+  text must not end in such a token either (`ON a.x =`): the join's
+  first word would be read as the name.
+- `only` is an alias or a table on SQLite, and PostgreSQL's keyword only
+  at the start of a FROM item. There the scanner cannot tell the two
+  apart and refuses both readings: `FROM ONLY indexed by` (a table
+  `indexed` with the alias `by`; `AS by` passes) and `FROM only INDEXED BY
+  left` (a table `only`; `FROM main.only` passes) in front of an optional
+  join.
+- The body must start with `JOIN`, `INNER`, `LEFT`, `RIGHT`, `CROSS`,
+  `NATURAL`, `FULL` or `STRAIGHT_JOIN` (a comma passes here; R2 refuses
+  it). Any other first token (an alias, call arguments,
+  `TABLESAMPLE`) belongs to the relation before the marker, which would
+  be another relation when the guard is off. An index hint (`USE`,
+  `FORCE`, `IGNORE`, `INDEXED`, `NOT`) in front of the join keyword is
+  accepted, because it changes only the plan. `FULL`, `STRAIGHT_JOIN`
+  and the hint words are aliases on the dialects that do not have the
+  syntax; there the join probe refuses the body (02 §4).
 
 The end of a guarded fragment is anchored the same way
 (`checkGuardTail`, run when the query is finalized). The first
@@ -335,6 +367,14 @@ and an `@order-by` without a non-empty `@default` can emit nothing, so
 the token behind them is judged as well, as if the construct were not
 there. A following inline `@in` is refused,
 because it renders an operator applied to the fragment's last operand.
+
+`checkSortTail` anchors the end of these constructs themselves
+(`SQLETCH008`). After an `@order-by`, and after an `ORDER BY` or
+`GROUP BY` `@choose` with an empty `@default`, the next token must be a
+clause keyword, `;` or the end: in the shape where the construct emits
+nothing, other text continues the clause in front of it
+(`WHERE p @order-by … @end OR q`). An `@order-by` with a `@default` is
+held to it too, because a selected key can carry its own `DESC`.
 
 None of the conjunct and SET tokens is an operator in any dialect, so
 after a complete expression none of them continues it, reserved or

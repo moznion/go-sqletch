@@ -36,7 +36,11 @@ type Rendering struct {
 - `:name` → `$n`: numbered in first-occurrence order *within this
   rendering*; `ParamsSeq[n-1]` records the name. The rewrite happens
   token-wise using the lexer profile (never regex), so params inside
-  strings/comments are untouched.
+  strings/comments are untouched. Each `@predicate` of a `@filter-tree`
+  numbers its parameters anew, also those that an earlier predicate has:
+  the runtime binds them as separate arguments of separate leaves, and
+  PostgreSQL types each placeholder by itself. `SQLETCH211` then reports
+  two predicates that give one parameter two types.
 
 The set of renderings for v0.1: 1 maximal + (cases−1) per `@choose`
 block (each non-first case substituted into the otherwise-maximal
@@ -197,7 +201,12 @@ clause context against the parsed maximal tree:
   `SQLETCH102` ("fragment must be a single predicate; got trailing
   tokens / multiple clauses").
 - Join item: `ProbeJoinItem` parses `SELECT 1 FROM sqletch_probe_t
-  <item>` and requires exactly 2 relations and no WHERE. `SQLETCH102`.
+  <item>` and requires exactly 2 relations, the first of them still the
+  plain probe table (no alias, no schema, no function call), and no
+  WHERE. `SQLETCH102`. On MySQL the item also needs its own `ON` or
+  `USING`: the grammar takes an inner join without one and gives it the
+  second of two `ON`s that follow the next join (`JOIN z JOIN b ON …
+  ON …`), which the shape without `z` has no join for.
 - `@choose` ORDER BY case: `ProbeOrderBy` parses
   `SELECT 1 <case-body>` requiring the body to contribute only an
   ORDER BY clause. `SQLETCH102`.

@@ -60,8 +60,10 @@ type RelRef struct {
 	JoinAliasHidden bool
 	// JoinAliased reports that the relation sits inside parentheses that
 	// carry an alias (SQLite `(a JOIN b) AS j`, `(a) AS j`). Relations does
-	// not report that alias, and the relation's own name may not be visible.
+	// not report that alias as Alias, and the relation's own name may not be
+	// visible. JoinAlias is the alias of the outermost ones.
 	JoinAliased bool
+	JoinAlias   string
 	// Renamed reports that columns of the relation can have another name or
 	// qualifier than Alias, Table and the catalog say: the relation has a
 	// column list, or a join around it has an alias (`(a JOIN b) AS j`,
@@ -163,6 +165,10 @@ type ReturningRows interface {
 type ReturningItem struct {
 	// Star: the item is a star and returns any number of columns.
 	Star bool
+	// AllRelations: the item is the unqualified star, which returns the
+	// columns of every relation of the statement. Loc is its location.
+	AllRelations bool
+	Loc          int
 	// Old and New report that the item reads the row before or after the
 	// change, anywhere in its expression. A qualifier that names a relation
 	// of the statement is that relation and is not reported.
@@ -266,7 +272,8 @@ type ColRef struct {
 	Loc        int      // byte offset in the parsed SQL (-1 when the facade cannot tell)
 	InSubquery bool     // inside a sublink/derived table/CTE scope
 	// Relation marks an entry of the table list of the statement's own
-	// locking clause (`FOR UPDATE OF o`): Fields names a relation of the
+	// locking clause (`FOR UPDATE OF o`) or of a MySQL multi-table DELETE
+	// (`DELETE o, u FROM …`): Fields names a relation of the
 	// statement's FROM clause (the alias when it has one), never a
 	// column. A locking clause inside a subquery names only that
 	// subquery's relations and is not reported.
@@ -274,7 +281,9 @@ type ColRef struct {
 	// ScopeAliases is the set of effective relation names (alias if
 	// present, else table name) introduced by the subquery scope(s)
 	// ENCLOSING this reference — the union across every enclosing
-	// subquery level, but NOT the top-level statement's own FROM. It is
+	// subquery level, as far as they are visible at the reference (a
+	// derived table does not see the FROM items beside it), but NOT the
+	// top-level statement's own FROM. It is
 	// nil for a top-level reference. R3 uses it to resolve a qualified
 	// reference innermost-first: a qualifier found here is bound by a
 	// nearer scope (SQL resolves innermost-first), so the reference does
@@ -282,10 +291,61 @@ type ColRef struct {
 	// be re-derived. A correlated reference — whose qualifier is a
 	// top-level relation absent from every enclosing subquery FROM — is
 	// NOT listed here and is still checked. Facades under-collect rather
-	// than over-collect (set-operation branch FROMs are omitted): a
+	// than over-collect: a
 	// missing name only preserves the pre-existing (sound) check, an
 	// extra name would wrongly suppress one.
 	ScopeAliases []string
+	// Scope holds the FROM items of those scopes that the reference sees,
+	// the ones without a name included: what can define an unqualified
+	// name before the statement's own relations are asked. Facades
+	// over-collect rather than under-collect here: a missing item can have
+	// a valid reference refused. An item without a table can define any
+	// name, so a facade that cannot tell what a clause sees adds one.
+	// Outside a subquery only such an item occurs.
+	Scope []ScopeItem
+	// ScopeOutputs are the output aliases of those scopes' select lists
+	// that the engine can read at the reference.
+	ScopeOutputs []string
+	// Outputs are the names of the statement's own output columns that the
+	// engine can read at the reference. OutputFirst says that it reads them
+	// before the FROM clause, not after it.
+	Outputs     []string
+	OutputFirst bool
+	// Visible is the part of Relations that a reference in the statement's
+	// own FROM clause sees: a join's ON its two sides, a LATERAL item or a
+	// function call the items before it. It is zero when the reference sees
+	// all of them, and for the first item, where no name of a valid
+	// statement reads one.
+	Visible RelRange
+	// Detached marks a reference in a WITH body or a derived table of the
+	// statement that is not LATERAL: it does not see the statement's own
+	// relations.
+	Detached bool
+	// Returning marks a reference in the statement's own RETURNING list, a
+	// subquery there included, where PostgreSQL 18 has the rows `old` and
+	// `new`. Only the PostgreSQL facade sets it.
+	Returning bool
+}
+
+// ScopeItem is a FROM item of a subquery.
+type ScopeItem struct {
+	Name string // alias, else table or function name; "" without one
+	// Table and Schema name the table it reads, as written. Table is ""
+	// for any other item and for a name that can be a CTE's.
+	Table, Schema string
+	Aliased       bool // Name is an alias
+	Renamed       bool // a column list can give the columns other names
+}
+
+// ScopeNames returns the names of items, without the empty ones.
+func ScopeNames(items []ScopeItem) []string {
+	var out []string
+	for _, it := range items {
+		if it.Name != "" {
+			out = append(out, it.Name)
+		}
+	}
+	return out
 }
 
 // ColumnOrigin is one reading of a select item as a column (TargetItem.Origins).
@@ -362,7 +422,8 @@ type TargetItem struct {
 	// to the base column, so the analyzer must not trust that provenance
 	// for a Sublink item (audit-19).
 	Sublink bool
-	Loc     int
+	// Loc of a qualified star is that of its ColRef.
+	Loc int
 }
 
 // AggregateCall is one aggregate call (see Tree.Aggregates).
@@ -519,6 +580,10 @@ type Tree interface {
 	// reference to a merged column reads the value of the join, not a
 	// column of one relation (design 05 §3a).
 	MergedColumns() (using []string, natural bool)
+	// MergingJoins returns the joins of the statement's own FROM clause
+	// that MergedColumns speaks of, outer joins before the ones inside
+	// them.
+	MergingJoins() []MergingJoin
 	// ValueTargets reports every direct value position (design 20 §3.1)
 	// of the statement: a placeholder that is the whole value of an
 	// INSERT VALUES item paired with an explicit column list, or of a
@@ -529,6 +594,40 @@ type Tree interface {
 	// over-report: an unlisted position keeps its parameter a plain
 	// value, while a wrongly listed one could make it nullable.
 	ValueTargets() []ValueTarget
+}
+
+// MergingJoin is a join whose condition is a list of column names: USING,
+// or the common columns of a NATURAL join, which the tree does not say.
+// Left and Right are the relations on its two sides, in text order.
+type MergingJoin struct {
+	Natural     bool
+	Using       []string
+	Left, Right RelRange
+}
+
+// RelRange is the part of Relations() from the index From up to To, which
+// is not in it. The relations of a join, and those in front of a FROM item,
+// stand side by side there, and a list of them for each join of a chain
+// would grow with the square of its length.
+type RelRange struct{ From, To int }
+
+// Extend returns r and the relations behind it up to the index to. They
+// begin at from, which is where r ends unless it is zero.
+func (r RelRange) Extend(from, to int) RelRange {
+	if r == (RelRange{}) {
+		r.From = from
+	}
+	r.To = to
+	return r
+}
+
+// MergedNames is Tree.MergedColumns over the joins MergingJoins returns.
+func MergedNames(joins []MergingJoin) (using []string, natural bool) {
+	for _, j := range joins {
+		using = append(using, j.Using...)
+		natural = natural || j.Natural
+	}
+	return using, natural
 }
 
 // NestedDML is one data-modifying statement nested inside the parsed
@@ -586,4 +685,20 @@ type Frontend interface {
 	ProbeGroupBy(clause string) error
 	ProbeSetItem(item string) error
 	ProbeInsertValue(expr string) error
+}
+
+// JoinProbeTable is the relation in front of the probed item in every
+// ProbeJoinItem implementation.
+const JoinProbeTable = "sqletch_probe_t"
+
+// JoinProbeBaseChanged is the ParseError message for an item that is
+// attached to the relation before it instead of joining a new one.
+const JoinProbeBaseChanged = "fragment changes the preceding FROM entry; it must start with its join keyword"
+
+// IsJoinProbeBase reports whether rel is still the plain probe table. An
+// item that starts with an alias, a word that is an alias on this dialect
+// only (`full` on MySQL) or call arguments makes it another relation,
+// which the shape without the item does not have.
+func IsJoinProbeBase(rel RelRef) bool {
+	return rel.Table == JoinProbeTable && rel.Schema == "" && rel.Alias == ""
 }

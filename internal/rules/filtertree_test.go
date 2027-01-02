@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -99,6 +100,37 @@ func TestFilterTree_ComposeConformance(t *testing.T) {
 		if name != rs[0].ParamsSeq[i] {
 			t.Fatalf("bind %d = %q, renderer expects %q", i, name, rs[0].ParamsSeq[i])
 		}
+	}
+}
+
+// A parameter that two predicates share is an argument of each leaf, so
+// each has a placeholder of its own. Inside one predicate it has one.
+func TestFilterTree_ComposeConformance_SharedParameter(t *testing.T) {
+	q := scanOne(t, `-- name: Shared :many
+SELECT o.id FROM orders AS o
+WHERE o.a = :a
+  AND @filter-tree(scope)
+@predicate(x)
+o.c = :v OR o.d = :w OR o.e = :v
+@predicate(y)
+o.f = :v
+@end
+LIMIT :a;
+`)
+	rs, err := ast.Renderings(postgres.Profile{}, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sql, binds, err := runtime.ComposeTree(codegen.BuildFrags(postgres.Profile{}, q), runtime.ShapeKey{},
+		runtime.And(runtime.NewLeaf(0, 1, 2), runtime.NewLeaf(1, 3)), runtime.DefaultTreeCaps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sql != rs[0].SQL {
+		t.Errorf("runtime tree != verified maximal:\nruntime:\n%s\nrenderer:\n%s", sql, rs[0].SQL)
+	}
+	if want := []string{"a", "v", "w", "v"}; len(binds) != len(want) || !slices.Equal(rs[0].ParamsSeq, want) {
+		t.Errorf("binds = %+v, ParamsSeq = %v, want %v", binds, rs[0].ParamsSeq, want)
 	}
 }
 

@@ -287,6 +287,22 @@ func JoinQualIsTrailing(profile LexerProfile) bool {
 	return ok && p.TrailingJoinQual()
 }
 
+// FirstColumnMerges is implemented by lexer profiles whose engine takes
+// the left column of a USING or NATURAL join from the first relation that
+// has the name (SQLite). PostgreSQL and MySQL refuse the statement when
+// two relations have it that no earlier join merged, so they leave it
+// unimplemented.
+type FirstColumnMerges interface {
+	FirstColumnMerges() bool
+}
+
+// MergesFirstColumn reports whether profile's engine has the
+// FirstColumnMerges property.
+func MergesFirstColumn(profile LexerProfile) bool {
+	p, ok := profile.(FirstColumnMerges)
+	return ok && p.FirstColumnMerges()
+}
+
 // ReservedClauseKeywords is implemented by lexer profiles to say which
 // words that can follow a WHERE or ON expression (GROUP, ORDER, LIMIT,
 // SET, …) are reserved, i.e. never an unquoted column. Such a word ends
@@ -335,6 +351,20 @@ func ProvenanceIsNamed(profile LexerProfile) bool {
 	return ok && p.NamedProvenance()
 }
 
+// PartialColumnLists is implemented by lexer profiles whose engine lets
+// the column list of a CTE name only its first columns; the others keep
+// their names (PostgreSQL). MySQL and SQLite require a name for each.
+type PartialColumnLists interface {
+	PartialColumnLists() bool
+}
+
+// ColumnListIsPartial reports whether profile's engine has the
+// PartialColumnLists property.
+func ColumnListIsPartial(profile LexerProfile) bool {
+	p, ok := profile.(PartialColumnLists)
+	return ok && p.PartialColumnLists()
+}
+
 // RowReferences is implemented by lexer profiles whose engine reads an
 // unqualified name that is no column as the row of the FROM item of that
 // name (PostgreSQL: `WHERE o IS NOT NULL`, `count(o)`, `to_jsonb(o)`,
@@ -353,6 +383,32 @@ type RowReferences interface {
 func NameReadsRow(profile LexerProfile, name string) bool {
 	p, ok := profile.(RowReferences)
 	return ok && p.RowReference(name)
+}
+
+// NameResolution is implemented by lexer profiles to say how the engine
+// finds what a column reference reads.
+type NameResolution interface {
+	NameResolution() Resolution
+}
+
+// Resolution is what NameResolution reports.
+type Resolution struct {
+	// QualifierFallsThrough: when the relation that a qualifier names in a
+	// subquery has no such column, the engine looks for a relation of that
+	// name in the enclosing query (MySQL, SQLite). PostgreSQL stops at the
+	// nearest relation of the name.
+	QualifierFallsThrough bool
+	// ImplicitColumns are the columns that a table has without declaring
+	// them, in folded form.
+	ImplicitColumns []string
+}
+
+// ResolutionOf returns the Resolution of profile's engine.
+func ResolutionOf(profile LexerProfile) Resolution {
+	if p, ok := profile.(NameResolution); ok {
+		return p.NameResolution()
+	}
+	return Resolution{}
 }
 
 // LexError is returned for unterminated strings/comments; the scanner
