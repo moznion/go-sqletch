@@ -313,7 +313,8 @@ relation whose table a policy designates, a matching conjunct must be
 present in the query's WHERE clause — for a set operation, the WHERE
 clause of the relation's own operand; for a CTE body, FROM subquery or
 WHERE/HAVING subquery, its own WHERE clause; on the null-extended side
-of an outer join, that join's `ON` clause — **in every reachable shape**
+of an outer join, that join's `ON` clause (the WHERE clause when the
+predicate has no `{}`) — **in every reachable shape**
 (`SQLETCH124` otherwise). It runs in the same pass the LSP uses, so a
 violation appears live in your editor.
 
